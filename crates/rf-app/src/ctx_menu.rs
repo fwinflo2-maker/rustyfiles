@@ -812,6 +812,7 @@ impl FolderView {
             // (Windows' share sheet needs real files)
             quick.retain(|q| q.icon != L::Share2);
         }
+        crate::menu_order::reorder_in_place(&mut v, &mp);
         own_access_keys(&mut v);
         Menu { quick, items: v }
     }
