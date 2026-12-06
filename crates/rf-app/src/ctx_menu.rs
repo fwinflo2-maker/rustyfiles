@@ -371,6 +371,7 @@ impl FolderView {
         // extracted copy first (the desktop background, installing a font). Copying out, dragging out, renaming and deleting inside work.
         let in_archive = items.iter().any(|p| crate::archive_view::split(p).is_some() && !p.exists());
         let mut v: Vec<Item> = Vec::new();
+        let _keyed: std::collections::HashMap<&'static str, Item> = std::collections::HashMap::new();
 
         let open_icon = if explorer_theme {
             items
@@ -845,12 +846,18 @@ impl FolderView {
         let mut group_menu = group_items(me, group, self.items_have_paths());
         group_menu.extend(self.property_group_items(me, cx));
         v.push(Item::sub(t!("Gruplandır"), icon(L::ListTree), group_menu));
+
         if mp.refresh {
             v.push(Item::action(t!("Yenile"), icon(L::RotateCw), act(me, |v, _, cx| v.refresh(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+R", cx)));
         }
-        if cx.global::<crate::settings::Settings>().menu.select {
+        if mp.select {
             v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, !self.selected.is_empty(), self.is_compared(), cx)));
         }
+        let show_hidden = self.filter.show_hidden;
+        if mp.show_hidden {
+            v.push(Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(me, |v, _, cx| v.toggle_hidden(cx))).checked(show_hidden).hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)));
+        }
+
         v.push(Item::Separator);
         // what Ctrl+Z and Ctrl+Y would do, when there is something (issue 55: Explorer's "Undo Delete")
         let (undo, redo) = crate::undo::next_labels();
@@ -881,10 +888,6 @@ impl FolderView {
             v.push(Item::action(t!("Disk kullanımını göster"), icon(L::ChartPie), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
             })));
-        }
-        let show_hidden = self.filter.show_hidden;
-        if mp.show_hidden {
-            v.push(Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(me, |v, _, cx| v.toggle_hidden(cx))).checked(show_hidden).hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)));
         }
         v.push(Item::Separator);
         // (the switch under Settings › Context menu takes it out of the background's menu too, issue 2335; the tab's menu keeps it)
@@ -924,6 +927,7 @@ impl FolderView {
         }
         v.push(Item::Separator);
         v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+        crate::menu_order::reorder_in_place(&mut v, &mp);
         own_access_keys(&mut v);
         Menu { quick: self.quick_clipboard(me, false), items: v }
     }
