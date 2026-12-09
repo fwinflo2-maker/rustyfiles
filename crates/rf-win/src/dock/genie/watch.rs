@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, 
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN};
@@ -114,6 +114,9 @@ impl Drop for Watch {
 }
 
 fn run(events: Sender<WatchEvent>, ready: std::sync::mpsc::Sender<u32>) {
+    // This thread must hear `MINIMIZESTART` before the compositor has a chance to show the bare desktop; it waits in
+    // `GetMessage` and does only cheap work, so it can sit above the dock's own threads without taking the CPU from them.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     EVENTS.with(|e| *e.borrow_mut() = Some(events));
     calm::uncalm_all(); // a helper that died, or an earlier session, may have left windows with their transition off
     let hooks = register_hooks();
@@ -291,6 +294,11 @@ fn hold_over(hwnd: isize) {
 
 /// Windows has hidden the window; the effect starts where a copy was prepared (or takes one from the stand-in).
 fn minimize(hwnd: isize) {
+    // This is the thread and the callback that heard the minimize, so put the stand-in up and calm the window here, before
+    // the event crosses to the effect thread (MacDock did the same in `OnEvent`: `CalmWindow`, then `Begin`'s
+    // `Place`/`Cloak(false)`). Doing it on the effect thread instead left the window's own fade, and sometimes a bare
+    // desktop, visible for the one frame it took the event to get there.
+    super::reveal_minimize(hwnd);
     if !animatable(hwnd) {
         return;
     }

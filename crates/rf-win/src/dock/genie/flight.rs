@@ -269,6 +269,9 @@ impl Flight {
             return None;
         }
         let seen = super::watch::visible_rect(hwnd)?;
+        // The same rectangle the minimize will fly (`begin_minimize`): the visible frame can be a few pixels smaller than
+        // the thumbnail's source, and a ready copy taken at the unadjusted rectangle then misses the flight's own check.
+        let seen = adjust(seen, self.standin.source_size());
         let area = intersect(seen, self.screen);
         if area.width() < MIN_COPY || area.height() < MIN_COPY {
             return None;
@@ -350,12 +353,6 @@ impl Flight {
     /// Whether the pointer was on this window's title bar recently enough to trust the prepared copy (MacDock `HoveredRecently`).
     pub fn hovered_recently(&self, hwnd: isize, ms: u64) -> bool {
         hwnd != 0 && self.hovered_for == hwnd && self.hovered_at.elapsed() <= Duration::from_millis(ms)
-    }
-
-    /// Whether a minimize of this window is worth taking now: the pointer was on its title bar a moment ago and its stand-in
-    /// is armed (MacDock's `Armed` + `HoveredRecently`). A copy may still be on its way; the stand-in covers the wait.
-    pub fn can_take_minimize(&self, hwnd: isize) -> bool {
-        self.hovered_recently(hwnd, 1500) && self.standin.armed(hwnd).is_some()
     }
 
     /// Where the armed stand-in of `hwnd` is, if its size still matches what the thumbnail reports (MacDock `Armed`).
