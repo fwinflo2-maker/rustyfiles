@@ -445,9 +445,22 @@ impl Flight {
         self.standin.show();
         self.vsync.wake();
 
-        // A copy made while the pointer was on the title bar is used as it is: the window has not moved since (the rect is
-        // checked) and it is the window's own content from a moment ago.
-        if let Some((mut snapshot, keep)) = self.take_ready(hwnd, self.rest) {
+        // A title-bar minimize keeps a copy taken on its mouse-up, while the window was still visible and the stand-in
+        // already showed the same moment; that is preferred over the older hover copy, because the flight's first frame is
+        // then exactly what is on screen (the difference showed as a first-frame afterimage). A dock click has no such copy
+        // and uses the hover one, if any.
+        let pending = super::take_pending_ready(hwnd, self.rest);
+        let ready = if pending.is_some() { None } else { self.take_ready(hwnd, self.rest) };
+        let made = match (ready, pending) {
+            (Some(ready), _) => Some(ready),
+            (None, Some(pixels)) => {
+                let radius = self.corner_radius(hwnd, self.rest);
+                snapshot::finish(pixels, self.rest.width() as usize, self.rest.height() as usize, self.rest, radius, self.gpu.is_none())
+                    .map(|snapshot| (snapshot, None))
+            }
+            (None, None) => None,
+        };
+        if let Some((mut snapshot, keep)) = made {
             snapshot.into = self.icon;
             self.cache.remember(hwnd, snapshot.clone(), keep);
             self.snapshot = Some(snapshot);

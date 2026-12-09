@@ -112,6 +112,22 @@ pub(super) fn armed_source() -> isize {
     ARMED.load(Ordering::SeqCst)
 }
 
+/// The thumbnail and the whole rectangle it was last placed at (the engine thread uses it for the minimize-button hook).
+pub(super) fn placed() -> Option<(isize, Rect)> {
+    let placed = *PLACED.lock().unwrap_or_else(|p| p.into_inner());
+    placed.filter(|(thumb, _)| *thumb != 0)
+}
+
+/// The source size DWM reports for the placed thumbnail.
+pub(super) fn placed_source_size() -> Option<(i32, i32)> {
+    let placed = *PLACED.lock().unwrap_or_else(|p| p.into_inner());
+    let (thumb, _) = placed?;
+    if thumb == 0 {
+        return None;
+    }
+    unsafe { DwmQueryThumbnailSourceSize(thumb) }.ok().map(|s| (s.cx, s.cy))
+}
+
 /// The stand-in overlay and, when armed, the thumbnail of one window on it.
 pub struct StandIn {
     hwnd: HWND,

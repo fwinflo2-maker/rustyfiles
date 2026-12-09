@@ -38,9 +38,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use self::flight::Flight;
+use self::motion::MIN_COPY;
 use self::watch::{Watch, WatchEvent};
 use crate::dock::anchor;
-use crate::dock::layout::DockEdge;
+use crate::dock::layout::{DockEdge, Rect};
 use crate::dock::system::primary_monitor;
 
 /// The dock's request to the engine thread.
@@ -61,6 +62,9 @@ static PREPARED: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
 /// the click turned out not to minimize it). Both are touched on the effect thread only: the mouse hook runs there.
 static PRE_COVER: Mutex<Option<(isize, Instant)>> = Mutex::new(None);
 static COVER_HWND: AtomicIsize = AtomicIsize::new(0);
+/// A raw screen copy taken on the minimize button's mouse-up, while the window was still visible and the stand-in already
+/// showed the same moment. The flight finishes it on the effect thread and uses it as its first picture.
+static PENDING_READY: Mutex<Option<(isize, Rect, Vec<u32>, Instant)>> = Mutex::new(None);
 
 /// Starts the in-process effect with the dock (beside Explorer or as the shell at sign-in). Nothing happens when
 /// `RUSTYFILES_GENIE=0`. Safe to call once; later calls do nothing.
@@ -130,8 +134,8 @@ fn prepared(hwnd: isize) -> bool {
 pub fn owns_minimize(hwnd: isize) -> bool {
     let active = ACTIVE.load(Ordering::Relaxed);
     let eligible = active && eligible(hwnd);
-    // A minimize button held down is a fact, not a stale guess: the pre-cover was made for this window, however long ago
-    // the pointer last moved.
+    // A minimize button held down is a fact, not a stale guess: the pre-cover and the mouse-up copy were made for this
+    // window, however long ago the pointer last moved.
     let is_prepared = eligible && (pre_covered(hwnd) || prepared(hwnd));
     if !is_prepared {
         return false;
@@ -386,6 +390,9 @@ unsafe extern "system" fn minimize_mouse_hook(code: i32, wparam: WPARAM, lparam:
         } else if message == WM_LBUTTONUP {
             let hwnd = COVER_HWND.load(Ordering::SeqCst);
             if hwnd != 0 {
+                // Still before the application sees the button come up, so the window is visible and the stand-in is up:
+                // this is the minimize moment's own picture.
+                button_up_copy(hwnd);
                 *PRE_COVER.lock().unwrap_or_else(|p| p.into_inner()) = Some((hwnd, Instant::now()));
             }
         }
@@ -455,10 +462,38 @@ fn end_pre_cover(flight: &mut Flight) {
     }
 }
 
-/// Whether the minimize button of this window was pressed and its stand-in is already on screen. This does not expire with
-/// the pointer's last move: a held button still belongs to this minimize.
+/// Whether the minimize button of this window was pressed and its mouse-up copy is the one to fly (the stand-in is
+/// already on screen for it). This does not expire with the pointer's last move: a held button still belongs to this
+/// minimize.
 pub(super) fn pre_covered(hwnd: isize) -> bool {
     COVER_HWND.load(Ordering::SeqCst) == hwnd && hwnd != 0
+}
+
+/// Keeps the minimize moment's picture: the button is coming up, so the application has not minimized the window yet and
+/// the pre-cover stand-in is on screen at the window's place. The raw copy is finished on the effect thread.
+fn button_up_copy(hwnd: isize) {
+    let Some((_, seen)) = standin::placed() else { return };
+    let Some(screen) = primary_monitor().map(|m| m.rect) else { return };
+    let at = flight::adjust(seen, standin::placed_source_size());
+    let area = clip(at, screen);
+    if area.width() < MIN_COPY || area.height() < MIN_COPY {
+        return;
+    }
+    let Some((pixels, _, _)) = snapshot::grab_raw(area) else { return };
+    *PENDING_READY.lock().unwrap_or_else(|p| p.into_inner()) = Some((hwnd, area, pixels, Instant::now()));
+}
+
+/// The copy the mouse-up hook kept for this window and rectangle, if it is recent enough to be this minimize's.
+pub(super) fn take_pending_ready(hwnd: isize, area: Rect) -> Option<Vec<u32>> {
+    let taken = PENDING_READY.lock().unwrap_or_else(|p| p.into_inner()).take();
+    match taken {
+        Some((h, at, pixels, when)) if h == hwnd && at == area && when.elapsed() <= Duration::from_secs(2) => Some(pixels),
+        _ => None,
+    }
+}
+
+fn clip(a: Rect, b: Rect) -> Rect {
+    Rect::new(a.left.max(b.left), a.top.max(b.top), a.right.min(b.right), a.bottom.min(b.bottom))
 }
 
 fn handle_command(flight: &mut Flight, command: Command, last_source: &mut isize) {
@@ -534,7 +569,7 @@ fn handle_watch(flight: &mut Flight, event: WatchEvent, last_source: &mut isize)
             let flying = flight.flying(hwnd);
             // One thumbnail query answers both questions: whether the stand-in is armed at the window's current size, and
             // where it is. MacDock's readiness is `Armed` + `HoveredRecently`; a pressed minimize button is ready
-            // regardless of the hover age (its stand-in is already on screen).
+            // regardless of the hover age (its stand-in is already on screen and its mouse-up copy is the minimize moment).
             let armed = flight.armed_rect(hwnd);
             let ready = armed.is_some() && (flight.hovered_recently(hwnd, 1500) || pre_covered(hwnd));
             if flying {
