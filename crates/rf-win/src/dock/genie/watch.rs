@@ -23,12 +23,12 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MSG, PostThreadMessageW, TranslateMessage, WM_QUIT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_CAPTION,
-    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WindowFromPoint,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MSG, PostThreadMessageW, SM_CXPADDEDBORDER, SM_CXSIZE, SM_CXSIZEFRAME, SM_CYCAPTION, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, TranslateMessage, WM_NCHITTEST, WM_QUIT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 
 use super::calm;
@@ -45,6 +45,8 @@ const EVENT_OBJECT_HIDE: u32 = 0x8003;
 const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
 const OBJID_CURSOR: i32 = -9;
 const OBJID_SYSMENU: i32 = -1;
+/// `WM_NCHITTEST` answer for the standard minimize button.
+const HTMINBUTTON: usize = 8;
 /// A thread message to the watch: re-arm the window now in front and look at the pointer again (MacDock `ReadyFront`).
 const WM_READY_FRONT: u32 = 0x8000 + 1;
 /// A thread message to the watch: the Win key is held, so prepare the foreground window (MacDock's `Keys` timer, on the
@@ -184,6 +186,8 @@ struct Hover {
 thread_local! {
     static EVENTS: RefCell<Option<Sender<WatchEvent>>> = const { RefCell::new(None) };
     static HOVER: RefCell<Option<Hover>> = const { RefCell::new(None) };
+    /// The window last tested for a standard minimize button, and the answer.
+    static STANDARD: RefCell<Option<(isize, bool)>> = const { RefCell::new(None) };
     static MENU: Cell<bool> = const { Cell::new(false) };
     /// The last title-bar prepare sent: a pointer travelling along the caption sends one, not one per pixel.
     static LAST_PREPARE: RefCell<Option<(isize, Rect, Instant)>> = const { RefCell::new(None) };
@@ -309,6 +313,50 @@ fn minimize(hwnd: isize) {
     send(WatchEvent::Minimize { hwnd, seen, target });
 }
 
+/// A window with a registered, standard minimize button (a point on it answers `HTMINBUTTON`) is handled entirely by the
+/// minimize-button hook; the hover pre-warm is only needed for a title bar that draws its own button and answers
+/// `HTCLIENT` there. The answer is cached per hovered window: the capability does not change as the pointer moves.
+fn standard_minimize(hwnd: isize) -> bool {
+    STANDARD.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached, standard)) = *cache {
+            if cached == hwnd {
+                return standard;
+            }
+        }
+        let standard = has_standard_minimize(hwnd);
+        *cache = Some((hwnd, standard));
+        standard
+    })
+}
+
+fn has_standard_minimize(hwnd: isize) -> bool {
+    let h = HWND(hwnd as *mut _);
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(h, &mut rect) }.is_err() {
+        return false;
+    }
+    let dpi = unsafe { GetDpiForWindow(h) }.max(96);
+    let width = unsafe { GetSystemMetricsForDpi(SM_CXSIZE, dpi) }.max(1);
+    let caption = unsafe { GetSystemMetricsForDpi(SM_CYCAPTION, dpi) }.max(1);
+    let frame = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+    let y = rect.top + caption / 2;
+    // Close, maximize and minimize sit at the right end in that order; the minimize is the third one from the right. The
+    // metric can differ from the theme's drawn button width, so the right-hand strip is also sampled at a few fractions.
+    let base = rect.right - frame - width * 5 / 2;
+    let zone = 200 * dpi as i32 / 96;
+    let xs = [base, rect.right - zone / 5, rect.right - zone * 2 / 5, rect.right - zone * 3 / 5, rect.right - zone * 4 / 5];
+    for x in xs {
+        let mut hit = 0usize;
+        let lp = ((y as isize) << 16) | (x as isize & 0xFFFF);
+        let _ = unsafe { SendMessageTimeoutW(h, WM_NCHITTEST, WPARAM(0), LPARAM(lp), SMTO_ABORTIFHUNG, 20, Some(&mut hit)) };
+        if hit == HTMINBUTTON {
+            return true;
+        }
+    }
+    false
+}
+
 /// The pointer moved: is it on the title bar of a window we know?
 fn pointer_moved() {
     if close_keys() {
@@ -327,6 +375,10 @@ fn pointer_moved() {
         return;
     }
     let hwnd = root.0 as isize;
+    // A standard minimize button is the minimize-button hook's job; nothing about this move needs the hover path.
+    if standard_minimize(hwnd) {
+        return;
+    }
     // The title strip and `animatable` are the same for every move over this window: compute them when the pointer enters
     // it (or after it moves) and compare against the cached bounds otherwise.
     let Some((seen, left, top, right, bottom, can)) = HOVER.with(|h| {
