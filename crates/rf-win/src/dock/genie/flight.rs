@@ -1,4 +1,4 @@
-﻿//! One flight: the stand-in, the screen copy, the renderer, the clock and the hand-over.
+//! One flight: the stand-in, the screen copy, the renderer, the clock and the hand-over.
 //!
 //! Ported from MacDock `Genie.cs` (`GenieOverlay`: `Setup`, `Begin`, `BeginRestore`, `StartPlaying`, `Step`, `Watch`,
 //! `PoseNow`, `Toggle`, `Cancel`, `RestoreReal`) on the experiment branch. The module owns the platform pieces the earlier
@@ -39,7 +39,11 @@ use crate::dock::layout::Rect;
 /// A finished screen copy, with the flight it was taken for.
 #[derive(Clone, Debug)]
 pub struct CopyResult {
+    pub hwnd: isize,
     pub generation: u64,
+    /// True for a title-bar pre-warm: the picture goes to the ready slot, not to a running flight.
+    pub ready: bool,
+    pub rect: Rect,
     pub snapshot: Option<Snapshot>,
 }
 
@@ -78,8 +82,17 @@ pub struct Flight {
     snapshot: Option<Snapshot>,
     /// The identity of the copy the graphics card was given for this flight (MacDock's `Snap` object passed to `Keep`).
     keep: Option<u64>,
+    ready: Option<Snapshot>,
+    /// The identity of the ready copy's upload, when it was uploaded while the pointer rested on the title bar.
+    ready_keep: Option<u64>,
     /// The next identity handed to a copy; unique for the life of the engine.
     next_keep: u64,
+    ready_window: isize,
+    ready_rect: Rect,
+    ready_at: Instant,
+    copying: bool,
+    hovered_for: isize,
+    hovered_at: Instant,
     pending_minimize: bool,
     pending_restore: bool,
     snapshot_from_cache: bool,
@@ -136,7 +149,15 @@ impl Flight {
             restore_ms: Speed::Normal.restore_ms(),
             snapshot: None,
             keep: None,
+            ready: None,
+            ready_keep: None,
             next_keep: 1,
+            ready_window: 0,
+            ready_rect: Rect::default(),
+            ready_at: Instant::now(),
+            copying: false,
+            hovered_for: 0,
+            hovered_at: Instant::now(),
             pending_minimize: false,
             pending_restore: false,
             snapshot_from_cache: false,
@@ -165,15 +186,39 @@ impl Flight {
         self.source
     }
 
-    /// Whether a minimize of this window is in flight (the watch uses it to keep the copy).
+    /// Whether a minimize of this window is in flight (the watch uses it to keep the copy). MacDock's `Flying` covers the
+    /// whole effect, the copy wait included, not only the frames: a second MINIMIZESTART for it must not cancel it.
     pub fn flying(&self, hwnd: isize) -> bool {
-        self.phase == Phase::Flying && self.minimizing && self.source == hwnd
+        self.phase != Phase::Idle && self.minimizing && self.source == hwnd
+    }
+
+    /// Whether a restore of this window is in flight (MacDock `Restoring`).
+    pub fn restoring(&self, hwnd: isize) -> bool {
+        self.phase != Phase::Idle && !self.minimizing && self.source == hwnd
     }
 
     /// The window was restored by someone else while its minimize was still flying: stop (MacDock `Restored`).
     pub fn restored(&mut self, hwnd: isize) {
-        if self.phase == Phase::Flying && self.minimizing && self.pose_dir > 0.0 && self.source == hwnd {
+        if self.phase != Phase::Idle && self.minimizing && self.pose_dir > 0.0 && self.source == hwnd {
             self.cancel();
+        }
+    }
+
+    /// The window is gone (closed or hidden): an armed stand-in must not stay on a dead handle (MacDock `Gone`). A closed
+    /// window's handle may be reused, so its kept picture goes at once; a hidden one only stops being the armed stand-in.
+    pub fn gone(&mut self, hwnd: isize, destroyed: bool) {
+        if destroyed {
+            self.cache.forget(hwnd);
+            if self.ready_window == hwnd {
+                self.ready = None;
+                self.ready_window = 0;
+            }
+        }
+        if self.hovered_for == hwnd {
+            self.hovered_for = 0;
+        }
+        if self.phase == Phase::Idle {
+            self.standin.gone(hwnd); // MacDock's `Gone` is `!running && armed == hwnd`
         }
     }
 
@@ -184,8 +229,147 @@ impl Flight {
         }
     }
 
-    /// Starts a minimize. `minimize_now`: the click came to the dock, so the window is minimized once the first picture is up;
-    /// false: Windows has already minimized it (the title-bar path).
+    /// A minimize for which the shell hook already revealed the stand-in is not being animated (the effect is off for the
+    /// window, it is busy, or its rectangle is gone): take the stand-in down rather than leave a live thumbnail over a
+    /// window that is minimizing natively.
+    pub fn abandon_standin(&mut self, hwnd: isize) {
+        if self.phase == Phase::Idle && self.standin.is_armed(hwnd) {
+            self.standin.drop_stand();
+            self.standin.hide();
+            if self.hovered_for == hwnd {
+                self.hovered_for = 0;
+            }
+        }
+    }
+
+    /// The window came forward: arms its stand-in, without showing it or copying anything (MacDock `Ready`). The ready copy
+    /// is deliberately **not** dropped here: it belongs to its own window, and `take_ready` checks the handle and the rect.
+    pub fn arm(&mut self, hwnd: isize, seen: Rect) {
+        if self.phase != Phase::Idle || hwnd == 0 {
+            return;
+        }
+        // MacDock's `Arm` starts with `Disarm`, which drops the hover mark. The foreground's own `PointerMoved` puts it back
+        // if the pointer is still on the title bar.
+        self.hovered_for = 0;
+        if self.standin.armed(hwnd).is_none() {
+            self.standin.arm(hwnd, seen);
+        } else {
+            self.standin.moved(hwnd, seen, None);
+        }
+    }
+
+    /// The window's area as it is on screen, if no other window lies over any part of it (MacDock `Uncovered`). The seven by
+    /// five points are the ones the C# version samples; a copy is only taken from an area that really shows this window.
+    fn uncovered(&self, hwnd: isize) -> Option<Rect> {
+        if !super::watch::animatable(hwnd) {
+            return None;
+        }
+        let seen = super::watch::visible_rect(hwnd)?;
+        let area = intersect(seen, self.screen);
+        if area.width() < MIN_COPY || area.height() < MIN_COPY {
+            return None;
+        }
+        for i in 0..7 {
+            for j in 0..5 {
+                let x = area.left + 12 + (area.width() - 25) * i / 6;
+                let y = area.top + 12 + (area.height() - 25) * j / 4;
+                let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+                let root = unsafe { GetAncestor(hit, GA_ROOT) };
+                if root.0 as isize != hwnd {
+                    return None;
+                }
+            }
+        }
+        Some(area)
+    }
+
+    /// The pointer is on the window's title bar (or Win / the system menu is held): copy the picture in the background
+    /// (MacDock `Prepare`). Nothing is drawn over the window.
+    pub fn prepare(&mut self, hwnd: isize, seen: Rect) -> bool {
+        if hwnd == 0 || self.phase != Phase::Idle {
+            return false;
+        }
+        if !super::watch::animatable(hwnd) {
+            return false;
+        }
+        if self.standin.armed(hwnd).is_none() && !self.standin.arm(hwnd, seen) {
+            return false;
+        }
+        if self.standin.armed(hwnd).is_none() {
+            return false;
+        }
+        // MacDock sets this before `Copy`, so a window whose area is covered can still be armed and hovered; the minimize
+        // then reveals the stand-in and copies from it, instead of flying a picture of the window that lies over it.
+        self.hovered_for = hwnd;
+        self.hovered_at = Instant::now();
+        if self.copying {
+            return true;
+        }
+        let Some(area) = self.uncovered(hwnd) else { return true };
+        // The pointer travelling along the title bar must not take a new picture at every step.
+        if self.ready.is_some() && self.ready_window == hwnd && self.ready_rect == area && self.ready_at.elapsed() < Duration::from_millis(1200) {
+            return true;
+        }
+        let radius = self.corner_radius(hwnd, area);
+        let smaller = self.gpu.is_none();
+        let copies = self.copies.clone();
+        let generation = self.generation;
+        self.copying = true;
+        let spawned = thread::Builder::new().name("rf-genie-copy".into()).spawn(move || {
+            // Nothing of the effect is on screen for a pre-warm (the stand-in is still cloaked), so the screen is read at
+            // once; only the minimize copy waits for the stand-in to be composed (MacDock `Copy` vs `Begin`).
+            let snapshot = snapshot::grab(area, radius, smaller);
+            let _ = copies.send(CopyResult { hwnd, generation, ready: true, rect: area, snapshot });
+        });
+        if let Err(e) = spawned {
+            self.copying = false;
+            log::warn!("genie: the pre-warm copy thread did not start: {e}");
+        }
+        true
+    }
+
+    /// The window moved: an armed stand-in goes with it.
+    pub fn moved(&mut self, hwnd: isize, seen: Rect) {
+        if self.phase == Phase::Idle {
+            self.standin.moved(hwnd, seen, None);
+        }
+    }
+
+    /// Whether the pointer was on this window's title bar recently enough to trust the prepared copy (MacDock `HoveredRecently`).
+    pub fn hovered_recently(&self, hwnd: isize, ms: u64) -> bool {
+        hwnd != 0 && self.hovered_for == hwnd && self.hovered_at.elapsed() <= Duration::from_millis(ms)
+    }
+
+    /// Whether a minimize of this window is worth taking now: a fresh copy is ready, or the pointer was on its title bar a
+    /// moment ago (the copy may be a few milliseconds behind the click).
+    pub fn can_take_minimize(&self, hwnd: isize) -> bool {
+        self.phase == Phase::Idle
+            && ((self.ready_window == hwnd && self.ready.is_some() && self.ready_at.elapsed() <= Duration::from_millis(2600))
+                || self.hovered_recently(hwnd, 1500))
+    }
+
+    /// Where the armed stand-in of `hwnd` is, if its size still matches what the thumbnail reports (MacDock `Armed`).
+    pub fn armed_rect(&self, hwnd: isize) -> Option<Rect> {
+        self.standin.armed(hwnd)
+    }
+
+    fn take_ready(&mut self, hwnd: isize, rect: Rect) -> Option<(Snapshot, Option<u64>)> {
+        if self.ready_window != hwnd || self.ready_rect != rect || self.ready_at.elapsed() > Duration::from_millis(2600) {
+            self.ready = None;
+            self.ready_keep = None;
+            self.ready_window = 0;
+            self.ready_rect = Rect::default();
+            return None;
+        }
+        let snapshot = self.ready.take();
+        let keep = self.ready_keep.take();
+        // The copy belongs to the flight now; the hover throttle must not take it for one still waiting (MacDock
+        // `TakeReady` clears `readyWindow` as well as `ready`).
+        self.ready_window = 0;
+        self.ready_rect = Rect::default();
+        snapshot.map(|snapshot| (snapshot, keep))
+    }
+
     /// A new identity for a copy that is about to be uploaded; `None` when this PC has no compositor path (the identity
     /// means nothing to the processor renderer). MacDock's `Keep` compares the `Snap` object itself.
     fn allocate_keep(&mut self) -> Option<u64> {
@@ -197,6 +381,8 @@ impl Flight {
         Some(keep)
     }
 
+    /// Starts a minimize. `minimize_now`: the click came to the dock, so the window is minimized once the first picture is up;
+    /// false: Windows has already minimized it (the title-bar path).
     pub fn begin_minimize(&mut self, hwnd: isize, seen: Rect, target: Target, minimize_now: bool) -> bool {
         if self.phase != Phase::Idle || hwnd == 0 {
             return false;
@@ -205,8 +391,16 @@ impl Flight {
         if seen.width() < MIN_COPY || seen.height() < MIN_COPY {
             return false;
         }
-        if !self.standin.arm(hwnd, seen) {
-            return false;
+        // Keep the thumbnail armed before the minimize when there is one (the title-bar path armed it on the hover); a
+        // minimized window can still be registered, but the armed one is the window's own picture from before it went.
+        match self.standin.armed(hwnd) {
+            Some(armed) if armed != seen => self.standin.moved(hwnd, seen, None),
+            Some(_) => {}
+            None => {
+                if !self.standin.arm(hwnd, seen) {
+                    return false;
+                }
+            }
         }
         let rest = adjust(seen, self.standin.source_size());
         self.full = rest;
@@ -243,17 +437,31 @@ impl Flight {
         self.standin.show();
         self.vsync.wake();
 
+        // A copy made while the pointer was on the title bar is used as it is: the window has not moved since (the rect is
+        // checked) and it is the window's own content from a moment ago.
+        if let Some((mut snapshot, keep)) = self.take_ready(hwnd, self.rest) {
+            snapshot.into = self.icon;
+            self.cache.remember(hwnd, snapshot.clone(), keep);
+            self.snapshot = Some(snapshot);
+            if self.start_playing(keep) {
+                return true;
+            }
+            self.cancel();
+            return false;
+        }
+
         let area = self.rest;
         let radius = self.corner_radius(hwnd, self.rest);
         let smaller = self.gpu.is_none();
         let copies = self.copies.clone();
+        self.copying = true;
         let copied = thread::Builder::new().name("rf-genie-copy".into()).spawn(move || {
             // The stand-in must be composed before the screen is read (MacDock `Compose`).
             for _ in 0..motion::COMPOSE_FRAMES {
                 let _ = unsafe { DwmFlush() };
             }
             let snapshot = snapshot::grab(area, radius, smaller);
-            let _ = copies.send(CopyResult { generation, snapshot });
+            let _ = copies.send(CopyResult { hwnd, generation, ready: false, rect: area, snapshot });
         });
         if let Err(e) = copied {
             log::warn!("genie: the screen-copy thread did not start: {e}");
@@ -307,6 +515,7 @@ impl Flight {
         self.generation += 1;
         self.since = Instant::now();
         self.phase = Phase::Preparing;
+        self.hovered_for = 0;
         // The real window is shown under the last picture (`restore_real`), and its own DWM transition must not play
         // there: DWM animates a restore from the minimized window's stored origin, which for a window at or past the
         // screen's left edge is the screen's corner — a second flight from the top-left, after the genie had landed. The
@@ -326,6 +535,33 @@ impl Flight {
 
     /// The copy worker's answer.
     pub fn copied(&mut self, result: CopyResult) {
+        if result.ready {
+            self.copying = false;
+            if self.phase != Phase::Idle || result.generation != self.generation {
+                return; // a flight happened meanwhile and makes its own copy
+            }
+            let Some(snapshot) = result.snapshot else { return };
+            // MacDock checks the area again after the copy: a window that moved or was covered while the worker ran did
+            // not produce a picture of itself, and must not be flown later.
+            let Some(now) = self.uncovered(result.hwnd) else { return };
+            if now != result.rect {
+                return;
+            }
+            // MacDock's `Copy(hwnd, true)` hands the finished copy to the card now, so the minimize that follows does not pay
+            // for the upload (with the window already hidden, that delay is a blank frame).
+            let keep = self.allocate_keep();
+            let uploaded = match (self.gpu.as_mut(), keep) {
+                (Some(gpu), Some(id)) => gpu.keep_ready(&snapshot, id),
+                _ => false,
+            };
+            self.ready = Some(snapshot);
+            self.ready_keep = if uploaded { keep } else { None };
+            self.ready_window = result.hwnd;
+            self.ready_rect = now;
+            self.ready_at = Instant::now();
+            return;
+        }
+        self.copying = false;
         if self.phase != Phase::Preparing || result.generation != self.generation {
             return;
         }
@@ -417,6 +653,7 @@ impl Flight {
         self.cpu.hide();
         self.standin.drop_stand();
         self.standin.hide();
+        self.hovered_for = 0;
         if self.pending_restore {
             self.restore_real();
         }
@@ -435,9 +672,17 @@ impl Flight {
         self.source = 0;
         self.on_gpu = false;
         self.flying = false;
+        self.copying = false;
         self.pending_minimize = false;
         self.pending_restore = false;
         self.snapshot_from_cache = false;
+        self.keep = None;
+        self.handover = 0;
+        self.settle_seen = false;
+        // MacDock's `Cancel`: a late screen copy is thrown away (`generation`) and the pose starts again at the window.
+        self.generation = self.generation.wrapping_add(1);
+        self.pose_dir = 1.0;
+        self.pose = 0.0;
     }
 
     fn read_style(&mut self) {
@@ -664,13 +909,6 @@ impl Flight {
             }
         }
         self.snapshot_from_cache = false;
-        self.keep = None;
-        self.handover = 0;
-        self.settle_seen = false;
-        // MacDock's `Cancel`: a late screen copy is thrown away (`generation`) and the pose starts again at the window.
-        self.generation = self.generation.wrapping_add(1);
-        self.pose_dir = 1.0;
-        self.pose = 0.0;
     }
 
     /// MacDock `CornerRadius`: a window that fills its monitor's work area (or the whole screen) is square; otherwise the

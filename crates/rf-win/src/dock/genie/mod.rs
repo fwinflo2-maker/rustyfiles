@@ -18,3 +18,4 @@ pub mod motion;
 pub mod snapshot;
 pub mod standin;
 pub mod vsync;
+pub mod watch;
