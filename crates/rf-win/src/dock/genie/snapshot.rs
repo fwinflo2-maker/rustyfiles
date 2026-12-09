@@ -222,6 +222,16 @@ fn half(source: &Level, dw: usize, dh: usize) -> Vec<u32> {
 }
 
 #[cfg(test)]
+impl Snapshot {
+    /// A one-level picture for tests of the cache and the flight (no screen copy).
+    pub(crate) fn sample(width: i32, height: i32, at: Rect, into: (i32, i32)) -> Snapshot {
+        let w = width.max(1) as usize;
+        let h = height.max(1) as usize;
+        Snapshot { width, height, at, into, levels: vec![Level { width: w, height: h, pixels: vec![0xFF00_0000; w * h] }] }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

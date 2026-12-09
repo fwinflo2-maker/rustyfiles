@@ -8,5 +8,6 @@
 //! The ported modules say where they came from in their own comments. Everything the dock adds around them (the anchor table, the
 //! lifecycle, the click paths) is in the dock's own modules.
 
+pub mod cache;
 pub mod motion;
 pub mod snapshot;
