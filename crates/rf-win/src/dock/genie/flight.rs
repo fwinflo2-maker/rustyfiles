@@ -89,6 +89,9 @@ pub struct Flight {
     next_keep: u64,
     ready_window: isize,
     ready_rect: Rect,
+    /// The window rectangle (`seen`) the ready copy was taken for; a Prepare for the same one can stop before the
+    /// visibility sampling.
+    ready_seen: Rect,
     ready_at: Instant,
     copying: bool,
     hovered_for: isize,
@@ -154,6 +157,7 @@ impl Flight {
             next_keep: 1,
             ready_window: 0,
             ready_rect: Rect::default(),
+            ready_seen: Rect::default(),
             ready_at: Instant::now(),
             copying: false,
             hovered_for: 0,
@@ -289,13 +293,15 @@ impl Flight {
         if hwnd == 0 || self.phase != Phase::Idle {
             return false;
         }
-        if !super::watch::animatable(hwnd) {
-            return false;
+        // (the watch checked `animatable` before sending this; `uncovered` checks it again only when a copy is taken)
+        let mut armed = self.standin.armed(hwnd);
+        if armed.is_none() {
+            if !self.standin.arm(hwnd, seen) {
+                return false;
+            }
+            armed = self.standin.armed(hwnd);
         }
-        if self.standin.armed(hwnd).is_none() && !self.standin.arm(hwnd, seen) {
-            return false;
-        }
-        if self.standin.armed(hwnd).is_none() {
+        if armed.is_none() {
             return false;
         }
         // MacDock sets this before `Copy`, so a window whose area is covered can still be armed and hovered; the minimize
@@ -303,6 +309,11 @@ impl Flight {
         self.hovered_for = hwnd;
         self.hovered_at = Instant::now();
         if self.copying {
+            return true;
+        }
+        // The pointer travelling along the title bar must not take a new picture at every step. Checked before
+        // `uncovered`: its seven-by-five visibility samples are only worth paying for when a copy is really taken.
+        if self.ready.is_some() && self.ready_window == hwnd && self.ready_seen == seen && self.ready_at.elapsed() < Duration::from_millis(1200) {
             return true;
         }
         let Some(area) = self.uncovered(hwnd) else { return true };
@@ -315,6 +326,7 @@ impl Flight {
         let copies = self.copies.clone();
         let generation = self.generation;
         self.copying = true;
+        self.ready_seen = seen;
         let spawned = thread::Builder::new().name("rf-genie-copy".into()).spawn(move || {
             // Nothing of the effect is on screen for a pre-warm (the stand-in is still cloaked), so the screen is read at
             // once; only the minimize copy waits for the stand-in to be composed (MacDock `Copy` vs `Begin`).

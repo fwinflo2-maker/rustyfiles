@@ -107,6 +107,11 @@ pub fn pre_show(source: isize) -> bool {
     true
 }
 
+/// The window whose thumbnail the stand-in is armed for (0: none).
+pub(super) fn armed_source() -> isize {
+    ARMED.load(Ordering::SeqCst)
+}
+
 /// The stand-in overlay and, when armed, the thumbnail of one window on it.
 pub struct StandIn {
     hwnd: HWND,

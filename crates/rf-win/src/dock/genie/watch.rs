@@ -10,11 +10,10 @@
 //! same, because Win+Down / Alt+Space, N minimize without a pointer move.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -167,10 +166,24 @@ fn register_hooks() -> Vec<HWINEVENTHOOK> {
         .collect()
 }
 
+/// The window under the pointer and its title strip, kept so a mouse move only needs the cursor, the window under it and a
+/// few comparisons. It is dropped when that window moves or resizes.
+struct Hover {
+    hwnd: isize,
+    seen: Rect,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    animatable: bool,
+}
+
 thread_local! {
     static EVENTS: RefCell<Option<Sender<WatchEvent>>> = const { RefCell::new(None) };
-    static SEEN: RefCell<HashMap<isize, Rect>> = RefCell::new(HashMap::new());
+    static HOVER: RefCell<Option<Hover>> = const { RefCell::new(None) };
     static MENU: Cell<bool> = const { Cell::new(false) };
+    /// The last title-bar prepare sent: a pointer travelling along the caption sends one, not one per pixel.
+    static LAST_PREPARE: RefCell<Option<(isize, Rect, Instant)>> = const { RefCell::new(None) };
 }
 
 fn send(event: WatchEvent) {
@@ -216,13 +229,12 @@ unsafe extern "system" fn on_event(
     match event {
         EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE => {
             if id_child == 0 {
-                SEEN.with(|s| s.borrow_mut().remove(&hwnd));
                 send(WatchEvent::Gone { hwnd, destroyed: event == EVENT_OBJECT_DESTROY });
             }
         }
         EVENT_OBJECT_LOCATIONCHANGE => {
             if id_child == 0 {
-                note(hwnd);
+                location_changed(hwnd);
             }
         }
         EVENT_SYSTEM_MINIMIZESTART => minimize(hwnd),
@@ -239,30 +251,23 @@ unsafe extern "system" fn on_event(
     }
 }
 
-/// Records where a window is, and tells the flight to move an armed stand-in with it.
-fn note(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
+/// A window moved or resized. Only the armed stand-in follows a window, and only the hovered window's title strip has to be
+/// recomputed; a move/resize of anything else is not this effect's business.
+fn location_changed(hwnd: isize) {
     let top = unsafe { GetAncestor(HWND(hwnd as *mut _), GA_ROOT) }.0 as isize;
-    if top != hwnd && SEEN.with(|s| !s.borrow().contains_key(&hwnd)) {
-        return; // top-level windows only (a child already watched stays watched)
-    }
-    let Some(seen) = visible_rect(hwnd) else { return };
-    if seen.left < -30000 {
+    if top == 0 {
         return;
     }
-    let changed = SEEN.with(|s| {
-        let mut seen_at = s.borrow_mut();
-        if seen_at.get(&hwnd) == Some(&seen) {
-            false
-        } else {
-            seen_at.insert(hwnd, seen);
-            true
+    HOVER.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.as_ref().is_some_and(|c| c.hwnd == top) {
+            *h = None;
         }
     });
-    if changed {
-        send(WatchEvent::Moved { hwnd, seen });
+    if top == super::standin::armed_source() {
+        if let Some(seen) = visible_rect(top) {
+            send(WatchEvent::Moved { hwnd: top, seen });
+        }
     }
 }
 
@@ -271,7 +276,6 @@ fn ready(hwnd: isize) {
     if !animatable(hwnd) {
         return;
     }
-    note(hwnd);
     let Some(seen) = visible_rect(hwnd) else { return };
     send(WatchEvent::Arm { hwnd, seen });
 }
@@ -281,7 +285,6 @@ fn hold_over(hwnd: isize) {
     if hwnd == 0 || close_keys() || !animatable(hwnd) {
         return;
     }
-    note(hwnd);
     let Some(seen) = visible_rect(hwnd) else { return };
     send(WatchEvent::Prepare { hwnd, seen });
 }
@@ -291,10 +294,9 @@ fn minimize(hwnd: isize) {
     if !animatable(hwnd) {
         return;
     }
-    // The window is already minimized at this point: the last rectangle it was seen at is the one to use. The engine also
-    // has the armed thumbnail's own rectangle (MacDock's `Armed(hwnd, out seen)`), so a missing seen entry here only means
-    // the engine decides with its armed rect; no event is dropped on that account.
-    let seen = SEEN.with(|s| s.borrow().get(&hwnd).copied()).or_else(|| visible_rect(hwnd)).unwrap_or_default();
+    // The window is already iconic, so `visible_rect` is gone; the effect uses the armed thumbnail's own rectangle, and
+    // this is only the value for a window that is not armed at all (which does not fly).
+    let seen = visible_rect(hwnd).unwrap_or_default();
     let Some(target) = anchor::target(hwnd) else { return };
     send(WatchEvent::Minimize { hwnd, seen, target });
 }
@@ -308,21 +310,54 @@ fn pointer_moved() {
     if unsafe { GetCursorPos(&mut point) }.is_err() {
         return;
     }
-    let seen: Vec<(isize, Rect)> = SEEN.with(|s| s.borrow().iter().map(|(h, r)| (*h, *r)).collect());
-    for (hwnd, rect) in seen {
-        if !on_caption(hwnd, rect, point) {
-            continue;
-        }
-        let under = unsafe { WindowFromPoint(point) };
-        let root = unsafe { GetAncestor(under, GA_ROOT) };
-        if root.0 as isize != hwnd {
-            continue; // another window covers it there
-        }
-        if !animatable(hwnd) {
-            continue;
-        }
-        send(WatchEvent::Prepare { hwnd, seen: rect });
+    let under = unsafe { WindowFromPoint(point) };
+    if under.is_invalid() {
         return;
+    }
+    let root = unsafe { GetAncestor(under, GA_ROOT) };
+    if root.is_invalid() {
+        return;
+    }
+    let hwnd = root.0 as isize;
+    // The title strip and `animatable` are the same for every move over this window: compute them when the pointer enters
+    // it (or after it moves) and compare against the cached bounds otherwise.
+    let Some((seen, left, top, right, bottom, can)) = HOVER.with(|h| {
+        let mut h = h.borrow_mut();
+        if let Some(cached) = h.as_ref() {
+            if cached.hwnd == hwnd {
+                return Some((cached.seen, cached.left, cached.top, cached.right, cached.bottom, cached.animatable));
+            }
+        }
+        let Some(seen) = visible_rect(hwnd) else {
+            *h = None;
+            return None;
+        };
+        let (left, top, right, bottom) = caption_bounds_at(hwnd, seen);
+        let can = animatable(hwnd);
+        *h = Some(Hover { hwnd, seen, left, top, right, bottom, animatable: can });
+        Some((seen, left, top, right, bottom, can))
+    }) else {
+        return;
+    };
+    if !can {
+        return;
+    }
+    if point.x < left || point.x >= right || point.y < top || point.y >= bottom {
+        return;
+    }
+    let now = Instant::now();
+    let send_it = LAST_PREPARE.with(|last| {
+        let mut last = last.borrow_mut();
+        match *last {
+            Some((h, r, at)) if h == hwnd && r == seen && now.duration_since(at) < Duration::from_millis(200) => false,
+            _ => {
+                *last = Some((hwnd, seen, now));
+                true
+            }
+        }
+    });
+    if send_it {
+        send(WatchEvent::Prepare { hwnd, seen });
     }
 }
 
@@ -433,24 +468,31 @@ fn work_area(hwnd: HWND) -> Rect {
     Rect::new(info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom)
 }
 
-/// Is the pointer on the window's title strip? The top 48 logical px of the window, whatever draws it; no button is guessed.
-fn on_caption(hwnd: isize, seen: Rect, point: POINT) -> bool {
+/// The window's title strip: the top 48 logical px of the window, whatever draws it; no button is guessed. It is computed
+/// once per hovered window and cached in [`Hover`], not on every mouse move.
+fn caption_bounds_at(hwnd: isize, seen: Rect) -> (i32, i32, i32, i32) {
     let mut whole = RECT::default();
     let window = unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut whole) }
         .is_ok()
         .then(|| Rect::new(whole.left, whole.top, whole.right, whole.bottom))
         .filter(|r| r.right > r.left && r.bottom > r.top);
     let dpi = unsafe { GetDpiForWindow(HWND(hwnd as *mut _)) };
-    caption_contains(seen, window, dpi, point)
+    caption_bounds(seen, window, dpi)
 }
 
-fn caption_contains(seen: Rect, window: Option<Rect>, dpi: u32, point: POINT) -> bool {
+fn caption_bounds(seen: Rect, window: Option<Rect>, dpi: u32) -> (i32, i32, i32, i32) {
     let (left, top, right) = match window {
         Some(whole) => (seen.left.min(whole.left), seen.top.min(whole.top), seen.right.max(whole.right)),
         None => (seen.left, seen.top, seen.right),
     };
     let scale = dpi.max(96) as f64 / 96.0;
-    point.x >= left && point.x < right && point.y >= top && point.y < top + (48.0 * scale) as i32
+    (left, top, right, top + (48.0 * scale) as i32)
+}
+
+#[cfg(test)]
+fn caption_contains(seen: Rect, window: Option<Rect>, dpi: u32, point: POINT) -> bool {
+    let (left, top, right, bottom) = caption_bounds(seen, window, dpi);
+    point.x >= left && point.x < right && point.y >= top && point.y < bottom
 }
 
 fn intersect(a: Rect, b: Rect) -> Rect {
