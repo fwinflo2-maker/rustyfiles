@@ -9,6 +9,7 @@
 //! lifecycle, the click paths) is in the dock's own modules.
 
 pub mod cache;
+pub mod cpu;
 pub mod motion;
 pub mod snapshot;
 pub mod standin;
