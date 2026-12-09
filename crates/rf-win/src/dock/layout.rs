@@ -43,6 +43,11 @@ impl Rect {
     pub const fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
+
+    /// Whether the two rectangles share at least one pixel.
+    pub const fn intersects(&self, other: Rect) -> bool {
+        self.left < other.right && other.left < self.right && self.top < other.bottom && other.top < self.bottom
+    }
 }
 
 /// Convert between screen coordinates and the dock's along-edge/inward axes.
