@@ -173,6 +173,15 @@ fn clear_prepared(hwnd: isize) {
     PREPARED.lock().unwrap_or_else(|p| p.into_inner()).retain(|(h, _)| *h != hwnd);
 }
 
+/// Services the engine thread's Win32/COM messages (the composition dispatcher queue is created on it).
+fn pump_thread_messages() {
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW};
+    let mut message = MSG::default();
+    while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+        let _ = unsafe { DispatchMessageW(&message) };
+    }
+}
+
 fn engine(commands: Receiver<Command>) {
     calm::restore_session_animation();
     let Some(screen) = primary_monitor().map(|m| m.rect) else {
@@ -194,6 +203,7 @@ fn engine(commands: Receiver<Command>) {
     ACTIVE.store(true, Ordering::SeqCst);
     log::info!("genie: engine running");
     let mut last_source = 0isize;
+    let mut was_busy = false;
     loop {
         select! {
             recv(commands) -> command => {
@@ -220,13 +230,25 @@ fn engine(commands: Receiver<Command>) {
                     handle_watch(&mut flight, event, &mut last_source);
                 }
             }
+            // The composition dispatcher queue lives on this thread: keep its thread messages moving while no channel has
+            // anything to say (the compositor's own work is on its clock; this is only the queue).
+            default(Duration::from_millis(4)) => pump_thread_messages(),
         }
-        if flight.busy() {
+        let busy = flight.busy();
+        if busy {
             last_source = flight.source();
         } else if last_source != 0 {
             clear_prepared(last_source);
             last_source = 0;
         }
+        if was_busy && !busy {
+            // The pointer may still be resting on the window whose flight just ended; no move event will come, so the
+            // next click would otherwise have no prepared picture (MacDock `ReadyFront` after a flight).
+            if let Some(watch) = watch.as_ref() {
+                watch.ready_front();
+            }
+        }
+        was_busy = busy;
     }
     ACTIVE.store(false, Ordering::SeqCst);
     calm::uncalm_all();
@@ -238,6 +260,17 @@ fn engine(commands: Receiver<Command>) {
 fn handle_command(flight: &mut Flight, command: Command, last_source: &mut isize) {
     match command {
         Command::Minimize { hwnd, reply } => {
+            // MacDock's `TryMinimize`: a click while another effect runs cancels that effect and starts this one. A click
+            // that should turn the same flight around is taken by `toggle` before this command is sent.
+            if flight.busy() {
+                flight.cancel();
+            }
+            if !watch::animatable(hwnd) {
+                clear_prepared(hwnd);
+                flight.abandon_standin(hwnd);
+                let _ = reply.send(false);
+                return;
+            }
             let seen = watch::visible_rect(hwnd);
             let target = anchor::target(hwnd);
             let ok = match (seen, target) {
@@ -248,17 +281,32 @@ fn handle_command(flight: &mut Flight, command: Command, last_source: &mut isize
                         *last_source = hwnd;
                     } else {
                         clear_prepared(hwnd);
+                        flight.abandon_standin(hwnd);
                     }
                     ok
                 }
                 _ => {
                     clear_prepared(hwnd);
+                    flight.abandon_standin(hwnd);
                     false
                 }
             };
             let _ = reply.send(ok);
         }
         Command::Restore { hwnd, reply } => {
+            // A second click while the picture flies out is the same flight, not a new one (MacDock `TryRestore`).
+            if flight.restoring(hwnd) {
+                let _ = reply.send(true);
+                return;
+            }
+            // MacDock checks `Restoring` before `IsIconic`; a second click during the flight is the same flight.
+            if !eligible(hwnd) || !unsafe { IsIconic(HWND(hwnd as *mut _)) }.as_bool() {
+                let _ = reply.send(false);
+                return;
+            }
+            if flight.busy() {
+                flight.cancel();
+            }
             let ok = anchor::target(hwnd).is_some_and(|target| flight.begin_restore(hwnd, target));
             let _ = reply.send(ok);
         }
@@ -279,11 +327,25 @@ fn handle_watch(flight: &mut Flight, event: WatchEvent, last_source: &mut isize)
         }
         WatchEvent::Moved { hwnd, seen } => flight.moved(hwnd, seen),
         WatchEvent::Minimize { hwnd, seen, target } => {
+            if flight.flying(hwnd) {
+                return; // the dock started this minimize; its pending action is already the one
+            }
+            // MacDock checks `Armed` + `HoveredRecently` *before* cancelling another flight: `Cancel` drops the stand-in.
+            let ready = flight.can_take_minimize(hwnd);
+            let seen = flight.armed_rect(hwnd).unwrap_or(seen);
+            // MacDock only cancels another effect inside `Minimizing`, which runs when this window is ready; a minimize
+            // without a prepared picture must not interrupt a restore that is still flying.
+            if ready && flight.busy() {
+                flight.cancel();
+            }
             // Only a window whose picture is ready (the pointer was on its title bar, Win was held, or the dock started it)
             // gets the effect; anything else keeps Windows' own flight to the dock icon.
-            if flight.can_take_minimize(hwnd) && flight.begin_minimize(hwnd, seen, target, false) {
+            if eligible(hwnd) && ready && flight.begin_minimize(hwnd, seen, target, false) {
                 mark_prepared(hwnd);
                 *last_source = hwnd;
+            } else {
+                clear_prepared(hwnd);
+                flight.abandon_standin(hwnd);
             }
         }
         WatchEvent::Restored { hwnd } => {

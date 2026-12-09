@@ -118,6 +118,9 @@ fn run(events: Sender<WatchEvent>, ready: std::sync::mpsc::Sender<u32>) {
     EVENTS.with(|e| *e.borrow_mut() = Some(events));
     calm::uncalm_all(); // a helper that died, or an earlier session, may have left windows with their transition off
     let hooks = register_hooks();
+    // The window already in front has not moved: arm it now, so a click on a title bar that has not moved since the dock
+    // started is prepared too (MacDock's Ready(GetForegroundWindow())).
+    self::ready(unsafe { GetForegroundWindow() }.0 as isize);
     let _ = ready.send(unsafe { GetCurrentThreadId() });
     let mut msg = MSG::default();
     unsafe {

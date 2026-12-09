@@ -254,20 +254,46 @@ pub fn minimize(hwnd: isize) {
 /// What a click on an app does, once decided by [`super::model::click_action`]. `launch` is the app's way to start (needed for
 /// [`ClickAction::Start`]; an app that cannot be started again just does nothing).
 pub fn perform(action: ClickAction, launch: Option<&Launch>) -> anyhow::Result<()> {
+    perform_app(action, launch, &[])
+}
+
+/// [`perform`] for an app, with its `windows`: a click that lands while the genie effect is still in flight for one of them
+/// turns that effect around where it is (as the Dock does), instead of waiting for it to finish or starting it again.
+pub fn perform_app(action: ClickAction, launch: Option<&Launch>, windows: &[isize]) -> anyhow::Result<()> {
     match action {
         ClickAction::Start => match launch {
             Some(l) => start(l),
             None => Ok(()),
         },
         ClickAction::Raise(h) => {
-            activate(h);
+            if reverse_in_flight(windows) {
+                return Ok(());
+            }
+            // The genie effect flies the kept picture out of the icon and shows/activates the window at the end. When it
+            // does not take it (no kept picture, another display, or the effect is off), the ordinary restore is used.
+            if !super::genie::try_restore(h) {
+                activate(h);
+            }
             Ok(())
         }
         ClickAction::Minimize(h) => {
-            minimize(h);
+            if reverse_in_flight(windows) {
+                return Ok(());
+            }
+            // The genie effect puts its stand-in over the window before it minimizes it, so the flight starts without a
+            // blank frame. When the effect is off, not prepared, or busy with another flight, the plain minimize is used.
+            if !super::genie::try_minimize(h) {
+                minimize(h);
+            }
             Ok(())
         }
     }
+}
+
+/// Turns around a genie effect still in flight for one of the app's windows. True: the click was taken and nothing else is to
+/// be done (MacDock's `reverse_in_flight`).
+fn reverse_in_flight(windows: &[isize]) -> bool {
+    windows.iter().any(|&w| super::genie::toggle(w))
 }
 
 /// What the app is called for a tooltip: the packaged app's display name, a program's file description (what Explorer's taskbar

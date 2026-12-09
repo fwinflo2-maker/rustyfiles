@@ -398,6 +398,7 @@ impl Flight {
                 if !self.standin.arm(hwnd, seen) {
                     return false;
                 }
+                self.hovered_for = 0; // MacDock's DropStand, which a new registration goes through
             }
         }
         let rest = adjust(seen, self.standin.source_size());
