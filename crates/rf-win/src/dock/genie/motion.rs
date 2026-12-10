@@ -7,7 +7,12 @@
 //! `p` is the position of the effect: 0 = the window in its place, 1 = inside the dock icon. A minimize runs `p = t`; a restore
 //! runs `p = 1 - t`. Everything that draws a frame (CPU or compositor) asks this module for the pose and the row spans, so the two
 //! renderers cannot drift apart.
+//!
+//! The geometry is written in the plan, the frame in which the dock is at the bottom (see [`super::turn::Turn`]): `x` runs
+//! across the funnel and `y` from the window towards the icon. A dock on another edge is the same geometry turned, so no
+//! function here takes an edge; [`Flight::turn`] is what the renderers use to place what this module describes.
 
+use super::turn::Turn;
 use crate::dock::layout::Rect;
 
 /// The width and height of the mouth the picture slides into (MacDock `IconSize`).
@@ -109,19 +114,21 @@ fn clamp01(x: f64) -> f64 {
     x.clamp(0.0, 1.0)
 }
 
-/// One flight's fixed geometry: the on-screen part of the window and the centre of its icon, in screen pixels.
+/// One flight's fixed geometry: the on-screen part of the window and the centre of its icon, both in the plan (the frame
+/// in which the dock is at the bottom; see [`Turn`]). The renderers turn the plan to reach the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flight {
     pub rest: Rect,
     pub icon: (i32, i32),
+    pub turn: Turn,
 }
 
 impl Flight {
-    pub fn new(rest: Rect, icon: (i32, i32)) -> Flight {
-        Flight { rest, icon }
+    pub fn new(rest: Rect, icon: (i32, i32), turn: Turn) -> Flight {
+        Flight { rest, icon, turn }
     }
 
-    /// The bottom edge of the icon's mouth: where the picture disappears (`target.Y + IconSize / 2`).
+    /// The near edge of the icon's mouth in the plan: where the picture disappears (`icon.Y + IconSize / 2`).
     pub fn mouth(&self) -> f64 {
         self.icon.1 as f64 + ICON_SIZE / 2.0
     }
@@ -291,7 +298,7 @@ impl Pose {
         }
     }
 
-    /// The funnel's two sides at screen height `y`: S-curves from the window's top corners to the icon (MacDock `Sides`).
+    /// The funnel's two sides at plan height `y`: S-curves from the window's near corners to the icon (MacDock `Sides`).
     pub fn sides(&self, y: f64, flight: &Flight) -> (f64, f64) {
         let along = clamp01((y - flight.rest.top as f64) / flight.side_span());
         let curve = (1.0 - (std::f64::consts::PI * along).cos()) / 2.0 * self.bend;
@@ -300,8 +307,8 @@ impl Pose {
         (left, right)
     }
 
-    /// One screen row of the picture: which source row it shows, where it starts and ends, and how soft its edges are.
-    /// `None`: nothing of the picture is on this row (the renderer clears it).
+    /// One plan row of the picture: which source row (or column, for a turned flight) it shows, where it starts and ends,
+    /// and how soft its edges are. `None`: nothing of the picture is on this row (the renderer clears it).
     pub fn row(&self, y: f64, flight: &Flight, source_height: f64) -> Option<Row> {
         if y < self.top || y >= self.clip || self.bottom - self.top < 0.5 {
             return None;
@@ -397,7 +404,27 @@ mod tests {
     use super::*;
 
     fn flight() -> Flight {
-        Flight::new(Rect::new(100, 100, 500, 400), (800, 1000))
+        Flight::new(Rect::new(100, 100, 500, 400), (800, 1000), Turn::None)
+    }
+
+    #[test]
+    fn a_right_edge_flight_is_the_bottom_effect_turned() {
+        // A window with a right-edge dock: the icon is to its right, at the middle of its height.
+        let window = Rect::new(100, 100, 900, 700);
+        let icon = (1900, 400);
+        let turn = Turn::Quarter;
+        let plan = turn.plan_rect(window);
+        let at = turn.plan_point_i(icon);
+        let f = Flight::new(plan, at, turn);
+        // At 1 the funnel's mouth is the icon's outer edge, which for the right edge is screen x = icon.x + IconSize/2.
+        let end = Pose::at(Style::Genie, 1.0, &f);
+        assert_eq!((end.bend, end.slide), (1.0, 1.0));
+        assert_eq!(end.sides(f.mouth(), &f), (f.icon_left(), f.icon_right()));
+        assert_eq!(turn.point((0.0, f.mouth())).0, icon.0 as f64 + ICON_SIZE / 2.0);
+        // The window itself does not move in the plan: the same rectangle turned back is the screen window.
+        let start = Pose::at(Style::Genie, 0.0, &f);
+        assert_eq!((start.top, start.bottom, start.clip), (f.rest.top as f64, f.rest.bottom as f64, f.rest.bottom as f64));
+        assert_eq!(turn.rect(Rect::new(f.rest.left, f.rest.top, f.rest.right, f.rest.bottom)), window);
     }
 
     #[test]

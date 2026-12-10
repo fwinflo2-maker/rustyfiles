@@ -17,6 +17,7 @@ pub mod interop;
 pub mod motion;
 pub mod snapshot;
 pub mod standin;
+pub mod turn;
 pub mod vsync;
 pub mod watch;
 
@@ -97,8 +98,8 @@ pub fn stop() {
 }
 
 /// Whether the effect can fly this window at all: its dock icon is known and the window is on the primary monitor. Off primary,
-/// the native flight (already aimed at the dock icon by the shell hook) stays. Both dock edges are allowed: the target is the
-/// icon's screen point, so the funnel is aimed wherever the middle island is.
+/// the native flight (already aimed at the dock icon by the shell hook) stays. Both dock edges are allowed: the flight is the
+/// bottom-edge effect turned onto the dock's edge (`turn.rs`), so the funnel is aimed wherever the middle island is.
 pub fn eligible(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;

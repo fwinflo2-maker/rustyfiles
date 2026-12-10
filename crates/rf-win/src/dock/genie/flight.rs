@@ -32,6 +32,7 @@ use super::gpu::Gpu;
 use super::motion::{self, Canvas, Flight as MotionFlight, Pose, Speed, Style, HANDOVER_FRAMES, LEAD_MS, MIN_COPY, SETTLE_MS};
 use super::snapshot::{self, Snapshot};
 use super::standin::StandIn;
+use super::turn::Turn;
 use super::vsync::Vsync;
 use crate::dock::anchor::Target;
 use crate::dock::layout::Rect;
@@ -145,7 +146,7 @@ impl Flight {
             full: Rect::default(),
             icon: (0, 0),
             canvas: Canvas::of(Rect::default(), (0, 0)),
-            motion: MotionFlight::new(Rect::default(), (0, 0)),
+            motion: MotionFlight::new(Rect::default(), (0, 0), Turn::None),
             style: Style::Genie,
             minimize_ms: Speed::Normal.minimize_ms(),
             restore_ms: Speed::Normal.restore_ms(),
@@ -417,8 +418,11 @@ impl Flight {
         }
         self.icon = target.center;
         self.under = (target.island != 0).then_some(target.island);
-        self.motion = MotionFlight::new(self.rest, self.icon);
-        self.canvas = Canvas::of(self.rest, self.icon);
+        let turn = Turn::of(target.edge);
+        let plan = turn.plan_rect(self.rest);
+        let plan_icon = turn.plan_point_i(self.icon);
+        self.motion = MotionFlight::new(plan, plan_icon, turn);
+        self.canvas = Canvas::of(plan, plan_icon);
         self.source = hwnd;
         self.minimizing = true;
         self.on_gpu = false;
@@ -519,8 +523,11 @@ impl Flight {
         }
         self.icon = if target.center == (0, 0) { into } else { target.center };
         self.under = (target.island != 0).then_some(target.island);
-        self.motion = MotionFlight::new(self.rest, self.icon);
-        self.canvas = Canvas::of(self.rest, self.icon);
+        let turn = Turn::of(target.edge);
+        let plan = turn.plan_rect(self.rest);
+        let plan_icon = turn.plan_point_i(self.icon);
+        self.motion = MotionFlight::new(plan, plan_icon, turn);
+        self.canvas = Canvas::of(plan, plan_icon);
         self.source = hwnd;
         self.minimizing = false;
         self.on_gpu = false;
@@ -709,7 +716,7 @@ impl Flight {
         let under = self.under;
         self.keep = keep;
         if let Some(gpu) = self.gpu.as_mut() {
-            if gpu.fly(snapshot, self.rest, self.icon, motion::ICON_SIZE, self.minimizing, self.style, total, under, keep) {
+            if gpu.fly(snapshot, &self.motion, motion::ICON_SIZE, self.minimizing, self.style, total, under, keep) {
                 // The stand-in stays right under the strips until their first frame is certainly on screen (MacDock
                 // `StartGpu`); `tick_gpu` drops it when the compositor says that frame is committed.
                 self.standin.stack_under(gpu.hwnd());
@@ -739,12 +746,15 @@ impl Flight {
             self.gpu = None;
             log::warn!("genie: the compositor flight failed; drawing on the processor from then on");
         }
-        if !self.cpu.ensure(self.canvas.base) {
+        // The layer is a screen picture: its buffers cover the canvas turned out of the plan, and its rows are read from the
+        // plan but written where the turn puts them.
+        let base = self.motion.turn.rect(self.canvas.base);
+        if !self.cpu.ensure(base) {
             return false;
         }
         let p = if self.minimizing { 0.0 } else { 1.0 };
         let pose = Pose::at(self.style, p, &self.motion);
-        let Some(frame) = self.cpu.render(snapshot, &pose, &self.motion, self.canvas.base, 0) else { return false };
+        let Some(frame) = self.cpu.render(snapshot, &pose, &self.motion, base, 0) else { return false };
         self.cpu.present(&frame);
         self.cpu.stack(under);
         self.standin.stack_under(self.cpu.hwnd());
@@ -847,7 +857,8 @@ impl Flight {
         let p = if self.minimizing { t } else { 1.0 - t };
         let pose = Pose::at(self.style, p, &self.motion);
         let buffer = self.buffer;
-        let frame = self.snapshot.as_ref().and_then(|snapshot| self.cpu.render(snapshot, &pose, &self.motion, self.canvas.base, buffer));
+        let base = self.motion.turn.rect(self.canvas.base);
+        let frame = self.snapshot.as_ref().and_then(|snapshot| self.cpu.render(snapshot, &pose, &self.motion, base, buffer));
         let Some(frame) = frame else {
             self.cancel();
             return;

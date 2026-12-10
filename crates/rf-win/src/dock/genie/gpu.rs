@@ -43,6 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::interop::{CompositorInterop, DesktopInterop, DrawingSurfaceInterop};
 use super::motion::{self, Flight, Pose, Style, LEAD_MS, MAX_STRIPS, SAMPLES};
 use super::snapshot::Snapshot;
+use super::turn::Turn;
 use crate::dock::layout::Rect;
 use windows_future::AsyncActionCompletedHandler;
 use windows_numerics::{Matrix3x2, Matrix4x4, Vector2, Vector3};
@@ -69,8 +70,12 @@ pub struct Gpu {
     places: Vec<ExpressionAnimation>,
     lines: Vec<ExpressionAnimation>,
     screen: Rect,
+    /// The flight's window and icon in the plan, with the turn that puts them on the screen (see [`Turn`]). The strips are
+    /// laid out in the plan and the root visual's transform turns the whole scene, so one set of strip expressions serves
+    /// every dock edge.
     rest: Rect,
     icon: (i32, i32),
+    turn: Turn,
     style: Style,
     kept: Option<u64>,
     flight: u64,
@@ -163,6 +168,7 @@ impl Gpu {
             screen,
             rest: Rect::default(),
             icon: (0, 0),
+            turn: Turn::None,
             style: Style::Genie,
             kept: None,
             flight: 0,
@@ -211,13 +217,13 @@ impl Gpu {
     }
 
     /// Uploads `snapshot` once and starts the flight. `keep`: an identity for the copy, so a restore can fly the same upload
-    /// again without sending it to the card (MacDock `Keep`).
+    /// again without sending it to the card (MacDock `Keep`). The flight's window and icon are in the plan; the root visual's
+    /// transform turns them onto the screen with the strips.
     #[allow(clippy::too_many_arguments)]
     pub fn fly(
         &mut self,
         snapshot: &Snapshot,
-        rest: Rect,
-        icon: (i32, i32),
+        flight: &Flight,
         icon_size: f64,
         minimizing: bool,
         style: Style,
@@ -236,19 +242,23 @@ impl Gpu {
             self.kept = keep;
         }
         self.flight += 1;
-        let flight = self.flight;
+        let flight_id = self.flight;
+        let rest = flight.rest;
+        let icon = flight.icon;
         self.rest = rest;
         self.icon = icon;
+        self.turn = flight.turn;
         self.style = style;
+        self.set_turn();
         let width = rest.width() as f32;
         let height = rest.height() as f32;
         if width < 1.0 || height < 1.0 {
             return false;
         }
-        let win_l = (rest.left - self.screen.left) as f32;
-        let win_t = (rest.top - self.screen.top) as f32;
-        let icon_l = (icon.0 as f64 - icon_size / 2.0 - self.screen.left as f64) as f32;
-        let icon_t = (icon.1 as f64 - icon_size / 2.0 - self.screen.top as f64) as f32;
+        let win_l = rest.left as f32;
+        let win_t = rest.top as f32;
+        let icon_l = (icon.0 as f64 - icon_size / 2.0) as f32;
+        let icon_t = (icon.1 as f64 - icon_size / 2.0) as f32;
         let size = icon_size as f32;
         let genie = style.is_genie();
         self.used = motion::strip_count(rest.height(), style);
@@ -260,7 +270,7 @@ impl Gpu {
         }
         let Ok(linear) = self.compositor.CreateLinearEasingFunction() else { return false };
         let Ok(linear) = linear.cast::<CompositionEasingFunction>() else { return false };
-        let motion_flight = Flight::new(rest, icon);
+        let motion_flight = *flight;
         self.f_genie = genie;
 
         let Some(picture) = self.picture.clone() else { return false };
@@ -275,7 +285,7 @@ impl Gpu {
                 let pose = Pose::at(style, p, &motion_flight);
                 let b = pose.bend as f32;
                 let s = pose.shift as f32;
-                let c = (pose.clip - self.screen.top as f64) as f32;
+                let c = pose.clip as f32;
                 if k == 0 {
                     let _ = self.drive.InsertScalar(&h("bend"), b);
                     let _ = self.drive.InsertScalar(&h("shift"), s);
@@ -307,7 +317,7 @@ impl Gpu {
                 self.edge(i + 1, win_t + end, win_t, span);
                 let Some(strip) = self.strips.get_mut(i) else { return false };
                 let _ = strip.brush.SetSurface(&surface);
-                let _ = strip.brush.SetTransformMatrix(Matrix3x2::translation(0.0, -top));
+                let _ = strip.brush.SetTransformMatrix(brush_matrix(self.turn, top, (snapshot.width, snapshot.height)));
                 // One row more than its share, drawn over the next strip's identical row: no seam between the two.
                 let _ = strip.visual.SetSize(Vector2::new(width, rows + if i + 1 < self.used { 1.0 } else { 0.0 }));
                 let _ = strip.visual.SetOffset(Vector3::zero());
@@ -327,7 +337,7 @@ impl Gpu {
             let _ = visual.SetTransformMatrix(Matrix4x4::translation(0.0, 0.0, 0.0));
             let Ok(surface) = picture.cast::<windows::UI::Composition::ICompositionSurface>() else { return false };
             let _ = brush.SetSurface(&surface);
-            let _ = brush.SetTransformMatrix(Matrix3x2::identity());
+            let _ = brush.SetTransformMatrix(brush_matrix(self.turn, 0.0, (snapshot.width, snapshot.height)));
             let _ = visual.SetSize(Vector2::new(width, height));
             let Ok(offset) = self.compositor.CreateVector3KeyFrameAnimation() else { return false };
             let Ok(scale) = self.compositor.CreateVector3KeyFrameAnimation() else { return false };
@@ -338,8 +348,8 @@ impl Gpu {
                 let pose = Pose::at(style, p, &motion_flight);
                 let sx = ((pose.right - pose.left) / width as f64) as f32;
                 let sy = ((pose.bottom - pose.top) / height as f64) as f32;
-                let x = (pose.left - self.screen.left as f64) as f32;
-                let y = (pose.top - self.screen.top as f64) as f32;
+                let x = pose.left as f32;
+                let y = pose.top as f32;
                 let alpha = pose.alpha as f32 / 255.0;
                 let o = Vector3::new(x, y, 0.0);
                 let z = Vector3::new(sx, sy, 1.0);
@@ -373,7 +383,7 @@ impl Gpu {
         let Ok(commit) = self.compositor.RequestCommitAsync() else { return false };
         let committed = self.committed.clone();
         let handler = AsyncActionCompletedHandler::new(move |_, _| {
-            committed.store(flight, Ordering::SeqCst);
+            committed.store(flight_id, Ordering::SeqCst);
             Ok(())
         });
         if let Err(e) = commit.SetCompleted(&handler) {
@@ -396,7 +406,7 @@ impl Gpu {
         }
         let Ok(linear) = self.compositor.CreateLinearEasingFunction() else { return false };
         let Ok(linear) = linear.cast::<CompositionEasingFunction>() else { return false };
-        let motion_flight = Flight::new(self.rest, self.icon);
+        let motion_flight = Flight::new(self.rest, self.icon, self.turn);
         if self.f_genie {
             let Ok(bend) = self.compositor.CreateScalarKeyFrameAnimation() else { return false };
             let Ok(shift) = self.compositor.CreateScalarKeyFrameAnimation() else { return false };
@@ -407,7 +417,7 @@ impl Gpu {
                 let pose = Pose::at(self.style, p, &motion_flight);
                 let _ = bend.InsertKeyFrameWithEasingFunction(t as f32, pose.bend as f32, &linear);
                 let _ = shift.InsertKeyFrameWithEasingFunction(t as f32, pose.shift as f32, &linear);
-                let _ = clip.InsertKeyFrameWithEasingFunction(t as f32, (pose.clip - self.screen.top as f64) as f32, &linear);
+                let _ = clip.InsertKeyFrameWithEasingFunction(t as f32, pose.clip as f32, &linear);
             }
             for a in [&bend, &shift, &clip] {
                 let _ = a.SetDuration(ts(ms));
@@ -429,7 +439,7 @@ impl Gpu {
                 let pose = Pose::at(self.style, p, &motion_flight);
                 let sx = ((pose.right - pose.left) / width) as f32;
                 let sy = ((pose.bottom - pose.top) / height) as f32;
-                let o = Vector3::new((pose.left - self.screen.left as f64) as f32, (pose.top - self.screen.top as f64) as f32, 0.0);
+                let o = Vector3::new(pose.left as f32, pose.top as f32, 0.0);
                 let z = Vector3::new(sx, sy, 1.0);
                 let a = pose.alpha as f32 / 255.0;
                 let _ = offset.InsertKeyFrameWithEasingFunction(t as f32, o, &linear);
@@ -467,7 +477,9 @@ impl Gpu {
     }
 
     fn prewarm(&mut self) -> bool {
-        let used = (self.screen.height() / motion::STRIP_ROWS).clamp(1, MAX_STRIPS as i32) as usize;
+        // A side dock's plan height is the screen's width, so the pool must cover the longer side.
+        let along = self.screen.width().max(self.screen.height());
+        let used = (along / motion::STRIP_ROWS).clamp(1, MAX_STRIPS as i32) as usize;
         if !self.grow(used) {
             return false;
         }
@@ -599,6 +611,13 @@ impl Gpu {
         true
     }
 
+    /// Turns the whole scene from the plan onto the screen: the root visual's transform, so every strip and its brush stay
+    /// written for a dock at the bottom. The translation puts the plan's point where the window is (the composition window
+    /// starts at the screen's own origin).
+    fn set_turn(&self) {
+        let _ = self.root.SetTransformMatrix(turn_matrix(self.turn, self.screen));
+    }
+
     fn cloak(&self, on: bool) {
         set_attribute(self.hwnd, DWMWA_CLOAK, on as i32);
     }
@@ -657,6 +676,40 @@ fn reuses_upload(keep: Option<u64>, kept: Option<u64>, has_picture: bool) -> boo
     keep.is_some() && keep == kept && has_picture
 }
 
+/// The root visual's matrix: the plan turned onto the screen, then moved so that the composition window (which starts at the
+/// screen's own origin) holds it. The row-vector layout, as `Matrix4x4` has it.
+fn turn_matrix(turn: Turn, screen: Rect) -> Matrix4x4 {
+    let mut m = Matrix4x4::translation(0.0, 0.0, 0.0);
+    match turn {
+        Turn::None => {}
+        Turn::Quarter => {
+            m.M11 = 0.0;
+            m.M21 = 1.0;
+            m.M12 = -1.0;
+            m.M22 = 0.0;
+        }
+        Turn::Half => {
+            m.M11 = -1.0;
+            m.M22 = -1.0;
+        }
+        Turn::ThreeQuarters => {
+            m.M11 = 0.0;
+            m.M21 = -1.0;
+            m.M12 = 1.0;
+            m.M22 = 0.0;
+        }
+    }
+    m.M41 = -screen.left as f32;
+    m.M42 = -screen.top as f32;
+    m
+}
+
+/// The brush matrix that makes the strips read the screen copy as the plan's picture (see [`Turn::brush`]).
+fn brush_matrix(turn: Turn, top: f32, copy: (i32, i32)) -> Matrix3x2 {
+    let [m11, m12, m21, m22, m31, m32] = turn.brush(top, copy);
+    Matrix3x2 { M11: m11, M12: m12, M21: m21, M22: m22, M31: m31, M32: m32 }
+}
+
 fn h(value: &str) -> HSTRING {
     HSTRING::from(value)
 }
@@ -694,6 +747,25 @@ mod tests {
         assert_eq!(ts(380.0).Duration, 3_800_000);
         assert_eq!(ts(20.0).Duration, 200_000);
         assert_eq!(ts(0.0).Duration, 0);
+    }
+
+    #[test]
+    fn the_root_matrix_puts_every_plan_point_where_the_turn_says() {
+        use super::{Turn, turn_matrix};
+        use crate::dock::layout::Rect;
+        let screen = Rect::new(40, 60, 1960, 1100);
+        for turn in [Turn::None, Turn::Quarter, Turn::Half, Turn::ThreeQuarters] {
+            let m = turn_matrix(turn, screen);
+            for (x, y) in [(100.0, 200.0), (500.5, 900.0), (-30.0, 40.0)] {
+                let (px, py) = turn.plan_point((x, y));
+                let out = (
+                    px * m.M11 as f64 + py * m.M21 as f64 + m.M41 as f64,
+                    px * m.M12 as f64 + py * m.M22 as f64 + m.M42 as f64,
+                );
+                let want = (x - screen.left as f64, y - screen.top as f64);
+                assert!((out.0 - want.0).abs() < 1e-3 && (out.1 - want.1).abs() < 1e-3, "{turn:?} at ({x}, {y})");
+            }
+        }
     }
 
     #[test]
