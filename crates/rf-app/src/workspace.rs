@@ -2556,6 +2556,14 @@ impl Workspace {
             }
             return;
         }
+        // Settings › DirectLook › "Space opens Seer": the file goes to Seer (a file inside an archive has no path it can open)
+        if cx.global::<crate::settings::Settings>().space_seer {
+            match self.active_tab().read(cx).preview_target() {
+                Some((path, _)) if crate::archive_view::split_inside(&path).is_none() => crate::seer::space(path),
+                target => log::info!("seer: Space with nothing Seer can open ({:?})", target.map(|(p, _)| p)),
+            }
+            return;
+        }
         if !cx.global::<crate::settings::Settings>().directlook_enabled {
             return;
         }
@@ -8618,6 +8626,14 @@ impl Render for Workspace {
             && let Some((path, _)) = self.active_tab().read(cx).preview_target()
         {
             crate::quicklook::selection_is(&path);
+        }
+        // an open Seer preview follows the focused item too (`seer::selection_is` sends only what changed while Seer is visible)
+        if cx.global::<crate::settings::Settings>().space_seer
+            && window.is_window_active()
+            && let Some((path, _)) = self.active_tab().read(cx).preview_target()
+            && crate::archive_view::split_inside(&path).is_none()
+        {
+            crate::seer::selection_is(&path);
         }
         // Hızlı Bakış penceresi uygulamadan açıldıysa odaktaki öğeyi izler (oklar burada çalışır)
         let look_open = crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed);
