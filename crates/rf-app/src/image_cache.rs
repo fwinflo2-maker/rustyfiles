@@ -530,9 +530,9 @@ impl ImageCache {
         if let Some(f) = crate::themes::icon_file(e.is_dir(), ext, shell_own_picture(e)) {
             return self.theme_icon(f, size, cx);
         }
-        // an SFTP item: its type's icon, from a local stand-in (its address is a web one to the shell: a globe, which went into the
-        // picture every plain folder and every file of its type shares, issue 1379)
-        let remote = rf_win::sftp::is_sftp(dir);
+        // An SFTP or ADB item: its type's icon, from a local stand-in (its address is a URL to the shell: a globe, which went into the
+        // picture every plain folder and every file of its type shares, issues 1379, 1677)
+        let remote = rf_win::sftp::is_sftp(dir) || rf_win::adb::is_adb(dir);
         let unique = shell_own_picture(e) && !remote;
         let key = if unique && e.is_dir() {
             // (with the folder's time and attributes: an icon chosen later changes one of them, and the old picture is not kept)
@@ -960,17 +960,17 @@ impl ImageCache {
             PackPicture::Pending => return None,
             PackPicture::Native => {}
         }
-        // An SFTP item: no content picture (the file is on the server) and no icon of its own, only its type's, from a local stand-in
-        // as in `native_icon` (its address is a web one to the shell: a globe in every tile and in the preview pane, issue 1379)
-        let sftp = rf_win::sftp::is_sftp(dir);
+        // An SFTP or ADB item: no content picture (the file is not local) and no icon of its own, only its type's, from a local stand-in
+        // as in `native_icon` (its address is a URL to the shell: a globe in every tile and in the preview pane, issues 1379, 1677)
+        let stand_in_remote = rf_win::sftp::is_sftp(dir) || rf_win::adb::is_adb(dir);
         // In native mode (or when the pack has no folder icon), a plain folder at >= 64px shows Explorer's folder preview.
-        let own = shell_own_picture(e) && !sftp;
+        let own = shell_own_picture(e) && !stand_in_remote;
         let folder_preview = e.is_dir()
             && size >= FOLDER_PREVIEW_MIN
             && !own
             && !rf_win::ftp::is_remote(dir)
             && !crate::nav_touch::may_hold_archive(dir);
-        let wants_thumb = (sure_thumb && !sftp) || folder_preview;
+        let wants_thumb = (sure_thumb && !stand_in_remote) || folder_preview;
         let per_file = wants_thumb || own;
         let key = if per_file && e.is_dir() && !wants_thumb {
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
@@ -983,7 +983,7 @@ impl ImageCache {
             key_of(&[&"extL", &ext, &key_size])
         };
         let part = crate::icons::part_of_archive(e).is_some();
-        let path = if sftp || part { rf_win::thumbs::stand_in(e.is_dir(), ext) } else { dir.join(&*e.name) };
+        let path = if stand_in_remote || part { rf_win::thumbs::stand_in(e.is_dir(), ext) } else { dir.join(&*e.name) };
         let kind = if wants_thumb { Kind::Thumbnail } else { Kind::Icon };
         // every per-file picture (an exe's or a shortcut's icon too) is in the LRU, or browsing
         // folders of programs would keep them all until the app closes
@@ -1009,9 +1009,9 @@ impl ImageCache {
     /// What a tile shows until its own picture comes, and the preview pane for what has none.
     pub fn windows_icon(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let key_size = (size, None::<u32>);
-        // (an SFTP item: its type's, from a local stand-in, as in `native_icon`)
-        let sftp = rf_win::sftp::is_sftp(dir);
-        let own = shell_own_picture(e) && !sftp;
+        // (an SFTP or ADB item: its type's, from a local stand-in, as in `native_icon`)
+        let stand_in_remote = rf_win::sftp::is_sftp(dir) || rf_win::adb::is_adb(dir);
+        let own = shell_own_picture(e) && !stand_in_remote;
         let key = if own {
             key_of(&[&"winIconOwn", &dir, &&*e.name, &e.modified_ms, &e.attrs, &key_size])
         } else if e.is_dir() {
@@ -1020,7 +1020,7 @@ impl ImageCache {
             key_of(&[&"winIconExt", &crate::icons::icon_ext(e), &key_size])
         };
         let part = crate::icons::part_of_archive(e).is_some();
-        let path = if sftp || part { rf_win::thumbs::stand_in(e.is_dir(), crate::icons::icon_ext(e)) } else { dir.join(&*e.name) };
+        let path = if stand_in_remote || part { rf_win::thumbs::stand_in(e.is_dir(), crate::icons::icon_ext(e)) } else { dir.join(&*e.name) };
         let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), own);
         if own {
             self.evict_over_budget();

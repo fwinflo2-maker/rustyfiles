@@ -16,6 +16,12 @@ pub fn read_only_notice(cx: &mut gpui_kit::App) {
     });
 }
 
+/// Read-only notice for the first ADB version (issue 1677): browsing and opening files work; transfers and edits come in part 2.
+pub fn adb_read_only_notice(cx: &mut gpui_kit::App) {
+    crate::status_center::start(cx, t!("This ADB folder is read-only for now").to_string(), |_| {
+        Err(anyhow::anyhow!(t!("Copying and changing files over ADB come in a later version.")))
+    });
+}
 /// Ctrl+C on items of a shell folder: they are copied into a fresh temp folder with the shell's
 /// copy engine (Status Center shows it), then those copies go on the clipboard. The clipboard is
 /// emptied at once so a quick paste cannot paste what was there before, and what the user

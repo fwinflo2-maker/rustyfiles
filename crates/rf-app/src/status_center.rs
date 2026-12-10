@@ -1160,6 +1160,10 @@ fn transfer_now(
     record: bool,
     after: Option<Box<dyn FnOnce(Vec<std::path::PathBuf>, &mut App)>>,
 ) {
+    if rf_win::adb::is_adb(&dest) || sources.iter().any(|s| rf_win::adb::is_adb(s)) {
+        crate::shell_view::adb_read_only_notice(cx);
+        return;
+    }
     // into a folder inside an archive: add to the archive (copy semantics; RAR/ISO refuse)
     if let Some((archive, inner)) = crate::archive_view::split(&dest) {
         crate::archive_view::add_into(cx, archive, inner, sources);

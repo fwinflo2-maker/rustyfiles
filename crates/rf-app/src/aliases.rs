@@ -43,6 +43,15 @@ fn resolve_in(text: &str, list: &[(String, PathBuf)]) -> Option<String> {
     let (name, sub) = split(text)?;
     let (_, path) = list.iter().find(|(n, _)| n.eq_ignore_ascii_case(name) || n.to_lowercase() == name.to_lowercase())?;
     let base = path.to_string_lossy();
+    if rf_win::ftp::is_remote(path) {
+        let base = base.replace('\\', "/");
+        if sub.is_empty() {
+            return Some(base);
+        }
+        let sub = sub.replace('\\', "/");
+        let sub = sub.trim_start_matches('/');
+        return Some(if base.ends_with('/') { format!("{base}{sub}") } else { format!("{base}/{sub}") });
+    }
     let base = base.trim_end_matches(['\\', '/']);
     Some(if sub.is_empty() { format!("{base}\\") } else { format!("{base}{}", sub.replace('/', "\\")) })
 }
@@ -128,5 +137,13 @@ mod tests {
         assert!(is_valid_name("iş"));
         assert!(!is_valid_name("a\\b"));
         assert!(!is_valid_name("  "));
+
+        let adb_list = vec![
+            ("adb".to_string(), PathBuf::from("adb://")),
+            ("phone".to_string(), PathBuf::from("adb://SER1/sdcard")),
+        ];
+        assert_eq!(resolve_in("@adb", &adb_list).as_deref(), Some("adb://"));
+        assert_eq!(resolve_in("@phone", &adb_list).as_deref(), Some("adb://SER1/sdcard"));
+        assert_eq!(resolve_in("@phone\\DCIM/Camera", &adb_list).as_deref(), Some("adb://SER1/sdcard/DCIM/Camera"));
     }
 }

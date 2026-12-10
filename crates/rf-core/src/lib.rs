@@ -2,6 +2,7 @@
 
 pub mod cliphist;
 pub mod ical;
+pub mod adb;
 pub mod addrcmd;
 pub mod entry;
 pub mod filediff;

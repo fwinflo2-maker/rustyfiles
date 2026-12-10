@@ -1343,7 +1343,7 @@ pub fn main() {
             start = Some(Location::Shell { parsing: place.parsing, name: place.name });
         } else {
             // a network server root (\\nas) isn't a "directory" to Rust, but we browse its shares
-            // (an FTP address is browsed here too: it went to Explorer)
+            // (a remote address like ftp://, sftp:// or adb:// is browsed here too: otherwise it went to Explorer)
             let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some() || rf_win::ftp::is_remote(std::path::Path::new(&arg));
             let is_dir = if shell_namespace {
                 Some(false)
@@ -1401,10 +1401,12 @@ pub fn main() {
         && std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::path::Path::new(&d).join(r"rustyfiles\current\rustyfiles.exe").is_file());
     let registers = pick.is_none() && !dock && !switcher_preview && std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && !portable_beside_installed;
     let _ = std::thread::Builder::new().name("rf-start-checks".into()).spawn(move || {
-        // copies opened/copied out of archives days ago, and drops from archivers a transfer never finished with
+        // copies opened/copied out of archives days ago, drops from archivers a transfer never finished with,
+        // and opened ADB copies from processes that no longer run (issue 1677)
         if !dock {
             crate::archive_view::clean_temp();
             crate::workspace::sweep_old_drops(&std::env::temp_dir());
+            rf_win::adb::cleanup_stale_temp_dirs();
         }
         // default file manager whose registered exe vanished (moved / rebuilt elsewhere):
         // re-point it here, or Windows can't open any folder. Not from test instances.
@@ -1851,6 +1853,9 @@ pub fn main() {
         cx.activate(true);
     });
     rf_win::handover::trace("main: event loop ended");
+    if !dock {
+        rf_win::adb::cleanup_own_temp_dirs();
+    }
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
     if dock::restart_requested() {

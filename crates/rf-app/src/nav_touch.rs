@@ -66,12 +66,15 @@ fn archive_named(path: &Path) -> impl Iterator<Item = &Path> {
 /// them. A caller treats a folder that is merely named like an archive as a plain folder (a change in it is listed again) or goes
 /// on to the exact check ([`archive_split`]) off the UI thread.
 pub fn may_hold_archive(path: &Path) -> bool {
-    path.ancestors().take_while(|a| a.as_os_str().len() > 3).any(crate::archive_view::may_be_archive_name)
+    !rf_win::ftp::is_remote(path) && path.ancestors().take_while(|a| a.as_os_str().len() > 3).any(crate::archive_view::may_be_archive_name)
 }
 
 /// The folders of `path` whose localized names the breadcrumb and the tab title ask for: the prefixes the breadcrumb builds
 /// (`C:`, `C:\Users`, ...) and the path with all its ancestors. A worker passes them to `rf_win::localized::warm`.
 pub fn label_paths(path: &Path) -> Vec<PathBuf> {
+    if rf_win::ftp::is_remote(path) {
+        return Vec::new();
+    }
     let mut out: Vec<PathBuf> = Vec::new();
     let mut acc = PathBuf::new();
     for comp in path.components() {
@@ -403,7 +406,7 @@ mod probe {
                 let _ = crate::archive_view::is_browsable_path(p);
                 let _ = super::may_hold_archive(p);
                 let _ = rf_win::network::server_root(p);
-                let _ = rf_win::ftp::is_ftp(p);
+                let _ = rf_win::ftp::is_remote(p);
                 let _ = rf_core::history::Location::Path(p.to_path_buf()).cleaned();
                 println!("{name:5} {round:6} name-only checks              {:9.2} ms", ms(t));
             }

@@ -17,6 +17,8 @@ pub const DIALOGS_KEY: &str = "open_save_dialogs";
 /// computer makes Windows sign in there), and Ferry's switches open a listener on the network and say whose files are taken without
 /// asking: the same kind of setting, added after the list was made (a second private report, 2026-12-15).
 pub const PROGRAM_KEYS: &[&str] = &[
+    "adb_enabled",
+    "adb_path",
     "git_path",
     "ide_path",
     "terminal_path",
@@ -173,6 +175,8 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 s.recent_removed = old.recent_removed.clone();
 s.recent_hidden = old.recent_hidden.clone();
                 if !take_programs {
+                    s.adb_enabled = old.adb_enabled;
+                    s.adb_path = old.adb_path.clone();
                     s.git_path = old.git_path.clone();
                     s.ide_path = old.ide_path.clone();
                     s.terminal_path = old.terminal_path.clone();
@@ -203,9 +207,9 @@ mod tests {
 
     #[test]
     fn programs_are_found_and_private_things_neither_leave_nor_arrive() {
-        let current: toml::Table = toml::from_str("git_path = \"\"\nterminal_path = \"wt.exe\"\n").unwrap();
-        let imported: toml::Table = toml::from_str("git_path = \"\\\\\\\\host\\\\x.exe\"\nterminal_path = \"wt.exe\"\nshow_hidden = true\n").unwrap();
-        assert_eq!(changed_programs(&imported, &current), ["git_path"]);
+        let current: toml::Table = toml::from_str("adb_enabled = false\ngit_path = \"\"\nterminal_path = \"wt.exe\"\n").unwrap();
+        let imported: toml::Table = toml::from_str("adb_enabled = true\nadb_path = \"C:\\\\adb.exe\"\ngit_path = \"\\\\\\\\host\\\\x.exe\"\nterminal_path = \"wt.exe\"\nshow_hidden = true\n").unwrap();
+        assert_eq!(changed_programs(&imported, &current), ["adb_enabled", "adb_path", "git_path"]);
         let mut s = toml::Table::new();
         s.insert("search_history".into(), toml::Value::Array(vec!["secret".into()]));
         s.insert("recent_hidden".into(), toml::Value::Array(vec!["secret-path".into()]));

@@ -99,6 +99,11 @@ impl Location {
         match self {
             // `\\server\share` → `\\server` (lists the server's shares)
             Location::Path(p) if unc_share_root(p).is_some() => unc_share_root(p).map(Location::Path),
+            // adb://<serial>/a/b → adb://<serial>/a → adb://<serial>/ → adb:// → Home (issue 1677)
+            Location::Path(p) if crate::adb::is_adb(p) => match p.to_str().and_then(crate::adb::adb_parent_url).flatten() {
+                Some(up) => Some(Location::Path(PathBuf::from(up))),
+                None => Some(Location::Home),
+            },
             // the host of an FTP site is its top, however the site is opened (ftp, ftps, sftp)
             Location::Path(p) if is_site_root(p) => Some(Location::Home),
             Location::Path(p) => match p.parent() {
@@ -213,6 +218,9 @@ pub fn pin_name(p: &Path) -> String {
 
 /// "C:\" → "C:", "C:\Users\x" → "x"; on Unix "/" stays "/".
 pub fn display_name(p: &Path) -> String {
+    if matches!(p.to_str().and_then(crate::adb::AdbTarget::parse), Some(crate::adb::AdbTarget::Devices)) {
+        return "ADB".to_string();
+    }
     match p.file_name() {
         Some(n) => redact_credentials(&n.to_string_lossy()),
         None => {
@@ -506,6 +514,9 @@ mod tests {
 pub fn clean_path(p: &Path) -> PathBuf {
     const B: char = '\\';
     let Some(s) = p.to_str() else { return p.to_path_buf() };
+    if let Some(adb) = crate::adb::clean_adb_url(s) {
+        return PathBuf::from(adb);
+    }
     let lower = s.to_ascii_lowercase();
     let verbatim = s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\");
     if s.contains("://") || lower.starts_with("shell:") || s.starts_with("::") || verbatim {
@@ -606,6 +617,10 @@ mod clean_tests {
         assert_eq!(c("||wsl$|wsl|home".replace('|', "\\").as_str()), "||wsl$|wsl|home");
         assert_eq!(c("||nas|a|b".replace('|', "\\").as_str()), "||nas|a|b");
         assert_eq!(c("ftp://host/a/b"), "ftp://host/a/b");
+        assert_eq!(c("adb://SER"), "adb://SER/sdcard");
+        assert_eq!(c("adb://SER/"), "adb://SER/");
+        assert_eq!(c(r"adb://SER\sdcard\DCIM"), "adb://SER/sdcard/DCIM");
+        assert_eq!(c("adb://"), "adb://");
         assert_eq!(c("shell:Downloads"), "shell:Downloads");
         assert_eq!(c("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
         assert_eq!(c("||?|C:|a/b".replace('|', "\\").as_str()), "||?|C:|a/b");

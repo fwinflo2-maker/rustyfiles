@@ -975,8 +975,8 @@ impl Places {
                         Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
                         None => Pinned {
                             title: rf_core::history::pin_name(&path),
+                            icon: if rf_win::adb::is_adb(&path) { L::Usb } else { L::Folder },
                             path,
-                            icon: L::Folder,
                             shell_icon: None,
                         },
                     })

@@ -166,12 +166,29 @@ fn walk_disk(roots: (PathBuf, PathBuf), cancel: Arc<AtomicBool>) -> Option<TreeF
     Some(TreeFound { roots, differs, outcome, too_many: too_many.get() })
 }
 
+/// Subfolder walks and content reads read local paths via Win32 (`list_dir`, `File::open`), so remote URLs
+/// (`adb://`, `ftp://`, `sftp://`) keep shallow listing comparison only (issue 1677).
+fn can_walk_subfolders(left: &Path, right: &Path) -> bool {
+    !rf_win::ftp::is_remote(left) && !rf_win::ftp::is_remote(right)
+}
+
 /// Looks at the two folders the panes show (both listed) and starts a walk of the subfolders when one is wanted and none is going
 /// on.
 fn look_at_tree(tree: &Rc<RefCell<SharedTree>>, left_dir: &Path, right_dir: &Path, gens: (u64, u64), cx: &App) {
     let start = {
         let mut t = tree.borrow_mut();
         if !t.on {
+            return;
+        }
+        if !can_walk_subfolders(left_dir, right_dir) {
+            t.cancel.store(true, Ordering::Relaxed);
+            t.cancel = Arc::default();
+            t.pending = None;
+            t.found = None;
+            t.roots = None;
+            t.seen = None;
+            t.stale = false;
+            t.on = false;
             return;
         }
         if t.roots.as_ref().and_then(|r| same_place(r, left_dir, right_dir)).is_none() {
@@ -365,6 +382,10 @@ pub(crate) fn badge(mark: Mark, vi: usize) -> Stateful<Div> {
 /// The two files DirectLook compares for an item with `mark` (issue 1912), the left (or top) pane's on the left whichever pane
 /// Space was pressed in, as the panes are laid out; none when the other side has no file of that name to compare it with.
 fn diff_pair(mark: Mark, here_is_left: bool, here: PathBuf, there: PathBuf) -> Option<(PathBuf, PathBuf)> {
+    // DirectLook reads local files only: skip remote URLs (ADB, FTP, SFTP) when comparing panes (issue 1677).
+    if rf_win::ftp::is_remote(&here) || rf_win::ftp::is_remote(&there) {
+        return None;
+    }
     match mark {
         Mark::Newer | Mark::Older | Mark::Differs | Mark::ContentDiffers => Some(if here_is_left { (here, there) } else { (there, here) }),
         Mark::Unique | Mark::KindDiffers | Mark::DiffersInside => None,
@@ -629,7 +650,7 @@ pub(crate) fn check_contents(first: &Entity<FolderView>, second: &Entity<FolderV
     let (l, r) = (first.read(cx), second.read(cx));
     let Some(checks) = l.compare.as_ref().map(|c| c.checks.clone()) else { return };
     let (Some(left_dir), Some(right_dir)) = (l.compared_folder().map(Path::to_path_buf), r.compared_folder().map(Path::to_path_buf)) else { return };
-    if l.loading || r.loading {
+    if l.loading || r.loading || !can_walk_subfolders(&left_dir, &right_dir) {
         return;
     }
     let pairs = {
@@ -713,7 +734,7 @@ pub(crate) fn check_contents(first: &Entity<FolderView>, second: &Entity<FolderV
 mod diff_pair_tests {
     use super::diff_pair;
     use rf_core::panecompare::Mark;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn a_differing_file_is_compared_with_the_other_panes_left_pane_first() {
@@ -729,6 +750,21 @@ mod diff_pair_tests {
         let (l, r) = (PathBuf::from(r"C:\A\x"), PathBuf::from(r"D:\B\x"));
         assert_eq!(diff_pair(Mark::Unique, true, l.clone(), r.clone()), None);
         assert_eq!(diff_pair(Mark::KindDiffers, true, l, r), None, "a file against a folder");
+    }
+
+    #[test]
+    fn remote_pane_pairs_are_not_sent_to_directlook() {
+        let local = PathBuf::from(r"C:\Downloads\a.txt");
+        let adb = PathBuf::from("adb://SER1/sdcard/Download/a.txt");
+        let ftp = PathBuf::from("ftp://example.com/a.txt");
+        assert_eq!(diff_pair(Mark::Differs, true, adb.clone(), local.clone()), None);
+        assert_eq!(diff_pair(Mark::Newer, false, local.clone(), adb), None);
+        assert_eq!(diff_pair(Mark::Older, true, ftp, local), None);
+
+        assert!(super::can_walk_subfolders(Path::new(r"C:\A"), Path::new(r"D:\B")));
+        assert!(!super::can_walk_subfolders(Path::new("adb://SER1/sdcard"), Path::new(r"D:\B")));
+        assert!(!super::can_walk_subfolders(Path::new(r"C:\A"), Path::new("ftp://example.com/pub")));
+        assert!(!super::can_walk_subfolders(Path::new("sftp://example.com/a"), Path::new(r"D:\B")));
     }
 }
 

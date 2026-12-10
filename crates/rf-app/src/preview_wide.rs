@@ -17,7 +17,7 @@ impl Preview {
     pub(super) fn render_wide(&mut self, path: PathBuf, e: Entry, size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
         let cat = icons::category(&e);
-        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dir = preview_parent_dir(&path);
         // (the same decisions as the pane at the right: a Windows handler, our player, else the thumbnail or the icon)
         let real = self.real_of(&path);
         let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
@@ -211,8 +211,8 @@ impl Preview {
 
     /// The hash action of the pane: a button that opens the file's hashes in Properties. Folders have none.
     fn wide_hash(&mut self, path: &Path, e: &Entry, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // (none for a file on an SFTP server: hashing reads the file, which is on the server, issue 1379)
-        if e.is_dir() || rf_win::sftp::is_sftp(path) {
+        // (none for a file on an SFTP server or ADB device: hashing reads the file, which is not local, issues 1379, 1677)
+        if e.is_dir() || rf_win::sftp::is_sftp(path) || rf_win::adb::is_adb(path) {
             return None;
         }
         let path2 = path.to_path_buf();
