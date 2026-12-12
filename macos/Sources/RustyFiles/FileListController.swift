@@ -41,6 +41,13 @@ enum ViewMode: String, CaseIterable {
     }
 }
 
+/// Where a tab's columns start, for "Start Column view at opened folder".
+@MainActor
+final class ColumnAnchor {
+    var root: String?
+    init(root: String? = nil) { self.root = root }
+}
+
 /// The content card and everything in it for one window. The rows live in Rust ([`Folder`]);
 /// the table and the grid ask for the ones they draw, so a huge folder costs no more than what
 /// is on screen.
@@ -312,8 +319,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     // MARK: preview pane
 
     let previewPane = PreviewPane()
-    /// Columns: the two parents at the left (farthest first) and the selected folder's column.
-    let millerLeft = [MillerColumn(), MillerColumn()]
+    /// Columns: the most columns left of the list's own.
+    static let millerAncestorsMost = 6
+    /// Columns: the folders above the open one at the left (farthest first, filled from the left so a folder keeps its column and scroll position while it stays at its index) and the selected folder's column.
+    let millerLeft = (0..<FileListController.millerAncestorsMost).map { _ in MillerColumn() }
+    /// The folder the leftmost column showed when the columns were last drawn (folder_view.rs `col_root`, issue 319).
+    private let paneAnchor = ColumnAnchor()
+    /// The shown tab's columns when the view starts at the opened folder, set by the window with the tab's listing.
+    var columnAnchor = ColumnAnchor()
     let millerNext = MillerColumn()
     private let millerDivider = MillerDivider()
 
@@ -323,24 +336,38 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             (millerLeft + [millerNext]).forEach { $0.show(nil, showHidden: showHidden) }
             return
         }
-        var chain: [(URL, String)] = []
+        // The leftmost column stays while the open folder is that folder or lies under it, so a click in any column leaves the
+        // columns where they are and only the ones right of it change, as in Finder; anywhere else, and more than
+        // `millerAncestorsMost` folders under it, the two parents (folder_view.rs `column_ancestors`, issue 319).
+        // Set to start at the opened folder, only the columns walked through are shown: a jump there (a new
+        // `columnAnchor`) has none, and deeper than `millerAncestorsMost` the nearest ones stay.
+        var parents: [(URL, String)] = []  // the parent first
         // Rebuilt from the path: a root URL that came from mountedVolumeURLs is `file:///` in a form
         // whose deletingLastPathComponent() gives "/..", "/../.." and never equals itself, so the
         // loop below never stopped at "/" and the Columns view listed "/" in two side columns.
-        if !AppSettings.columnViewStartAtFolder {
-            var child = URL(fileURLWithPath: url.path, isDirectory: true)
-            for _ in 0..<2 {
-                let parent = child.deletingLastPathComponent()
-                guard parent.path != child.path else { break }
-                chain.insert((parent, child.lastPathComponent), at: 0)
-                child = parent
-            }
+        var child = URL(fileURLWithPath: url.path, isDirectory: true)
+        for _ in 0..<64 {
+            let parent = child.deletingLastPathComponent()
+            guard parent.path != child.path else { break }
+            parents.append((parent, child.lastPathComponent))
+            child = parent
         }
+        let atFolder = AppSettings.columnViewStartAtFolder
+        let anchor = atFolder ? columnAnchor : paneAnchor
+        let keep: Int
+        if let root = anchor.root, root == url.path {
+            keep = 0
+        } else if let root = anchor.root, let i = parents.firstIndex(where: { $0.0.path == root }), atFolder || i < Self.millerAncestorsMost {
+            keep = min(i + 1, Self.millerAncestorsMost)
+        } else {
+            keep = atFolder ? 0 : min(parents.count, 2)
+        }
+        let chain = Array(parents[..<keep].reversed())
+        anchor.root = chain.first?.0.path ?? url.path
         for (i, col) in millerLeft.enumerated() {
-            let k = i - (millerLeft.count - chain.count)
-            if k >= 0 {
-                col.show(chain[k].0, showHidden: showHidden)
-                col.marked = chain[k].1
+            if i < chain.count {
+                col.show(chain[i].0, showHidden: showHidden)
+                col.marked = chain[i].1
             } else {
                 col.show(nil, showHidden: showHidden)
             }
@@ -368,6 +395,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// a click in a side column (Columns view): the window opens the folder / shows the file and focuses the list
     var onColumnFolder: ((URL) -> Void)?
     var onColumnFile: ((URL) -> Void)?
+    /// "Show in folder" from a side column's menu: a step within the columns
+    var onColumnReveal: ((URL) -> Void)?
 
     /// The shelf pane (shelf_view.rs), at the right of the list, left of the preview pane.
     let shelfPane = ShelfPane()
@@ -463,9 +492,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             let w = ColumnMetrics.width, h = b.height - statusH - barH
             let next = millerNext.dir != nil
             let fit = max(min(millerLeft.filter { $0.dir != nil }.count, Int((b.width - w * (next ? 2 : 1)) / w)), 0)
+            let count = millerLeft.filter { $0.dir != nil }.count
             var x: CGFloat = 0
             for (i, col) in millerLeft.enumerated() {
-                let shown = col.dir != nil && i >= millerLeft.count - fit
+                let shown = col.dir != nil && i >= count - fit
                 col.isHidden = !shown
                 if shown {
                     col.frame = NSRect(x: x, y: barH, width: w, height: h)
@@ -886,6 +916,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             applyColumnWidths()
             reloadItems()
         case "columnViewStartAtFolder":
+            paneAnchor.root = nil  // the setting starts over from the open folder
+            columnAnchor.root = nil
             updateMillerColumns()
         case "groupBy":
             groupBy = AppSettings.groupBy
@@ -1969,14 +2001,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func sideColumnMenu(_ u: URL, isDir: Bool, isPackage: Bool) -> NSMenu {
         let b = MenuBuilder()
         b.add(String(localized: "Open"), "folder-open") { [weak self] in
-            if isDir && !isPackage { self?.onOpenFolder?(u) } else if let target = FinderAlias.folder(u) { self?.onOpenFolder?(target) } else { NSWorkspace.shared.open(u) }
+            if isDir && !isPackage { (self?.onColumnFolder ?? self?.onOpenFolder)?(u) } else if let target = FinderAlias.folder(u) { (self?.onColumnFolder ?? self?.onOpenFolder)?(target) } else { NSWorkspace.shared.open(u) }
         }
         if isPackage {
-            b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
+            b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in (self?.onColumnFolder ?? self?.onOpenFolder)?(u) }
         } else if isDir {
             b.add(String(localized: "Open in new tab"), "plus") { [weak self] in self?.onOpenInNewTab?(u) }
         }
-        b.add(String(localized: "Show in folder"), "folder-search") { [weak self] in self?.onReveal?(u) }
+        b.add(String(localized: "Show in folder"), "folder-search") { [weak self] in (self?.onColumnReveal ?? self?.onReveal)?(u) }
         b.separator()
         b.add(String(localized: "Copy"), "copy") { Clipboard.put([u], cut: false) }
         b.add(String(localized: "Copy path"), "clipboard-copy") { MenuActions.copyPaths([u]) }
