@@ -2,7 +2,8 @@
 
 A theme folder changes rustyfiles' colours and the icons of folders and files. Pick one in
 Settings › Appearance › Theme folder; "Open the themes folder" there shows where they live
-(`%APPDATA%\rustyfiles\themes\`, or the portable copy's own folder).
+(`%APPDATA%\rustyfiles\themes\`, or the portable copy's own folder). Open the Theme folder card to see a preview
+of every theme. A click on a preview uses that theme.
 
 ```
 themes\

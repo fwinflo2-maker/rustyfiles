@@ -1044,6 +1044,9 @@ fn disk_kinds(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     )
 }
 
+/// The key of the theme folder's card, which opens to a preview of every theme.
+const THEME_PREVIEWS: &str = "theme-previews";
+
 /// A card that opens to show `children` (state kept per `key`).
 fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&str>, control: Option<AnyElement>, children: impl FnOnce() -> Vec<AnyElement>, cx: &mut App) -> AnyElement {
     let open = ui(cx).open.contains(key);
@@ -3766,12 +3769,17 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let cur_theme = s.theme_folder.clone();
     let none = t!("Yok").to_string();
     let shown_theme = if cur_theme.is_empty() { none.clone() } else { cur_theme.clone() };
-    v.push((ag(AppearanceGroup::Theme), card(
+    let names = themes.clone();
+    let previews_open = ui(cx).open.contains(THEME_PREVIEWS);
+    let previews = crate::theme_previews::read(names, previews_open && !collecting(), cx);
+    let (pp, in_use) = (*p, cur_theme.clone());
+    v.push((ag(AppearanceGroup::Theme), expander(
+        THEME_PREVIEWS,
         p,
         L::Palette,
         t!("Tema klasörü"),
         Some(t!("Ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir. Biçimi GitHub'da docs/themes.md'de.")),
-        select_box("theme-folder", p, shown_theme, move |_| {
+        Some(select_box("theme-folder", p, shown_theme, move |_| {
             std::iter::once(String::new())
                 .chain(themes.iter().cloned())
                 .map(|name| {
@@ -3782,7 +3790,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     })
                 })
                 .collect()
-        }),
+        })),
+        move || vec![crate::theme_previews::cards(&pp, previews.as_ref(), &in_use)],
+        cx,
     )));
     v.push((ag(AppearanceGroup::Theme), link_row(p, "open-themes", L::FolderOpen, t!("Tema klasörlerini aç"), None, |_, _| {
         if let Some(d) = crate::themes::dir() {

@@ -128,6 +128,7 @@ mod recycle_view;
 mod rtl;
 pub(crate) mod toolbar_layout;
 mod theme;
+mod theme_previews;
 mod themes;
 mod themes_market;
 mod thumb_cache;

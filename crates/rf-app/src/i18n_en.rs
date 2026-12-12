@@ -1476,6 +1476,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Tema klasörü", "Theme folder"),
     ("Ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir. Biçimi GitHub'da docs/themes.md'de.", "A folder in themes, in the settings folder: its theme.toml changes the colours, its icons folder the icons. The format is in docs/themes.md on GitHub."),
     ("Tema klasörlerini aç", "Open the themes folder"),
+    ("Yalnızca koyu temada", "Dark theme only"),
+    ("Yalnızca açık temada", "Light theme only"),
     ("Performans kipi", "Performance mode"),
     ("Dock hareket etmez ve cam yerine düz zeminle çizilir: bir oyun ekran kartını meşgul ederken daha az iş yapar.", "The Dock skips its motions and is drawn on a solid fill instead of glass: less work while a game keeps the graphics card busy."),
     ("Explorer'da açılan klasör pencereleri", "Folder windows opened in File Explorer"),

@@ -68,6 +68,10 @@ pub fn set(name: &str) {
     // an imported settings file named "\\host\share" and the theme was read from there)
     let one_name = !name.is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != "..";
     let theme = one_name.then(|| dir().map(|d| load(&d.join(name), name))).flatten().map(Arc::new);
+    if let Some(t) = &theme {
+        // what was found, in the log, so that a theme that "does nothing" says why (issue 997: "Nothing is written to rustyfiles.log")
+        log::info!(target: "rustyfiles::start", "theme {name}: {} dark and {} light colours, {} icons", t.dark.len(), t.light.len(), t.icons.len());
+    }
     if let Ok(mut c) = CURRENT.write() {
         *c = theme;
     }
@@ -105,9 +109,33 @@ pub fn load(folder: &Path, name: &str) -> Theme {
             }
         }
     }
-    // what was found, in the log, so that a theme that "does nothing" says why (issue 997: "Nothing is written to rustyfiles.log")
-    log::info!(target: "rustyfiles::start", "theme {name}: {} dark and {} light colours, {} icons", t.dark.len(), t.light.len(), t.icons.len());
     t
+}
+
+impl Theme {
+    /// Puts the theme's colours over a palette (its dark or light set, as the palette is).
+    pub fn paint(&self, p: &mut Palette) {
+        let set = if p.dark { &self.dark } else { &self.light };
+        for (k, c) in set {
+            if let Some(slot) = field(p, k) {
+                *slot = *c;
+            }
+        }
+    }
+
+    /// The one side this theme has colours for (`true`: dark), when it has no colours for the other.
+    pub fn only_side(&self) -> Option<bool> {
+        match (self.dark.is_empty(), self.light.is_empty()) {
+            (false, true) => Some(true),
+            (true, false) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The theme's own picture for folders.
+    pub fn folder_icon(&self) -> Option<&Path> {
+        self.icons.get("folder").map(PathBuf::as_path)
+    }
 }
 
 /// The text of a theme file: UTF-8, or UTF-16 with its byte order mark, which Windows PowerShell's `>` writes. A byte order mark
@@ -162,14 +190,10 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
     }
 }
 
-/// Puts the theme's colours over a palette (its dark or light set, as the palette is).
+/// Puts the colours of the theme in use over a palette.
 pub fn apply(p: &mut Palette) {
-    let Some(t) = current() else { return };
-    let set = if p.dark { &t.dark } else { &t.light };
-    for (k, c) in set {
-        if let Some(slot) = field(p, k) {
-            *slot = *c;
-        }
+    if let Some(t) = current() {
+        t.paint(p);
     }
 }
 
@@ -252,6 +276,31 @@ accent = \"#4CC3FF\"
         assert_eq!(light.len(), 1);
         assert!((dark[1].1.a - 0.8).abs() < 0.01, "#RRGGBBAA keeps its alpha");
         assert!(parse_colors("[dark\n").is_err());
+    }
+
+    fn theme(text: &str) -> Theme {
+        let (dark, light) = parse_colors(text).unwrap();
+        Theme { name: "Test".into(), dark, light, ..Default::default() }
+    }
+
+    #[test]
+    fn a_theme_colours_only_the_side_it_has_and_only_the_keys_it_names() {
+        let t = theme("[dark]\naccent = \"#112233\"\n");
+        let (mut dark, mut light) = (Palette::dark(), Palette::light());
+        let (dark_text, light_accent) = (dark.text, light.accent);
+        t.paint(&mut dark);
+        t.paint(&mut light);
+        assert_eq!(dark.accent, parse_hex("#112233").unwrap());
+        assert_eq!(dark.text, dark_text, "a colour the theme leaves out stays rustyfiles' own");
+        assert_eq!(light.accent, light_accent, "a theme without [light] leaves the light palette alone");
+    }
+
+    #[test]
+    fn a_theme_says_which_side_it_is_for() {
+        assert_eq!(theme("[dark]\naccent = \"#112233\"\n").only_side(), Some(true));
+        assert_eq!(theme("[light]\naccent = \"#112233\"\n").only_side(), Some(false));
+        assert_eq!(theme("[dark]\naccent = \"#112233\"\n[light]\naccent = \"#112233\"\n").only_side(), None);
+        assert_eq!(theme("").only_side(), None, "a theme of icons only works on both");
     }
 
     #[test]
