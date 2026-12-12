@@ -369,13 +369,13 @@ extension FileListController {
     }
 
     /// The folder background's Git: start a repository here, or clone one into a new folder here.
-    func gitBackgroundMenu(_ b: MenuBuilder, dir: URL) {
+    func gitBackgroundMenu(_ b: MenuBuilder, dir: URL, then: (() -> Void)? = nil) {
         guard FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return }
         let inRepo = GitRepo.repoRoot(dir) != nil
         b.sub("Git", "git-branch") { m in
             if !inRepo {
                 m.add(String(localized: "Initialize a Git repository"), "git-branch-plus") { [weak self] in
-                    self?.git(["init"], title: String(localized: "Initialize a Git repository"), in: dir, network: false)
+                    self?.git(["init"], title: String(localized: "Initialize a Git repository"), in: dir, network: false, then: then)
                 }
             }
             m.add(String(localized: "Clone a repository…"), "git-fork") { [weak self] in
@@ -386,7 +386,7 @@ extension FileListController {
                     self?.onError?(String(localized: "Enter the repository's address."))
                     return
                 }
-                self?.git(["clone", address], title: String(localized: "Clone a repository"), in: dir, network: true)
+                self?.git(["clone", address], title: String(localized: "Clone a repository"), in: dir, network: true, then: then)
             }
         }
     }

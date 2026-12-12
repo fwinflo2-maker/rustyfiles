@@ -21,6 +21,11 @@ final class MillerColumn: NSScrollView {
     var onOpenInNewTab: ((URL) -> Void)?
     /// A right click on an item: its menu (folder_view.rs, issue 183).
     var onMenu: ((URL, Bool, Bool) -> NSMenu?)?
+    /// A right click on the empty space of the column: the menu of its own folder, with nothing opened or
+    /// selected, so the columns stay as they are (issue 1306).
+    var onEmptyMenu: ((MillerColumn, URL) -> NSMenu?)?
+
+    var hasListing: Bool { folder != nil }
 
     func isPackage(_ item: FileItem) -> Bool {
         item.isDir && ItemDisplay.isPackageDirectory(named: item.name)
@@ -53,6 +58,13 @@ final class MillerColumn: NSScrollView {
         guard dir != self.dir else { return }
         self.dir = dir
         folder = nil
+        load(showHidden: showHidden)
+    }
+
+    /// Lists its folder again, keeping the old listing on screen until the new one is there (a folder made through its menu, issue 1306).
+    func refresh(showHidden: Bool) { load(showHidden: showHidden, rescroll: false) }
+
+    private func load(showHidden: Bool, rescroll: Bool = true) {
         loadID += 1
         let id = loadID
         resize()
@@ -63,7 +75,7 @@ final class MillerColumn: NSScrollView {
                 guard let self, self.loadID == id else { return }
                 self.folder = f
                 self.resize()
-                self.scrollToMarked()
+                if rescroll { self.scrollToMarked() }
             }
         }
     }
@@ -186,7 +198,12 @@ final class MillerRows: HoverView {
 
     /// A right click in another column opens that item's menu.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i) else { return nil }
+        // a column still loading has no listing yet: its empty look is not empty space
+        guard let column, let dir = column.dir, column.hasListing else { return nil }
+        guard let i = index(at: convert(event.locationInWindow, from: nil)), let item = column.item(i) else {
+            // empty space, or the "Empty" text: that folder's own menu, nothing navigates (issue 1306)
+            return column.onEmptyMenu?(column, dir)
+        }
         return column.onMenu?(dir.appendingPathComponent(item.name), item.isDir, column.isPackage(item))
     }
 }

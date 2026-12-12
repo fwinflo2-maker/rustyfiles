@@ -277,6 +277,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             col.onPick = { [weak self] u in (self?.onColumnFile ?? self?.onReveal)?(u) }
             col.onMenu = { [weak self] u, isDir, isPackage in self?.sideColumnMenu(u, isDir: isDir, isPackage: isPackage) }
             col.onOpenInNewTab = { [weak self] u in self?.onOpenInNewTab?(u) }
+            col.onEmptyMenu = { [weak self] c, dir in self?.sideColumnBackgroundMenu(c, dir) }
             card.addSubview(col)
         }
         millerDivider.isHidden = true
@@ -507,7 +508,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             millerDivider.frame = NSRect(x: x - 1, y: barH, width: 1, height: h)
             millerDivider.isHidden = false
             millerNext.isHidden = !next
-            millerNext.frame = NSRect(x: x, y: barH, width: max(w, b.width - x), height: h)
+            // as wide as the others, not stretched to the window's edge: its empty-space menu (issue 1306) is the column's own
+            millerNext.frame = NSRect(x: x, y: barH, width: w, height: h)
         }
         tileScroll.frame = NSRect(x: 0, y: barH, width: b.width, height: b.height - statusH - barH)
         if listByColumns {
@@ -1433,7 +1435,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     /// Pastes here, or into `target` (a folder that was right-clicked).
-    func pasteItems(into target: URL? = nil, forceMove: Bool = false) {
+    /// `column`: the side column whose empty space was right-clicked; it is listed again, the list's own selection stays (issue 1306).
+    func pasteItems(into target: URL? = nil, forceMove: Bool = false, refreshing column: MillerColumn? = nil) {
         guard let dest = target ?? url else { return }
         if archive != nil {
             guard !forceMove else { return }
@@ -1443,15 +1446,15 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             return
         }
         guard let (urls, move) = Clipboard.take() else {
-            if !forceMove { pasteAsFile(into: dest) }
+            if !forceMove { pasteAsFile(into: dest, refreshing: column) }
             return
         }
-        transfer(urls, into: dest, kind: (move || forceMove) ? .move : .copy, selectHere: target == nil)
+        transfer(urls, into: dest, kind: (move || forceMove) ? .move : .copy, selectHere: target == nil, refreshing: column)
     }
 
     /// Text or a picture on the clipboard (no files): a new file with it, "Pasted text.txt"
     /// or "Pasted picture.png", as on Windows; it is selected for renaming.
-    func pasteAsFile(into dest: URL) {
+    func pasteAsFile(into dest: URL, refreshing column: MillerColumn? = nil) {
         let pb = NSPasteboard.general
         var data: Data?
         var name = "", ext = ""
@@ -1476,7 +1479,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             return target
         } done: { [weak self] made in
             FileUndo.shared.record(.trash([made]), title: String(localized: "Paste"))
-            self?.reloadSelecting([made.lastPathComponent], rename: true)
+            // a side column's folder: that column only, the list's selection (the trail) and rename stay (issue 1306)
+            if let column { column.refresh(showHidden: self?.showHidden ?? false) } else { self?.reloadSelecting([made.lastPathComponent], rename: true) }
         }
     }
 
@@ -1493,9 +1497,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     /// Copies or moves `urls` into `dest` with progress, conflicts asked, undo recorded.
-    func transfer(_ urls: [URL], into dest: URL, kind: Transfer.Kind, selectHere: Bool) {
+    func transfer(_ urls: [URL], into dest: URL, kind: Transfer.Kind, selectHere: Bool, refreshing column: MillerColumn? = nil) {
         Transfer(kind, urls, into: dest).start(window: card.window) { [weak self] made in
             if selectHere { self?.reloadSelecting(made.map(\.lastPathComponent)) }
+            if let column { column.refresh(showHidden: self?.showHidden ?? false) }
         }
     }
 
@@ -2023,6 +2028,51 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         b.add(String(localized: "Properties"), "wrench") { PropertiesWindow.show([u]) }
         return b.done()
+    }
+
+    /// Right click on the empty space of a side column (Columns view, issue 1306): the folder's own menu, as the list shows it
+    /// for the open folder, but for that folder: nothing opens or is selected, so the columns and the trail stay as they are.
+    /// Left out, as they change the list's own view or selection: Layout, Sort, Group by, Select, Undo and Redo.
+    func sideColumnBackgroundMenu(_ column: MillerColumn, _ dir: URL) -> NSMenu {
+        if card.blocksFileInteraction { return NSMenu() }
+        let b = MenuBuilder()
+        if TrashBin.contains(dir) {
+            b.add(String(localized: "Refresh"), "rotate-cw") { [weak column, weak self] in column?.refresh(showHidden: self?.showHidden ?? false) }
+            return b.done()
+        }
+        b.quick([
+            ("clipboard-paste", String(localized: "Paste (⌘V)"), Self.canPaste, { [weak self] in self?.pasteItems(into: dir, refreshing: column) }),
+            ("wrench", String(localized: "Properties (⌘I)"), true, { PropertiesWindow.show([dir]) }),
+        ])
+        b.add(String(localized: "Refresh"), "rotate-cw") { [weak column, weak self] in column?.refresh(showHidden: self?.showHidden ?? false) }
+        b.sub(String(localized: "New"), "circle-plus") { m in
+            m.add(String(localized: "Folder"), "folder") { [weak self] in
+                self?.run { try FileOps.newFolder(in: dir) } done: { made in
+                    FileUndo.shared.record(.trash([made]), title: String(localized: "New Folder"))
+                    column.refresh(showHidden: self?.showHidden ?? false)
+                }
+            }
+            m.add(String(localized: "Text document"), "file-text") { [weak self] in
+                self?.run { try FileOps.newTextDocument(in: dir) } done: { made in
+                    FileUndo.shared.record(.trash([made]), title: String(localized: "New Text Document"))
+                    column.refresh(showHidden: self?.showHidden ?? false)
+                }
+            }
+        }
+        let pinned = MenuActions.isPinned(dir)
+        b.add(pinned ? String(localized: "Unpin from sidebar") : String(localized: "Pin to sidebar"), pinned ? "pin-off" : "pin") {
+            MenuActions.setPinned(dir, !pinned)
+        }
+        b.add(String(localized: "Copy path"), "clipboard-copy") { MenuActions.copyPaths([dir]) }
+        b.add(String(localized: "Disk usage"), "chart-pie") { [weak self] in self?.onDiskUsage?(dir) }
+        if HyperDownload.isInstalled {
+            b.add(String(localized: "Download from a link…"), "download") { [weak self] in HyperDownload.askLink(into: dir, window: self?.card.window) }
+        }
+        b.separator()
+        b.add(String(localized: "Open in Terminal"), "square-terminal") { MenuActions.openInTerminal(dir) }
+        if Editors.offered(for: dir) { b.add(String(localized: "Open in \(Editors.name)"), "code") { Editors.open([dir]) } }
+        gitBackgroundMenu(b, dir: dir) { [weak column, weak self] in column?.refresh(showHidden: self?.showHidden ?? false) }
+        return Self.pruned(b.done())
     }
 
     func contextMenu() -> NSMenu {
