@@ -21,6 +21,9 @@ final class MillerColumn: NSScrollView {
     var onOpenInNewTab: ((URL) -> Void)?
     /// A right click on an item: its menu (folder_view.rs, issue 183).
     var onMenu: ((URL, Bool, Bool) -> NSMenu?)?
+    /// A right click on the empty space of the column: its folder and the click, in window
+    /// coordinates (issue 1306).
+    var onEmptyMenu: ((URL, NSPoint) -> Void)?
 
     func isPackage(_ item: FileItem) -> Bool {
         item.isDir && ItemDisplay.isPackageDirectory(named: item.name)
@@ -67,6 +70,8 @@ final class MillerColumn: NSScrollView {
             }
         }
     }
+
+    var hasListing: Bool { folder != nil }
 
     var count: Int { Int(folder?.count() ?? 0) }
 
@@ -183,7 +188,14 @@ final class MillerRows: HoverView {
 
     /// A right click in another column opens that item's menu.
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard let column, let i = index(at: convert(event.locationInWindow, from: nil)), let dir = column.dir, let item = column.item(i) else { return nil }
+        // a column still loading has no listing yet: its empty look is not empty space
+        guard let column, let dir = column.dir, column.hasListing else { return nil }
+        guard let i = index(at: convert(event.locationInWindow, from: nil)), let item = column.item(i) else {
+            // empty space, or the "Empty" text: the folder's own menu, which the list shows once
+            // the folder is current (issue 1306)
+            column.onEmptyMenu?(dir, event.locationInWindow)
+            return nil
+        }
         return column.onMenu?(dir.appendingPathComponent(item.name), item.isDir, column.isPackage(item))
     }
 }

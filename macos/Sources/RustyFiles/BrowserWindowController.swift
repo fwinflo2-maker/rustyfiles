@@ -554,6 +554,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         l.onFocus = { [weak self] in self?.focusPane(right: right) }
         l.onOpenFolder = { url in pane { $0.navigate(to: url) }() }
         l.onColumnFolder = { url in pane { $0.navigateTakingKeyboard(to: url, markFirst: true, markOrigin: true) }() }
+        l.onColumnEmptyMenu = { url in pane { $0.navigateTakingKeyboard(to: url, markFirst: false) }() }
         l.onColumnFile = { url in pane { $0.navigateTakingKeyboard(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent, markFirst: false) }() }
         l.onOpenInNewTab = { [weak self] url in self?.openTab(url) }
         l.onOpenInBackgroundTab = { [weak self] url in self?.openTab(url, activate: false) }

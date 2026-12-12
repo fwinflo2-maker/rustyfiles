@@ -259,6 +259,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             col.onPick = { [weak self] u in (self?.onColumnFile ?? self?.onReveal)?(u) }
             col.onMenu = { [weak self] u, isDir, isPackage in self?.sideColumnMenu(u, isDir: isDir, isPackage: isPackage) }
             col.onOpenInNewTab = { [weak self] u in self?.onOpenInNewTab?(u) }
+            col.onEmptyMenu = { [weak self] u, p in self?.showMenuAfterLoad(of: u, at: p) }
             card.addSubview(col)
         }
         millerDivider.isHidden = true
@@ -352,6 +353,35 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// a click in a side column (Columns view): the window opens the folder / shows the file and focuses the list
     var onColumnFolder: ((URL) -> Void)?
     var onColumnFile: ((URL) -> Void)?
+    /// a right click on a side column's empty space: the window opens the folder with nothing
+    /// selected and focuses the list (issue 1306)
+    var onColumnEmptyMenu: ((URL) -> Void)?
+    /// The folder whose own menu pops up once it is shown, and where (window coordinates); another
+    /// folder shown first, or an error, cancels it (issue 1306).
+    private var menuAfterLoad: (url: URL, at: NSPoint)?
+
+    private func showMenuAfterLoad(of folder: URL, at point: NSPoint) {
+        let target = folder.standardizedFileURL
+        guard let open = onColumnEmptyMenu else { return }
+        menuAfterLoad = (target, point)
+        if url?.standardizedFileURL == target {
+            popUpMenuAfterLoad(for: target)
+        } else {
+            open(target)
+        }
+    }
+
+    /// Pops the pending menu up if `shown` is the folder it waits for; either way it is spent.
+    private func popUpMenuAfterLoad(for shown: URL) {
+        guard let pending = menuAfterLoad else { return }
+        menuAfterLoad = nil
+        guard pending.url == shown.standardizedFileURL else { return }
+        // after the folder's layout, so the menu is built from what the list shows
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.url?.standardizedFileURL == pending.url, self.selectedRows.isEmpty else { return }
+            self.contextMenu().popUp(positioning: nil, at: self.card.convert(pending.at, from: nil), in: self.card)
+        }
+    }
 
     /// The shelf pane (shelf_view.rs), at the right of the list, left of the preview pane.
     let shelfPane = ShelfPane()
@@ -709,6 +739,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func showSettings(page: SettingsPage? = nil) {
         setLoadingHold(false)
         selectFirstIn = nil
+        menuAfterLoad = nil
         renaming = nil
         displayedFolder = nil
         url = nil
@@ -732,6 +763,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func showHome() {
         setLoadingHold(false)
         selectFirstIn = nil
+        menuAfterLoad = nil
         displayedFolder = nil
         url = nil
         archive = nil
@@ -759,6 +791,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func showDownloads() {
         setLoadingHold(false)
         selectFirstIn = nil
+        menuAfterLoad = nil
         displayedFolder = nil
         url = nil
         archive = nil
@@ -782,6 +815,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func showDiskUsage(_ root: URL, scan: DiskScan?, onRescan: @escaping (DiskScan) -> Void) -> DiskScan {
         setLoadingHold(false)
         selectFirstIn = nil
+        menuAfterLoad = nil
         displayedFolder = nil
         url = nil
         archive = nil
@@ -931,6 +965,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             scrollToTop()
         }
         selectionChanged()
+        popUpMenuAfterLoad(for: url)
     }
 
     /// Under the message when the folder couldn't be read for want of permission.
@@ -988,6 +1023,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func show(error text: String, at url: URL, needsAccess: Bool) {
         setLoadingHold(false)
         selectFirstIn = nil
+        menuAfterLoad = nil
         defer {
             privacyButton.isHidden = !needsAccess
             layoutPrivacyButton()
