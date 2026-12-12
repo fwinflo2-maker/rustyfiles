@@ -1455,6 +1455,9 @@ pub struct Settings {
     pub dock_maximized_backdrop: DockMaximizedBackdrop,
     /// Keep the chosen backdrop bar active even without a maximised window (still hidden in full screen and while tucked; issue 984).
     pub dock_backdrop_always: bool,
+    /// In the One bar style the bar, its islands and the dock's panels take RustyFiles' theme (Light, Dark, OLED black, a theme folder,
+    /// the accent and the material) instead of the system's glass tones. Off: the dock looks as it always did.
+    pub dock_bar_app_theme: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
     /// The city the dock's weather is for. Empty: no weather and no network request.
@@ -2016,6 +2019,7 @@ impl Default for Settings {
             dock_reserve: true,
             dock_maximized_backdrop: DockMaximizedBackdrop::Off,
             dock_backdrop_always: false,
+            dock_bar_app_theme: false,
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,
@@ -3497,6 +3501,7 @@ mod dock_tests {
         // a settings file from before the dock has none of the keys: the same defaults
         let old = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
         assert!(!old.dock_enabled && old.dock_reserve && old.dock_weather_city.is_empty());
+        assert!(!old.dock_bar_app_theme);
     }
 
     #[test]
@@ -3565,11 +3570,12 @@ dock_own_notifications = 3
     fn the_dock_settings_round_trip() {
         use super::DockPosition;
         assert_eq!(Settings::default().dock_position, DockPosition::Bottom);
-        let s = Settings { dock_enabled: true, dock_reserve: false, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), ..Default::default() };
+        let s = Settings { dock_enabled: true, dock_reserve: false, dock_bar_app_theme: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), ..Default::default() };
         let text = toml::to_string_pretty(&s).unwrap();
         let back = Settings::parse_lenient(&text).unwrap();
         assert!(back.dock_enabled);
         assert!(!back.dock_reserve);
+        assert!(back.dock_bar_app_theme);
         assert_eq!(back.dock_weather_city, "Erzincan");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);

@@ -1753,6 +1753,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Pencereler dock'un altına girmediğinde büyütülmüş bir pencere varken dock adalarının arkasına tam genişlikte bir şerit koyar.", "Places a full-width blurred, solid, or merged glass bar behind the dock when space is reserved and a window is maximized."),
     ("Birleşik cam çubuk", "Merged glass bar"),
     ("Dock tarzı", "Dock style"),
+    ("Tek çubuk uygulamanın temasını izlesin", "One bar follows the app's theme"),
+    ("Tek çubuk tarzında çubuk, adaları ve Dock'un panelleri RustyFiles'ın temasının renklerini alır: Açık, Koyu, OLED siyah, tema klasörü, vurgu rengi ve malzeme.", "In the One bar style the bar, its islands and the Dock's panels take the colours of RustyFiles' theme: Light, Dark, OLED black, a theme folder, the accent colour and the material."),
     ("Ayrı adalar", "Separate islands"),
     ("Tek çubuk", "One bar"),
     ("Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir; çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.", "With One bar, the three islands join into one bar across the whole screen; how the bar looks comes from \"Dock backdrop when maximized\". It works while \"Keep windows from going under the dock\" is on, and still hides in full screen and when auto-hidden."),

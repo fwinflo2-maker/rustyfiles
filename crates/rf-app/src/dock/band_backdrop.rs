@@ -57,6 +57,8 @@ pub(super) struct MonInput {
     pub middle_win: Option<Rect>,
     pub right_win: Option<Rect>,
     pub radius_px: f32,
+    /// The app theme's `(fill_rgb, border_rgb)` for a solid bar while the One bar follows the app's theme (None: the system's tones).
+    pub solid_theme: Option<(u32, u32)>,
     pub behind_hwnd: isize,
     pub middle_hwnd: isize,
 }
@@ -502,6 +504,7 @@ pub(super) fn refresh(cx: &mut App) {
                         radius_px,
                         rim_edges,
                         alpha: 1.0,
+                        solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
@@ -544,6 +547,7 @@ pub(super) fn refresh(cx: &mut App) {
                         radius_px,
                         rim_edges: [0.0; 4],
                         alpha,
+                        solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
@@ -565,6 +569,7 @@ pub(super) fn refresh(cx: &mut App) {
                         radius_px,
                         rim_edges: [0.0; 4],
                         alpha,
+                        solid_theme: inp.solid_theme,
                         behind_hwnd: inp.behind_hwnd,
                     });
                 }
@@ -782,6 +787,7 @@ mod tests {
             middle_win: Some(Rect::new(900, 1388, 1660, 1436)),
             right_win: None,
             radius_px: 14.0,
+            solid_theme: None,
             behind_hwnd: 100,
             middle_hwnd: 200,
         }

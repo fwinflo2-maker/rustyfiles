@@ -179,6 +179,9 @@ pub struct Keys {
     pub maximized_backdrop: crate::settings::DockMaximizedBackdrop,
     /// Keep the backdrop bar active even without a maximised window (issue 984).
     pub backdrop_always: bool,
+    /// The app's theme, theme folder, accent and material, only while the One bar follows the app's theme: the bar and the dock's
+    /// panels take their colours from them, and a dock that does not follow it need not read the file again for a theme change.
+    pub app_theme: Option<(crate::settings::ThemePref, String, String, crate::settings::BackdropPref)>,
     /// The Start panel's "Önerilenler" section: read from the settings when the panel opens.
     pub start_recommended: bool,
     /// The Start panel grows out of the left island: read from the settings when the panel opens.
@@ -238,6 +241,7 @@ impl Keys {
             compact_when_thin: s.dock_compact_when_thin,
             maximized_backdrop: s.dock_maximized_backdrop,
             backdrop_always: s.dock_backdrop_always,
+            app_theme: crate::dock::host::follows_app_theme(s).then(|| (s.theme, s.theme_folder.clone(), s.accent_color.clone(), s.backdrop)),
             start_recommended: s.dock_start_recommended,
             start_grow: s.dock_start_grow,
             size: s.dock_size,
@@ -492,7 +496,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new()), shell: [false; 5], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false }
     }
 
     #[test]
@@ -554,8 +558,28 @@ mod tests {
             assert!(needs_reload(&mut told, Keys::of(&change)), "{:?}", Keys::of(&change));
         }
         // the surface wash is the app's own business: the dock has none
-        let mut told = Some(k);
-        assert!(!needs_reload(&mut told, Keys::of(&Settings { hg_surface: 99, ..base })));
+        let mut told = Some(k.clone());
+        assert!(!needs_reload(&mut told, Keys::of(&Settings { hg_surface: 99, ..base.clone() })));
+        // the app's theme reaches the dock only while the One bar follows it
+        let themed = |s: Settings| [
+            Settings { theme: crate::settings::ThemePref::Dark, ..s.clone() },
+            Settings { theme_folder: "custom".into(), ..s.clone() },
+            Settings { accent_color: "#0078D4".into(), ..s.clone() },
+            Settings { backdrop: crate::settings::BackdropPref::Solid, ..s },
+        ];
+        for change in themed(base.clone()) {
+            let mut told = Some(k.clone());
+            assert!(!needs_reload(&mut told, Keys::of(&change)), "{:?}", Keys::of(&change));
+        }
+        let mut bar = base;
+        bar.set_dock_backdrop_always(true);
+        bar.dock_bar_app_theme = true;
+        let mut told = Some(Keys::of(&Settings { dock_bar_app_theme: false, ..bar.clone() }));
+        assert!(needs_reload(&mut told, Keys::of(&bar)), "the switch itself");
+        for change in themed(bar.clone()) {
+            let mut told = Some(Keys::of(&bar));
+            assert!(needs_reload(&mut told, Keys::of(&change)), "{:?}", Keys::of(&change));
+        }
     }
 
     /// The five parts follow the ONE switch and their own values: a change in what runs must reach the running dock at once, and a
