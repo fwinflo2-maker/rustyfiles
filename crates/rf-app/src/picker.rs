@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, Weak};
 
 use futures::StreamExt;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -27,6 +28,129 @@ pub const PICK_PREFIX: &str = "\u{1}pick:";
 /// At most this many folders of rustyfiles' windows come into the dialog as tabs.
 const MORE_TABS: usize = 12;
 
+/// Folder window that was active immediately before the user clicked back into a picker dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderSource {
+    RustyWindow(isize),
+    ExplorerWindow(isize),
+}
+
+/// Classification of a foreground window change for [`AutoSwitchTracker`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowRole {
+    Picker,
+    RustyMain,
+    Explorer,
+    Transient,
+    Other,
+}
+
+/// Shell chrome windows (taskbar, Alt+Tab switcher, popup menus, tooltips) that may pass through
+/// the foreground while the user switches back from a folder window to a file dialog.
+fn is_transient_shell_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "XamlExplorerHostIslandWindow"
+            | "TaskSwitcherWnd"
+            | "MultitaskingViewFrame"
+            | "ForegroundStaging"
+            | "NotifyIconOverflowWindow"
+            | "#32768"
+            | "tooltips_class32"
+            | "SysShadow"
+            | "IME"
+            | "MsgrIMEWindowClass"
+    )
+}
+
+/// Classifies an external-process foreground event for a picker whose owner window is `owner_hwnd`. Pure.
+pub(crate) fn classify_external_foreground(owner_hwnd: isize, ev: &rf_win::window::ForegroundEvent) -> WindowRole {
+    if ev.hwnd == 0 {
+        return WindowRole::Transient;
+    }
+    if matches!(ev.class.as_str(), "CabinetWClass" | "ExploreWClass") {
+        return WindowRole::Explorer;
+    }
+    if (owner_hwnd != 0 && ev.hwnd == owner_hwnd && !ev.enabled) || is_transient_shell_class(&ev.class) {
+        return WindowRole::Transient;
+    }
+    WindowRole::Other
+}
+
+/// Pure state machine for Listary-style Quick Switch auto-follow:
+/// clicking a rustyfiles or File Explorer window arms that window; clicking back into the picker
+/// consumes the armed source once and triggers a folder switch. Switching to an unrelated app
+/// clears the armed source; transient shell chrome (taskbar / Alt+Tab / disabled owner) preserves it.
+#[derive(Debug, Default)]
+pub(crate) struct AutoSwitchTracker {
+    armed: Option<FolderSource>,
+    in_picker: bool,
+}
+
+impl AutoSwitchTracker {
+    pub(crate) fn new() -> Self {
+        Self { armed: None, in_picker: true }
+    }
+
+    pub(crate) fn on_picker_deactivated(&mut self) {
+        self.in_picker = false;
+    }
+
+    pub(crate) fn on_event(&mut self, role: WindowRole, hwnd: isize) -> Option<FolderSource> {
+        match role {
+            WindowRole::RustyMain if hwnd != 0 => {
+                self.in_picker = false;
+                self.armed = Some(FolderSource::RustyWindow(hwnd));
+                None
+            }
+            WindowRole::Explorer if hwnd != 0 => {
+                self.in_picker = false;
+                self.armed = Some(FolderSource::ExplorerWindow(hwnd));
+                None
+            }
+            WindowRole::Transient => None,
+            WindowRole::Other | WindowRole::RustyMain | WindowRole::Explorer => {
+                self.in_picker = false;
+                self.armed = None;
+                None
+            }
+            WindowRole::Picker => {
+                let was_in_picker = self.in_picker;
+                self.in_picker = true;
+                if was_in_picker { None } else { self.armed.take() }
+            }
+        }
+    }
+}
+
+/// Active pickers' trackers so non-picker rustyfiles main windows can arm them synchronously on activation.
+static ACTIVE_TRACKERS: Mutex<Vec<Weak<Mutex<AutoSwitchTracker>>>> = Mutex::new(Vec::new());
+
+fn register_tracker(tracker: &Arc<Mutex<AutoSwitchTracker>>) {
+    let mut list = ACTIVE_TRACKERS.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|w| w.strong_count() > 0);
+    list.push(Arc::downgrade(tracker));
+}
+
+/// Called by a non-picker rustyfiles main window when it becomes active so any open file dialog knows
+/// which folder window the user was just looking at.
+pub(crate) fn notify_main_window_activated(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let mut list = ACTIVE_TRACKERS.lock().unwrap_or_else(|e| e.into_inner());
+    list.retain(|w| {
+        if let Some(t) = w.upgrade() {
+            t.lock().unwrap_or_else(|e| e.into_inner()).on_event(WindowRole::RustyMain, hwnd);
+            true
+        } else {
+            false
+        }
+    });
+}
+
 pub struct PickSession {
     pub req: Request,
     /// Taken by the answer: each request is answered exactly once.
@@ -44,6 +168,7 @@ pub struct PickSession {
     /// Where the Open / Save button was last drawn, for Windows' "Snap To" (issue 148).
     pub ok_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     uia: Option<Rc<rf_win::picker_uia::PickerUiaHandle>>,
+    pub(crate) auto_switch: Arc<Mutex<AutoSwitchTracker>>,
 }
 
 impl PickSession {
@@ -54,6 +179,23 @@ impl PickSession {
 
     pub fn folders_only(&self) -> bool {
         self.req.mode == Mode::Folder
+    }
+
+    pub(crate) fn on_window_deactivated(&self) {
+        self.auto_switch.lock().unwrap_or_else(|e| e.into_inner()).on_picker_deactivated();
+    }
+
+    pub(crate) fn take_auto_switch_source(&self, picker_hwnd: isize) -> Option<FolderSource> {
+        self.auto_switch.lock().unwrap_or_else(|e| e.into_inner()).on_event(WindowRole::Picker, picker_hwnd)
+    }
+
+    /// Clears stale selection/name in Open or Folder dialogs when navigating to a jumped folder,
+    /// while leaving Save dialogs' typed filename untouched.
+    pub(crate) fn clear_non_save_name(&self, window: &mut Window, cx: &mut App) {
+        if self.req.mode != Mode::Save {
+            self.last_selection.borrow_mut().clear();
+            self.name.update(cx, |st, cx| st.set_value("", window, cx));
+        }
     }
 
     /// Written right here, before the window closes: when rustyfiles was started only for this
@@ -398,6 +540,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
     let start_path = start.path().map(Path::to_path_buf);
     let others: Vec<PathBuf> = crate::workspace::open_folders(cx)
         .into_iter()
+        .filter(|p| !rf_win::ftp::is_remote(p))
         .filter(|p| start_path.as_ref().is_none_or(|s| !s.as_os_str().eq_ignore_ascii_case(p.as_os_str())))
         .take(MORE_TABS)
         .collect();
@@ -451,6 +594,8 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             )
             .map(Rc::new);
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
+            let auto_switch = Arc::new(Mutex::new(AutoSwitchTracker::new()));
+            register_tracker(&auto_switch);
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
                 req,
@@ -461,11 +606,14 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                 _sub: RefCell::new(None),
                 ok_at: Rc::new(Cell::new(None)),
                 uia: uia.clone(),
+                auto_switch,
             });
             let sub = cx.subscribe_in(&name, window, |ws: &mut Workspace, input, ev: &InputEvent, window, cx| {
                 match ev {
                     InputEvent::PressEnter { .. } => accept(ws, window, cx),
                     InputEvent::Change => {
+                        // A late Explorer reply must not change the destination after typing resumes (#2200).
+                        ws.invalidate_picker_auto_switch();
                         if let Some(u) = ws.picker().and_then(|s| s.uia.clone()) {
                             u.set_name(&input.read(cx).value());
                         }
@@ -1077,12 +1225,31 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         .child(div().flex_1().min_w_0().child(crate::text_menu::input(&s.name).appearance(false).prefix(prefix)))
         .relative()
         .child(uia_place(s, rf_win::picker_uia::PickerPart::Name));
+    let quick_jump_btn = (!cx.global::<crate::settings::Settings>().picker_quick_bar).then(|| {
+        div()
+            .id("pick-quick-jump")
+            .size(px(36.))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_SM)
+            .cursor_pointer()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.card_bg)
+            .hover(|d| d.bg(p.hover))
+            .child(Icon::new(L::FolderOpen).size(px(16.)).text_color(p.text_secondary))
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Quick jump (Ctrl+G)")).build(w, cx))
+            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_quick_jump(window, cx)))
+    });
     let action_row = h_flex()
         .w_full()
         .gap_3()
         .items_center()
         .children(start_pin(ws, s, p, cx))
         .children(windows_dialog_button(s, p, cx))
+        .children(quick_jump_btn)
         .children(filter)
         .child(div().flex_1())
         .child({
@@ -1257,5 +1424,67 @@ mod start_folder_tests {
         assert_eq!(finished_folder(Mode::Save, &[dir.join("new.txt")]), Some(dir.clone()));
         assert_eq!(finished_folder(Mode::Folder, &[dir.join("x")]), Some(dir.join("x")));
         assert_eq!(finished_folder(Mode::Open, &[]), None::<PathBuf>);
+    }
+}
+
+#[cfg(test)]
+mod auto_switch_tests {
+    // not `super::*`: gpui's `test` macro would shadow the built-in one
+    use super::{AutoSwitchTracker, FolderSource, WindowRole, classify_external_foreground};
+    use rf_win::window::ForegroundEvent;
+
+    fn ev(hwnd: isize, class: &str, enabled: bool) -> ForegroundEvent {
+        ForegroundEvent { hwnd, class: class.to_string(), enabled }
+    }
+
+    #[test]
+    fn returning_from_rusty_or_explorer_triggers_once() {
+        let mut t = AutoSwitchTracker::new();
+        // Initial picker focus does not trigger.
+        assert_eq!(t.on_event(WindowRole::Picker, 200), None);
+        // Click rustyfiles main window -> click back to picker.
+        t.on_picker_deactivated();
+        assert_eq!(t.on_event(WindowRole::RustyMain, 100), None);
+        assert_eq!(t.on_event(WindowRole::Picker, 200), Some(FolderSource::RustyWindow(100)));
+        // Consumed: duplicate focus or own popup bounce does not re-trigger.
+        assert_eq!(t.on_event(WindowRole::Picker, 200), None);
+        t.on_picker_deactivated();
+        assert_eq!(t.on_event(WindowRole::Picker, 200), None);
+        // Click Explorer window -> click back to picker.
+        t.on_picker_deactivated();
+        assert_eq!(t.on_event(WindowRole::Explorer, 300), None);
+        assert_eq!(t.on_event(WindowRole::Picker, 200), Some(FolderSource::ExplorerWindow(300)));
+    }
+
+    #[test]
+    fn transient_taskbar_and_disabled_owner_preserve_armed_folder() {
+        let mut t = AutoSwitchTracker::new();
+        t.on_picker_deactivated();
+        t.on_event(WindowRole::RustyMain, 100);
+        // Switching back via taskbar / Alt+Tab or clicking disabled modal owner keeps the armed source.
+        assert_eq!(classify_external_foreground(999, &ev(50, "Shell_TrayWnd", true)), WindowRole::Transient);
+        assert_eq!(classify_external_foreground(999, &ev(51, "XamlExplorerHostIslandWindow", true)), WindowRole::Transient);
+        assert_eq!(classify_external_foreground(999, &ev(999, "Chrome_WidgetWin_1", false)), WindowRole::Transient);
+        assert_eq!(t.on_event(WindowRole::Transient, 50), None);
+        assert_eq!(t.on_event(WindowRole::Transient, 999), None);
+        assert_eq!(t.on_event(WindowRole::Picker, 200), Some(FolderSource::RustyWindow(100)));
+    }
+
+    #[test]
+    fn unrelated_app_clears_armed_folder_and_latest_folder_window_wins() {
+        let mut t = AutoSwitchTracker::new();
+        t.on_picker_deactivated();
+        t.on_event(WindowRole::RustyMain, 100);
+        // Switching to an enabled unrelated app clears the armed folder.
+        assert_eq!(classify_external_foreground(999, &ev(777, "Notepad", true)), WindowRole::Other);
+        assert_eq!(t.on_event(WindowRole::Other, 777), None);
+        assert_eq!(t.on_event(WindowRole::Picker, 200), None);
+
+        // Moving between two folder windows takes the latest one.
+        t.on_picker_deactivated();
+        t.on_event(WindowRole::RustyMain, 100);
+        assert_eq!(classify_external_foreground(999, &ev(300, "CabinetWClass", true)), WindowRole::Explorer);
+        t.on_event(WindowRole::Explorer, 300);
+        assert_eq!(t.on_event(WindowRole::Picker, 200), Some(FolderSource::ExplorerWindow(300)));
     }
 }
