@@ -612,6 +612,8 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
                 match ev {
                     InputEvent::PressEnter { .. } => accept(ws, window, cx),
                     InputEvent::Change => {
+                        // A late Explorer reply must not change the destination after typing resumes (#2200).
+                        ws.invalidate_picker_auto_switch();
                         if let Some(u) = ws.picker().and_then(|s| s.uia.clone()) {
                             u.set_name(&input.read(cx).value());
                         }

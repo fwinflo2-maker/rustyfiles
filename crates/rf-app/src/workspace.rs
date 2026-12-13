@@ -3121,7 +3121,7 @@ impl Workspace {
     }
 
     // A slow Explorer lookup must not undo a later visit or a manual navigation.
-    fn invalidate_picker_auto_switch(&mut self) {
+    pub(crate) fn invalidate_picker_auto_switch(&mut self) {
         self.picker_auto_switch_gen = self.picker_auto_switch_gen.wrapping_add(1);
     }
 
