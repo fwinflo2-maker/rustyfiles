@@ -11,7 +11,7 @@ use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FL
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, ResetEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ASFW_ANY, DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT,
     TranslateMessage, WM_QUIT,
@@ -106,6 +106,9 @@ fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
     while done < buf.len() {
         let mut ov = OVERLAPPED { hEvent: event, ..Default::default() };
         let mut n = 0u32;
+        // (the event is manual-reset and stays signaled after the last operation: a read that must wait would then return at once,
+        // "incomplete", and the answer would be lost, so the dialog closed with no file)
+        let _ = unsafe { ResetEvent(event) };
         let r = unsafe {
             if write {
                 WriteFile(pipe, Some(&buf[done..]), Some(&mut n), Some(&mut ov))
