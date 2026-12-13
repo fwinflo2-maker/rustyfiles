@@ -5637,6 +5637,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Shows an always-visible search and quick-jump bar docked along the bottom of Open, Save and Folder dialogs.")),
         sw("picker-quick-bar", p, s.picker_quick_bar, |s, v| s.picker_quick_bar = v),
     ));
+    out.push(card(
+        p,
+        L::Zap,
+        t!("Auto-switch folder when returning from a folder window"),
+        Some(t!("Click a rustyfiles or File Explorer window, then click back into an Open, Save or Folder dialog to jump straight to that folder.")),
+        sw("picker-auto-switch", p, s.picker_auto_switch, |s, v| s.picker_auto_switch = v),
+    ));
     // the folders some apps' Open / Save windows always start in (set with the pin button of the dialog)
     for (i, (app, dir)) in s.dialog_folders.iter().enumerate() {
         let key = app.clone();

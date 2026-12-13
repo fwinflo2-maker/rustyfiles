@@ -126,6 +126,16 @@ pub fn explorer_place(hwnd: isize) -> Option<crate::explorer_catch::Caught> {
     }
 }
 
+/// Active file-system folder of a specific File Explorer window (`CabinetWClass` / `ExploreWClass`), initializing COM
+/// on the calling worker thread. Blocking: run off the UI thread.
+pub fn explorer_folder_of(hwnd: isize) -> Option<PathBuf> {
+    if hwnd == 0 {
+        return None;
+    }
+    crate::shell::ensure_com();
+    explorer_place(hwnd).map(|c| c.folder)
+}
+
 /// What an Explorer window shows, as far as can be told now.
 pub enum ExplorerPlace {
     /// Its view is not there yet (or the shell could not be asked): ask again a little later.

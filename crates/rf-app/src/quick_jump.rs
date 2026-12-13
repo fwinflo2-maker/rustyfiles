@@ -688,6 +688,13 @@ impl Render for QuickJump {
     }
 }
 
+/// Inline notice shown on the picker's docked bar right after Auto-Switch synced from a folder window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoSwitchNotice {
+    pub switched_to: PathBuf,
+    pub previous_dir: Option<PathBuf>,
+}
+
 /// Events emitted by [`PickerQuickBar`] to its owning picker [`crate::workspace::Workspace`].
 pub enum PickerBarEvent {
     /// Bar opened or focused: feed fresh open windows, current dir, bookmarks and recent folders.
@@ -696,6 +703,8 @@ pub enum PickerBarEvent {
     Dismiss,
     /// User chose a folder, file, or typed path.
     Jump(QuickJumpEvent),
+    /// User clicked Undo on the Auto-Switch notice chip.
+    UndoAutoSwitch(PathBuf),
 }
 
 impl EventEmitter<PickerBarEvent> for PickerQuickBar {}
@@ -721,6 +730,7 @@ pub struct PickerQuickBar {
     hint: IndexHint,
     search_gen: u64,
     scroll: ScrollHandle,
+    auto_notice: Option<AutoSwitchNotice>,
     _sub: Subscription,
     _search_task: Option<Task<()>>,
     _explorer_task: Option<Task<()>>,
@@ -776,6 +786,7 @@ impl PickerQuickBar {
             hint: IndexHint::Ready,
             search_gen: 0,
             scroll: ScrollHandle::new(),
+            auto_notice: None,
             _sub: sub,
             _search_task: None,
             _explorer_task: None,
@@ -813,6 +824,13 @@ impl PickerQuickBar {
             }
             self.rebuild_rows(true, cx);
         } else {
+            cx.notify();
+        }
+    }
+
+    pub fn set_auto_notice(&mut self, notice: Option<AutoSwitchNotice>, cx: &mut Context<Self>) {
+        if self.auto_notice != notice {
+            self.auto_notice = notice;
             cx.notify();
         }
     }
@@ -1099,6 +1117,7 @@ impl Render for PickerQuickBar {
         let st = cx.global::<crate::settings::Settings>();
         let windows_theme = st.windows_file_explorer_theme;
         let compact = st.compact_window;
+        let auto_on = st.picker_auto_switch;
         let focused = self.is_focused(window, cx);
         let active = self.open || focused;
         let has_query = !self.input.read(cx).value().is_empty();
@@ -1191,6 +1210,101 @@ impl Render for PickerQuickBar {
                 }),
             );
 
+        let notice_chip = self.auto_notice.clone().map(|notice| {
+            let folder_name = rf_core::history::display_name(&notice.switched_to);
+            let full_tip: SharedString = format!("{} {}", crate::t!("Switched from folder window:"), notice.switched_to.display()).into();
+            let prev = notice.previous_dir;
+            h_flex()
+                .id("pqb-auto-notice")
+                .h(px(32.))
+                .px_2()
+                .gap_1p5()
+                .flex_shrink_0()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(p.accent)
+                .bg(p.selection)
+                .text_xs()
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full_tip.clone()).build(w, cx))
+                .child(Icon::new(L::ArrowLeftRight).size(px(12.)).text_color(p.accent))
+                .child(div().max_w(px(150.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(p.text).child(folder_name))
+                .when_some(prev, |d, prev_dir| {
+                    d.child(
+                        h_flex()
+                            .id("pqb-auto-undo")
+                            .px_1p5()
+                            .py_0p5()
+                            .gap_1()
+                            .items_center()
+                            .rounded(theme::RADIUS_SM)
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .child(Icon::new(L::Undo2).size(px(11.)).text_color(p.accent))
+                            .child(div().text_color(p.text).child(crate::t!("Geri al")))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.auto_notice = None;
+                                    cx.emit(PickerBarEvent::UndoAutoSwitch(prev_dir.clone()));
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id("pqb-auto-dismiss")
+                        .size(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .child(Icon::new(L::X).size(px(11.)).text_color(p.text_secondary))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.auto_notice = None;
+                                cx.notify();
+                            }),
+                        ),
+                )
+        });
+
+        let auto_btn = h_flex()
+            .id("pqb-auto-switch")
+            .h(px(32.))
+            .px_2()
+            .gap_1()
+            .flex_shrink_0()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .cursor_pointer()
+            .border_1()
+            .border_color(if auto_on { p.accent } else { p.border })
+            .bg(if auto_on { p.selection } else { p.card_bg })
+            .hover(|d| d.bg(p.hover))
+            .text_xs()
+            .text_color(if auto_on { p.accent } else { p.text_secondary })
+            .child(Icon::new(L::Zap).size(px(13.)).text_color(if auto_on { p.accent } else { p.text_secondary }))
+            .child(div().whitespace_nowrap().child(crate::t!("Auto-switch")))
+            .tooltip(|w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(crate::t!(
+                    "Automatically follow the folder of a rustyfiles or Explorer window you just clicked"
+                ))
+                .build(w, cx)
+            })
+            .on_click(|_, _, cx| {
+                crate::settings::update(cx, |s| s.picker_auto_switch = !s.picker_auto_switch);
+            });
+
         let popover = self.open.then(|| self.render_popover(&p, window, cx));
 
         div()
@@ -1241,7 +1355,9 @@ impl Render for PickerQuickBar {
                     .when(!windows_theme && !compact, |d| d.rounded(theme::RADIUS).border_1().border_color(p.border).bg(p.card_bg))
                     .when(windows_theme || compact, |d| d.border_t_1().border_color(p.divider).bg(p.bar_bg))
                     .child(search_box)
-                    .child(list_btn),
+                    .child(list_btn)
+                    .children(notice_chip)
+                    .child(auto_btn),
             )
     }
 }

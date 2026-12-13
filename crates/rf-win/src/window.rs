@@ -490,3 +490,54 @@ pub fn rect_of(hwnd: isize) -> Option<[i32; 4]> {
     unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r).ok()? };
     Some([r.left, r.top, r.right, r.bottom])
 }
+
+/// Top-level window class name of `hwnd` (empty when invalid). Local query: never blocks on hung windows.
+pub fn class_name(hwnd: isize) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    if hwnd == 0 {
+        return String::new();
+    }
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(HWND(hwnd as *mut _), &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+/// Whether `hwnd` is enabled for mouse/keyboard input (a modal dialog's owner is disabled while the dialog is open).
+pub fn is_enabled(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(HWND(hwnd as *mut _)).as_bool() }
+}
+
+/// Whether `hwnd` belongs to the current process.
+pub fn is_own_process(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid));
+        pid != 0 && pid == GetCurrentProcessId()
+    }
+}
+
+/// Top-level window handle for `hwnd` (`hwnd` itself when already top-level, 0 when invalid).
+pub fn root_hwnd(hwnd: isize) -> isize {
+    if hwnd == 0 {
+        return 0;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    let root = unsafe { GetAncestor(HWND(hwnd as *mut _), GA_ROOT) };
+    if root.0.is_null() { hwnd } else { root.0 as isize }
+}
+
+/// A foreground window belonging to another process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundEvent {
+    pub hwnd: isize,
+    pub class: String,
+    pub enabled: bool,
+}

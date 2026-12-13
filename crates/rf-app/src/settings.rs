@@ -809,6 +809,8 @@ pub struct Settings {
     pub picker_see_through: bool,
     /// Show an always-visible Listary-style quick-switch search bar docked along the bottom of Open / Save / Folder dialogs.
     pub picker_quick_bar: bool,
+    /// Automatically follow a rustyfiles or File Explorer window's current folder when clicking back into an Open / Save / Folder dialog.
+    pub picker_auto_switch: bool,
     /// The Open/Save dialog's size as the user left it (logical px), as Windows' own dialogs remember theirs. Issue 89: "the size of
     /// the file selection window ... is too large for a standard 1920x1080 px laptop screen".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1754,6 +1756,7 @@ impl Default for Settings {
             picker_sidebar_rail: true,
             picker_see_through: false,
             picker_quick_bar: false,
+            picker_auto_switch: false,
             picker_size: None,
             sidebar_open: true,
             sidebar_rail: false,
