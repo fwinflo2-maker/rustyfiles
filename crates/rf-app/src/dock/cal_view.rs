@@ -72,6 +72,8 @@ pub fn lang() -> Lang {
         Lang::Tr
     } else if crate::i18n::active().code().starts_with("es") {
         Lang::Es
+    } else if crate::i18n::active().code().starts_with("ru") {
+        Lang::Ru
     } else if crate::i18n::active().code().starts_with("en") {
         Lang::En
     } else {

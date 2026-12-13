@@ -20,14 +20,15 @@
 pub const MIN_YEAR: i32 = 1900;
 pub const MAX_YEAR: i32 = 2100;
 
-/// The language of the names: this module's own tables for Turkish, English and Spanish, and for any other language of the app the
-/// names Windows has for it (`Locale`, a locale name such as "ru" or "pt-BR"), read once and kept. Issue 2350: with a Russian
+/// The language of the names: this module's own tables for Turkish and English and Spanish and Russian and for any other language of the app the
+/// names Windows has for it (`Locale`, a locale name such as "pt-BR"), read once and kept. Issue 2350: with a Russian
 /// interface the months and weekdays stayed in English.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
     Tr,
     En,
     Es,
+    Ru,
     Locale(&'static str),
 }
 
@@ -234,12 +235,17 @@ const DAYS_SHORT_EN: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const MONTHS_ES: [&str; 12] = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
 const DAYS_ES: [&str; 7] = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 const DAYS_SHORT_ES: [&str; 7] = ["Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do"];
+const MONTHS_RU: [&str; 12] = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const MONTHS_RU_GENITIVE: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const DAYS_RU: [&str; 7] = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+const DAYS_SHORT_RU: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
 /// A month's name (1 January .. 12 December). An impossible number gives an empty name.
 pub fn month_name(month: u8, lang: Lang) -> &'static str {
     let table = match lang {
         Lang::Tr => &MONTHS_TR,
         Lang::Es => &MONTHS_ES,
+        Lang::Ru => &MONTHS_RU,
         Lang::En => &MONTHS_EN,
         Lang::Locale(l) => locale_names(l).map_or(&MONTHS_EN, |n| &n.months),
     };
@@ -251,6 +257,7 @@ pub fn day_name(weekday: u8, lang: Lang) -> &'static str {
     let table = match lang {
         Lang::Tr => &DAYS_TR,
         Lang::Es => &DAYS_ES,
+        Lang::Ru => &DAYS_RU,
         Lang::En => &DAYS_EN,
         Lang::Locale(l) => locale_names(l).map_or(&DAYS_EN, |n| &n.days),
     };
@@ -262,6 +269,7 @@ pub fn day_short(weekday: u8, lang: Lang) -> &'static str {
     let table = match lang {
         Lang::Tr => &DAYS_SHORT_TR,
         Lang::Es => &DAYS_SHORT_ES,
+        Lang::Ru => &DAYS_SHORT_RU,
         Lang::En => &DAYS_SHORT_EN,
         Lang::Locale(l) => locale_names(l).map_or(&DAYS_SHORT_EN, |n| &n.short),
     };
@@ -280,6 +288,7 @@ pub fn long_date(d: Date, lang: Lang) -> String {
         Lang::En => format!("{}, {} {}, {}", day_name(d.weekday(), lang), month_name(d.month, lang), d.day, d.year),
         // (Spanish writes a month in lower case inside a date; it starts with a capital only where it stands first)
         Lang::Es => format!("{}, {} de {} de {}", day_name(d.weekday(), lang), d.day, month_name(d.month, lang).to_lowercase(), d.year),
+        Lang::Ru => format!("{}, {} {} {} г.", day_name(d.weekday(), lang).to_lowercase(), d.day, MONTHS_RU_GENITIVE.get(usize::from(d.month).wrapping_sub(1)).copied().unwrap_or(""), d.year),
         Lang::Locale(l) => locale_long_date(d, l).unwrap_or_else(|| long_date(d, Lang::En)),
     }
 }
@@ -556,7 +565,7 @@ mod tests {
         assert_eq!(day_short(2, Lang::Tr), "Ça");
         assert_eq!(day_short(6, Lang::En), "Su");
         // every table is complete and no name is empty
-        for lang in [Lang::Tr, Lang::En, Lang::Es] {
+        for lang in [Lang::Tr, Lang::En, Lang::Es, Lang::Ru] {
             for m in 1..=12 {
                 assert!(!month_name(m, lang).is_empty());
             }
@@ -581,6 +590,10 @@ mod tests {
         assert_eq!(long_date(d(2026, 12, 6), Lang::Es), "Domingo, 6 de diciembre de 2026");
         assert_eq!(month_title(2026, 12, Lang::Es), "Diciembre 2026");
         assert_eq!(day_short(6, Lang::Es), "Do");
+        assert_eq!(month_title(2026, 12, Lang::Ru), "Декабрь 2026");
+        assert_eq!(long_date(d(2026, 12, 13), Lang::Ru), "воскресенье, 13 декабря 2026 г.");
+        assert_eq!(day_short(0, Lang::Ru), "Пн");
+        assert_eq!(day_short(6, Lang::Ru), "Вс");
     }
 
     #[test]
