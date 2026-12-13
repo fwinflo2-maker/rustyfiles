@@ -878,6 +878,7 @@ pub struct Workspace {
     palette: Option<Entity<crate::command_palette::CommandPalette>>,
     quick_jump: Option<Entity<crate::quick_jump::QuickJump>>,
     quick_jump_return_to_name: bool,
+    picker_quick_bar: Option<Entity<crate::quick_jump::PickerQuickBar>>,
     bulk: Option<Entity<crate::bulk_rename::BulkRename>>,
     /// Last window title / session snapshot we pushed (avoid redundant work every frame).
     last_title: String,
@@ -957,6 +958,7 @@ pub struct Workspace {
     _bulk_sub: Option<Subscription>,
     _palette_sub: Option<Subscription>,
     _quick_jump_sub: Option<Subscription>,
+    _picker_quick_bar_sub: Option<Subscription>,
     _subs: Vec<Subscription>,
 }
 
@@ -2642,6 +2644,7 @@ impl Workspace {
             palette: None,
             quick_jump: None,
             quick_jump_return_to_name: false,
+            picker_quick_bar: None,
             bulk: None,
             last_title: String::new(),
             tab_scroll: ScrollHandle::new(),
@@ -2686,6 +2689,7 @@ impl Workspace {
             _bulk_sub: None,
             _palette_sub: None,
             _quick_jump_sub: None,
+            _picker_quick_bar_sub: None,
             _subs: { let mut s = subs; s.push(shelf_sub); s },
         };
         let (start, extra_tab) = match start {
@@ -2761,7 +2765,35 @@ impl Workspace {
         }
         // the keyboard starts in the file name box so a full path can be pasted at once (issue 1785)
         session.name.update(cx, |st, cx| st.focus(window, cx));
-        self.picker = Some(session);
+        self.picker = Some(session.clone());
+        {
+            use crate::quick_jump::{JumpMode, PickerBarEvent, PickerQuickBar};
+            use rustyfiles_dialog::proto::Mode;
+            let mode = match session.req.mode {
+                Mode::Open => JumpMode::PickerOpen,
+                Mode::Save => JumpMode::PickerSave,
+                Mode::Folder => JumpMode::PickerFolder,
+            };
+            let bar = cx.new(|cx| PickerQuickBar::new(mode, window, cx));
+            let bar_sub = cx.subscribe_in(&bar, window, |this, _, ev: &PickerBarEvent, window, cx| match ev {
+                PickerBarEvent::RequestRefresh => this.refresh_picker_quick_bar(window, cx),
+                PickerBarEvent::Dismiss => {
+                    let to_name = std::mem::take(&mut this.quick_jump_return_to_name);
+                    if to_name && let Some(s) = this.picker() {
+                        s.name.update(cx, |st, cx| st.focus(window, cx));
+                    } else {
+                        this.focus_active(window, cx);
+                    }
+                    cx.notify();
+                }
+                PickerBarEvent::Jump(jump_ev) => {
+                    let to_name = std::mem::take(&mut this.quick_jump_return_to_name);
+                    this.handle_quick_jump_event(jump_ev, to_name, window, cx);
+                }
+            });
+            self.picker_quick_bar = Some(bar);
+            self._picker_quick_bar_sub = Some(bar_sub);
+        }
         cx.default_global::<MainPlacements>().0.remove(&window.window_handle().window_id());
         // the dialog's size is kept once the user resized it, a moment after the last change (issue 89)
         cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
@@ -3240,6 +3272,13 @@ impl Workspace {
             FolderEvent::CloseDirectLook => this.close_direct_look(cx),
             // (Windows' own Open / Save dialog closes on Escape: ours too, issue 389)
             FolderEvent::Escape => {
+                if let Some(bar) = this.picker_quick_bar.clone()
+                    && bar.read(cx).is_open()
+                {
+                    bar.update(cx, |b, cx| b.close(true, window, cx));
+                    this.focus_active(window, cx);
+                    return;
+                }
                 if this.picker.is_some() {
                     crate::picker::cancel(this, window);
                 }
@@ -4279,11 +4318,12 @@ impl Workspace {
         let recording = crate::keymap_editor::capturing(cx).is_some();
         let filter_empty_if_focused = (self.filter_bar && self.filter_input.read(cx).focus_handle(cx).is_focused(window))
             .then(|| self.filter_input.read(cx).value().is_empty());
-        let empty_target = self.tabs.get(self.active).is_some_and(|tab| {
+        let overlay_open = self.quick_jump.is_some() || self.picker_quick_bar.as_ref().is_some_and(|b| b.read(cx).is_open());
+        let empty_target = backspace_target_without_overlay(overlay_open, || self.tabs.get(self.active).is_some_and(|tab| {
             let view = tab.view().read(cx);
             parent_backspace_target(view.location(), recording, filter_empty_if_focused,
                 view.focus.is_focused(window), view.renaming.is_some(), view.filter.query.is_empty())
-        });
+        }));
         match self.parent_backspace.press(key, enabled, empty_target) {
             BackspaceDecision::Pass => {}
             BackspaceDecision::Consume => cx.stop_propagation(),
@@ -4364,6 +4404,31 @@ impl Workspace {
         use crate::quick_jump::{JumpMode, QuickJump, QuickJumpEvent};
         self.palette = None;
         self._palette_sub = None;
+        if let Some(s) = self.picker()
+            && cx.global::<crate::settings::Settings>().picker_quick_bar
+            && let Some(bar) = self.picker_quick_bar.clone()
+        {
+            if bar.read(cx).is_open() || bar.read(cx).is_focused(window, cx) {
+                bar.update(cx, |b, cx| b.close(false, window, cx));
+                let to_name = std::mem::take(&mut self.quick_jump_return_to_name);
+                if to_name {
+                    s.name.update(cx, |st, cx| st.focus(window, cx));
+                } else {
+                    self.focus_active(window, cx);
+                }
+            } else {
+                if self.editing_address {
+                    self.finish_address_edit();
+                }
+                if self.active_view().read(cx).renaming.is_some() {
+                    self.active_view().update(cx, |v, cx| v.cancel_rename(window, cx));
+                }
+                self.quick_jump_return_to_name = s.name.read(cx).focus_handle(cx).is_focused(window);
+                bar.update(cx, |b, cx| b.focus_and_open(window, cx));
+            }
+            cx.notify();
+            return;
+        }
         if self.quick_jump.take().is_some() {
             self._quick_jump_sub = None;
             let to_name = std::mem::take(&mut self.quick_jump_return_to_name);
@@ -4374,6 +4439,9 @@ impl Workspace {
             }
             cx.notify();
             return;
+        }
+        if self.editing_address {
+            self.finish_address_edit();
         }
         if self.active_view().read(cx).renaming.is_some() {
             self.active_view().update(cx, |v, cx| v.cancel_rename(window, cx));
@@ -4416,89 +4484,141 @@ impl Workspace {
             this.quick_jump = None;
             this._quick_jump_sub = None;
             let to_name = std::mem::take(&mut this.quick_jump_return_to_name);
-            let is_save_picker = this.picker().is_some_and(|s| s.req.mode == rustyfiles_dialog::proto::Mode::Save);
-            let restore_focus = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>, prefer_name: bool| {
-                if prefer_name && let Some(s) = this.picker() {
-                    s.name.update(cx, |st, cx| st.focus(window, cx));
-                } else {
-                    this.focus_active(window, cx);
-                }
-            };
-            match ev {
-                QuickJumpEvent::Dismiss => restore_focus(this, window, cx, to_name),
-                QuickJumpEvent::NavigateFolder(dir) => {
-                    this.navigate(Location::Path(dir.clone()), window, cx);
-                    // In a Save dialog, keep the typed file name untouched and return focus to it so Enter saves right away.
-                    restore_focus(this, window, cx, is_save_picker || to_name);
-                }
-                QuickJumpEvent::PickFile { path, reveal_only } => {
-                    let tab = this.active_tab().clone();
-                    if this.picker.is_some() && !*reveal_only {
-                        crate::picker::pick_address_file(this, tab, path.clone(), window, cx);
-                    } else if let Some(parent) = path.parent().map(Path::to_path_buf) {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        let same_dir = tab.read(cx).current_dir().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(parent.as_os_str()));
-                        if same_dir {
-                            if !name.is_empty() {
-                                tab.update(cx, |v, cx| v.select_now(name, cx));
-                            }
-                        } else {
-                            if !name.is_empty() {
-                                tab.update(cx, |v, _| v.set_reselect(name));
-                            }
-                            this.navigate(Location::Path(parent), window, cx);
-                        }
-                        restore_focus(this, window, cx, false);
-                    }
-                }
-                QuickJumpEvent::TypedPath(raw) => {
-                    if let Some(loc) = parse_location(raw) {
-                        match loc {
-                            Location::Path(p) => {
-                                let tab = this.active_tab().clone();
-                                let probe = p.clone();
-                                let work = cx.background_spawn(async move { probe.is_file() });
-                                cx.spawn_in(window, async move |this, cx| {
-                                    let is_file = work.await;
-                                    let _ = this.update_in(cx, |ws, window, cx| {
-                                        if is_file && ws.picker.is_some() {
-                                            crate::picker::pick_address_file(ws, tab, p, window, cx);
-                                        } else if is_file && let Some(parent) = p.parent().map(Path::to_path_buf) {
-                                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                            if !name.is_empty() {
-                                                tab.update(cx, |v, _| v.set_reselect(name));
-                                            }
-                                            ws.navigate(Location::Path(parent), window, cx);
-                                            ws.focus_active(window, cx);
-                                        } else {
-                                            ws.navigate(Location::Path(p), window, cx);
-                                            if is_save_picker {
-                                                if let Some(s) = ws.picker() {
-                                                    s.name.update(cx, |st, cx| st.focus(window, cx));
-                                                }
-                                            } else {
-                                                ws.focus_active(window, cx);
-                                            }
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .detach();
-                            }
-                            other => {
-                                this.navigate(other, window, cx);
-                                restore_focus(this, window, cx, is_save_picker || to_name);
-                            }
-                        }
-                    } else {
-                        restore_focus(this, window, cx, to_name);
-                    }
-                }
-            }
-            cx.notify();
+            this.handle_quick_jump_event(ev, to_name, window, cx);
         }));
         self.quick_jump = Some(qj);
         cx.notify();
+    }
+
+    fn refresh_picker_quick_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(bar) = self.picker_quick_bar.clone() else { return };
+        let current_dir = self.active_tab().read(cx).current_dir();
+        let open_rusty = open_folders_active_first(Some(cx.entity_id()), cx);
+        let bookmarks = crate::bookmarks::items(cx);
+        let recent = crate::folder_history::snapshot();
+        let (index_on, include_hidden) = {
+            let st = cx.global::<crate::settings::Settings>();
+            (st.name_index, st.show_hidden)
+        };
+        bar.update(cx, |b, cx| b.refresh_sources(current_dir, open_rusty, bookmarks, recent, index_on, include_hidden, window, cx));
+    }
+
+    fn handle_quick_jump_event(&mut self, ev: &crate::quick_jump::QuickJumpEvent, to_name: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::quick_jump::QuickJumpEvent;
+        let is_save_picker = self.picker().is_some_and(|s| s.req.mode == rustyfiles_dialog::proto::Mode::Save);
+        let restore_focus = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>, prefer_name: bool| {
+            if prefer_name && let Some(s) = this.picker() {
+                s.name.update(cx, |st, cx| st.focus(window, cx));
+            } else {
+                this.focus_active(window, cx);
+            }
+        };
+        match ev {
+            QuickJumpEvent::Dismiss => restore_focus(self, window, cx, to_name),
+            QuickJumpEvent::NavigateFolder(dir) => {
+                if self.picker.is_some() {
+                    self.apply_picker_folder_jump(dir.clone(), window, cx);
+                } else {
+                    self.navigate(Location::Path(dir.clone()), window, cx);
+                }
+                // In a Save dialog, keep the typed file name untouched and return focus to it so Enter saves right away.
+                restore_focus(self, window, cx, is_save_picker || to_name);
+            }
+            QuickJumpEvent::PickFile { path, reveal_only } => {
+                let tab = self.active_tab().clone();
+                if self.picker.is_some() && !*reveal_only {
+                    crate::picker::pick_address_file(self, tab, path.clone(), window, cx);
+                } else if let Some(parent) = path.parent().map(Path::to_path_buf) {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let same_dir = tab.read(cx).current_dir().is_some_and(|d| d.as_os_str().eq_ignore_ascii_case(parent.as_os_str()));
+                    if same_dir {
+                        if !name.is_empty() {
+                            tab.update(cx, |v, cx| v.select_now(name, cx));
+                        }
+                    } else {
+                        if !name.is_empty() {
+                            tab.update(cx, |v, _| v.set_reselect(name));
+                        }
+                        self.navigate(Location::Path(parent), window, cx);
+                    }
+                    restore_focus(self, window, cx, false);
+                }
+            }
+            QuickJumpEvent::TypedPath(raw) => {
+                if let Some(loc) = parse_location(raw) {
+                    match loc {
+                        Location::Path(p) => {
+                            let tab = self.active_tab().clone();
+                            let probe = p.clone();
+                            let work = cx.background_spawn(async move { probe.is_file() });
+                            cx.spawn_in(window, async move |this, cx| {
+                                let is_file = work.await;
+                                let _ = this.update_in(cx, |ws, window, cx| {
+                                    if is_file && ws.picker.is_some() {
+                                        crate::picker::pick_address_file(ws, tab, p, window, cx);
+                                    } else if is_file && let Some(parent) = p.parent().map(Path::to_path_buf) {
+                                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                        if !name.is_empty() {
+                                            tab.update(cx, |v, _| v.set_reselect(name));
+                                        }
+                                        ws.navigate(Location::Path(parent), window, cx);
+                                        ws.focus_active(window, cx);
+                                    } else {
+                                        if ws.picker.is_some() {
+                                            ws.apply_picker_folder_jump(p, window, cx);
+                                        } else {
+                                            ws.navigate(Location::Path(p), window, cx);
+                                        }
+                                        if is_save_picker {
+                                            if let Some(s) = ws.picker() {
+                                                s.name.update(cx, |st, cx| st.focus(window, cx));
+                                            }
+                                        } else {
+                                            ws.focus_active(window, cx);
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }
+                        other => {
+                            self.navigate(other, window, cx);
+                            restore_focus(self, window, cx, is_save_picker || to_name);
+                        }
+                    }
+                } else {
+                    restore_focus(self, window, cx, to_name);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_picker_folder_jump(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if rf_win::ftp::is_remote(&dir) {
+            return;
+        }
+        let prev_dir = self.active_tab().read(cx).current_dir();
+        if prev_dir.as_deref().is_some_and(|c| crate::quick_jump::path_key(c) == crate::quick_jump::path_key(&dir)) {
+            return;
+        }
+        let address_had_focus = self.editing_address && self.address.read(cx).focus_handle(cx).is_focused(window);
+        if self.editing_address {
+            self.finish_address_edit();
+        }
+        self.active_tab().clone().update(cx, |v, cx| v.navigate(Location::Path(dir.clone()), cx));
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        if let Some(s) = self.picker() {
+            s.clear_non_save_name(window, cx);
+        }
+        if address_had_focus {
+            if let Some(s) = self.picker() && s.req.mode == rustyfiles_dialog::proto::Mode::Save {
+                s.name.update(cx, |st, cx| st.focus(window, cx));
+            } else {
+                self.focus_active(window, cx);
+            }
+        }
     }
 
     /// The "Filter by" strip: typing filters this folder by name; closing clears the filter.
@@ -11531,7 +11651,7 @@ impl Render for Workspace {
         }
         // the hosted preview handler is a separate window: hide it whenever something of ours
         // could be under it (pane closed, a dialog or the Status Center open, palette, bulk rename)
-        let overlay_open = crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() || self.ops.read(cx).open || self.palette.is_some() || self.quick_jump.is_some() || self.bulk.is_some() || crate::organizer::is_open(window, cx) || crate::prop_chooser::is_open(window, cx) || crate::torrent_choice::is_open(window, cx);
+        let overlay_open = crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() || self.ops.read(cx).open || self.palette.is_some() || self.quick_jump.is_some() || self.picker_quick_bar.as_ref().is_some_and(|b| b.read(cx).is_open()) || self.bulk.is_some() || crate::organizer::is_open(window, cx) || crate::prop_chooser::is_open(window, cx) || crate::torrent_choice::is_open(window, cx);
         let covered = !pane_shown || overlay_open || self.quick_look.is_some();
         self.preview.update(cx, |pv, _| pv.set_occluded(covered));
         // the window the shell engine's questions belong to (issue 187: they opened behind it)
@@ -12010,7 +12130,8 @@ impl Render for Workspace {
                                     let Some(s) = this.picker() else { return };
                                     let k = &ev.keystroke;
                                     let nav = matches!(k.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown");
-                                    if nav && !s.name.read(cx).focus_handle(cx).is_focused(window) {
+                                    let bar_focused = this.picker_quick_bar.as_ref().is_some_and(|b| b.read(cx).is_focused(window, cx));
+                                    if nav && !s.name.read(cx).focus_handle(cx).is_focused(window) && !bar_focused {
                                         s.touched.set(true);
                                     }
                                     if s.name.read(cx).focus_handle(cx).is_focused(window) && crate::picker::suggest_key(&s, ev, window, cx) {
@@ -12083,6 +12204,7 @@ impl Render for Workspace {
                         }
                     })
                 ;
+                let show_picker_bar = self.picker.is_some() && cx.global::<crate::settings::Settings>().picker_quick_bar;
                 let right = v_flex()
                     .flex_1()
                     .min_w_0()
@@ -12092,7 +12214,8 @@ impl Render for Workspace {
                     .children(bookmarks_bar)
                     .children(top_commandbar)
                     .child(content_area)
-                    .when(!windows_theme && !compact, |d| d.child(div().h(px(8.))));
+                    .children(show_picker_bar.then(|| self.picker_quick_bar.clone()).flatten())
+                    .when(!windows_theme && !compact && !show_picker_bar, |d| d.child(div().h(px(8.))));
                 match vertical_rail {
                     Some(rail) => h_flex()
                         .flex_1()
@@ -13173,6 +13296,27 @@ mod address_edit_tests {
         assert!(!address_edit_stale(true, Some(&cur), &cur));
         assert!(!address_edit_stale(false, Some(&cur), &next));
         assert!(!address_edit_stale(true, None, &next));
+    }
+}
+
+fn backspace_target_without_overlay(overlay_open: bool, target: impl FnOnce() -> bool) -> bool {
+    !overlay_open && target()
+}
+
+#[cfg(test)]
+mod quick_jump_tests {
+    use super::{BackspaceDecision, ParentBackspace, backspace_target_without_overlay};
+    use gpui_kit::{Keystroke, OperatingSystem};
+
+    #[test]
+    fn held_backspace_does_not_navigate_when_overlay_closes() {
+        let mut state = ParentBackspace::default();
+        let key = Keystroke::parse_with_os("backspace", OperatingSystem::Windows).unwrap();
+        let target = |open| backspace_target_without_overlay(open, || true);
+        assert_eq!(state.press(&key, true, target(true)), BackspaceDecision::Pass);
+        assert_eq!(state.press(&key, true, target(false)), BackspaceDecision::Consume);
+        state.release(&key);
+        assert_eq!(state.press(&key, true, target(false)), BackspaceDecision::Navigate);
     }
 }
 
