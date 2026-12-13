@@ -1202,6 +1202,28 @@ impl FolderView {
                     v.push(Item::Separator);
                     v.push(Item::action(t!("Tüm klasörler için varsayılan yap"), icon(L::CopyCheck), act(&me, |v, _, cx| v.make_layout_default(cx))));
                 }
+                if let Some(path) = self.defaults_path().map(std::path::Path::to_path_buf) {
+                    let shared = cx.global::<crate::settings::Settings>().sync_layout;
+                    let enabled = !shared && crate::folder_defaults::ready(cx);
+                    if shared {
+                        v.push(Item::Separator);
+                    }
+                    v.push(Item::action(t!("Make default for subfolders"), icon(L::CopyCheck),
+                        act(&me, |v, window, cx| v.make_subtree_default(window, cx))).enabled(enabled));
+                    if crate::layouts::get(&path, cx).is_some() || crate::layouts::columns(&path, cx).is_some() {
+                        v.push(Item::action(t!("Reset to default view"), icon(L::RotateCcw),
+                            act(&me, |v, window, cx| v.reset_own_layout(window, cx))).enabled(enabled));
+                    }
+                    if crate::folder_defaults::contains(&path, cx) {
+                        v.push(Item::action(t!("Remove defaults for this folder and subfolders"), icon(L::X),
+                            act(&me, |v, window, cx| v.clear_subtree_default(window, cx))).enabled(enabled));
+                    }
+                    if let Some(error) = crate::folder_defaults::error(cx).map(str::to_string) {
+                        v.push(Item::action(t!("Folder defaults could not be saved or loaded"), icon(L::TriangleAlert), move |window, cx| {
+                            crate::prompt::notice(t!("Folder defaults could not be saved or loaded"), error.clone(), window, cx);
+                        }));
+                    }
+                }
                 v
             }
             BarMenu::View { dual, shelf } if std::env::var_os("RF_INWINDOW_MENU").is_none() => {
