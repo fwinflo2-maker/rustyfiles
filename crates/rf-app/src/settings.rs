@@ -807,6 +807,8 @@ pub struct Settings {
     /// The Open / Save window shows the main window's material even when it is HyperGlass or Acrylic (off: matte, so the program
     /// it opens over does not show through; a Discord request of 2026-11-30, "hyperglass theme" in the upload window).
     pub picker_see_through: bool,
+    /// Show an always-visible Listary-style quick-switch search bar docked along the bottom of Open / Save / Folder dialogs.
+    pub picker_quick_bar: bool,
     /// The Open/Save dialog's size as the user left it (logical px), as Windows' own dialogs remember theirs. Issue 89: "the size of
     /// the file selection window ... is too large for a standard 1920x1080 px laptop screen".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1751,6 +1753,7 @@ impl Default for Settings {
             picker_preview_open: true,
             picker_sidebar_rail: true,
             picker_see_through: false,
+            picker_quick_bar: false,
             picker_size: None,
             sidebar_open: true,
             sidebar_rail: false,

@@ -29,6 +29,10 @@ pub enum JumpMode {
 }
 
 impl JumpMode {
+    pub fn is_picker(self) -> bool {
+        !matches!(self, JumpMode::Workspace)
+    }
+
     pub fn folders_only(self) -> bool {
         self == JumpMode::PickerFolder
     }
@@ -222,12 +226,13 @@ pub(crate) fn merge_rows(
     let folded = crate::quick_search::fold(raw_query.trim());
     let words: Vec<String> = folded.split_whitespace().map(str::to_string).collect();
     let current_key = current_dir.map(path_key);
+    let skip = |e: &Entry| (mode.folders_only() && !e.is_dir) || (mode.is_picker() && rf_win::ftp::is_remote(&e.path));
 
     if words.is_empty() {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for e in locals {
-            if mode.folders_only() && !e.is_dir {
+            if skip(e) {
                 continue;
             }
             let k = path_key(&e.path);
@@ -247,7 +252,7 @@ pub(crate) fn merge_rows(
     let mut seen = HashSet::new();
     let mut scored: Vec<(i32, Origin, usize, Entry)> = Vec::new();
     for (idx, e) in locals.iter().chain(indexed.iter()).enumerate() {
-        if mode.folders_only() && !e.is_dir {
+        if skip(e) {
             continue;
         }
         let k = path_key(&e.path);
@@ -576,6 +581,9 @@ impl Render for QuickJump {
         }
         let total = self.row_count();
         let scrolls = total > VISIBLE;
+        if scrolls {
+            list = list.pr_3();
+        }
 
         let hint_text = match self.hint {
             IndexHint::Building => Some(crate::t!("File index is building — showing open, bookmarked and recent folders")),
@@ -680,6 +688,564 @@ impl Render for QuickJump {
     }
 }
 
+/// Events emitted by [`PickerQuickBar`] to its owning picker [`crate::workspace::Workspace`].
+pub enum PickerBarEvent {
+    /// Bar opened or focused: feed fresh open windows, current dir, bookmarks and recent folders.
+    RequestRefresh,
+    /// Closed via Escape or toggling the list button off: return keyboard focus to the dialog.
+    Dismiss,
+    /// User chose a folder, file, or typed path.
+    Jump(QuickJumpEvent),
+}
+
+impl EventEmitter<PickerBarEvent> for PickerQuickBar {}
+
+/// Listary-style always-visible quick-switch search bar docked at the bottom of Open / Save / Folder dialogs.
+/// Clicking the bar or pressing Ctrl+G opens an upward results popover with open rustyfiles/Explorer folders,
+/// bookmarks, recent folders, and whole-disk index / Everything fuzzy search.
+pub struct PickerQuickBar {
+    input: Entity<InputState>,
+    mode: JumpMode,
+    current_dir: Option<PathBuf>,
+    index_on: bool,
+    include_hidden: bool,
+    open: bool,
+    /// Keeps the upward popover open across an input blur caused by interacting with the popover itself
+    /// (e.g. dragging its scrollbar or clicking the clear button).
+    keep_open_on_blur: bool,
+    locals: Vec<Entry>,
+    indexed: Vec<Entry>,
+    typed_path: Option<String>,
+    rows: Vec<Entry>,
+    selected: usize,
+    hint: IndexHint,
+    search_gen: u64,
+    scroll: ScrollHandle,
+    _sub: Subscription,
+    _search_task: Option<Task<()>>,
+    _explorer_task: Option<Task<()>>,
+}
+
+impl PickerQuickBar {
+    pub fn new(mode: JumpMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = match mode {
+            JumpMode::PickerFolder => crate::t!("Search folders or jump to an open folder… (Ctrl+G)"),
+            JumpMode::PickerSave => crate::t!("Search save folder or jump to an open folder… (Ctrl+G)"),
+            JumpMode::PickerOpen | JumpMode::Workspace => crate::t!("Search files & folders or jump to an open folder… (Ctrl+G)"),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Focus => {
+                if !this.open {
+                    this.open = true;
+                    cx.emit(PickerBarEvent::RequestRefresh);
+                    cx.notify();
+                }
+            }
+            InputEvent::Change => {
+                if !this.open {
+                    this.open = true;
+                    cx.emit(PickerBarEvent::RequestRefresh);
+                }
+                this.on_query_change(window, cx);
+            }
+            InputEvent::PressEnter { .. } => this.activate_selected(false, window, cx),
+            InputEvent::Blur => {
+                if this.keep_open_on_blur {
+                    this.keep_open_on_blur = false;
+                    this.input.update(cx, |s, cx| s.focus(window, cx));
+                } else if this.open && !crate::fluent_menu::is_open(cx) {
+                    this.open = false;
+                    cx.notify();
+                }
+            }
+        });
+        Self {
+            input,
+            mode,
+            current_dir: None,
+            index_on: true,
+            include_hidden: false,
+            open: false,
+            keep_open_on_blur: false,
+            locals: Vec::new(),
+            indexed: Vec::new(),
+            typed_path: None,
+            rows: Vec::new(),
+            selected: 0,
+            hint: IndexHint::Ready,
+            search_gen: 0,
+            scroll: ScrollHandle::new(),
+            _sub: sub,
+            _search_task: None,
+            _explorer_task: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    pub fn focus_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
+        cx.emit(PickerBarEvent::RequestRefresh);
+        self.input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn close(&mut self, clear_text: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.keep_open_on_blur = false;
+        self._search_task = None;
+        if clear_text {
+            self.search_gen = self.search_gen.wrapping_add(1);
+            self.indexed.clear();
+            self.hint = IndexHint::Ready;
+            if !self.input.read(cx).value().is_empty() {
+                self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            self.rebuild_rows(true, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub fn refresh_sources(
+        &mut self,
+        current_dir: Option<PathBuf>,
+        open_rusty: Vec<PathBuf>,
+        bookmarks: Vec<Bookmark>,
+        recent: Vec<crate::folder_history::Visit>,
+        index_on: bool,
+        include_hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.current_dir = current_dir;
+        self.index_on = index_on;
+        self.include_hidden = include_hidden;
+        let mut locals = Vec::new();
+        for p in open_rusty {
+            locals.push(Entry::folder(p, Origin::OpenRustyFiles));
+        }
+        locals.extend(local_bookmarks(&bookmarks));
+        for v in recent {
+            locals.push(Entry::folder(v.path, Origin::Recent));
+        }
+        self.locals = locals;
+        let empty_query = self.input.read(cx).value().trim().is_empty();
+        self.rebuild_rows(empty_query, cx);
+
+        // Refresh open File Explorer folders off the UI thread so IShellWindows COM never blocks rendering.
+        self._explorer_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let folders = cx.background_executor().spawn(async move { rf_win::look::target::open_explorer_folders() }).await;
+            if folders.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.locals.retain(|e| e.origin != Origin::OpenExplorer);
+                let insert_at = this.locals.iter().take_while(|e| e.origin == Origin::OpenRustyFiles).count();
+                let explorer_entries = folders.into_iter().map(|p| Entry::folder(p, Origin::OpenExplorer));
+                this.locals.splice(insert_at..insert_at, explorer_entries);
+                this.rebuild_rows(false, cx);
+            });
+        }));
+    }
+
+    fn on_query_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_gen = self.search_gen.wrapping_add(1);
+        let generation = self.search_gen;
+        let raw = self.input.read(cx).value().to_string();
+        if raw.trim().is_empty() {
+            self._search_task = None;
+            self.indexed.clear();
+            self.hint = IndexHint::Ready;
+            self.rebuild_rows(true, cx);
+            return;
+        }
+        self.indexed.clear();
+        self.rebuild_rows(true, cx);
+
+        let mode = self.mode;
+        let index_on = self.index_on;
+        let include_hidden = self.include_hidden;
+        self._search_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            let (hits, hint) = cx.background_executor().spawn(async move { search_disk(&raw, mode, index_on, include_hidden) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.search_gen != generation {
+                    return;
+                }
+                this.indexed = hits;
+                this.hint = hint;
+                this.rebuild_rows(false, cx);
+            });
+        }));
+    }
+
+    fn rebuild_rows(&mut self, reset_selection: bool, cx: &mut Context<Self>) {
+        let raw = self.input.read(cx).value().to_string();
+        let (typed, rows) = merge_rows(self.mode, self.current_dir.as_deref(), &raw, &self.locals, &self.indexed);
+        self.typed_path = typed;
+        self.rows = rows;
+        let total = self.row_count();
+        if reset_selection || total == 0 {
+            self.selected = 0;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        } else if self.selected >= total {
+            self.selected = total - 1;
+        }
+        cx.notify();
+    }
+
+    fn row_count(&self) -> usize {
+        self.rows.len() + usize::from(self.typed_path.is_some())
+    }
+
+    fn activate_selected(&mut self, reveal_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut ix = self.selected;
+        let event = if let Some(raw) = &self.typed_path {
+            if ix == 0 {
+                Some(QuickJumpEvent::TypedPath(raw.clone()))
+            } else {
+                ix -= 1;
+                self.rows.get(ix).map(|entry| {
+                    if entry.is_dir {
+                        QuickJumpEvent::NavigateFolder(entry.path.clone())
+                    } else {
+                        QuickJumpEvent::PickFile { path: entry.path.clone(), reveal_only }
+                    }
+                })
+            }
+        } else {
+            self.rows.get(ix).map(|entry| {
+                if entry.is_dir {
+                    QuickJumpEvent::NavigateFolder(entry.path.clone())
+                } else {
+                    QuickJumpEvent::PickFile { path: entry.path.clone(), reveal_only }
+                }
+            })
+        };
+        let Some(ev) = event else { return };
+        self.close(true, window, cx);
+        cx.emit(PickerBarEvent::Jump(ev));
+    }
+
+    fn render_row(&self, ix: usize, icon: L, label: String, tag: Option<&'static str>, detail: String, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let sel = ix == self.selected;
+        h_flex()
+            .id(("pqb-row", ix))
+            .h(px(34.))
+            .flex_shrink_0()
+            .px_2p5()
+            .gap_2()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .text_sm()
+            .cursor_pointer()
+            .when(sel, |d| d.bg(p.selection))
+            .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
+            .child(Icon::new(icon).size(px(15.)).text_color(if sel { p.accent } else { p.text_secondary }))
+            .child(div().flex_shrink_0().max_w(px(240.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .when_some(tag, |d, t| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .bg(p.hover)
+                        .border_1()
+                        .border_color(p.border)
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .child(t),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .text_xs()
+                    .text_color(p.text_tertiary)
+                    .child(detail),
+            )
+            // Trigger on mouse down (same idiom as workspace address suggestions) so activating a row runs before InputEvent::Blur.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.selected = ix;
+                    this.activate_selected(ev.modifiers.control, window, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_popover(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        const BAR_ROW_H: f32 = 34.;
+        let max_vis = ((f32::from(window.viewport_size().height) - 170.0) / (BAR_ROW_H + ROW_GAP)).floor().clamp(3.0, 9.0) as usize;
+        let mut list = v_flex()
+            .id("picker-quick-list")
+            .gap(px(ROW_GAP))
+            .max_h(px(max_vis as f32 * BAR_ROW_H + (max_vis.saturating_sub(1)) as f32 * ROW_GAP))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+
+        let mut ix = 0usize;
+        if let Some(raw) = self.typed_path.clone() {
+            list = list.child(self.render_row(ix, L::FolderOpen, format!("{} {raw}", crate::t!("Git:")), None, "Enter".into(), p, cx));
+            ix += 1;
+        }
+        let rows = self.rows.clone();
+        for e in rows {
+            let icon = match (e.origin, e.is_dir) {
+                (Origin::OpenRustyFiles, _) => L::FolderOpen,
+                (Origin::OpenExplorer, _) => L::AppWindow,
+                (Origin::Bookmark, _) => L::Bookmark,
+                (Origin::Recent, _) => L::Clock,
+                (Origin::Indexed, true) => L::Folder,
+                (Origin::Indexed, false) => L::File,
+            };
+            let detail = if e.is_dir {
+                e.path.to_string_lossy().into_owned()
+            } else {
+                e.path.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
+            };
+            list = list.child(self.render_row(ix, icon, e.name, e.origin.tag(), detail, p, cx));
+            ix += 1;
+        }
+        let total = self.row_count();
+        let scrolls = total > max_vis;
+        if scrolls {
+            list = list.pr_3();
+        }
+
+        let hint_text = match self.hint {
+            IndexHint::Building => Some(crate::t!("File index is building — showing open, bookmarked and recent folders")),
+            IndexHint::Off => Some(crate::t!("Enable the file index in Settings to search all drives")),
+            IndexHint::Ready => None,
+        };
+        let footer_tip = if self.mode == JumpMode::PickerFolder {
+            crate::t!("Enter: Go to folder  ·  Esc: Close")
+        } else {
+            crate::t!("Enter: Go / Open  ·  Ctrl+Enter: Show in folder  ·  Esc: Close")
+        };
+
+        let popover = v_flex()
+            .id("picker-quick-popover")
+            .absolute()
+            .bottom(px(48.))
+            .left_0()
+            .w_full()
+            .max_w(px(820.))
+            .p_2()
+            .gap_1p5()
+            .rounded(theme::RADIUS)
+            .bg(p.card_bg)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.keep_open_on_blur = true;
+                    cx.stop_propagation();
+                }),
+            )
+            .child(div().relative().child(list).when(scrolls, |d| {
+                d.child(
+                    gpui_kit::component::scroll::Scrollbar::vertical(&self.scroll)
+                        .id("picker-quick-scrollbar")
+                        .mode(gpui_kit::component::scroll::ScrollbarMode::Always),
+                )
+            }))
+            .when(total == 0, |d| {
+                d.child(div().p_3().text_sm().text_color(p.text_secondary).child(crate::t!("No matching folders or files")))
+            })
+            .child(
+                h_flex()
+                    .px_2()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(p.divider)
+                    .justify_between()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(p.text_tertiary)
+                    .child(footer_tip)
+                    .when_some(hint_text, |d, h| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h))),
+            );
+
+        deferred(popover).with_priority(2).into_any_element()
+    }
+}
+
+impl Render for PickerQuickBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::for_window(window);
+        let st = cx.global::<crate::settings::Settings>();
+        let windows_theme = st.windows_file_explorer_theme;
+        let compact = st.compact_window;
+        let focused = self.is_focused(window, cx);
+        let active = self.open || focused;
+        let has_query = !self.input.read(cx).value().is_empty();
+
+        let search_box = h_flex()
+            .id("pqb-search-box")
+            .flex_1()
+            .min_w_0()
+            .h(px(32.))
+            .px_2()
+            .gap_1()
+            .items_center()
+            .rounded(theme::RADIUS_SM)
+            .bg(p.hover)
+            .border_1()
+            .border_color(if active { p.accent } else { p.border })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.open {
+                        this.open = true;
+                        cx.emit(PickerBarEvent::RequestRefresh);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    crate::text_menu::input(&self.input)
+                        .appearance(false)
+                        .prefix(Icon::new(L::Search).size(px(14.)).text_color(if active { p.accent } else { p.text_secondary })),
+                ),
+            )
+            .when(has_query, |d| {
+                d.child(
+                    div()
+                        .id("pqb-clear")
+                        .size(px(22.))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.card_bg))
+                        .child(Icon::new(L::X).size(px(12.)).text_color(p.text_secondary))
+                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::t!("Temizle")).build(w, cx))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.keep_open_on_blur = true;
+                                cx.stop_propagation();
+                                this.input.update(cx, |s, cx| {
+                                    s.set_value("", window, cx);
+                                    s.focus(window, cx);
+                                });
+                                this.on_query_change(window, cx);
+                            }),
+                        ),
+                )
+            });
+
+        let list_btn = div()
+            .id("pqb-folders")
+            .h(px(32.))
+            .px_2()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_SM)
+            .cursor_pointer()
+            .border_1()
+            .border_color(if self.open { p.accent } else { p.border })
+            .bg(if self.open { p.selection } else { p.card_bg })
+            .hover(|d| d.bg(p.hover))
+            .child(Icon::new(L::FolderOpen).size(px(15.)).text_color(if self.open { p.accent } else { p.text_secondary }))
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::t!("Open folders, bookmarks & recent (Ctrl+G)")).build(w, cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    if this.open {
+                        this.close(false, window, cx);
+                        cx.emit(PickerBarEvent::Dismiss);
+                    } else {
+                        this.keep_open_on_blur = true;
+                        this.focus_and_open(window, cx);
+                    }
+                }),
+            );
+
+        let popover = self.open.then(|| self.render_popover(&p, window, cx));
+
+        div()
+            .id("picker-quick-bar-host")
+            .relative()
+            .flex_shrink_0()
+            .when(!windows_theme && !compact, |d| d.mx_2().mt_1p5().mb_2())
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let n = this.row_count();
+                match ev.keystroke.key.as_str() {
+                    "down" => {
+                        if !this.open {
+                            this.open = true;
+                            cx.emit(PickerBarEvent::RequestRefresh);
+                        } else if n > 0 {
+                            this.selected = (this.selected + 1) % n;
+                            this.scroll.scroll_to_item(this.selected);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "up" if this.open && n > 0 => {
+                        this.selected = (this.selected + n - 1) % n;
+                        this.scroll.scroll_to_item(this.selected);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    "enter" if ev.keystroke.modifiers.control && this.open => {
+                        cx.stop_propagation();
+                        this.activate_selected(true, window, cx);
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        this.close(true, window, cx);
+                        cx.emit(PickerBarEvent::Dismiss);
+                    }
+                    _ => {}
+                }
+            }))
+            .children(popover)
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .gap_2()
+                    .items_center()
+                    .when(!windows_theme && !compact, |d| d.rounded(theme::RADIUS).border_1().border_color(p.border).bg(p.card_bg))
+                    .when(windows_theme || compact, |d| d.border_t_1().border_color(p.divider).bg(p.bar_bg))
+                    .child(search_box)
+                    .child(list_btn),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // not `super::*`: gpui's `test` macro would shadow the built-in one
@@ -716,6 +1282,23 @@ mod tests {
                 (r"C:\Users\me\Downloads".to_string(), Origin::Recent),
             ]
         );
+    }
+
+    #[test]
+    fn pickers_exclude_ftp_and_sftp_but_keep_unc_with_or_without_query() {
+        let locals = [
+            dir("ftp://host/share", Origin::OpenRustyFiles),
+            dir("sftp://host/share", Origin::Recent),
+            dir(r"\\nas\share", Origin::OpenExplorer),
+        ];
+        for query in ["", "share"] {
+            for mode in [JumpMode::PickerOpen, JumpMode::PickerSave, JumpMode::PickerFolder] {
+                let (_, rows) = merge_rows(mode, None, query, &locals, &[]);
+                assert_eq!(rows, &locals[2..], "{mode:?}, query {query:?}");
+            }
+            let (_, rows) = merge_rows(JumpMode::Workspace, None, query, &locals, &[]);
+            assert!(locals.iter().all(|e| rows.contains(e)), "workspace query {query:?}");
+        }
     }
 
     #[test]
