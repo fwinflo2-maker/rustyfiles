@@ -11909,3 +11909,11 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
+
+[[patch.unused]]
+name = "velopack_bins"
+version = "1.2.161"
+
+[[patch.unused]]
+name = "velopack_l18n"
+version = "1.2.161"

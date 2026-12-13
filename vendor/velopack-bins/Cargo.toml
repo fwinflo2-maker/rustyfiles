@@ -1,0 +1,117 @@
+[workspace]
+
+[package]
+name = "velopack_bins"
+publish = false
+version = "1.2.161"
+authors = ["Velopack Ltd, Caelan Sayler <git@caesay.com>"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.75"
+
+# Vendored from the Velopack 1.2.161 workspace (src/bins), so Setup.exe and
+# Update.exe are built from this tree with one change (see VENDORED-BINS.md).
+# Versions are the pins of upstream's [workspace.dependencies] at 1.2.161.
+
+[features]
+windows = []
+
+[lib]
+name = "velopack_bins"
+path = "src/lib.rs"
+doctest = false
+
+[[bin]]
+name = "setup"
+path = "src/setup.rs"
+required-features = ["windows"]
+
+[[bin]]
+name = "stub"
+path = "src/stub.rs"
+required-features = ["windows"]
+
+[[bin]]
+name = "update"
+path = "src/update.rs"
+
+[[bin]]
+name = "testapp"
+path = "src/testapp.rs"
+
+[dependencies]
+velopack = { path = "../velopack", features = ["file-logging", "public-utils"] }
+anyhow = "1.0"
+thiserror = "2.0"
+rand = "0.10"
+log = "0.4"
+simplelog = "0.12"
+clap = "4.6"
+semver = "1.0"
+chrono = "0.4"
+lazy_static = "1.5"
+strum = { version = "0.28", features = ["derive"] }
+derivative = "2.2"
+glob = "0.3"
+remove_dir_all = "1.0"
+time = "0.3"
+os_info = "3.15"
+bitflags = "2.13"
+regex = "1.13"
+normpath = "1.5"
+simple-stopwatch = "0.1"
+wait-timeout = "0.2"
+pretty-bytes-rust = "0.3"
+log-panics = "2.1"
+zstd = "0.14"
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+walkdir = "2.5"
+sha1_smol = "1.0"
+rayon = "1"
+progress-streams = "1.1"
+velopack_l18n = { path = "../velopack-l18n" }
+
+[target.'cfg(target_os="linux")'.dependencies]
+waitpid-any = "0.3"
+libc = "0.2"
+
+[target.'cfg(target_os="macos")'.dependencies]
+waitpid-any = "0.3"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+fs_extra = "1.3"
+memmap2 = "0.9"
+fast_image_resize = "6"
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Win32_System_Environment",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_ProcessStatus",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+] }
+webview2-com-sys = "0.39"
+libloading = "0.8"
+strsim = "0.9"
+same-file = "1.0"
+winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3.27"
+ntest = "0.9"
+pretty_assertions = "1.4"
+serial_test = "3.2"
+
+[build-dependencies]
+semver = "1.0"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
