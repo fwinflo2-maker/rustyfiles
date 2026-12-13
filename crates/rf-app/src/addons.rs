@@ -166,6 +166,39 @@ pub fn program(id: &str) -> Option<PathBuf> {
     Some(dir_of(id)?.join(&i.version).join(&i.exe))
 }
 
+/// The folder that stays put across updates, like the browser extension's: `current`, beside the version folders.
+const CURRENT_DIR: &str = "current";
+
+/// The stable program of `id`: a file link named as the program inside `current`, refreshed to name the
+/// installed build, so a path stored anywhere (the Task Manager replacement's `Debugger` value, issue 2247)
+/// keeps working across an add-on update — the version folders move with each install, and `install` removes
+/// the older ones. `None` when the add-on is not installed or the link cannot be made (the caller then falls
+/// back to [`program`]). On Windows a file symlink needs no administrator for an ordinary user only with
+/// Developer Mode on, so a hard link is tried first: it needs none, lives on the same volume (the add-on
+/// folder and `current` are neighbours), and names the very file `program` does.
+pub fn current_program(id: &str) -> Option<PathBuf> {
+    current_in(&dir_of(id)?, &program(id)?)
+}
+
+/// Makes (or keeps) the `current` link to `exe` inside `dir` and gives its path. The link-making half of
+/// [`current_program`], on a folder the caller names.
+fn current_in(dir: &Path, exe: &Path) -> Option<PathBuf> {
+    let d = dir.join(CURRENT_DIR);
+    std::fs::create_dir_all(&d).ok()?;
+    let link = d.join(exe.file_name()?);
+    if !link.is_file() {
+        let _ = std::fs::remove_file(&link);
+        #[cfg(windows)]
+        let made = std::fs::hard_link(exe, &link).or_else(|_| std::os::windows::fs::symlink_file(exe, &link));
+        #[cfg(not(windows))]
+        let made = std::fs::hard_link(exe, &link).or_else(|_| std::os::unix::fs::symlink(exe, &link));
+        if made.is_err() {
+            return None;
+        }
+    }
+    link.is_file().then_some(link)
+}
+
 /// Whether `a` is a newer version than `b` (dotted numbers; a part that is not a number counts as 0).
 pub fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).take(3).map(|p| p.parse().unwrap_or(0)).collect() };
@@ -429,8 +462,8 @@ pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            // (the browser extension's folder is no version: it stays where the browser knows it)
-            if e.path().is_dir() && n != info.version && n != EXTENSION_DIR && !n.starts_with('.') {
+            // (the browser extension's folder and the stable `current` program's folder are no versions: they stay)
+            if e.path().is_dir() && n != info.version && n != EXTENSION_DIR && n != CURRENT_DIR && !n.starts_with('.') {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -556,6 +589,36 @@ mod tests {
         assert!(unpack_extension(&dir, &wrong, &|| false).is_err());
         assert_eq!(extension_version_in(&dir).as_deref(), Some("0.2.0"));
         assert!(!dir.join(".extension.zip").exists() && !dir.join(".extension.tmp").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The stable `current` program is one path across versions (issue 2247 review): the link made for the
+    /// first version names the second once it is refreshed, and the path itself never moves even though the
+    /// version folders do. Exercises the link-making half directly (no installed.json dance).
+    #[test]
+    #[cfg(any(windows, unix))]
+    fn the_current_link_stays_one_path_across_versions() {
+        let base = scratch_file("current");
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("addon");
+        let make = |version: &str| {
+            let v = dir.join(version);
+            std::fs::create_dir_all(&v).unwrap();
+            std::fs::write(v.join("x.exe"), version.as_bytes()).unwrap();
+            v.join("x.exe")
+        };
+        let first = make("1.0.0");
+        let link = current_in(&dir, &first).unwrap();
+        assert_eq!(link, dir.join("current").join("x.exe"));
+        assert_eq!(std::fs::read(&link).unwrap(), b"1.0.0");
+        // an update: a new version folder, the old one gone (what install() does)
+        let second = make("2.0.0");
+        std::fs::remove_dir_all(dir.join("1.0.0")).unwrap();
+        // a hard link would still name the (removed) first file's data; refreshing drops it and re-links
+        let _ = std::fs::remove_file(&link);
+        let refreshed = current_in(&dir, &second).unwrap();
+        assert_eq!(refreshed, link);
+        assert_eq!(std::fs::read(&refreshed).unwrap(), b"2.0.0");
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -39,19 +39,6 @@ pub enum Replacement {
     Other { value: String },
 }
 
-/// The current state, read without administrator rights (the key is world-readable). `addon` is HyperTask's
-/// program as installed ([`crate::addons::program`] in rf-app), or `None` when it is not installed; the
-/// value counts as ours when it names that program.
-pub fn replacement(addon: Option<&Path>) -> Replacement {
-    match debugger_value() {
-        None => Replacement::Windows,
-        Some(value) => match addon {
-            Some(exe) if same_program(&value, &exe.to_string_lossy()) => Replacement::Ours { path: value },
-            _ => Replacement::Other { value },
-        },
-    }
-}
-
 /// The `Debugger` value's text, or `None` when there is none (or it cannot be read).
 fn debugger_value() -> Option<String> {
     let key = windows_registry::LOCAL_MACHINE.open(IFEO_TASKMGR).ok()?;
@@ -79,6 +66,31 @@ pub fn same_program(value: &str, exe: &str) -> bool {
         s.trim().trim_matches('"').replace('/', "\\").to_lowercase()
     }
     !exe.is_empty() && norm(value) == norm(exe)
+}
+
+/// Whether a `Debugger` value points at HyperTask at all, whichever build wrote it: the stable `current`
+/// program, or a versioned add-on path (`…\addons\hypertask\<version>\hypertask.exe`). This is how restore
+/// and the switch's truth are judged when the add-on is not installed, so turning the switch off still
+/// works after HyperTask was removed (issue 2247 review).
+pub fn is_hypertask_value(value: &str) -> bool {
+    let exe = value.trim().trim_matches('"');
+    let mut parts = exe.rsplit(['\\', '/']);
+    parts.next().is_some_and(|name| name.eq_ignore_ascii_case("hypertask.exe"))
+}
+
+/// The current state, read without administrator rights (the key is world-readable). `addon` is HyperTask's
+/// program as installed ([`crate::addons::program`] in rf-app), or `None` when it is not installed; the
+/// value counts as ours when it points at a HyperTask program (see [`is_hypertask_value`]), so the state
+/// survives the add-on being updated or removed.
+pub fn replacement(addon: Option<&Path>) -> Replacement {
+    match debugger_value() {
+        None => Replacement::Windows,
+        Some(value) if is_hypertask_value(&value) => Replacement::Ours { path: value },
+        Some(value) => match addon {
+            Some(exe) if same_program(&value, &exe.to_string_lossy()) => Replacement::Ours { path: value },
+            _ => Replacement::Other { value },
+        },
+    }
 }
 
 /// Whether this process runs as administrator (`TokenElevation`).
@@ -143,11 +155,13 @@ pub fn replace_elevated(addon: &Path) -> Outcome {
     run_elevated(REPLACE_ARG, Some(addon))
 }
 
-/// Turns the replacement off in an elevated copy: only a value pointing at `addon` is removed. Blocks
-/// until the copy ends: call it off the interface thread.
+/// Turns the replacement off in an elevated copy. No path is needed: restore judges the value by the
+/// program it names ([`is_hypertask_value`]), so it works after the add-on was updated or removed — the
+/// case where it matters most, since a stale value would otherwise leave Task Manager unstartable.
+/// Blocks until the copy ends: call it off the interface thread.
 #[cfg(windows)]
-pub fn restore_elevated(addon: &Path) -> Outcome {
-    run_elevated(RESTORE_ARG, Some(addon))
+pub fn restore_elevated() -> Outcome {
+    run_elevated(RESTORE_ARG, None)
 }
 
 #[cfg(not(windows))]
@@ -156,7 +170,7 @@ pub fn replace_elevated(_addon: &Path) -> Outcome {
 }
 
 #[cfg(not(windows))]
-pub fn restore_elevated(_addon: &Path) -> Outcome {
+pub fn restore_elevated() -> Outcome {
     Outcome::Refused
 }
 
@@ -233,6 +247,9 @@ pub fn helper_main(flag: &str, args: &[String]) -> i32 {
             let exe = Path::new(path);
             let Some(data) = debugger_data(exe) else { return 2 };
             match replacement(Some(exe)) {
+                // (already replaced — by us, or by HyperTask's own switch: the same value, one switch.
+                // Rewriting it to the path we were given would only churn; the stable path is refreshed
+                // by the caller before it starts us)
                 Replacement::Ours { .. } => 0,
                 Replacement::Other { .. } => 2,
                 Replacement::Windows => match set_debugger(&data) {
@@ -268,20 +285,16 @@ fn set_debugger(data: &str) -> std::io::Result<()> {
     key.set_string(DEBUGGER, data).map_err(|e| std::io::Error::other(e.to_string()))
 }
 
-/// Removes the `Debugger` value, but only when it points at a program named `hypertask.exe`: another
+/// Removes the `Debugger` value, but only when it points at HyperTask ([`is_hypertask_value`]): another
 /// program's value (Process Explorer, a debugger) is left alone and reported as an error. A value that has
-/// just been removed by someone else is success.
+/// just been removed by someone else is success. The check needs no installed add-on, so restore works
+/// after HyperTask was updated or removed (the stale-value case the review flagged).
 fn restore_value() -> std::io::Result<()> {
     let value = debugger_value();
     match value {
         None => Ok(()),
         Some(v) => {
-            let exe = v.trim().trim_matches('"');
-            let ours = exe
-                .rsplit(['\\', '/'])
-                .next()
-                .is_some_and(|name| name.eq_ignore_ascii_case("hypertask.exe"));
-            if !ours {
+            if !is_hypertask_value(&v) {
                 return Err(std::io::Error::other(format!("the Task Manager replacement points at {v}, not at HyperTask")));
             }
             let key = windows_registry::LOCAL_MACHINE.open(IFEO_TASKMGR).map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -318,11 +331,24 @@ mod tests {
     }
 
     #[test]
+    fn any_hypertask_path_counts_as_ours() {
+        // (the stable current program, a versioned add-on path, HyperTask's own install: all one switch)
+        assert!(is_hypertask_value(r#""C:\data\addons\hypertask\current\hypertask.exe""#));
+        assert!(is_hypertask_value(r#""C:\data\addons\hypertask\0.1.0\hypertask.exe""#));
+        assert!(is_hypertask_value(r"C:\tools\HYPERTASK.EXE"));
+        assert!(is_hypertask_value("c:/tools/hypertask.exe"));
+        assert!(!is_hypertask_value(r"C:\tools\procexp64.exe"));
+        assert!(!is_hypertask_value(r"C:\tools\hypertask.exe.bak"));
+        assert!(!is_hypertask_value(""));
+        // (the same_program check still pins an exact path where one is known)
+        let exe = r"C:\data\addons\hypertask\0.1.1\hypertask.exe";
+        assert!(same_program("\"C:\\data\\addons\\hypertask\\0.1.1\\hypertask.exe\"", exe));
+        assert!(!same_program(r"C:\data\addons\hypertask\0.1.0\hypertask.exe", exe));
+    }
+
+    #[test]
     fn only_hypertask_exe_is_ours_to_remove() {
-        let ours = |v: &str| {
-            let exe = v.trim().trim_matches('"');
-            exe.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("hypertask.exe"))
-        };
+        let ours = is_hypertask_value;
         assert!(ours(r#""C:\data\addons\hypertask\0.1.0\hypertask.exe""#));
         assert!(ours(r"C:\tools\HYPERTASK.EXE"));
         assert!(!ours(r"C:\tools\procexp64.exe"));

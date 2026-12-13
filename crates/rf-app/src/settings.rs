@@ -1525,9 +1525,11 @@ pub struct Settings {
     /// installed, not Windows' own (off; issue 1096).
     pub dock_hypertask: bool,
     /// Ctrl+Shift+Esc (and every other start of `taskmgr.exe`) opens the HyperTask add-on instead of Windows' Task Manager, by the
-    /// Image File Execution Options `Debugger` value an elevated copy writes (off; issue 2247). The switch is the user's wish, not
-    /// the registry's say-so: it is kept in step with the value (see `settings::update`), so the switch never promises what Windows
-    /// did not grant.
+    /// Image File Execution Options `Debugger` value an elevated copy writes (off; issue 2247). This is the one switch for the
+    /// value: HyperTask's own copy (hypertask#4) writes the same value, and both sides read it as "ours" when it points at a
+    /// HyperTask program, whichever wrote it — so there is one switch's worth of state, not two. The switch is the user's wish,
+    /// not the registry's say-so: it is kept in step with the value (see `settings::update`), so the switch never promises what
+    /// Windows did not grant. Turning it off works with the add-on missing: restore judges the value by the program it names.
     pub ctrl_shift_esc_hypertask: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
@@ -2815,17 +2817,24 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     // The Ctrl+Shift+Esc switch (issue 2247) asks Windows for administrator permission and waits for the
     // elevated copy, so it runs in the background; the answer comes back on the interface thread, which
     // then puts the switch back to the registry's truth when the write did not hold, and says why.
+    // Turning it off needs no installed add-on: restore judges the value by the program it names, so an
+    // uninstalled or updated HyperTask cannot leave a stale Debugger behind (the review's stale-value case).
+    // Enabling points the value at the stable `current` program (see `addons::current_program`), refreshed
+    // here, so an add-on update does not strand it on a version folder that install() then deletes.
     if s.ctrl_shift_esc_hypertask != old.ctrl_shift_esc_hypertask {
         let want = s.ctrl_shift_esc_hypertask;
-        let addon = crate::addons::program("hypertask");
+        let stable = if want { crate::addons::current_program("hypertask") } else { None };
         cx.spawn(async move |cx| {
             let outcome = cx
                 .background_spawn(async move {
                     use rf_win::dock::replace_taskmgr::{Outcome, replace_elevated, restore_elevated};
-                    match (want, addon.as_deref()) {
-                        (true, Some(exe)) => replace_elevated(exe),
-                        (false, Some(exe)) => restore_elevated(exe),
-                        _ => Outcome::Refused,
+                    if want {
+                        match stable.as_deref() {
+                            Some(exe) => replace_elevated(exe),
+                            None => Outcome::Refused,
+                        }
+                    } else {
+                        restore_elevated()
                     }
                 })
                 .await;
