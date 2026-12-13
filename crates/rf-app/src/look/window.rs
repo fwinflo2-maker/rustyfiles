@@ -570,8 +570,10 @@ impl LookWindow {
             .gap_0p5()
             .items_center()
             .child(self.button("look-pin", if self.pinned { L::PinOff } else { L::Pin }, t!("Sabitle").into(), self.pinned, p).on_click(
-                cx.listener(|_, _, _, cx| {
-                    cx.defer(super::LookManager::pin_current);
+                cx.listener(|_, _, window, cx| {
+                    if let Some(h) = window.window_handle().downcast::<LookWindow>() {
+                        cx.defer(move |cx| super::LookManager::toggle_pin(h, cx));
+                    }
                 }),
             ))
             .child(self.button("look-top", L::Layers, t!("Üstte tut").into(), self.topmost, p).on_click(cx.listener(|v, _, _, cx| {

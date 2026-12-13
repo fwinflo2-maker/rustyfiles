@@ -244,6 +244,31 @@ impl LookManager {
         Self::report_windows(cx);
     }
 
+    /// The pin button of one window (issue 2381: it only ever pinned so a pinned preview could not be unpinned).
+    /// Unpinned with no active window it becomes the active one again so the next preview reuses it.
+    pub fn toggle_pin(h: WindowHandle<LookWindow>, cx: &mut App) {
+        Self::report_windows(cx);
+        let Ok(pinned) = h.read_with(cx, |v, _| v.pinned) else { return };
+        if pinned {
+            Self::global(cx).pinned.retain(|p| *p != h);
+            if Self::global(cx).active.is_none() {
+                Self::global(cx).active = Some(h);
+            }
+        } else {
+            if Self::global(cx).active == Some(h) {
+                Self::global(cx).active = None;
+            }
+            if !Self::global(cx).pinned.contains(&h) {
+                Self::global(cx).pinned.push(h);
+            }
+        }
+        let _ = h.update(cx, |v, _, cx| {
+            v.pinned = !pinned;
+            cx.notify();
+        });
+        Self::report_windows(cx);
+    }
+
     pub fn is_visible(cx: &mut App) -> bool {
         Self::with_active(cx, |_, _, _| ()).is_some()
     }
