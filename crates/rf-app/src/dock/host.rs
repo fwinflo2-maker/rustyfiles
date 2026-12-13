@@ -26,7 +26,7 @@
 //! shows or hides a window is made from a foreground-executor task, which runs from the message loop with nothing borrowed (this is
 //! also how GPUI's own `Window::resize` does it).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -112,6 +112,7 @@ pub struct Prefs {
     pub side_same: bool,
     /// Independent side-island scale in percent (75..=150).
     pub side_size: u8,
+    pub center_start: bool,
     /// The right island's own buttons: their order and the hidden ones (the island draws them from the settings; kept here to see a change).
     pub status: [Vec<String>; 2],
     /// The left island's search: a field, a button, or none.
@@ -164,6 +165,7 @@ impl Prefs {
             side_tall: s.dock_side_tall,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
+            center_start: s.dock_center_start,
             status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
             search: s.dock_search,
             start_main_only: s.dock_start_main_only,
@@ -226,7 +228,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         monitors: old.all_monitors != new.all_monitors,
         apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.window_titles != new.window_titles,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
-        side: old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
+        side: old.center_start != new.center_start || old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
@@ -345,6 +347,7 @@ struct Dock {
     widths: Widths,
     /// The last layout (see [`Geo`]); `None` until a monitor has been seen.
     geo: Option<Geo>,
+    joined_start_rect: Cell<Option<Rect>>,
     /// What the islands hold at this width (see `rf_win::dock::monitors::content`).
     content: Content,
     /// How many launchers stand at the left island's right end (the pinned apps that are not running, with `dock_pins_left`): what the
@@ -391,8 +394,6 @@ pub struct Host {
     next_id: u32,
     /// The monitor the panels, the app menu and the previews work on (see the top of this file).
     active: MonId,
-    /// The width of the clock block (dock units): the secondary right islands are made of it and the bell.
-    clock_width: f32,
     prefs: Prefs,
     settings_stamp: Option<SystemTime>,
     /// The Dock's switch (`dock_enabled`) as this host last read it: a host that has seen it on stops when it reads it off
@@ -409,7 +410,6 @@ pub struct Host {
     /// The primary monitor as the last layout saw it: a layout event that comes from another monitor's change does not move the home
     /// dock, and a panel open on the home dock stays where it is for it.
     last_primary: Option<MonitorInfo>,
-    /// Our hide of Explorer's taskbar is in force: the work areas of the monitors with a dock of ours hold the docks' bands.
     hide_in_force: bool,
 }
 
@@ -444,6 +444,11 @@ impl Host {
         if dock.id.is_home() {
             self.system.as_ref().and_then(|s| s.placement_area()).or_else(|| rf_win::dock::primary_monitor().map(|m| (m, m.work)))
         } else {
+            if !crate::shell::live::holds_edges()
+                && let Some(area) = self.system.as_ref().and_then(|system| system.anchored_area(dock.name.as_deref(), dock.monitor))
+            {
+                return Some((dock.monitor, area));
+            }
             let told: &[i32] = if self.hide_in_force { &dock.told_bands } else { &[] };
             let edge = self.prefs.position;
             let area = monitors::placement_area(layout::edge_axes(dock.monitor.rect, edge), layout::edge_axes(dock.monitor.work, edge), told);
@@ -459,9 +464,13 @@ impl Host {
     /// The layout for a dock's display as it is now.
     fn compute_geo(&self, dock: &Dock) -> Option<Geo> {
         let (mon, area) = self.area_of(dock)?;
+        let mut widths = dock.widths;
+        if !self.content_of(dock).bell {
+            widths.right -= plan::RIGHT_GAP + plan::BUTTON;
+        }
         let size = fitted_factor(self.prefs.size, &mon, self.prefs.position);
         let side_size = fitted_side_factor(&self.prefs, &mon);
-        Some(geo_for(&mon, area, dock.widths, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.left_centre, self.prefs.position))
+        Some(geo_for(&mon, area, widths, size, side_size, &self.prefs))
     }
 
     /// The scale and the size factor a dock is drawn at.
@@ -486,8 +495,9 @@ impl Host {
         let side_unit = rf_win::dock::size::unit(mon.scale(), fitted_side_factor(&self.prefs, &mon)).max(0.01);
         // (on the right edge the side islands stand, and are measured along it: issue 2192)
         let vertical = self.prefs.position == DockEdge::Right;
-        let (left_field, right_with_bell) = plan::secondary_lengths(vertical, Search::Field, self.clock_width, true);
-        let (left_button, _) = plan::secondary_lengths(vertical, Search::Button, self.clock_width, true);
+        // (only the left lengths are wanted here: the right island's width is the one it reported, `dock.widths.right`)
+        let (left_field, _) = plan::secondary_lengths(vertical, Search::Field, 0.0, true);
+        let (left_button, _) = plan::secondary_lengths(vertical, Search::Button, 0.0, true);
         // (the launchers at the left island's right end are part of what it wants, so the search field gives way before the middle
         // island is squeezed: issue 3072)
         let pins = super::left::pins_extra(dock.left_pins);
@@ -498,7 +508,7 @@ impl Host {
                 area: layout::edge_axes(area, self.prefs.position).width() as f32 / side_unit,
                 left_field,
                 left_button,
-                right_with_bell,
+                right_with_bell: dock.widths.right,
                 middle: dock.widths.middle * (unit / side_unit),
             },
         )
@@ -517,12 +527,19 @@ impl Host {
 /// `side_tall`: the side islands are as tall as the middle one (the setting); the layout then gives them at least that height at rest.
 /// `apps_left`: the middle island beside the left one (the bottom edge only, issue 2004).
 /// `left_centre`: the left island this many design units before the middle one, the two centred together (the bottom edge only,
-/// issue 971).
-fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: f32, side_tall: bool, apps_left: bool, left_centre: Option<u8>, edge: DockEdge) -> Geo {
+/// issue 971); with `center_start` the Start button stands in the middle island instead, so it does not apply.
+fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: f32, prefs: &Prefs) -> Geo {
+    let edge = prefs.position;
     let scale = mon.scale();
     let unit = rf_win::dock::size::unit(scale, size);
     let side_unit = rf_win::dock::size::unit(scale, side_size);
-    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge == DockEdge::Right, edge, apps_left, left_centre.map(f32::from));
+    let left_centre = if prefs.center_start { None } else { prefs.left_centre.map(f32::from) };
+    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, prefs.side_tall || edge == DockEdge::Right, edge, prefs.apps_left, left_centre);
+    let islands = if prefs.center_start && !prefs.apps_left {
+        layout::center_start_on_edge(islands, mon.rect, unit, widths.middle, edge)
+    } else {
+        islands
+    };
     Geo {
         scale,
         unit,
@@ -562,7 +579,7 @@ pub(crate) fn secondary_dock_monitors(cx: &App) -> Vec<String> {
 
 /// Start and search stand in the middle with the apps ("Start and search in the middle"): on a bottom dock, apps not on the left.
 pub fn start_in_middle(cx: &App) -> bool {
-    cx.try_global::<Host>().is_some_and(|h| h.prefs.left_centre.is_some() && !h.prefs.apps_left && h.prefs.position == DockEdge::Bottom)
+    cx.try_global::<Host>().is_some_and(|h| h.prefs.left_centre.is_some() && !h.prefs.center_start && !h.prefs.apps_left && h.prefs.position == DockEdge::Bottom)
 }
 
 pub fn vertical(cx: &App) -> bool {
@@ -575,6 +592,39 @@ pub fn size_drag_active(cx: &App) -> bool {
 
 fn host_mut(cx: &mut App) -> Option<&mut Host> {
     if cx.has_global::<Host>() { Some(cx.global_mut::<Host>()) } else { None }
+}
+
+pub fn center_start(cx: &App) -> bool {
+    cx.try_global::<Host>().map_or_else(
+        || cx.try_global::<Settings>().is_some_and(|settings| settings.dock_center_start),
+        |host| host.prefs.center_start,
+    )
+}
+
+pub(super) fn report_joined_start_rect(mon: MonId, rect: Option<Rect>, cx: &App) {
+    if let Some(dock) = cx.try_global::<Host>().and_then(|host| host.dock(mon)) {
+        dock.joined_start_rect.set(rect);
+    }
+}
+
+pub(super) fn joined_start_button_rect_on(mon: MonId, cx: &App) -> Option<Rect> {
+    let host = cx.try_global::<Host>()?;
+    if !host.prefs.center_start || (host.prefs.start_main_only && !mon.is_home()) {
+        return None;
+    }
+    let dock = host.dock(mon)?;
+    dock.joined_start_rect.get().or_else(|| {
+        let labels = cx.try_global::<Settings>().is_some_and(|settings| settings.dock_labels);
+        dock.geo.and_then(|geometry| joined_start_rect_from_geo(geometry, labels, host.prefs.position))
+    })
+}
+
+fn joined_start_rect_from_geo(geo: Geo, labels: bool, edge: DockEdge) -> Option<Rect> {
+    let glass = layout::edge_axes(geo.glass(Kind::Middle), edge);
+    let left = glass.left + layout::px(layout::DOCK_PADDING, geo.unit);
+    let width = layout::px(layout::ICON_REST, geo.unit);
+    let top = glass.bottom - layout::px(super::middle::icon_baseline(labels) + layout::ICON_REST, geo.unit);
+    (glass.right - left >= width).then_some(layout::edge_axes(Rect::new(left, top, left + width, top + width), edge))
 }
 
 // ---------------------------------------------------------------- what the views and the panels ask
@@ -607,11 +657,6 @@ pub fn current_glass_rect_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rect> {
     let dock = cx.try_global::<Host>()?.dock(mon)?;
     let glass = dock.geo?.glass(kind);
     Some(if kind == Kind::Middle { glass } else { layout::edge_axes(lowered_rect(layout::edge_axes(glass, dock_edge(cx)), dock.side_drop), dock_edge(cx)) })
-}
-
-/// [`current_glass_rect_on`] for the dock in use.
-pub fn current_glass_rect(kind: Kind, cx: &App) -> Option<Rect> {
-    current_glass_rect_on(active(cx), kind, cx)
 }
 
 /// The glass of this monitor's dock that is FULL height, as one rectangle: what a window docked to the band's edge is measured against
@@ -648,6 +693,12 @@ pub fn monitor_work(cx: &App) -> Option<(f32, Rect)> {
     Some((mon.scale(), mon.work))
 }
 
+pub fn monitor_work_on(mon: MonId, cx: &App) -> Option<(f32, Rect)> {
+    let host = cx.try_global::<Host>()?;
+    let (monitor, _) = host.area_of(host.dock(mon)?)?;
+    Some((monitor.scale(), monitor.work))
+}
+
 /// The home (primary) monitor's scale and work area: what the tray strip, which is the home dock's, works from.
 pub fn home_work(cx: &App) -> Option<(f32, Rect)> {
     let (mon, _) = cx.try_global::<Host>()?.area()?;
@@ -682,15 +733,15 @@ pub fn weather_room(cx: &App) -> Option<(f32, f32, f32)> {
     Some((geo.area_width as f32 / su, home.widths.right, home.widths.middle * (geo.unit / su)))
 }
 
-/// An island's window on the home monitor: for the tray strip, which takes the keyboard for the home dock's right island.
-pub fn home_island_window(kind: Kind, cx: &App) -> Option<(AnyWindowHandle, isize)> {
-    cx.try_global::<Host>()?.home().placed_of(kind).map(|p| (p.handle, p.hwnd))
-}
-
 /// An island's window on this monitor's dock: for the grown glass, which raises the island it grew from (its own monitor's, whatever
 /// the pointer has made the active one since).
 pub fn island_window_on(mon: MonId, kind: Kind, cx: &App) -> Option<(AnyWindowHandle, isize)> {
     cx.try_global::<Host>()?.dock(mon)?.placed_of(kind).map(|p| (p.handle, p.hwnd))
+}
+
+pub(super) fn right_display_on(mon: MonId, cx: &mut App) -> Option<DisplayId> {
+    let (island, _) = island_window_on(mon, Kind::Right, cx)?;
+    island.update(cx, |_, window, cx| crate::theme::popup_display(window, cx)).ok().flatten()
 }
 
 /// An island's glass on the active monitor (its tone is the panel's).
@@ -704,6 +755,11 @@ pub fn active_left_glass(cx: &App) -> Option<(MonId, Rc<RefCell<IslandGlass>>)> 
 pub fn island_glass(kind: Kind, cx: &App) -> Option<Rc<RefCell<IslandGlass>>> {
     let h = cx.try_global::<Host>()?;
     h.active_dock().placed_of(kind).map(|p| p.glass.clone())
+}
+
+/// An island's glass on `mon`'s dock.
+pub fn glass_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rc<RefCell<IslandGlass>>> {
+    cx.try_global::<Host>()?.dock(mon)?.placed_of(kind).map(|p| p.glass.clone())
 }
 
 /// The right island's view of the dock on this monitor (a panel that grows out of it tells it to draw again when the growth starts and ends).
@@ -791,6 +847,10 @@ pub fn env_on(mon: MonId, cx: &App) -> Env {
 pub fn dock_monitors(cx: &App) -> Vec<(MonId, MonitorInfo)> {
     let Some(h) = cx.try_global::<Host>() else { return Vec::new() };
     h.docks.iter().filter_map(|d| h.area_of(d).map(|(m, _)| (d.id, m))).collect()
+}
+
+pub(super) fn monitor_handle_on(mon: MonId, cx: &App) -> isize {
+    cx.try_global::<Host>().and_then(|host| host.dock(mon).and_then(|dock| host.area_of(dock))).map_or(0, |(monitor, _)| monitor.handle)
 }
 
 /// What apps the dock on this monitor shows: the rule and the monitor (its handle) it is applied for. Everywhere (nothing is asked about
@@ -1043,7 +1103,6 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
 /// (a rest region here would cut off an icon that is grown at this moment), so it is only told to draw again, and the region it was
 /// last given is forgotten so that the view's next frame sets it for the new window even if its pieces came out the same.
 pub fn request_layout(cx: &mut App) {
-    refresh_hide_flag(cx);
     // (how thin each dock is right now: a tall side island's glass is placed for it, see `side_drop`)
     let squeezes: Vec<(MonId, Squeeze)> = cx.try_global::<Host>().map(|h| h.docks.iter().map(|d| (d.id, super::thin::squeeze(d.id, cx))).collect()).unwrap_or_default();
     let Some(host) = host_mut(cx) else { return };
@@ -1059,6 +1118,9 @@ pub fn request_layout(cx: &mut App) {
         if let Some(dock) = host.dock_mut(id) {
             if let Some(c) = content {
                 dock.content = c;
+            }
+            if dock.geo != Some(geo) {
+                dock.joined_start_rect.set(None);
             }
             dock.geo = Some(geo);
             let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, &sq);
@@ -1373,8 +1435,7 @@ pub(super) fn poll_tones_now(cx: &mut App) {
 }
 
 /// The monitors whose bottom corners are ours now (see `rf_win::dock::corners`): each as `(dock id, monitor rect, DPI scale)`. An
-/// auto-hidden dock counts: its corners work while it is away. The taskbar's state is read now, not from `hide_in_force`, which
-/// follows the layout only.
+/// auto-hidden dock counts: its corners work while it is away.
 pub(super) fn corner_monitors(cx: &App) -> Vec<(u32, Rect, f32)> {
     let Some(host) = cx.try_global::<Host>() else { return Vec::new() };
     let hidden = crate::shell::taskbar_hide::in_force(cx) || crate::shell::live::holds_edges();
@@ -1463,13 +1524,7 @@ pub(super) fn apply_reserve(cx: &mut App) {
     apply_secondary_bands(cx);
 }
 
-/// Tells the host that holds Explorer's taskbar hidden the band each secondary dock needs: while the hide is in force the work area of
-/// such a monitor is the monitor less its dock's band, restored like the primary's on every way out (`rf_shellguard::tbwork`). Without
-/// the hide a secondary dock reserves nothing: the monitor's own taskbar, if it has one, reserves its strip, and the dock stands above it
-/// inside the work area (it does not register a desktop toolbar on a second monitor; see docs/design/dock.md). With one monitor, or the
-/// switch off, the list is empty and nothing is sent that was not sent before (a lock and a comparison).
 pub(super) fn apply_secondary_bands(cx: &mut App) {
-    refresh_hide_flag(cx);
     let list: Vec<(String, i32)> = {
         let Some(host) = cx.try_global::<Host>() else { return };
         if !host.prefs.reserves() {
@@ -1501,14 +1556,9 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
     crate::shell::taskbar_hide::other_bands_changed(list, cx);
     // (with no shell the host keeps these monitors' work areas itself)
     crate::shell::live::layout_changed(cx);
-}
-
-/// Looks at whether our hide of Explorer's taskbar is in force (the layout of a secondary dock depends on it).
-fn refresh_hide_flag(cx: &mut App) {
-    // (or the host holds the work areas itself, with no shell at all: the same bands, the same placement; see shell::live)
-    let force = crate::shell::taskbar_hide::in_force(cx) || crate::shell::live::holds_edges();
+    let hide_in_force = crate::shell::taskbar_hide::in_force(cx) || crate::shell::live::holds_edges();
     if let Some(host) = host_mut(cx) {
-        host.hide_in_force = force;
+        host.hide_in_force = hide_in_force;
     }
 }
 
@@ -1531,7 +1581,6 @@ fn apply_home_reserve(cx: &mut App) {
         system.reserve_on(None, host.prefs.position);
         None
     };
-    // with Explorer's taskbar hidden by us the host sets the work area itself, from this band (see shell::taskbar_hide)
     crate::shell::taskbar_hide::band_changed(band, cx);
     // (and with no shell at all: see shell::live)
     crate::shell::live::layout_changed(cx);
@@ -1540,7 +1589,7 @@ fn apply_home_reserve(cx: &mut App) {
 fn on_system_event(ev: SystemEvent, cx: &mut App) {
     match ev {
         SystemEvent::LayoutChanged => {
-            refresh_hide_flag(cx);
+            super::own_pins::layout_changed(cx);
             let scale = cx.try_global::<Host>().and_then(|h| h.area()).map_or(1.0, |(m, _)| m.scale());
             let scale_changed = cx.try_global::<Env>().is_none_or(|e| (e.scale - scale).abs() > 0.001);
             publish_env(scale, cx);
@@ -1588,11 +1637,7 @@ fn on_system_event(ev: SystemEvent, cx: &mut App) {
             look_for_fullscreen(cx);
         }
         SystemEvent::ShellChanged(mode) => crate::shell::live::on_shell_changed(mode, cx),
-        SystemEvent::TimeChanged => {
-            for right in right_islands(cx) {
-                right.update(cx, |v, cx| v.refresh_clock(cx));
-            }
-        }
+        SystemEvent::TimeChanged => super::clock_tick::changed(cx),
     }
 }
 
@@ -1691,7 +1736,8 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
     let id = MonId(host.next_id);
     let lines = rf_win::dock::clock::system_lines(super::right::clock_seconds_on(cx));
-    let widths = Widths { left: plan::left_width_secondary(Search::Field), middle: plan::middle_width_at_rest(2, 0), right: plan::right_width_secondary(plan::clock_width(&lines), true) };
+    let left_width = if host.prefs.center_start { plan::joined_left_width(plan::shown_search(Search::Field), None, None, 0) } else { plan::left_width_secondary(Search::Field) };
+    let widths = Widths { left: left_width, middle: super::middle::initial_width(id, cx.global::<Settings>()), right: plan::clock_and_bell_width(plan::clock_width(&lines), true) };
     let mut dock = Dock {
         id,
         name: Some(d.name.clone()),
@@ -1702,6 +1748,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         right: None,
         widths,
         geo: None,
+        joined_start_rect: Cell::new(None),
         content: Content { primary: false, search: Search::Field, bell: true },
         left_pins: 0,
         fullscreen: rf_win::dock::fullscreen::on_monitor(d.info.rect),
@@ -1718,7 +1765,13 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     };
     dock.content = host.content_of(&dock);
     // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
-    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
+    let (secondary_left, secondary_right) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
+    dock.widths.left = if host.prefs.center_start {
+        plan::joined_left_width(plan::shown_search(dock.content.search), None, None, 0)
+    } else {
+        secondary_left
+    };
+    dock.widths.right = secondary_right;
     let Some(geo) = host.compute_geo(&dock) else { return };
     let scale = d.info.scale();
     dock.geo = Some(geo);
@@ -1736,6 +1789,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         h.next_id += 1;
         h.docks.push(dock);
     }
+    super::tray_strip::layout_changed(cx);
     let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
     on_message_loop(cx, move || start_windows(setup, dark));
     cx.refresh_windows();
@@ -2321,7 +2375,7 @@ fn hidden_for_fullscreen(told: bool, peek_until: Option<Instant>, now: Instant) 
 }
 
 /// The Windows key over a full-screen program (a game): the active monitor's dock comes back up, so that the Start panel has its
-/// island to sit above and grow from. 
+/// island to sit above and grow from.
 ///
 /// Until now our panels never opened over a full-screen program, and the keyboard layer left the Windows key to Windows there. Now
 /// the tap is ours there too, and this is the other half: the dock counts as not hidden for a moment ([`PEEK_FOR`]). In that time the
@@ -2462,6 +2516,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     super::tray_strip::apply_compact(fresh.dock_tray_compact, fresh.dock_tray_two_rows, cx);
     // (the same for "show all tray icons": the strip has no cap then, and the island grows to the left as far as its icons need)
     super::tray_strip::apply_all_icons(fresh.dock_tray_all_icons, cx);
+    let mirror_changed = cx.try_global::<Settings>().is_some_and(|settings| settings.dock_secondary_tray != fresh.dock_secondary_tray);
     // A size slider that is being dragged (or just was) is ahead of the file: the file may hold an earlier step of the same drag.
     let size_verdict = host_mut(cx).map(|h| h.live.file(Instant::now(), fresh.dock_size.permille()));
     if let Some(SizeFile::Keep { recheck }) = size_verdict
@@ -2485,6 +2540,9 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     fresh.apply_side_effects();
     let new = Prefs::of(&fresh);
     cx.set_global(fresh);
+    if mirror_changed {
+        super::tray_strip::layout_changed(cx);
+    }
     // the accent the user chose for rustyfiles is the dock's too: its colours are read again when it changed
     if let Some(env) = cx.try_global::<Env>()
         && env.accent != rf_win::accent::color()
@@ -2506,6 +2564,12 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     let popup_changed = host.prefs.popup_no_glass != new.popup_no_glass;
     // (no island watches the app's theme: the dock is drawn again when it follows the theme or just stopped)
     let repaint = host.prefs.app_theme || new.app_theme;
+    let center_changed = host.prefs.center_start != new.center_start;
+    if center_changed {
+        for dock in &mut host.docks {
+            dock.joined_start_rect.set(None);
+        }
+    }
     rf_win::dock::layout::set_radius(new.radius as f32);
     // (before the middle islands give their widths again: `ch.apps`)
     super::thin::set_window_titles(new.window_titles);
@@ -2562,6 +2626,11 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
             island.update(cx, |v, cx| v.search_setting_changed(cx));
         }
     }
+    if center_changed {
+        for island in left_islands(cx) {
+            island.update(cx, |v, cx| v.center_start_setting_changed(cx));
+        }
+    }
     if ch.monitors {
         // the switch for a dock on every monitor: docks open or close now
         sync_docks(cx);
@@ -2576,7 +2645,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
             island.update(cx, |v, cx| v.search_setting_changed(cx));
         }
         for right in right_islands(cx) {
-            right.update(cx, |v, cx| v.drives_changed(cx));
+            right.update(cx, |v, cx| v.refresh_controls(cx));
         }
         request_layout(cx);
         apply_reserve(cx);
@@ -2597,16 +2666,13 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
             resync_glass_of(id, cx);
         }
     }
-    if ch.status {
+    if ch.status || mirror_changed {
         // the right island's own buttons have another order, or one was hidden or shown: its width and its picture follow
         for right in right_islands(cx) {
-            right.update(cx, |v, cx| v.drives_changed(cx));
+            right.update(cx, |v, cx| v.refresh_controls(cx));
         }
     }
-    // the clock's seconds (each island looks at the setting itself and does nothing when it is as before)
-    for right in right_islands(cx) {
-        right.update(cx, |v, cx| v.clock_setting_changed(cx));
-    }
+    super::clock_tick::changed(cx);
     // The parts follow the one dock switch and their own values (`parts.rs`). The same order as at start-up, and its mirror on the way
     // out: Explorer's taskbar is hidden LAST (after the tray window and the keyboard hook that make up for it exist) and given back
     // FIRST (before they are taken down). The switch itself going off ends the dock process (`shutdown`); this is for a part whose own
@@ -2847,8 +2913,9 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     cx.set_global(env);
 
     let lines = rf_win::dock::clock::system_lines(super::right::clock_seconds_on(cx));
-    let widths = Widths { left: plan::left_width(None), middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
-    let geo = geo_for(&monitor, area, widths, size, side_size, prefs.side_tall, prefs.apps_left, prefs.left_centre, prefs.position);
+    let left_width = if prefs.center_start { plan::joined_left_width(plan::shown_search(Search::Field), None, None, 0) } else { plan::left_width(None) };
+    let widths = Widths { left: left_width, middle: super::middle::initial_width(MonId::HOME, cx.global::<Settings>()), right: plan::right_width(&lines) };
+    let geo = geo_for(&monitor, area, widths, size, side_size, &prefs);
 
     let mut home = Dock {
         id: MonId::HOME,
@@ -2860,6 +2927,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         right: None,
         widths,
         geo: Some(geo),
+        joined_start_rect: Cell::new(None),
         content: Content::HOME,
         left_pins: 0,
         fullscreen: false,
@@ -2901,7 +2969,6 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         docks: vec![home],
         next_id: 1,
         active: MonId::HOME,
-        clock_width: plan::clock_width(&lines),
         prefs: prefs.clone(),
         settings_stamp: file_stamp(),
         switch_on: cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled),
@@ -2916,6 +2983,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // is told where it is in its window now, before it starts: it never covers the whole window, not even for a frame.
     let setup = setup_jobs(host.home(), &geo);
     cx.set_global(host);
+    super::clock_tick::start(cx);
     // the views were drawn once with the margins assumed before the layout was known
     cx.refresh_windows();
     // The panels (Start and search, the control centre, the calendar, the notifications): only the islands' glass is handed over now (for
@@ -3185,7 +3253,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, magnify: crate::settings::DockMagnify::Full }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, center_start: false, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, magnify: crate::settings::DockMagnify::Full }
     }
 
     #[test]
@@ -3355,6 +3423,15 @@ mod tests {
         assert_eq!((Prefs::of(&s).side_tall, Prefs::of(&s).status), (true, [vec!["volume".to_string()], vec!["eject".to_string()]]));
     }
 
+    #[test]
+    fn toggling_center_start_relayouts_the_running_dock() {
+        let legacy = Prefs::of(&Settings::default());
+        let centered = Prefs::of(&Settings { dock_center_start: true, ..Settings::default() });
+        assert!(changes(&legacy, &centered).side);
+        assert!(changes(&centered, &legacy).side);
+        assert!(!changes(&centered, &centered).side);
+    }
+
     /// Tall side islands are the middle island's height at every moment: full, thin, and at every step between, to the pixel. The usual
     /// ones never move.
     #[test]
@@ -3483,7 +3560,7 @@ mod tests {
         use rf_win::dock::monitors::Search;
         let monitor = Rect::new(2560, -618, 4000, 1942);
         let work = monitor;
-        let widths = Widths { left: crate::dock::plan::left_width_secondary(Search::Field), middle: 600.0, right: crate::dock::plan::right_width_secondary(80.0, true) };
+        let widths = Widths { left: crate::dock::plan::left_width_secondary(Search::Field), middle: 600.0, right: crate::dock::plan::clock_and_bell_width(80.0, true) };
         let g = geo(monitor, work, 1.0);
         let islands = layout::islands(work, 1.0, widths);
         assert_eq!(islands.left.bottom, 1942 - 4, "4 px above the monitor's bottom edge");
@@ -3516,6 +3593,26 @@ mod tests {
         let widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
         let islands = layout::islands(work, scale, widths);
         Geo { scale, unit: scale, side_unit: scale, islands, placements: layout::placements(&islands, monitor, scale, false), growth_px: layout::growth_room(&islands, scale), area_width: work.width() }
+    }
+
+    #[test]
+    fn the_joined_start_fallback_uses_middle_geometry_and_dock_unit() {
+        let monitor = Rect::new(-2560, -240, 0, 1200);
+        let geometry = geo(monitor, monitor, 1.5);
+        let middle = geometry.glass(Kind::Middle);
+        let icon_width = layout::px(layout::ICON_REST, geometry.unit);
+        let top = middle.bottom - layout::px(super::super::middle::icon_baseline(false) + layout::ICON_REST, geometry.unit);
+        let expected = Rect::new(
+            middle.left + layout::px(layout::DOCK_PADDING, geometry.unit),
+            top,
+            middle.left + layout::px(layout::DOCK_PADDING, geometry.unit) + icon_width,
+            top + icon_width,
+        );
+        assert_eq!(super::joined_start_rect_from_geo(geometry, false, DockEdge::Bottom), Some(expected));
+        let labeled = super::joined_start_rect_from_geo(geometry, true, DockEdge::Bottom).unwrap();
+        assert_eq!(labeled.left, expected.left);
+        assert_eq!(labeled.bottom, middle.bottom - layout::px(super::super::middle::icon_baseline(true) + layout::ICON_REST, geometry.unit) + icon_width);
+        assert!(labeled.top < expected.top);
     }
 
     /// The Start panel (its real size, `START_SIZE`: 642 x 720) over the left island and the control centre (360 x 400) over the right one, placed from the glass.

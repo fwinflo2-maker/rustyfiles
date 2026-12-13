@@ -254,8 +254,7 @@ impl StartView {
             page::REC_MAX
         };
         // (the window is taller than the panel by the gap and the island's row while the island's glass has grown into it: `grow_host.rs`)
-        // (and a panel that has given up its own bottom row to the island's row has the height it had: the layout counts the row back in)
-        let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
+        let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx);
         let room = page::page_room(panel_h, self.notice.is_some());
         let layout = if self.overview { page::overview_layout(room, pins) } else { page::home_layout(room, pins, for_layout) };
         self.layout = layout;
@@ -545,16 +544,6 @@ impl StartView {
 
     // ------------------------------------------------------------------ the bottom row
 
-    /// The bottom row: the account picture and name at the left, the gear (Windows' Settings) and the power button at the right. (While
-    /// the island's glass has grown into the panel the panel has no bottom row of its own: the island's row is the glass's, and the same
-    /// three stand in a header at the top of the panel, `start_row.rs`.)
-    pub(super) fn render_footer(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let (settings_focus, power_focus) = (self.settings_focus.clone(), self.power_focus.clone());
-        let power_on = self.power != PowerMenu::Closed;
-        let gear = self.row_button("start-settings", L::Settings, false, &settings_focus, t!("Ayarlar"), 36.0, 18.0, 8.0, pal, theme).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
-        let power = self.row_button("start-power", L::Power, power_on, &power_focus, t!("Güç"), 36.0, 18.0, 8.0, pal, theme).on_click(cx.listener(|this, _, _, cx| this.toggle_power(cx)));
-        h_flex().h(px(BOTTOM_H)).flex_shrink_0().px(px(PAD)).gap_2().items_center().child(self.account(AVATAR, 14.0, 12.0, pal)).child(gear).child(power)
-    }
 }
 
 #[cfg(test)]

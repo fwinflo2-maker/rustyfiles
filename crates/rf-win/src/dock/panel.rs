@@ -57,6 +57,14 @@ pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) 
     Rect::from_xywh(left, top, w, h)
 }
 
+pub fn place_centered_start(dock_top: i32, size: (f32, f32), scale: f32, monitor: Rect, work: Rect) -> Rect {
+    let top = dock_top.min(work.bottom.saturating_add(px(GAP, scale)));
+    let panel = place(Rect { top, ..work }, size, scale, Side::Left, work);
+    let centered_left = monitor.left + (monitor.width() - panel.width()) / 2;
+    let left = centered_left.clamp(work.left, (work.right - panel.width()).max(work.left));
+    Rect::from_xywh(left, panel.top, panel.width(), panel.height())
+}
+
 /// Places a panel inward from the active dock edge, keeping the panel upright.
 /// In a right-side dock the first and last islands align the panel to their top
 /// and bottom respectively, just as they align left and right on the bottom dock.
@@ -114,6 +122,16 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
             Rect::from_xywh(left, panel.top, (right - left).max(1), panel.height())
         }
     }
+}
+
+pub fn place_centered_start_on_edge(glass: Rect, size: (f32, f32), scale: f32, monitor: Rect, work: Rect, edge: DockEdge) -> Rect {
+    if edge == DockEdge::Bottom {
+        return place_centered_start(glass.top, size, scale, monitor, work);
+    }
+    let panel = place_on_edge(glass, size, scale, Side::Left, work, edge);
+    let center = monitor.top + (monitor.height() - panel.height()) / 2;
+    let top = center.clamp(work.top, (work.bottom - panel.height()).max(work.top));
+    Rect::from_xywh(panel.left, top, panel.width(), panel.height())
 }
 
 /// What a click on a panel's button does.
@@ -477,6 +495,14 @@ pub fn show_at(hwnd: isize, r: Rect) -> bool {
     placed
 }
 
+pub fn move_client_origin(hwnd: isize, origin: (i32, i32)) {
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOZORDER};
+    let (dx, dy) = client_origin_in_window(hwnd);
+    unsafe {
+        let _ = SetWindowPos(HWND(hwnd as *mut _), None, origin.0 - dx, origin.1 - dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 /// Gives the foreground to `hwnd` (the window that had it before the panel): this process had it a moment ago, so Windows allows it.
 pub fn give_back(hwnd: isize) {
     use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
@@ -645,6 +671,43 @@ mod tests {
         assert_eq!(r.left, 18);
         assert_eq!(r.bottom, glass.top - 12, "8 px * 1.5");
         assert!(work.covers(&r));
+    }
+
+    #[test]
+    fn a_centered_start_panel_uses_the_selected_monitors_scaled_geometry() {
+        let cases = [
+            (1.25, Rect::new(-1920, -120, 0, 960), Rect::new(-1920, -120, 0, 900), 805),
+            (2.0, Rect::new(0, 0, 3840, 2160), Rect::new(0, 0, 3840, 2112), 1960),
+        ];
+        for (scale, monitor, work, dock_top) in cases {
+            let panel = place_centered_start(dock_top, (620.0, 680.0), scale, monitor, work);
+            assert_eq!(panel.left, monitor.left + (monitor.width() - panel.width()) / 2);
+            assert_eq!(panel.bottom, dock_top - px(GAP, scale));
+            assert_eq!((panel.width(), panel.height()), (px(620.0, scale), px(680.0, scale)));
+            assert!(work.covers(&panel), "{panel:?} outside {work:?}");
+        }
+    }
+
+    #[test]
+    fn a_centered_start_panel_on_the_right_stays_upright_and_inside_the_work_area() {
+        let monitor = Rect::new(-1920, -120, 0, 1080);
+        let work = Rect::new(-1920, -80, -70, 1050);
+        let glass = Rect::new(-62, 200, -8, 320);
+        let panel = place_centered_start_on_edge(glass, (620.0, 680.0), 1.25, monitor, work, DockEdge::Right);
+        assert_eq!(panel.right, glass.left - px(GAP, 1.25));
+        assert_eq!(panel.top, monitor.top + (monitor.height() - panel.height()) / 2);
+        assert_eq!((panel.width(), panel.height()), (px(620.0, 1.25), px(680.0, 1.25)));
+        assert!(work.covers(&panel));
+    }
+
+    #[test]
+    fn a_centered_start_panel_fits_a_narrow_work_area() {
+        let monitor = Rect::new(-1600, 0, 0, 1000);
+        let work = Rect::new(-1300, 0, -700, 960);
+        let panel = place_centered_start(900, (620.0, 680.0), 2.0, monitor, work);
+        assert_eq!((panel.left, panel.right), (work.left, work.right));
+        assert_eq!(panel.width(), work.width());
+        assert!(work.covers(&panel));
     }
 
     #[test]
