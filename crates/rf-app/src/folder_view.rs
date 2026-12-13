@@ -2176,7 +2176,8 @@ impl FolderView {
     }
 
     /// Asks for the overlays of the current folder's items in the background (`rf_win::overlays`), after a listing. Only plain folders
-    /// on a disk or a share; links are left out (rustyfiles draws their arrow itself), and a huge folder's first items only.
+    /// on a disk or a share, and a huge folder's first items only. Links are asked too: the shield of a program that needs
+    /// administrator rights is drawn on a shortcut to it (issue 2189), while a link's own overlay (its arrow) stays ours.
     fn refresh_overlays(&mut self, cx: &mut Context<Self>) {
         const MOST: usize = 5_000;
         self.overlay_cancel.store(true, Ordering::Relaxed);
@@ -2190,7 +2191,7 @@ impl FolderView {
             self.overlays = None;
             return;
         };
-        let names: Vec<String> = self.entries.iter().filter(|e| !e.link).take(MOST).map(|e| e.name.to_string()).collect();
+        let names: Vec<String> = self.entries.iter().take(MOST).map(|e| e.name.to_string()).collect();
         let cancel = self.overlay_cancel.clone();
         let work = cx.background_spawn(async move { rf_win::overlays::indexes(&dir, names, cancel) });
         self._overlay_task = Some(cx.spawn(async move |this, cx| {

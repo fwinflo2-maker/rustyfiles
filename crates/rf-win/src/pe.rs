@@ -120,6 +120,64 @@ fn version_strings(path: &Path, out: &mut PeInfo) {
     }
 }
 
+/// The application manifest a program carries (RT_MANIFEST 1), or the one in `<exe>.manifest` beside it: the XML that
+/// says whether it asks for administrator rights (issue 2189). Read-only.
+pub fn manifest(path: &Path) -> Option<String> {
+    embedded_manifest(path).or_else(|| {
+        let mut beside = path.as_os_str().to_os_string();
+        beside.push(".manifest");
+        std::fs::read(Path::new(&beside)).ok().and_then(|b| manifest_text(&b))
+    })
+}
+
+/// The manifest resource inside the file, read as a data file: the image is mapped without running a line of it.
+fn embedded_manifest(path: &Path) -> Option<String> {
+    use windows::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows::Win32::System::LibraryLoader::{
+        FindResourceW, LOAD_LIBRARY_AS_DATAFILE, LoadLibraryExW, LoadResource, LockResource, SizeofResource,
+    };
+    use windows::core::PCWSTR;
+    // CREATE PROCESS's own manifest is resource 1 of type 24.
+    const RT_MANIFEST: usize = 24;
+    const MANIFEST_RESOURCE_ID: usize = 1;
+    let name = HSTRING::from(path.as_os_str());
+    unsafe {
+        let module: HMODULE = LoadLibraryExW(&name, None, LOAD_LIBRARY_AS_DATAFILE).ok()?;
+        let read = || -> Option<String> {
+            let res = FindResourceW(Some(module), PCWSTR(MANIFEST_RESOURCE_ID as *const u16), PCWSTR(RT_MANIFEST as *const u16));
+            if res.is_invalid() {
+                return None;
+            }
+            let data = LoadResource(Some(module), res).ok()?;
+            let size = SizeofResource(Some(module), res) as usize;
+            let at = LockResource(data) as *const u8;
+            if at.is_null() || size == 0 {
+                return None;
+            }
+            manifest_text(std::slice::from_raw_parts(at, size))
+        };
+        let text = read();
+        let _ = FreeLibrary(module);
+        text
+    }
+}
+
+/// The manifest's text: UTF-8, or UTF-16 when it starts with a byte order mark (Windows' own manifests are often UTF-16).
+fn manifest_text(bytes: &[u8]) -> Option<String> {
+    let text = match bytes {
+        [0xff, 0xfe, rest @ ..] => String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        [0xfe, 0xff, rest @ ..] => String::from_utf16_lossy(&rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        rest => String::from_utf8_lossy(rest).into_owned(),
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The level the program at `path` asks for in its manifest, if it has one: what `rf_core::shield` needs to decide
+/// whether Explorer would stamp its icon (issue 2189).
+pub fn exec_level(path: &Path) -> Option<rf_core::shield::ExecLevel> {
+    rf_core::shield::exec_level(&manifest(path)?)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

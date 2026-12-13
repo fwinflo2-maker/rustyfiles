@@ -172,6 +172,16 @@ pub fn details(path: &Path) -> anyhow::Result<Details> {
     }
 }
 
+/// What the shield needs to know about a shortcut (issue 2189): its "Run as administrator" flag, and the level of the
+/// program it starts.
+pub fn shield_facts(path: &Path) -> rf_core::shield::ShieldFacts {
+    let Ok(d) = details(path) else { return rf_core::shield::ShieldFacts::default() };
+    // (details gives the target as it is stored: %ProgramFiles% and the like are expanded before its manifest is read)
+    let target = crate::folder_custom::expand_env(&d.target);
+    let target = (!target.is_empty()).then(|| crate::pe::exec_level(Path::new(&target))).flatten();
+    rf_core::shield::ShieldFacts { runs_as_admin: d.run_as_admin, target, ..Default::default() }
+}
+
 /// Writes the editable parts back into the existing .lnk (IPersistFile::Save over the same file).
 /// The target is only replaced when it changed and is not empty, so links to non-file-system items
 /// (whose target is an ID list) keep it.
