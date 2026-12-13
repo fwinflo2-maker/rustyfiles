@@ -2091,6 +2091,10 @@ impl FolderView {
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
             rv.update(cx, |r, cx| r.reload(cx));
         }
+        // F5 measures the disk analysis again: rescan was only reached when the tab came to the front (issue 2172)
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            dv.update(cx, |d, cx| d.rescan(cx));
+        }
         // folders whose size was asked for are measured again, not forgotten
         let measured: Vec<PathBuf> = self.folder_sizes.keys().cloned().collect();
         self.load(cx);
