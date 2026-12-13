@@ -381,6 +381,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_hypertask, |s, v| s.dock_hypertask = v),
         ),
         e(
+            "ctrl-shift-esc-hypertask",
+            "ctrl_shift_esc_hypertask",
+            General,
+            dock,
+            L::Activity,
+            t!("Ctrl+Shift+Esc HyperTask'ı açsın"),
+            Some(t!("Ctrl+Shift+Esc ve Windows Görev Yöneticisi'nin diğer her başlangıcı, HyperTask kuruluysa onu açar. Windows yönetici izni ister; reddederseniz hiçbir şey değişmez. Başka bir programın değeri (örneğin Process Explorer) üzerine yazılmaz.")),
+            Control::Switch(|s| s.ctrl_shift_esc_hypertask, |s, v| s.ctrl_shift_esc_hypertask = v),
+        ),
+        e(
             "dock-tray-compact",
             "dock_tray_compact",
             General,
@@ -1126,9 +1136,12 @@ mod tests {
                 // (`dock_status_order` and `dock_status_hidden` are on this page too: the list of the right island's own buttons, a card of
                 // its own at the end of the right island's section, `dock/status_card.rs`, added by `page` above)
                 // (`dock_cc_hidden` is on this page too: what our control centre shows, a card of its own: `dock/cc_card.rs`)
-                // (`dock_side_same`, `dock_side_size` live in the side-islands size card right under `dock_size`: `dock/side_card.rs`)
+                // (`own_cards` are the fields drawn by a card of their own, not by an e() entry: weather location, status order,
+                // control-centre hidden, side-island sizes, the Ctrl+Shift+Esc switch whose write is administrator-approved)
                 let own_cards = ["dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size"];
-                let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
+                // (`ctrl_shift_esc_hypertask` is on this page too, under General like `dock_hypertask`: an ordinary switch whose
+                // write an elevated copy performs; the prefix is not dock marking, so the prefix test below does not count it)
+                let ours = (name.starts_with("dock_") || name.starts_with("shell_") || name == "ctrl_shift_esc_hypertask") && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
                 (ours && rest.contains(':') && !rest.contains('(')).then(|| name.to_string())
             })
             .collect()
@@ -1196,7 +1209,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_opaque", "dock_adaptive_tone", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "ctrl_shift_esc_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_labels", "dock_tray_two_rows", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_main_only", "dock_start_recommended", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_compact_when_thin", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_running_divider", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds"]);

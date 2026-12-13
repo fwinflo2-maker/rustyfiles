@@ -25,8 +25,10 @@ pub fn body(m: Message, lang: Lang) -> String {
         ),
     };
     let explorer = match lang {
-        Lang::En => "Explorer did not start. Press Ctrl+Shift+Esc, choose Run new task and run explorer.exe.",
-        Lang::Tr => "Gezgin (Explorer) başlamadı. Ctrl+Shift+Esc tuşlarına basın, Yeni görev çalıştır'ı seçin ve explorer.exe çalıştırın.",
+        Lang::En => "Explorer did not start. Press Ctrl+Shift+Esc, choose Run new task and run explorer.exe. \
+            If Ctrl+Shift+Esc opens a task manager replacement instead (for example HyperTask, issue 2247), press Ctrl+Alt+Del and choose Task Manager there — starting explorer.exe from its Run new task does the same.",
+        Lang::Tr => "Gezgin (Explorer) başlamadı. Ctrl+Shift+Esc tuşlarına basın, Yeni görev çalıştır'ı seçin ve explorer.exe çalıştırın. \
+            Ctrl+Shift+Esc bunun yerine bir görev yöneticisi değişimini (örneğin HyperTask) açarsa, Ctrl+Alt+Del'e basın ve oradaki Görev Yöneticisi'ni seçin; explorer.exe'yi onun Yeni görev çalıştır'ından başlatmak aynı işi yapar.",
     };
     match (m.value_left, m.explorer_down) {
         (true, true) => format!("{explorer}\n\n{value}"),

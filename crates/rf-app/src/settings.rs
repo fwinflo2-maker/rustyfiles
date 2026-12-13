@@ -1524,6 +1524,11 @@ pub struct Settings {
     /// Task Manager from the Dock (the menu of a right click on an island's empty glass, Start) is the HyperTask add-on when it is
     /// installed, not Windows' own (off; issue 1096).
     pub dock_hypertask: bool,
+    /// Ctrl+Shift+Esc (and every other start of `taskmgr.exe`) opens the HyperTask add-on instead of Windows' Task Manager, by the
+    /// Image File Execution Options `Debugger` value an elevated copy writes (off; issue 2247). The switch is the user's wish, not
+    /// the registry's say-so: it is kept in step with the value (see `settings::update`), so the switch never promises what Windows
+    /// did not grant.
+    pub ctrl_shift_esc_hypertask: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
     /// The battery button shows the percentage under its symbol, and both take a colour when it runs low or charges (off). A user
@@ -2038,6 +2043,7 @@ impl Default for Settings {
             dock_performance: false,
             dock_show_desktop: false,
             dock_hypertask: false,
+            ctrl_shift_esc_hypertask: false,
             dock_clock_seconds: false,
             dock_battery_level: false,
             dock_labels: false,
@@ -2805,6 +2811,51 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     if s.state_api != old.state_api {
         crate::state_api::apply(s.state_api, cx);
+    }
+    // The Ctrl+Shift+Esc switch (issue 2247) asks Windows for administrator permission and waits for the
+    // elevated copy, so it runs in the background; the answer comes back on the interface thread, which
+    // then puts the switch back to the registry's truth when the write did not hold, and says why.
+    if s.ctrl_shift_esc_hypertask != old.ctrl_shift_esc_hypertask {
+        let want = s.ctrl_shift_esc_hypertask;
+        let addon = crate::addons::program("hypertask");
+        cx.spawn(async move |cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    use rf_win::dock::replace_taskmgr::{Outcome, replace_elevated, restore_elevated};
+                    match (want, addon.as_deref()) {
+                        (true, Some(exe)) => replace_elevated(exe),
+                        (false, Some(exe)) => restore_elevated(exe),
+                        _ => Outcome::Refused,
+                    }
+                })
+                .await;
+            let _ = cx.update(|cx| {
+                let addon = crate::addons::program("hypertask");
+                let truth = matches!(
+                    rf_win::dock::replace_taskmgr::replacement(addon.as_deref()),
+                    rf_win::dock::replace_taskmgr::Replacement::Ours { .. }
+                );
+                if outcome != rf_win::dock::replace_taskmgr::Outcome::Done && cx.global::<Settings>().ctrl_shift_esc_hypertask != truth {
+                    cx.update_global::<Settings, _>(|s, _| s.ctrl_shift_esc_hypertask = truth);
+                    let snapshot = cx.global::<Settings>().clone();
+                    std::thread::spawn(move || snapshot.save());
+                    if let Some(w) = cx.active_window() {
+                        let text = match outcome {
+                            rf_win::dock::replace_taskmgr::Outcome::Declined => crate::t!("Windows'un yönetici izni reddedildi; hiçbir şey değişmedi"),
+                            rf_win::dock::replace_taskmgr::Outcome::Refused => crate::t!("Görev Yöneticisi başlangıcı başka bir programın: dokunulmadı"),
+                            rf_win::dock::replace_taskmgr::Outcome::Done => unreachable!(),
+                        };
+                        let _ = w.update(cx, |_, window, cx| crate::prompt::notice(text, String::new(), window, cx));
+                    }
+                } else if outcome == rf_win::dock::replace_taskmgr::Outcome::Done {
+                    if let Some(w) = cx.active_window() {
+                        let text = if want { crate::t!("HyperTask artık Ctrl+Shift+Esc ile açılıyor") } else { crate::t!("Windows Görev Yöneticisi geri yüklendi") };
+                        let _ = w.update(cx, |_, window, cx| crate::prompt::notice(text, String::new(), window, cx));
+                    }
+                }
+            });
+        })
+        .detach();
     }
     s.apply_side_effects();
     apply_component_theme(cx);

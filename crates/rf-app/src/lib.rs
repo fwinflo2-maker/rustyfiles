@@ -711,6 +711,16 @@ pub fn main() {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(rf_win::desktop::shared_delete::helper_main(&rest));
     }
+    // `--replace-task-manager <path>` / `--restore-task-manager`: the elevated copy that puts HyperTask in
+    // place of Windows' Task Manager (Ctrl+Shift+Esc) or takes it back, and nothing else (issue 2247, see
+    // rf_win::dock::replace_taskmgr)
+    match std::env::args().nth(1).as_deref() {
+        Some(f @ (rf_win::dock::replace_taskmgr::REPLACE_ARG | rf_win::dock::replace_taskmgr::RESTORE_ARG)) => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(rf_win::dock::replace_taskmgr::helper_main(f, &rest));
+        }
+        _ => {}
+    }
     start_mark("main");
     shell::timing::mark("main");
     wait_for_the_old_one();

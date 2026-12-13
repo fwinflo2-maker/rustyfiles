@@ -123,6 +123,7 @@ pub mod size;
 pub mod spring;
 pub mod size_live;
 pub mod system;
+pub mod replace_taskmgr;
 pub mod taskmgr;
 pub mod thin;
 pub mod toastpos;
