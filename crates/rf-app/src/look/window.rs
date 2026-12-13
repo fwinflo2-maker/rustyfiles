@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::geometry::{self, Rect};
 use super::viewer::{Prepared, Probe, Viewer, pick};
 use crate::look::config::LookSettings;
+use crate::prompt::{self, Button, Kind};
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -44,6 +45,24 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
         _ => 0,
     }
+}
+
+/// Something the preview does that would throw the editor's text away: it asks first when the
+/// text box has unsaved changes.
+#[derive(Clone)]
+enum Leave {
+    /// The window closes.
+    Close,
+    /// The file opens in its program and the window closes.
+    Open,
+    /// The file is read again.
+    Reload,
+    /// The list the preview was opened from steps to the next (true) or the previous item.
+    Step(bool),
+    /// The window shows another file.
+    Path(PathBuf),
+    /// The window compares two other files.
+    Pair(PathBuf, PathBuf),
 }
 
 pub struct LookWindow {
@@ -207,7 +226,8 @@ impl LookWindow {
             if this.pinned {
                 return;
             }
-            if cx.global::<LookSettings>().look_close_on_lost_focus {
+            // (an editor with unsaved text keeps the window: closing it silently would lose the text)
+            if cx.global::<LookSettings>().look_close_on_lost_focus && !this.viewer.unsaved(cx) {
                 window.remove_window();
             }
         })];
@@ -237,6 +257,12 @@ impl LookWindow {
         if cx.global::<LookSettings>().look_focus_on_open {
             window.focus(&focus, cx);
         }
+        // The window's own close button asks too when the editor has unsaved text (the discard
+        // button then closes the window, see `confirm_close`).
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.upgrade().map_or(true, |this| this.update(cx, |v, cx| v.confirm_close(window, cx)))
+        });
         let hwnd = hwnd_of(window);
         // Opened without the keyboard ("focus on open" off), the window is never active, so it never stops being active either and
         // "close when another window is activated" did nothing (issue 235). Until it has been in front once, the window that was in
@@ -253,7 +279,9 @@ impl LookWindow {
                     }
                     let gone = front != 0 && front != opener;
                     let close = this
-                        .update(cx, |this, cx| gone && !this.pinned && cx.global::<LookSettings>().look_close_on_lost_focus)
+                        .update(cx, |this, cx| {
+                            gone && !this.pinned && !this.viewer.unsaved(cx) && cx.global::<LookSettings>().look_close_on_lost_focus
+                        })
                         .unwrap_or(false);
                     if this.upgrade().is_none() {
                         return;
@@ -435,7 +463,12 @@ impl LookWindow {
         }));
     }
 
+    /// Shows another file, but not over the editor's unsaved text: that is asked about first.
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(Leave::Path(path), window, cx);
+    }
+
+    fn set_path_now(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.path = path;
         self.other = None;
         self.reload_viewer(true, window, cx);
@@ -443,6 +476,10 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(Leave::Pair(left, right), window, cx);
+    }
+
+    fn set_pair_now(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.path = left;
         self.other = Some(right);
         self.reload_viewer(true, window, cx);
@@ -450,7 +487,75 @@ impl LookWindow {
 
     /// F5 / Yeniden yükle: aynı dosya, aynı boyut.
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(Leave::Reload, window, cx);
+    }
+
+    fn reload_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reload_viewer(false, window, cx);
+    }
+
+    /// Closes the window, but not over unsaved text (then it asks first). True when it closed now.
+    pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.viewer.unsaved(cx) {
+            self.leave(Leave::Close, window, cx);
+            false
+        } else {
+            window.remove_window();
+            true
+        }
+    }
+
+    /// The window's close button: true when it may close now; with unsaved text the question is
+    /// shown and its discard button closes the window.
+    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.viewer.unsaved(cx) {
+            return true;
+        }
+        self.leave(Leave::Close, window, cx);
+        false
+    }
+
+    /// Does `what`, or asks first when the editor has unsaved text (its discard button then does
+    /// it). One question at a time: a second request replaces the pending action.
+    fn leave(&mut self, what: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.viewer.unsaved(cx) {
+            self.leave_now(what, window, cx);
+            return;
+        }
+        let this = cx.entity();
+        prompt::show(
+            t!("Kaydedilmemiş değişiklikler"),
+            Some(t!("Kaydedilmemiş değişiklikler atılsın mı?").into()),
+            None,
+            vec![
+                Button::new(t!("At"), Kind::Danger, move |_, window, cx| {
+                    let _ = this.clone().update(cx, |v, cx| v.leave_now(what.clone(), window, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    fn leave_now(&mut self, what: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        match what {
+            Leave::Close => window.remove_window(),
+            Leave::Open => {
+                self.open_file();
+                window.remove_window();
+            }
+            Leave::Reload => self.reload_now(window, cx),
+            Leave::Step(forward) => {
+                // (the text is let go here: stepping brings another file's preview, and the
+                // window would otherwise ask again about the same text)
+                self.viewer.discard_edit(cx);
+                crate::look::app::step(forward);
+            }
+            Leave::Path(path) => self.set_path_now(path, window, cx),
+            Leave::Pair(left, right) => self.set_pair_now(left, right, window, cx),
+        }
     }
 
     pub(crate) fn set_topmost(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -591,9 +696,8 @@ impl LookWindow {
                 self.button("look-openwith", L::SquareArrowOutUpRight, t!("Birlikte aç").into(), false, p)
                     .on_click(cx.listener(|v, _, _, _| v.open_with())),
             )
-            .child(self.button("look-open", L::ExternalLink, run_tip, false, p).on_click(cx.listener(|v, _, window, _| {
-                v.open_file();
-                window.remove_window();
+            .child(self.button("look-open", L::ExternalLink, run_tip, false, p).on_click(cx.listener(|v, _, window, cx| {
+                v.leave(Leave::Open, window, cx);
             })))
             .when(show_reload, |d| {
                 d.child(self.button("look-reload", L::RefreshCw, t!("Yeniden yükle").into(), false, p).on_click(cx.listener(|v, _, window, cx| {
@@ -778,11 +882,9 @@ impl Render for LookWindow {
                     return;
                 }
                 match k {
-                    "escape" | "space" => window.remove_window(),
-                    "enter" => {
-                        v.open_file();
-                        window.remove_window();
-                    }
+                    // (the editor asks about unsaved text first: see `Leave`)
+                    "escape" | "space" => v.leave(Leave::Close, window, cx),
+                    "enter" => v.leave(Leave::Open, window, cx),
                     "f11" => window.toggle_fullscreen(),
                     "f5" => v.reload(window, cx),
                     // The previous and the next item of the list the preview was opened from (issue 42: "the left and right arrow keys
@@ -792,7 +894,7 @@ impl Render for LookWindow {
                         if v.viewer.on_key(k, m, window, cx) {
                             cx.notify();
                         } else {
-                            crate::look::app::step(matches!(k, "right" | "down"));
+                            v.leave(Leave::Step(matches!(k, "right" | "down")), window, cx);
                         }
                     }
                     _ => {}

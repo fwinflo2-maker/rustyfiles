@@ -195,8 +195,11 @@ impl LookManager {
     }
 
     pub fn close(cx: &mut App) {
-        Self::with_active(cx, |_, w, _| w.remove_window());
-        Self::global(cx).active = None;
+        // (a preview with unsaved text stays open until its question is answered)
+        let closed = Self::with_active(cx, |v, w, cx| v.request_close(w, cx)).unwrap_or(true);
+        if closed {
+            Self::global(cx).active = None;
+        }
         Self::report_windows(cx);
     }
 

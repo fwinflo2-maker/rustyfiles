@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,8 +15,9 @@ use gpui_kit::*;
 use parking_lot::RwLock;
 use rf_core::textload::TextFile;
 
-use crate::look::viewer::{Prepared, Probe, Viewer, looks_like_text};
+use crate::look::viewer::{MoreItem, Prepared, Probe, Viewer, looks_like_text};
 use crate::look::config::LookSettings;
+use crate::t;
 use super::text_select::{self, Pos, Selection};
 
 /// Bilinen metin uzantıları; bunların dışında içerik metne benziyorsa da açılır.
@@ -40,6 +42,8 @@ const COPY_MAX: usize = 128 << 20;
 #[derive(Default)]
 pub struct TextViewer {
     view: Option<Entity<TextView>>,
+    /// The editor, when the Settings let this file be edited here (issue 2205).
+    host: Option<Entity<super::edit::EditHost>>,
 }
 
 impl Viewer for TextViewer {
@@ -66,13 +70,49 @@ impl Viewer for TextViewer {
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let name = super::file_name(&f.path);
         let path = f.path.clone();
+        // (a setting of the preview, off by default: nobody edits a file by accident)
+        self.host = (cx.global::<LookSettings>().look_edit_enabled && rf_core::textedit::editable_path(&path))
+            .then(|| super::edit::EditHost::new(path.clone(), cx));
         self.view = Some(cx.new(|cx| TextView::new(&path, cx)));
         Prepared::new((900.0, 700.0), name)
     }
-    fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
+    fn more_menu(&self) -> Vec<MoreItem> {
+        let Some(host) = self.host.clone() else { return vec![] };
+        vec![MoreItem {
+            label: t!("Düzenle").into(),
+            action: Rc::new(move |window: &mut Window, cx: &mut App| {
+                host.update(cx, |h, cx| h.open(window, cx));
+            }),
+        }]
+    }
+    fn render(&mut self, _window: &mut Window, cx: &mut App) -> AnyElement {
+        if let Some(host) = self.host.clone() {
+            if let Some(edit) = host.update(cx, |h, cx| h.current(cx)) {
+                return edit.into_any_element();
+            }
+            // (the editor saved: the preview shows what is on disk now, not what it opened)
+            if host.update(cx, |h, _| h.take_saved()) {
+                let path = host.read(cx).path().to_path_buf();
+                self.view = Some(cx.new(|cx| TextView::new(&path, cx)));
+            }
+        }
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
     }
+    fn unsaved(&self, cx: &App) -> bool {
+        self.host.as_ref().is_some_and(|h| h.read(cx).unsaved(cx))
+    }
+    fn discard_edit(&mut self, cx: &mut App) {
+        if let Some(host) = self.host.clone() {
+            host.update(cx, |h, cx| h.discard(cx));
+        }
+    }
     fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
+        // (while the editor is open the viewer's own shortcuts are off: Ctrl+S saves)
+        if let Some(host) = self.host.clone() {
+            if host.read(cx).is_open() {
+                return host.update(cx, |h, cx| h.key(key, mods, cx));
+            }
+        }
         // Ctrl+A selects the whole file, Ctrl+C copies what is selected
         if mods.control && !mods.alt && !mods.shift && !mods.platform {
             let Some(v) = &self.view else { return false };
@@ -101,6 +141,7 @@ impl Viewer for TextViewer {
     }
     fn cleanup(&mut self) {
         self.view = None;
+        self.host = None;
     }
 }
 

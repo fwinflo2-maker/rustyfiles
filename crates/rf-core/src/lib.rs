@@ -60,5 +60,6 @@ pub fn read_config(path: &std::path::Path) -> std::io::Result<String> {
     Err(last.unwrap_or_else(|| std::io::Error::other("read failed")))
 }
 pub mod desktop;
+pub mod textedit;
 pub mod textload;
 pub mod wintags;

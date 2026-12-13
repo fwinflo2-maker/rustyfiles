@@ -3182,4 +3182,12 @@ pub const EN: &[(&str, &str)] = &[
     ("Ayrıca Dock, Başlat ve masaüstü", "Plus the Dock, Start and desktop"),
     ("Explorer hiç başlamaz", "Explorer doesn't start"),
     ("Anahtarlar bir moda uymuyor", "The switches match no mode"),
+    ("Düzenle", "Edit"),
+    ("Üzerine yaz", "Overwrite"),
+    ("Kaydedilmemiş değişiklikler", "Unsaved changes"),
+    ("Dosya diskte değişti: üzerine yazmadan önce onaylayın", "The file changed on disk: confirm before overwriting"),
+    ("Kaydedilmemiş değişiklikler atılsın mı?", "Discard the unsaved changes?"),
+    ("At", "Discard"),
+    ("Önizlemede düzenleme", "Editing in the preview pane"),
+    ("Yalnız Markdown ve düz metin", "Markdown and plain text only"),
 ];

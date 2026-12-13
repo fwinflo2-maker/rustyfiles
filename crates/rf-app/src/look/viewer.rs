@@ -132,6 +132,13 @@ pub trait Viewer: 'static {
     fn on_key(&mut self, _key: &str, _mods: &Modifiers, _window: &mut Window, _cx: &mut App) -> bool {
         false
     }
+    /// Unsaved edits in this viewer (the preview's editor): closing or switching the preview has
+    /// to ask before the text is thrown away.
+    fn unsaved(&self, _cx: &App) -> bool {
+        false
+    }
+    /// Throws the editor's unsaved text away (the question was answered): the preview comes back.
+    fn discard_edit(&mut self, _cx: &mut App) {}
     fn cleanup(&mut self) {}
 }
 
