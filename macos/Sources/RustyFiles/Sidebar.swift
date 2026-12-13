@@ -278,9 +278,15 @@ final class SidebarView: FlippedView {
         needsLayout = true
     }
 
-    /// The cloud folders this Mac syncs: iCloud Drive, then each File Provider root under
-    /// ~/Library/CloudStorage by its provider's name (the account added when one has several).
-    static func cloudPlaces() -> [(title: String, url: URL)] {
+    /// Sync clients that keep a plain folder at a fixed path instead of a File Provider root.
+    /// To list another one, add its default folder here.
+    static let syncFolders: [(title: String, path: String)] = [
+        ("ownCloud", "~/ownCloud"),
+    ]
+
+    /// The cloud folders this Mac syncs: iCloud Drive, each File Provider root under
+    /// ~/Library/CloudStorage, then the folders in `syncFolders`.
+    static func cloudPlaces(syncFolders: [(title: String, path: String)] = SidebarView.syncFolders) -> [(title: String, url: URL)] {
         let fm = FileManager.default
         let lib = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library")
         var out: [(String, URL)] = []
@@ -295,6 +301,13 @@ final class SidebarView: FlippedView {
             let several = providers.filter { $0[0] == parts[0] }.count > 1
             let title = several && parts.count > 1 ? "\(provider) (\(parts[1]))" : provider
             out.append((title, url))
+        }
+        for (title, path) in syncFolders {
+            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let resolved = url.resolvingSymlinksInPath().path
+            if !out.contains(where: { $0.1.resolvingSymlinksInPath().path == resolved }) { out.append((title, url)) }
         }
         return out.filter { !AppSettings.hidesPlace($0.1) }
     }

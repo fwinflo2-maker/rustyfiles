@@ -36,6 +36,15 @@ enum SelfTest {
                 && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 0).first == .pinned
                 && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 2) == sidebarOrder,
               "a sidebar drop can move a section to either end or leave it in place")
+        let cloudHome = root.appendingPathComponent("cloud-home")
+        do {
+            let folder = cloudHome.appendingPathComponent("ownCloud")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            check(SidebarView.cloudPlaces(syncFolders: [("ownCloud", folder.path)]).contains { $0.title == "ownCloud" },
+                  "a sync folder at a fixed path is listed under Cloud")
+        } catch {
+            check(false, "the ownCloud sidebar fixture is set up: \(error)")
+        }
 
         do {
             let folder = try Folder.open(path: a.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
