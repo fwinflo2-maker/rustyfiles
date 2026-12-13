@@ -8706,7 +8706,11 @@ impl Render for Workspace {
         let quick_look_layer = self.quick_look.clone().map(|ql| {
             ql.update(cx, |pv, cx| {
                 pv.set_occluded(overlay_open);
-                pv.set_target(ql_target, cx);
+                // Quick Look is read-only (issue 2205): no editor there, and an empty target drops it.
+                match ql_target {
+                    Some(t) => pv.set_target_cleared_or(t, cx),
+                    None => pv.set_target_cleared(cx),
+                }
             });
             div()
                 .id("quick-look")
@@ -8741,7 +8745,7 @@ impl Render for Workspace {
             // follows once the rename ends.
             if self.active_tab().read(cx).renaming.is_none() {
                 let target = self.active_tab().read(cx).preview_target();
-                self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
+                self.preview.update(cx, |pv, cx| pv.set_target(target, window, cx));
             }
             Some(
                 div()
@@ -8757,7 +8761,7 @@ impl Render for Workspace {
         } else {
             None
         };
-        let bottom_pane = self.preview_bottom_pane(preview_dock::BottomFrame { bottom: preview_bottom, shown: pane_shown, stacked: preview_stacked, side_w: content_side_used, viewport_h }, &p, cx);
+        let bottom_pane = self.preview_bottom_pane(preview_dock::BottomFrame { bottom: preview_bottom, shown: pane_shown, stacked: preview_stacked, side_w: content_side_used, viewport_h }, &p, window, cx);
         // the file list's slot, and the row that holds it with the shelf and the preview pane (at the right, or under them)
         let list_slot = div()
             .flex_1()

@@ -135,7 +135,7 @@ impl Workspace {
 
     /// The pane's frame for the bottom position, or None. When the position is the right, the pane is told so once, and then nothing
     /// runs here. Called every frame, after `preview_room` said whether the pane is shown at all.
-    pub(super) fn preview_bottom_pane(&mut self, f: BottomFrame, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn preview_bottom_pane(&mut self, f: BottomFrame, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let BottomFrame { bottom, shown, stacked, side_w, viewport_h } = f;
         if !bottom {
             if self.preview_dock.told_wide {
@@ -149,13 +149,14 @@ impl Workspace {
         }
         let area_w = self.viewport_w - side_w - card_side();
         let h = pp::bottom_layout(area_w, self.preview_dock.area_h(viewport_h), self.preview_dock.height, stacked).pane_h?;
-        // (not while a name is edited: see Workspace::render's side pane, issue 653)
+        // (not while a name is edited: see Workspace::render's side pane, issue 653; the editor's own
+        // guard answers for unsaved edits, issue 2205)
         let renaming = self.active_tab().read(cx).renaming.is_some();
         let target = self.active_tab().read(cx).preview_target();
         self.preview_dock.told_wide = true;
         self.preview.update(cx, |pv, cx| {
             if !renaming {
-                pv.set_target(target, cx);
+                pv.set_target(target, window, cx);
             }
             // (the top border takes one pixel of the frame)
             pv.set_wide(Some((area_w, h - 1.)), cx);

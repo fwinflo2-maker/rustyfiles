@@ -13,7 +13,243 @@ use super::*;
 use rf_core::previewpane::{self as pp, VisualKind};
 
 impl Preview {
-    /// The pane for a box `size` = (width, height) in logical pixels (its top border is already taken off the height).
+    /// The editor session for `path` while it is being edited, if the file may be edited (issue 2205).
+    pub(super) fn edit_session(&self, path: &Path, e: &Entry, cx: &App) -> Option<&EditSession> {
+        let s = self.editing.as_ref()?;
+        (s.path == path && editable_file(path, e, cx.global::<crate::settings::Settings>().preview_edit_text)).then_some(s)
+    }
+
+    /// Opens the editor on the shown file (issue 2205): the whole file is read on a background thread
+    /// (the preview's own head would cut it), its shape is kept, and the disk mark is stamped from
+    /// the fresh `Entry` the workspace hands the pane.
+    fn edit_open(&mut self, path: PathBuf, e: Entry, _window: &mut Window, cx: &mut Context<Self>) {
+        let mark = (e.size, e.modified_ms);
+        let work_path = path.clone();
+        let work = cx.background_spawn(async move { read_editable(&work_path) });
+        cx.spawn(async move |this, cx| {
+            let loaded = work.await;
+            let Some((text, bom, crlf)) = loaded else { return };
+            let _ = this.update_in(cx, |pv, window, cx| {
+                if pv.target.as_ref().is_some_and(|(tp, _)| *tp == path) && pv.editing.is_none() {
+                    // (not focused yet: the pane should not steal the list's keys until the user clicks the box)
+                    let input = cx.new(|cx| TextareaState::new(window, cx));
+                    let sub = cx.subscribe_in(&input, window, |_this: &mut Preview, _, ev: &InputEvent, _, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            cx.notify();
+                        }
+                    });
+                    input.update(cx, |st, cx| st.set_value(text.clone(), window, cx));
+                    pv.editing = Some(EditSession { path: path.clone(), loaded: text, bom, crlf, mark, input, asking: None, _sub: sub });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether the box holds changes (issue 2205): the value against what was loaded, nothing stored.
+    fn edit_dirty(&self, cx: &App) -> bool {
+        self.editing.as_ref().is_some_and(|s| s.input.read(cx).value().as_ref() != s.loaded)
+    }
+
+    /// Saves the box to its file (issue 2205): the write runs on a background thread, and the disk
+    /// mark is checked on it (`confirm` is taken from the UI thread before the write starts, so a
+    /// prompt is shown from the UI, never from the worker).
+    fn edit_save(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.editing.as_ref() else { return };
+        let path = s.path.clone();
+        let text = s.input.read(cx).value().to_string();
+        let (mark, bom, crlf) = (s.mark, s.bom, s.crlf);
+        let confirm = !force && std::fs::metadata(&path).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64))).is_ok_and(|now| now != mark);
+        if confirm {
+            let rx = crate::prompt::ask(t!("Dosya değişti"), t!("Bu dosya siz düzenlerken diskte değişti. Kaydederseniz diskteki hâliyle üzerine yazılmış olur. Yine de kaydedilsin mi?").to_string(), window, cx);
+            cx.spawn(async move |this, cx| {
+                let yes = rx.await.unwrap_or(false);
+                if yes {
+                    let _ = this.update_in(cx, |pv, _window, cx| pv.edit_write(path, text, bom, crlf, cx));
+                }
+            })
+            .detach();
+            return;
+        }
+        self.edit_write(path, text, bom, crlf, cx);
+    }
+
+    /// Writes `text` back (issue 2205), then takes the editor down and re-reads the file for the
+    /// rendered preview. The disk work is backgrounded; the bookkeeping is the pane's.
+    fn edit_write(&mut self, path: PathBuf, text: String, bom: bool, crlf: bool, cx: &mut Context<Self>) {
+        let bytes = encode_editable(&text, bom, crlf);
+        let write_path = path.clone();
+        let work = cx.background_spawn(async move {
+            let ok = std::fs::write(&write_path, &bytes).is_ok();
+            let mark = std::fs::metadata(&write_path).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64))).ok();
+            (ok, mark, read_text_head(&write_path))
+        });
+        cx.spawn(async move |this, cx| {
+            let (ok, mark, head) = work.await;
+            if !ok {
+                return;
+            }
+            let _ = this.update(cx, |pv, cx| {
+                if pv.editing.as_ref().is_some_and(|s| s.path == path) {
+                    pv.editing = None;
+                }
+                if pv.target.as_ref().is_some_and(|(tp, _)| *tp == path) {
+                    if let Some(head) = head {
+                        pv.text = Some((path.clone(), head.into()));
+                    }
+                    if let Some(mark) = mark {
+                        if let Some((_, e)) = pv.target.as_mut() {
+                            e.size = mark.0;
+                            e.modified_ms = mark.1;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Leaves the editor (issue 2205): clean, it just closes; dirty, it asks first (Esc and the
+    /// target change in `set_target` both come here in spirit).
+    fn edit_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_dirty(cx) {
+            let rx = crate::prompt::ask(t!("Kaydedilmemiş değişiklikler"), t!("Kaydedilmemiş değişiklikler kaybolacak. Yine de çıkılsın mı?").to_string(), window, cx);
+            cx.spawn(async move |this, cx| {
+                if rx.await.unwrap_or(false) {
+                    let _ = this.update(cx, |pv, cx| {
+                        pv.editing = None;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        self.editing = None;
+        cx.notify();
+    }
+
+    /// The editor box and its one-line bar (issue 2205): the dirty dot by the file's name, Save and
+    /// Done in the bar. Ctrl+S saves and Esc leaves, caught on the box's own key-down (the pane's
+    /// capture handlers never see keys meant for an input).
+    pub(super) fn render_edit(&mut self, path: &Path, tall: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (input, dirty) = match self.editing.as_ref() {
+            Some(s) if s.path == path => (s.input.clone(), self.edit_dirty(cx)),
+            _ => return div().into_any_element(),
+        };
+        let box_el = div()
+            .id("preview-edit-box")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .when(tall, |d| d.h_full())
+            .when(!tall, |d| d.h(px(360.)))
+            .child(Textarea::new(&input).h_full())
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.modifiers.control && ev.keystroke.key == "s" {
+                    this.edit_save(false, window, cx);
+                } else if ev.keystroke.key == "escape" {
+                    this.edit_close(window, cx);
+                }
+            }));
+        let bar = h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .child(
+                div()
+                    .when(dirty, |d| d.child(div().size(px(8.)).rounded_full().bg(p.danger).id("preview-edit-dot")))
+                    .when(!dirty, |d| d.child(div().size(px(8.)).rounded_full().bg(p.border).id("preview-edit-dot"))),
+            )
+            .child(div().flex_1().text_color(p.text_secondary).child(if dirty { t!("Kaydedilmemiş değişiklikler") } else { t!("Düzenleniyor") }))
+            .child(
+                div()
+                    .id("preview-edit-save")
+                    .px_2()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.pressed)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.85))
+                    .child(t!("Kaydet"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_save(false, window, cx))),
+            )
+            .child(
+                div()
+                    .id("preview-edit-done")
+                    .px_2()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .bg(p.hover)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.pressed))
+                    .child(t!("Bitti"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_close(window, cx))),
+            );
+        v_flex().w_full().gap_1p5().children(if tall { vec![box_el.into_any_element(), bar.into_any_element()] } else { vec![bar.into_any_element(), box_el.into_any_element()] }).into_any_element()
+    }
+
+    /// The pane's small-button style for the editor's bar (issue 2205), as the hash button draws it.
+    pub(super) fn render_edit_button(&self, p: &Palette, path: PathBuf, e: Entry, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.editing.is_some() || !editable_file(&path, &e, cx.global::<crate::settings::Settings>().preview_edit_text) || !self.text.as_ref().is_some_and(|(tp, _)| *tp == path) {
+            return None;
+        }
+        Some(
+            div()
+                .id("preview-edit-btn")
+                .px_3()
+                .py_1p5()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.hover)
+                .hover(|s| s.bg(p.pressed))
+                .cursor_pointer()
+                .text_sm()
+                .child(h_flex().gap_1().items_center().child(Icon::new(L::Pencil).size(px(14.)).text_color(p.text_secondary)).child(t!("Düzenle")))
+                .on_click(cx.listener(move |this, _, window, cx| this.edit_open(path.clone(), e.clone(), window, cx)))
+                .into_any_element(),
+        )
+    }
+
+    /// A target change while editing (issue 2205): the pane asks before the edit is thrown away, and
+    /// until it answers the current file stays put. `true` = the change may go ahead. The question
+    /// is asked once: further switches meanwhile just wait, and a "yes" applies the last target
+    /// asked about (the workspace asks again each frame until then, so nothing is lost).
+    pub(super) fn edit_allows_switch(&mut self, target: &Option<(PathBuf, Entry)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(s) = self.editing.as_ref() else { return true };
+        let same = target.as_ref().is_some_and(|(p, _)| *p == s.path);
+        if same {
+            return true;
+        }
+        if self.edit_dirty(cx) {
+            let pending = self.editing.as_mut().expect("checked above");
+            if pending.asking.is_some() {
+                pending.asking = Some(EditAsk::Switch(target.clone()));
+                return false;
+            }
+            pending.asking = Some(EditAsk::Switch(target.clone()));
+            let rx = crate::prompt::ask(t!("Kaydedilmemiş değişiklikler"), t!("Kaydedilmemiş değişiklikler kaybolacak. Başka dosyaya geçilsin mi?").to_string(), window, cx);
+            cx.spawn(async move |this, cx| {
+                let yes = rx.await.unwrap_or(false);
+                let _ = this.update(cx, |pv, cx| {
+                    let pending = pv.editing.as_mut().and_then(|s| s.asking.take());
+                    let EditAsk::Switch(t) = match pending { Some(p) => p, None => return };
+                    if yes {
+                        pv.editing = None;
+                        pv.apply_target(t, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return false;
+        }
+        self.editing = None;
+        true
+    }
+
     pub(super) fn render_wide(&mut self, path: PathBuf, e: Entry, size: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
         let cat = icons::category(&e);
@@ -158,10 +394,14 @@ impl Preview {
                     .when(cut, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full_name.clone()).build(w, cx))),
             )
             .child(h_flex().gap(px(pp::PROP_COL_GAP)).items_start().children(columns))
-            .children(hash_under);
+            .children(hash_under)
+            .children(self.render_edit_button(&p, path.clone(), e.clone(), cx));
 
         // ---- a text / archive / shortcut block after the properties
-        let block: Option<AnyElement> = if let Some(text) = text {
+        let editing_this = self.edit_session(&path, &e, cx).is_some();
+        let block: Option<AnyElement> = if editing_this {
+            Some(self.render_edit(&path, true, &p, cx))
+        } else if let Some(text) = text {
             let md = is_markdown(&e);
             Some(
                 div()

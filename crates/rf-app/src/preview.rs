@@ -4,6 +4,7 @@
 use crate::t;
 use std::path::{Path, PathBuf};
 
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::*;
@@ -19,6 +20,9 @@ use crate::theme::{self, Palette};
 mod wide;
 
 const TEXT_LIMIT: usize = 48 * 1024;
+/// Editing in the pane is for a note you spot-fix, not a migration (issue 2205): a file bigger than
+/// this is shown read-only, whatever the setting says.
+const EDIT_LIMIT: u64 = 256 * 1024;
 const PREVIEW_PX: u32 = 384;
 
 /// The picture size the pane asks for, for a pane `device_px` wide: the next of a few steps up (so a resize by a few pixels asks for
@@ -99,6 +103,9 @@ pub struct Preview {
     wide: Option<(f32, f32)>,
     /// Time marks (a test copy with RUSTYFILES_PREVIEW_TRACE only).
     trace: crate::preview_trace::PaneTrace,
+    /// Editing the shown text in place (issue 2205): raw Markdown/text in a multi-line box instead of
+    /// the rendered preview, until Done or a save brings the rendering back.
+    editing: Option<EditSession>,
 }
 
 /// How long the previous thumbnail may stand in for one that is still loading.
@@ -148,6 +155,27 @@ fn is_markdown(e: &Entry) -> bool {
     matches!(&*e.ext, "md" | "markdown" | "mdx")
 }
 
+/// One in-pane editing session over a text file (issue 2205): the box holds the file's whole text,
+/// `loaded` is what was read (with the file's own line endings and BOM, so saving writes back the
+/// same shape), and `mark` is (size, modified) as loaded, so a save can tell whether the file
+/// changed under the editor. Dirty is not stored: it is `value != loaded`, recomputed on each key.
+struct EditSession {
+    path: PathBuf,
+    loaded: String,
+    bom: bool,
+    crlf: bool,
+    mark: (u64, i64),
+    input: Entity<TextareaState>,
+    asking: Option<EditAsk>,
+    _sub: gpui::Subscription,
+}
+
+/// An `edit_allows_switch` question still waiting for its answer (issue 2205): the box asks once,
+/// answers never stack, and a "yes" applies the target the question was about.
+enum EditAsk {
+    Switch(Option<(PathBuf, Entry)>),
+}
+
 /// Types whose properties hold more than the file system knows (a length, a resolution, an author).
 fn is_rich(e: &Entry) -> bool {
     matches!(icons::category(e), Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet)
@@ -162,6 +190,48 @@ fn is_text_like(e: &Entry) -> bool {
 /// Separated values, shown as a table (the user, 2026-12-10: "our preview pane doesn't support CSV": it showed the raw lines).
 fn is_table(e: &Entry) -> bool {
     matches!(&*e.ext, "csv" | "tsv" | "tab" | "psv")
+}
+
+/// Editable in the pane (issue 2205): Markdown and plain text the preview already shows, a real file
+/// on disk in the user's own settings, small enough that the whole text belongs in the box (the
+/// preview reads only a head of 48 KiB / 400 lines, which an edit must never silently truncate).
+fn editable_file(path: &Path, e: &Entry, setting: bool) -> bool {
+    if e.is_dir() || e.is_cloud_placeholder() || e.is_symlink() || e.attrs & rf_core::attrs::READONLY != 0 || e.size > EDIT_LIMIT {
+        return false;
+    }
+    if !matches!(&*e.ext, "md" | "markdown" | "mdx" | "txt") || !setting {
+        return false;
+    }
+    path.ancestors().skip(1).all(|a| a.as_os_str().len() <= 3 || !crate::archive_view::is_browsable(a))
+        && !rf_win::sftp::is_sftp(path)
+}
+
+/// The whole file for the editor, with its shape kept: `bom` and `crlf` say how it was written, and
+/// the text holds `\n` line endings (the box's own). Strict UTF-8 only: a legacy ANSI file stays a
+/// read-only preview, because saving a lossy decode back would change the bytes the user never typed.
+fn read_editable(path: &Path) -> Option<(String, bool, bool)> {
+    let bytes = std::fs::read(path).ok()?;
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let raw = if bom { &bytes[3..] } else { &bytes[..] };
+    if raw.iter().take(4096).filter(|&&b| b == 0).count() > 2 {
+        return None; // binary
+    }
+    let text = std::str::from_utf8(raw).ok()?;
+    let crlf = text.contains("\r\n");
+    Some((text.replace("\r\n", "\n"), bom, crlf))
+}
+
+/// The bytes a save writes for `text`: the file's own BOM and line endings restored, nothing else changed.
+fn encode_editable(text: &str, bom: bool, crlf: bool) -> Vec<u8> {
+    // (the box hands back only "\n" breaks; a stray "\r" the file never had stays a character)
+    let body = text.replace("\r\n", "\n");
+    let body = if crlf { body.replace('\n', "\r\n") } else { body };
+    let mut out = Vec::with_capacity(body.len() + 3);
+    if bom {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(body.as_bytes());
+    out
 }
 
 /// The head of a CSV / TSV as a small table: the first row as the header, long cells cut, the columns as wide as their text (to a
@@ -234,6 +304,7 @@ impl Preview {
             _hold_task: None,
             wide: None,
             trace: Default::default(),
+            editing: None,
         }
     }
 
@@ -414,11 +485,13 @@ impl Preview {
     }
 
     /// The drive is about to be ejected: drop a target on it (a hosted preview handler keeps
-    /// the file open, which would block the removal).
+    /// the file open, which would block the removal). The editor goes with it (issue 2205): the
+    /// file is about to vanish, so there is nothing to ask about.
     pub fn release_drive(&mut self, letter: char, cx: &mut Context<Self>) {
         if self.target.as_ref().is_some_and(|(p, _)| crate::workspace::on_drive(p, letter)) {
             self.hide_host();
-            self.set_target(None, cx);
+            self.editing = None;
+            self.set_target_cleared(cx);
             cx.notify();
         }
     }
@@ -833,7 +906,9 @@ impl Preview {
     }
 
     /// Called by the workspace whenever the focused item may have changed.
-    pub fn set_target(&mut self, target: Option<(PathBuf, Entry)>, cx: &mut Context<Self>) {
+    /// `window` is for the editing guard's question (issue 2205): while the pane holds unsaved
+    /// edits, a switch to another file waits for the user's answer, and the old file stays put.
+    pub fn set_target(&mut self, target: Option<(PathBuf, Entry)>, window: &mut Window, cx: &mut Context<Self>) {
         let same = match (&self.target, &target) {
             (Some((a, ea)), Some((b, eb))) => a == b && ea.modified_ms == eb.modified_ms && ea.size == eb.size,
             (None, None) => true,
@@ -842,6 +917,38 @@ impl Preview {
         if same {
             return;
         }
+        // (the same file with a changed copy — changed on disk, or saved by the editor just now —
+        // while it is being edited: the box keeps the pane, and its disk mark still catches a
+        // change under the editor at the save)
+        if self.editing.as_ref().is_some_and(|s| target.as_ref().is_some_and(|(p, _)| *p == s.path)) {
+            return;
+        }
+        // (a switch to another file: clean edits just close; dirty ones are asked about)
+        if self.editing.is_some() && !self.edit_allows_switch(&target, window, cx) {
+            return;
+        }
+        self.editing = None;
+        self.apply_target(target, cx);
+    }
+
+    /// The target is cleared without a question (issue 2205): a drive being ejected, or Quick Look
+    /// closing, takes its editor with it.
+    pub fn set_target_cleared(&mut self, cx: &mut Context<Self>) {
+        if self.target.is_none() {
+            return;
+        }
+        self.editing = None;
+        self.apply_target(None, cx);
+    }
+
+    /// Quick Look's target (issue 2205): the same pane entity, read-only there, so it takes the
+    /// target without the editing guard (which belongs to the pane).
+    pub fn set_target_cleared_or(&mut self, target: (PathBuf, Entry), cx: &mut Context<Self>) {
+        self.editing = None;
+        self.apply_target(Some(target), cx);
+    }
+
+    fn apply_target(&mut self, target: Option<(PathBuf, Entry)>, cx: &mut Context<Self>) {
         self.target = target;
         self.changed_at = std::time::Instant::now();
         if let Some((_, e)) = &self.target {
@@ -1225,8 +1332,9 @@ impl Render for Preview {
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
         let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let editing_this = self.edit_session(&path, &e, cx).is_some();
         col = col
-            .when(!text_only, |c| c.child(visual_box))
+            .when(!text_only || editing_this, |c| c.child(visual_box))
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
             .child(
                 div()
@@ -1235,7 +1343,9 @@ impl Render for Preview {
                     .child(crate::rtl::display_text(&e.name)),
             );
 
-        if let Some((tp, text)) = &self.text {
+        if editing_this {
+            col = col.child(self.render_edit(&path, false, &p, cx));
+        } else if let Some((tp, text)) = &self.text {
             if *tp == path {
                 let md = is_markdown(&e);
                 col = col.child(
@@ -1267,6 +1377,7 @@ impl Render for Preview {
         for (k, v) in self.property_rows(&path, &e, cx) {
             props = props.child(prop_row(&p, k, v));
         }
+        let edit_btn = self.render_edit_button(&p, path.clone(), e.clone(), cx);
         let hash_section: Option<AnyElement> = if e.is_dir() {
             // a folder's size on request (discussion 1127): the button until it is asked for
             let asked = self.folder_size.as_ref().is_some_and(|(fp, _)| *fp == path);
@@ -1306,11 +1417,12 @@ impl Render for Preview {
                     .into_any_element(),
             )
         };
-        // (the details can be switched off: Settings, "File details in the preview")
+        // (the details can be switched off: Settings, "File details in the preview"; the editor's
+        // button is the pane's own action, so it stays with the details off, issue 2205)
         if !cx.global::<crate::settings::Settings>().preview_details {
-            return self.with_scrollbar(col.into_any_element());
+            return self.with_scrollbar(col.children(edit_btn).into_any_element());
         }
-        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element())
+        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(edit_btn).children(hash_section).into_any_element())
     }
 }
 
@@ -1558,5 +1670,71 @@ mod tests {
         let rows = item_property_rows(Path::new(r"C:\parent\photo.jpg"), &entry, None, &media);
         assert_eq!(rows.len(), 6);
         assert!(rows.iter().any(|(_, value)| value == "1920 x 1080"));
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::{EDIT_LIMIT, editable_file, encode_editable, read_editable};
+    use rf_core::{Entry, EntryKind};
+    use std::path::{Path, PathBuf};
+
+    // The save must give back the file's own shape (issue 2205): BOM and CRLF where they were, no
+    // other byte moved, so a file edited in the pane is the file the user opened, not a rewrite.
+    #[test]
+    fn a_save_restores_the_bom_and_crlf_it_loaded() {
+        let dir = std::env::temp_dir().join("rf-preview-edit-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("note.txt");
+        std::fs::write(&path, [0xEF, 0xBB, 0xBF]).unwrap();
+        std::fs::write(&path, [0xEF, 0xBB, 0xBF].into_iter().chain(b"one\r\ntwo\r\n".iter().copied()).collect::<Vec<_>>()).unwrap();
+        let (text, bom, crlf) = read_editable(&path).expect("a UTF-8 note reads");
+        assert_eq!(text, "one\ntwo\n");
+        assert!(bom && crlf);
+        std::fs::write(&path, encode_editable("one\nTWO\nthree\n", bom, crlf)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), [0xEF, 0xBB, 0xBF].into_iter().chain(b"one\r\nTWO\r\nthree\r\n".iter().copied()).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // A legacy-ANSI file must never reach the editor (issue 2205): a lossy decode saved back would
+    // change bytes the user never typed, so it stays a read-only preview.
+    #[test]
+    fn a_non_utf8_file_never_reaches_the_editor() {
+        let dir = std::env::temp_dir().join("rf-preview-edit-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ansi.txt");
+        std::fs::write(&path, [0xFE, 0xFF, b'a']).unwrap();
+        assert!(read_editable(&path).is_none());
+        let bin = dir.join("binary.txt");
+        std::fs::write(&bin, [0x00, 0x01, 0x02, b'x']).unwrap();
+        assert!(read_editable(&bin).is_none());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bin);
+    }
+
+    // The gate is the whole promise (issue 2205): off by default, Markdown/text only, a real
+    // writable local file, small enough that the whole text belongs in the box.
+    #[test]
+    fn only_md_and_txt_are_editable_and_only_when_the_setting_allows() {
+        let dir = Path::new(r"C:\parent");
+        let mk = |name: &str, kind, size| {
+            let mut e = Entry::new(name, kind, size, 0, 0, 0);
+            e.ext = name.rsplit('.').next().unwrap_or("").into();
+            e
+        };
+        let md = mk("a.md", EntryKind::File, 10);
+        let txt = mk("a.txt", EntryKind::File, 10);
+        let csv = mk("a.csv", EntryKind::File, 10);
+        let big = mk("big.md", EntryKind::File, EDIT_LIMIT + 1);
+        let folder = mk("f", EntryKind::Dir, 0);
+        assert!(!editable_file(&dir.join("a.md"), &md, false), "off by default");
+        assert!(editable_file(&dir.join("a.md"), &md, true));
+        assert!(editable_file(&dir.join("a.txt"), &txt, true));
+        assert!(!editable_file(&dir.join("a.csv"), &csv, true), "a table is not an editor");
+        assert!(!editable_file(&dir.join("big.md"), &big, true), "bigger than the box: read-only");
+        assert!(!editable_file(&dir.join("f"), &folder, true));
+        let mut ro = mk("ro.md", EntryKind::File, 10);
+        ro.attrs = rf_core::attrs::READONLY;
+        assert!(!editable_file(&dir.join("ro.md"), &ro, true), "a read-only file stays read-only");
     }
 }
