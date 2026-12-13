@@ -32,6 +32,9 @@ pub const LAUNCH_ARG: &str = "--quick-search";
 
 const WIDTH: f32 = 680.;
 const ROW_H: f32 = 46.;
+/// Rows shown at once (issue 2287). A longer list scrolls inside the dialog instead of making
+/// the dialog taller with every entry the setting allows.
+const VISIBLE_ROWS: usize = 10;
 /// What a match on an app's program file name is worth less than the same match on its display name.
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
@@ -1521,6 +1524,14 @@ fn img_el(i: Arc<RenderImage>) -> impl IntoElement {
     gpui_kit::img(i).size(px(28.)).object_fit(ObjectFit::Contain)
 }
 
+/// How tall the result list may grow under the search box and the key hints. The screen sets one
+/// limit and [`VISIBLE_ROWS`] sets the other so raising the entry count in Settings adds rows to
+/// scroll through instead of a taller dialog (issue 2287). The extra room holds one section
+/// header and the list padding.
+fn list_height(max_h: f32, notes: f32) -> f32 {
+    (max_h - 61. - 31. - notes).max(ROW_H * 2.).min(ROW_H * VISIBLE_ROWS as f32 + 36.)
+}
+
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
@@ -1657,7 +1668,7 @@ impl Render for QuickSearch {
         let max_h = self.max_h;
         // what is left for the list under the search box, the notes and the key hints
         let notes = if self.index_building || self.index_off { 26. } else { 0. };
-        let list_max = (max_h - 61. - 31. - notes).max(ROW_H * 2.);
+        let list_max = list_height(max_h, notes);
         if std::mem::take(&mut self.reveal) {
             self.scroll.scroll_to_item(selected_child);
         }
@@ -1671,7 +1682,7 @@ impl Render for QuickSearch {
             .size_full()
             .bg(fill)
             .text_color(p.text)
-            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if this.dragging {
                     cx.stop_propagation();
                     return;
@@ -1681,12 +1692,16 @@ impl Render for QuickSearch {
                     "down" if n > 0 => {
                         this.selected = (this.selected + 1) % n;
                         this.reveal = true;
+                        // The keyboard stays in the search box while it walks the list so typing
+                        // and the next arrow press keep working (issue 2287).
+                        this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" if n > 0 => {
                         this.selected = (this.selected + n - 1) % n;
                         this.reveal = true;
+                        this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -1847,6 +1862,19 @@ mod tests {
             "other":{"type":"folder","children":[]},"synced":{"type":"folder","children":[]}},"version":1}"#;
         let b = parse_bookmarks(json);
         assert_eq!(b, vec![Bookmark { name: "GitHub".into(), url: "https://github.com/".into() }, Bookmark { name: "https://docs.rs/".into(), url: "https://docs.rs/".into() }]);
+    }
+
+    #[test]
+    fn the_list_stops_growing_at_the_visible_rows() {
+        use super::{ROW_H, VISIBLE_ROWS, list_height};
+
+        // A tall screen: the visible rows set the height and the rest scrolls.
+        assert_eq!(list_height(1600., 0.), ROW_H * VISIBLE_ROWS as f32 + 36.);
+        assert_eq!(list_height(1600., 26.), ROW_H * VISIBLE_ROWS as f32 + 36.);
+        // A short screen: the screen still sets the height.
+        assert_eq!(list_height(400., 0.), 400. - 61. - 31.);
+        // A very short screen keeps two rows.
+        assert_eq!(list_height(150., 26.), ROW_H * 2.);
     }
 
     #[test]
