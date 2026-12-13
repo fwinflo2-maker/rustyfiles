@@ -28,6 +28,7 @@ pub struct FolderLayout {
     pub row_size: u8,
     #[serde(default = "default_grid")]
     pub grid_size: u8,
+    pub list_size: Option<u8>,
     /// 0 none, 1 name, 2 type, 3 modified, 4 size
     pub group: u8,
     /// The keys after `sort` when the list is sorted by several columns (Shift+click on headers).
@@ -49,6 +50,8 @@ struct FolderLayoutFile {
     row_size: u8,
     #[serde(default = "default_grid")]
     grid_size: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    list_size: Option<u8>,
     group: u8,
     /// The keys after `sort` (Details sorted by several columns). An older build does not know
     /// the field and sorts by the first key alone; a file without it reads as no further keys.
@@ -68,6 +71,7 @@ impl From<FolderLayout> for FolderLayoutFile {
             files_first: l.files_first,
             row_size: l.row_size,
             grid_size: l.grid_size,
+            list_size: l.list_size,
             group: l.group,
             then: l.then.to_list(),
         }
@@ -86,6 +90,7 @@ impl From<FolderLayoutFile> for FolderLayout {
             files_first: f.files_first,
             row_size: f.row_size,
             grid_size: f.grid_size,
+            list_size: f.list_size,
             group: f.group,
         }
     }
@@ -108,15 +113,23 @@ impl Global for Layouts {}
 
 const MAX: usize = 4000;
 
-enum WriteJob {
+pub(crate) enum WriteJob {
     Layouts(std::path::PathBuf, HashMap<String, FolderLayout>),
     Columns(std::path::PathBuf, HashMap<String, crate::settings::ColumnPrefs>),
+    Defaults(std::path::PathBuf, crate::folder_defaults::Rules),
+    Reported(Vec<WriteJob>, mpsc::Sender<Result<(), String>>),
 }
 
 fn write_job(job: WriteJob) -> Result<(), String> {
     let (path, text) = match job {
         WriteJob::Layouts(path, map) => (path, serde_json::to_vec(&map)),
         WriteJob::Columns(path, map) => (path, serde_json::to_vec(&map)),
+        WriteJob::Defaults(path, rules) => (path, serde_json::to_vec(&rules)),
+        WriteJob::Reported(jobs, reply) => {
+            let result = jobs.into_iter().try_for_each(write_job);
+            let _ = reply.send(result.clone());
+            return result;
+        }
     };
     let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(dir) = path.parent() {
@@ -149,6 +162,12 @@ fn write_later(job: WriteJob) {
     }
 }
 
+pub(crate) fn write_reported(jobs: Vec<WriteJob>) -> mpsc::Receiver<Result<(), String>> {
+    let (tx, rx) = mpsc::channel();
+    write_later(WriteJob::Reported(jobs, tx));
+    rx
+}
+
 fn file() -> Option<std::path::PathBuf> {
     crate::settings::app_dir().map(|d| d.join("layouts.json"))
 }
@@ -173,6 +192,10 @@ fn store(cx: &mut App) -> &mut Layouts {
 
 pub fn get(path: &Path, cx: &mut App) -> Option<FolderLayout> {
     store(cx).map.get(&key(path)).copied()
+}
+
+pub(crate) fn revision(cx: &App) -> u64 {
+    cx.try_global::<Layouts>().map_or(0, |layouts| layouts.dirty_gen)
 }
 
 pub fn set(path: &Path, layout: FolderLayout, cx: &mut App) {
@@ -245,6 +268,20 @@ pub fn columns(path: &Path, cx: &mut App) -> Option<crate::settings::ColumnPrefs
     columns_store(cx).map.get(&key(path)).cloned()
 }
 
+pub(crate) fn reset(path: &Path, cx: &mut App) -> Result<mpsc::Receiver<Result<(), String>>, String> {
+    let layout_file = file().ok_or_else(|| "No configuration directory".to_string())?;
+    let column_file = columns_file().ok_or_else(|| "No configuration directory".to_string())?;
+    let layouts = store(cx);
+    layouts.map.remove(&key(path));
+    layouts.dirty_gen += 1;
+    let layouts = layouts.map.clone();
+    let columns = columns_store(cx);
+    columns.map.remove(&key(path));
+    columns.dirty_gen += 1;
+    let columns = columns.map.clone();
+    Ok(write_reported(vec![WriteJob::Layouts(layout_file, layouts), WriteJob::Columns(column_file, columns)]))
+}
+
 /// Keeps `cols` as `path`'s own columns (written in the background, a burst of changes once).
 pub fn set_columns(path: &Path, cols: crate::settings::ColumnPrefs, cx: &mut App) {
     let s = columns_store(cx);
@@ -288,7 +325,7 @@ mod tests {
     use super::{FolderLayout, WriteJob, default_grid, default_row, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
-        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE }
+        FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, list_size: None, group: 0, then: rf_core::SortThen::NONE }
     }
 
     #[test]
@@ -344,6 +381,24 @@ mod tests {
         assert_eq!(map["c:\\a"].row_size, 1, "fields missing in the old file take their defaults");
         assert!(map["c:\\b"].files_first);
         assert_eq!(map["c:\\b"].sort, SortKey::Type);
+        assert_eq!(map["c:\\a"].list_size, None);
+    }
+
+    #[test]
+    fn a_folder_keeps_its_list_size_after_restart() {
+        let original = FolderLayout { list_size: Some(3), ..layout(SortKey::Modified) };
+        let restored: FolderLayout = serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
+        assert_eq!(restored.list_size, Some(3));
+        assert_eq!(restored, original);
+    }
+
+    #[test]
+    fn reported_writes_return_the_filesystem_error_to_the_caller() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = std::path::PathBuf::from(r"?:\invalid\layouts.json");
+        let job = WriteJob::Layouts(path, HashMap::new());
+        assert!(write_job(WriteJob::Reported(vec![job], tx)).is_err());
+        assert!(rx.recv().unwrap().is_err());
     }
 
     #[test]

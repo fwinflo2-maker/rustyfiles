@@ -1,6 +1,12 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Make default for subfolders", "Make default for subfolders"),
+    ("Reset to default view", "Reset to default view"),
+    ("Remove defaults for this folder and subfolders", "Remove defaults for this folder and subfolders"),
+    ("Folder defaults could not be saved or loaded", "Folder defaults could not be saved or loaded"),
+    ("The 4,000-folder defaults limit has been reached.", "The 4,000-folder defaults limit has been reached."),
+    ("No configuration directory is available.", "No configuration directory is available."),
     ("Sistem özniteliği", "System attribute"),
     ("Aranacak metin", "Text to find"),
     ("Yerine yazılacak", "Replace with"),

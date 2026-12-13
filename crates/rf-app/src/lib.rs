@@ -55,6 +55,7 @@ mod hash_panel;
 mod i18n;
 mod i18n_en;
 mod folder_history;
+mod folder_defaults;
 mod folder_view;
 mod icons;
 mod icon_theme;
@@ -1200,6 +1201,7 @@ pub fn main() {
         settings::apply_component_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
+        folder_defaults::init(cx);
         let ops = cx.new(status_center::Ops::new);
         // the Status Center flyout is its own Acrylic window, opened/closed with `open`
         cx.observe(&ops, |ops, cx| {

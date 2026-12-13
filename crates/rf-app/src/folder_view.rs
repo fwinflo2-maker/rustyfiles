@@ -22,6 +22,7 @@ use rf_core::{Entry, History, Location, SortDir, SortKey, SortSpec, SortThen, fo
 
 use crate::actions::*;
 use crate::icons::{self, Category};
+use crate::folder_defaults::FolderKind;
 use crate::image_cache::ImageCache;
 use crate::places::{self, Places};
 use crate::theme::{self, Palette};
@@ -784,7 +785,29 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
     View { visible: v, sorted, rows, row_of_vi, spec: (filter.clone(), sort, group, then), len: entries.len() }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ColumnSpec {
+    patterns: String,
+    folders_only: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ColumnRevision {
+    layouts: u64,
+    defaults: u64,
+    default_view: crate::settings::DefaultView,
+    default_sort: SortSpec,
+    shared_sort: Option<SortSpec>,
+}
+
+struct CachedColumn {
+    entries: Arc<Vec<Entry>>,
+    sort: SortSpec,
+    revision: ColumnRevision,
+}
+
 enum Msg {
+    FolderKind(FolderKind),
     Batch(Vec<Entry>),
     /// Final sorted view computed on the listing thread (keeps big sorts off the UI thread).
     View(View),
@@ -945,6 +968,7 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
 
 pub struct FolderView {
     pub history: History,
+    folder_kind: FolderKind,
     /// Set by the workspace while this view is one of two panes.
     pub(crate) dual: bool,
     /// Set by the workspace while the two panes of this view's tab are compared (Shift+F2).
@@ -967,7 +991,6 @@ pub struct FolderView {
     list_cols: Vec<(f32, f32)>,
     /// The column widths measured from the names, and what they were measured for (see `list_column_widths`).
     list_widths: Option<(u64, Vec<f32>)>,
-    /// The List's Size stop (Settings' `list_item_width`, read when the List is drawn) and the width of its items that follows from it.
     list_size: u8,
     list_tile_w: f32,
     /// The longest name's width in the List, and what it was measured for (see `list_fit_width`).
@@ -1088,8 +1111,7 @@ pub struct FolderView {
     drag_edge: Option<(f32, Instant)>,
     /// The convert ring while files are dragged over this list (see [`FolderView::ring_drag_move`]).
     ring: crate::convert_ring::RingState,
-    /// The Details columns this folder was given in it (see [`FolderView::col_prefs`]); `None`: those of Settings.
-    own_cols: Option<crate::settings::ColumnPrefs>,
+    folder_cols: Option<crate::settings::ColumnPrefs>,
     pub focus: FocusHandle,
     /// Re-select this name after the next load (e.g. after going up a level).
     reselect: Option<String>,
@@ -1200,10 +1222,8 @@ pub struct FolderView {
     /// Last commit per child of the current folder (commit columns), keyed by name.
     git_commits: Option<Arc<std::collections::HashMap<String, rf_win::git::Commit>>>,
     /// Columns view: listings of ancestor / next folders (sorted, filtered).
-    column_cache: std::collections::HashMap<PathBuf, Arc<Vec<Entry>>>,
-    /// What the side columns were listed with (the Open/Save window's type patterns, folders only, the sort): the cache is
-    /// emptied when it changes (see `ensure_column`).
-    column_spec: Option<(String, bool, SortSpec)>,
+    column_cache: std::collections::HashMap<PathBuf, CachedColumn>,
+    column_spec: Option<ColumnSpec>,
     column_pending: HashSet<PathBuf>,
     /// Folder sizes for the Size column: clicked ("Boyutu hesapla") or all visible ones
     /// (Settings → "Calculate folder sizes").
@@ -1282,6 +1302,18 @@ impl Focusable for FolderView {
 
 impl FolderView {
     pub fn new(location: Location, places: Entity<Places>, images: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
+        crate::folder_defaults::init(cx);
+        let mut defaults_revision = cx.global::<crate::folder_defaults::Defaults>().revision();
+        cx.observe_global::<crate::folder_defaults::Defaults>(move |this, cx| {
+            let defaults = cx.global::<crate::folder_defaults::Defaults>();
+            let changed = defaults_revision != defaults.revision();
+            defaults_revision = defaults.revision();
+            if changed && !cx.global::<crate::settings::Settings>().sync_layout
+                && this.defaults_path().is_some_and(|p| defaults.affects(p)) {
+                this.refresh_inherited_layout(false, cx);
+            }
+            cx.notify();
+        }).detach();
         cx.observe(&places, |_, _, cx| cx.notify()).detach();
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         // a tag given or taken: the groups by tag follow
@@ -1300,7 +1332,22 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.default_row_size, s.default_grid_size)
         };
+        let mut sync_layout = cx.global::<crate::settings::Settings>().sync_layout;
+        let mut list_size = cx.global::<crate::settings::Settings>().list_item_width;
         cx.observe_global::<crate::settings::Settings>(move |this, cx| {
+            let s = cx.global::<crate::settings::Settings>();
+            let was_sync = std::mem::replace(&mut sync_layout, s.sync_layout);
+            let old_list_size = std::mem::replace(&mut list_size, s.list_item_width);
+            if was_sync && !sync_layout {
+                this.refresh_inherited_layout(true, cx);
+            } else if !was_sync && sync_layout {
+                this.folder_cols = None;
+                this.list_widths = None;
+                this.props_entries_changed(cx);
+            }
+            if old_list_size != list_size || was_sync != sync_layout {
+                this.refresh_default_list_size(cx);
+            }
             let s = cx.global::<crate::settings::Settings>();
             let sizes = (s.default_row_size, s.default_grid_size);
             let before = std::mem::replace(&mut default_sizes, sizes);
@@ -1335,6 +1382,7 @@ impl FolderView {
         let prefs = cx.global::<crate::settings::Settings>().clone();
         let mut this = Self {
             history: History::new(location),
+            folder_kind: FolderKind::Other,
             dual: false,
             compare: None,
             lens_owner: false,
@@ -1353,7 +1401,7 @@ impl FolderView {
             part_tick: false,
             list_cols: Vec::new(),
             list_widths: None,
-            list_size: 1,
+            list_size: prefs.list_item_width.min(LIST_WIDTHS.len() as u8),
             list_tile_w: LIST_WIDTHS[1],
             list_fit: None,
             grid_size: DEFAULT_GRID_SIZE,
@@ -1433,7 +1481,7 @@ impl FolderView {
             autoscroll: None,
             drag_edge: None,
             ring: Default::default(),
-            own_cols: None,
+            folder_cols: None,
             focus: cx.focus_handle(),
             reselect: None,
             reselect_renamed: false,
@@ -1737,24 +1785,31 @@ impl FolderView {
     }
 
     fn ensure_column(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        // (listed with other types or another order: everything is listed again)
-        let now = (self.filter.patterns.clone(), self.filter.folders_only, self.sort);
+        let now = ColumnSpec {
+            patterns: self.filter.patterns.clone(),
+            folders_only: self.filter.folders_only,
+        };
         if self.column_spec.as_ref() != Some(&now) {
             self.column_cache.clear();
             self.column_spec = Some(now);
         }
-        if self.column_cache.contains_key(&dir) || !self.column_pending.insert(dir.clone()) {
+        let revision = self.column_revision(cx);
+        if self.column_cache.get(&dir).is_some_and(|column| column.revision == revision) || self.column_pending.contains(&dir) {
             return;
         }
+        let spec = self.column_sort(&dir, cx);
+        if let Some(column) = self.column_cache.get_mut(&dir) {
+            if column.sort == spec {
+                column.revision = revision;
+                return;
+            }
+        }
+        self.column_cache.remove(&dir);
+        self.column_pending.insert(dir.clone());
         if self.column_cache.len() > 48 {
             self.column_cache.clear();
         }
-        // the list's own visibility rules: hidden, system and dot files (issue 51: "Hidden files and dotfiles can't be hidden as
-        // they can in other layouts"; the side columns only looked at the hidden attribute)
-        // And, as the current column has them, the Open/Save window's file types and the list's sort. WHY (issue 1177, a video of an
-        // app's Open window in Columns, "Programs" chosen as the type): a side column listed every file in the default order, and
-        // the moment one of its files was clicked it became the current column, lost every file of another type and took the list's
-        // order, so its content jumped under the pointer.
+        // Keep side-column contents stable when entered by matching the main listing's filters (issues 51, 1177).
         let shown = Filter {
             show_hidden: self.filter.show_hidden,
             show_system: self.filter.show_system,
@@ -1763,9 +1818,13 @@ impl FolderView {
             folders_only: self.filter.folders_only,
             ..Default::default()
         };
-        let spec = self.column_sort(&dir, cx);
+        let initial_kind = FolderKind::initial(&Location::Path(dir.clone()));
         let d2 = dir.clone();
         let work = cx.background_spawn(async move {
+            let kind = if initial_kind == FolderKind::Pending { FolderKind::read(&d2) } else { initial_kind };
+            if kind != FolderKind::Directory {
+                return Vec::new();
+            }
             let mut v = Vec::new();
             let _ = rf_win::list_dir(&d2, 4096, &|| false, &mut |b| v.extend(b));
             v.retain(|e| shown.accepts(e));
@@ -1777,9 +1836,9 @@ impl FolderView {
             let v = work.await;
             let _ = this.update(cx, |t, cx| {
                 t.column_pending.remove(&dir);
-                // (listed with types or an order that changed meanwhile: dropped, the next frame asks again)
-                if t.column_spec == listed_with {
-                    t.column_cache.insert(dir, Arc::new(v));
+                let current = t.column_revision(cx);
+                if t.column_spec == listed_with && (revision == current || t.column_sort(&dir, cx) == spec) {
+                    t.column_cache.insert(dir, CachedColumn { entries: Arc::new(v), sort: spec, revision: current });
                 }
                 cx.notify();
             });
@@ -1964,7 +2023,7 @@ impl FolderView {
         // touchpad, or clicking into a column.
         strip.style().restrict_scroll_to_axis = Some(true);
         for (k, (dir, on_path)) in ancestors.into_iter().enumerate() {
-            let list = self.column_cache.get(&dir).cloned();
+            let list = self.column_cache.get(&dir).map(|column| column.entries.clone());
             let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             // Bring the highlighted child into view once its listing is loaded.
             if let Some(l) = &list {
@@ -1995,7 +2054,7 @@ impl FolderView {
                 .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
         );
         if let Some(nd) = next_dir {
-            let list = self.column_cache.get(&nd).cloned();
+            let list = self.column_cache.get(&nd).map(|column| column.entries.clone());
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
@@ -2254,6 +2313,7 @@ impl FolderView {
         crate::hover_tip::dismiss(cx);
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
         crate::folder_history::record(self.location());
+        self.folder_kind = FolderKind::initial(self.location());
         self.apply_folder_layout(cx);
         self.images.update(cx, |c, _| c.cancel_pending());
         self.git = None;
@@ -2974,6 +3034,7 @@ impl FolderView {
                 })
                 .ok();
         } else {
+        let initial_kind = FolderKind::initial(self.location());
         let spec = (self.filter.clone(), self.sort, self.group, self.sort_then);
         // a folder another launch handed over is being read already, since its line arrived (launch_prefetch)
         let ahead = if soft { None } else { crate::launch_prefetch::take(&path) };
@@ -2982,7 +3043,10 @@ impl FolderView {
             .spawn(move || {
                 let tx2 = tx.clone();
                 let mut all: Vec<Entry> = Vec::new();
-                let r = match crate::archive_view::split(&path) {
+                let kind = if initial_kind == FolderKind::Pending { FolderKind::read(&path) } else { initial_kind };
+                let _ = tx.unbounded_send(Msg::FolderKind(kind));
+                let archive = if kind == FolderKind::Directory { None } else { crate::archive_view::split(&path) };
+                let r = match archive {
                     // inside an archive: list its entries like a folder
                     // a protected archive asks for its password first (zip lists without one,
                     // but every open/copy would fail later)
@@ -3066,6 +3130,7 @@ impl FolderView {
         let mut view = None;
         for m in msgs {
             match m {
+                Msg::FolderKind(kind) => self.set_folder_kind(kind, cx),
                 Msg::View(v) => view = Some(v),
                 Msg::Batch(b) => {
                     self.entries.extend(b);
@@ -3287,6 +3352,7 @@ impl FolderView {
         let mut view = None;
         for m in msgs {
             match m {
+                Msg::FolderKind(kind) => self.set_folder_kind(kind, cx),
                 Msg::View(v) => view = Some(v),
                 Msg::Batch(b) => {
                     if let Some(p) = self.soft_pending.as_mut() {
@@ -3663,6 +3729,7 @@ impl FolderView {
             files_first: self.sort.files_first,
             row_size: self.row_size,
             grid_size: self.grid_size,
+            list_size: Some(self.list_size),
             group: self.group.index(),
             then: self.sort_then,
         }
@@ -3694,12 +3761,116 @@ impl FolderView {
         });
     }
 
-    /// Settings › the default row or icon size changed: a folder shown with the defaults (no layout of its own) takes the new size
-    /// now, not only when it is opened again (issue 878: "no visible effect").
-    ///
-    /// WITH THE LAYOUTS SHARED ("the same layout in all folders") there is one layout, so the default size IS its size: every tab takes
-    /// the size that changed and the shared layout keeps it. Until 1.0.10 the setting was never read in that mode (a new tab began
-    /// with the built-in size or the shared layout's): one way it can "still not work" after the two earlier fixes.
+    pub(crate) fn defaults_path(&self) -> Option<&Path> {
+        crate::folder_defaults::path(self.location(), self.folder_kind)
+    }
+
+    fn set_folder_kind(&mut self, kind: FolderKind, cx: &mut Context<Self>) {
+        if self.folder_kind != kind {
+            self.folder_kind = kind;
+            self.apply_folder_layout(cx);
+            self.refresh_git(cx);
+        }
+    }
+
+    pub(crate) fn make_subtree_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.defaults_path().map(Path::to_path_buf) else { return };
+        let snapshot = crate::folder_defaults::Snapshot { layout: self.layout_now(), columns: self.col_prefs(cx).clone() };
+        crate::folder_defaults::change(path, Some(snapshot), window, cx);
+    }
+
+    pub(crate) fn clear_subtree_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.defaults_path().map(Path::to_path_buf) else { return };
+        crate::folder_defaults::change(path, None, window, cx);
+    }
+
+    pub(crate) fn reset_own_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.defaults_path().map(Path::to_path_buf) else { return };
+        crate::folder_defaults::reset(path, window, cx);
+    }
+
+    fn refresh_inherited_layout(&mut self, force: bool, cx: &mut Context<Self>) {
+        if cx.global::<crate::settings::Settings>().sync_layout {
+            return;
+        }
+        let Some(path) = self.defaults_path().map(Path::to_path_buf) else {
+            if force {
+                let columns = own_layout_key(self.location()).and_then(|p| crate::layouts::columns(&p, cx));
+                self.apply_folder_columns(columns, cx);
+            }
+            return;
+        };
+        let resolved = crate::folder_defaults::resolve(&path, cx);
+        if force || resolved.layout.source != crate::folder_defaults::Source::Individual {
+            let s = cx.global::<crate::settings::Settings>();
+            let (mut layout, adaptive) = folder_layout_for(&path, resolved.layout.value, s);
+            layout.list_size = Some(layout.list_size.unwrap_or(s.list_item_width).min(LIST_WIDTHS.len() as u8));
+            if layout != self.layout_now() || adaptive || self.adaptive_pending {
+                let cursor = self.cursor.and_then(|vi| self.visible.get(vi)).copied();
+                let anchor = self.anchor.and_then(|vi| self.visible.get(vi)).copied();
+                let scroll = self.scroll.0.borrow().base_handle.clone();
+                let offset = scroll.offset();
+                self.props_drop_sort();
+                self.props_drop_group();
+                self.apply_layout_values(layout, adaptive, cx);
+                self.measure_all_for_size_sort(cx);
+                self.sortx_ensure(cx);
+                self.read_windows_tags(cx);
+                if adaptive && !self.loading {
+                    self.apply_adaptive();
+                }
+                if !self.sortx_must_wait() {
+                    self.rebuild_visible();
+                }
+                self.cursor = cursor.and_then(|ei| self.visible.iter().position(|i| *i == ei));
+                self.anchor = anchor.and_then(|ei| self.visible.iter().position(|i| *i == ei));
+                scroll.set_offset(offset);
+            }
+        }
+        if force || resolved.columns.source != crate::folder_defaults::Source::Individual {
+            self.apply_folder_columns(resolved.columns.value, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_folder_columns(&mut self, columns: Option<crate::settings::ColumnPrefs>, cx: &mut Context<Self>) {
+        if self.folder_cols == columns {
+            return;
+        }
+        self.folder_cols = columns;
+        self.list_widths = None;
+        self.auto_cols = Default::default();
+        self.auto_key = None;
+        self.props_entries_changed(cx);
+        if self.git.is_some() && self.git_commits.is_none() && self.commit_cols_on(cx) {
+            self.refresh_git(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_default_list_size(&mut self, cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>();
+        let global = s.list_item_width.min(LIST_WIDTHS.len() as u8);
+        let shared = s.sync_layout;
+        if shared {
+            self.list_size = global;
+            let shared_path = Path::new(SHARED_LAYOUT);
+            if let Some(mut layout) = crate::layouts::get(shared_path, cx) {
+                if layout.list_size != Some(global) {
+                    layout.list_size = Some(global);
+                    crate::layouts::set(shared_path, layout, cx);
+                }
+            }
+            return;
+        }
+        let own = self.defaults_path().map(Path::to_path_buf);
+        let remembered = own.as_deref().and_then(|p| crate::folder_defaults::resolve_layout(p, cx).value).and_then(|l| l.list_size);
+        if remembered.is_none() {
+            self.list_size = global;
+        }
+    }
+
+    // Shared layouts must retain Settings' size changes across restarts too (issue 878).
     fn default_sizes_changed(&mut self, before: (u8, u8), now: (u8, u8), cx: &mut Context<Self>) {
         let (row, grid) = (now.0.min(ROW_SIZES.len() as u8 - 1), now.1.min(GRID_SIZES.len() as u8 - 1));
         if cx.global::<crate::settings::Settings>().sync_layout {
@@ -3723,6 +3894,10 @@ impl FolderView {
         if crate::layouts::get(&p, cx).is_some() {
             return;
         }
+        if self.defaults_path().is_some()
+            && crate::folder_defaults::resolve_layout(&p, cx).source != crate::folder_defaults::Source::Global {
+            return;
+        }
         self.row_size = row;
         self.grid_size = grid;
     }
@@ -3740,6 +3915,9 @@ impl FolderView {
         match self.location().clone() {
             Location::Path(p) => {
                 let l = self.layout_now();
+                if self.column_cache.get(&p).is_some_and(|column| column.sort != self.sort) {
+                    self.column_cache.remove(&p);
+                }
                 crate::layouts::set(&p, l, cx);
             }
             // each shell folder (a phone's DCIM, Camera…) keeps its own sort and layout too (issue 1084)
@@ -3762,9 +3940,10 @@ impl FolderView {
         }
     }
 
-    /// On entering a folder: its remembered layout, else the defaults from Settings (and the
-    /// adaptive choice once the listing is in). With "sync layout" on the tab keeps its own.
     fn apply_folder_layout(&mut self, cx: &mut Context<Self>) {
+        if self.folder_kind == FolderKind::Pending {
+            return;
+        }
         let was_columns = self.view_mode == ViewMode::Columns;
         self.apply_folder_layout_inner(cx);
         // Columns is a way of walking the tree, not a look of one folder: it stays on from folder to folder (issue 51: going up to
@@ -3782,20 +3961,32 @@ impl FolderView {
     }
 
     fn apply_folder_layout_inner(&mut self, cx: &mut Context<Self>) {
-        // the folder's own Details columns, when it keeps its own layout (issues 755, 1084)
-        self.own_cols = (!cx.global::<crate::settings::Settings>().sync_layout)
-            .then(|| own_layout_key(self.location()))
-            .flatten()
-            .and_then(|p| crate::layouts::columns(&p, cx));
-        let s = cx.global::<crate::settings::Settings>().clone();
+        let s = cx.global::<crate::settings::Settings>();
+        let (shared, list_size) = (s.sync_layout, s.list_item_width.min(LIST_WIDTHS.len() as u8));
+        let own = own_layout_key(self.location());
+        let remembered = if shared {
+            self.folder_cols = None;
+            None
+        } else if let Some(p) = self.defaults_path().map(Path::to_path_buf) {
+            let resolved = crate::folder_defaults::resolve(&p, cx);
+            self.folder_cols = resolved.columns.value;
+            resolved.layout.value
+        } else {
+            self.folder_cols = own.as_deref().and_then(|p| crate::layouts::columns(p, cx));
+            own.as_deref().and_then(|p| crate::layouts::get(p, cx))
+        };
+        if shared || self.defaults_path().is_none() {
+            self.list_size = list_size;
+        }
         let first = !std::mem::replace(&mut self.layout_seeded, true);
-        if s.sync_layout {
+        if shared {
             // the tab keeps its own from folder to folder; a new tab (and every tab at a start) begins with the shared one
             if first {
                 match crate::layouts::get(std::path::Path::new(SHARED_LAYOUT), cx) {
                     Some(l) => self.apply_layout_values(l, false, cx),
                     // nothing shared yet: the default sizes of Settings, as without sharing (issue 878)
                     None => {
+                        let s = cx.global::<crate::settings::Settings>();
                         self.row_size = s.default_row_size.min(ROW_SIZES.len() as u8 - 1);
                         self.grid_size = s.default_grid_size.min(GRID_SIZES.len() as u8 - 1);
                     }
@@ -3816,19 +4007,31 @@ impl FolderView {
             }
             return;
         }
-        let Some(p) = own_layout_key(self.location()) else { return };
-        let (l, adaptive) = folder_layout_for(&p, &s, cx);
+        let Some(p) = own else { return };
+        let (l, adaptive) = folder_layout_for(&p, remembered, cx.global::<crate::settings::Settings>());
         self.apply_layout_values(l, adaptive, cx);
     }
 
-    /// The order a side column of the Columns view is listed in: the one its folder gets when it is opened (its own remembered
-    /// layout, or the adaptive one), or the tab's when one layout is used for every folder.
+    fn column_revision(&self, cx: &App) -> ColumnRevision {
+        let s = cx.global::<crate::settings::Settings>();
+        ColumnRevision {
+            layouts: crate::layouts::revision(cx),
+            defaults: cx.global::<crate::folder_defaults::Defaults>().revision(),
+            default_view: s.default_view,
+            default_sort: SortSpec {
+                key: s.default_sort, dir: if s.default_sort_desc { SortDir::Desc } else { SortDir::Asc },
+                dirs_first: s.folders_first, files_first: !s.folders_first && s.files_first,
+            },
+            shared_sort: s.sync_layout.then_some(self.sort),
+        }
+    }
+
     fn column_sort(&self, dir: &Path, cx: &mut App) -> SortSpec {
-        let s = cx.global::<crate::settings::Settings>().clone();
-        if s.sync_layout {
+        if cx.global::<crate::settings::Settings>().sync_layout {
             return self.sort;
         }
-        let (l, _) = folder_layout_for(dir, &s, cx);
+        let remembered = crate::folder_defaults::resolve_layout(dir, cx).value;
+        let (l, _) = folder_layout_for(dir, remembered, cx.global::<crate::settings::Settings>());
         SortSpec { key: l.sort, dir: if l.desc { SortDir::Desc } else { SortDir::Asc }, dirs_first: l.dirs_first, files_first: l.files_first }
     }
 
@@ -3851,6 +4054,13 @@ impl FolderView {
         self.sorted_cache = None;
         self.row_size = l.row_size.min(ROW_SIZES.len() as u8 - 1);
         self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
+        let settings = cx.global::<crate::settings::Settings>();
+        let list_size = if !settings.sync_layout && self.defaults_path().is_some() {
+            l.list_size.unwrap_or(settings.list_item_width)
+        } else {
+            settings.list_item_width
+        };
+        self.list_size = list_size.min(LIST_WIDTHS.len() as u8);
         self.group = GroupBy::from_index(l.group);
         self.photo_group = false;
         self.collapsed.clear();
@@ -3869,11 +4079,8 @@ enum KnownKind {
     Downloads,
 }
 
-/// Pictures and Videos (and folders inside them), or Downloads itself.
-/// The layout a folder opens with when every folder keeps its own: the one remembered for it, the adaptive one (Pictures and
-/// Videos as a grid, Downloads newest first in date groups), else the defaults of Settings. True: adaptive, decided once listed.
-fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (crate::layouts::FolderLayout, bool) {
-    match crate::layouts::get(p, cx) {
+fn folder_layout_for(p: &Path, remembered: Option<crate::layouts::FolderLayout>, s: &crate::settings::Settings) -> (crate::layouts::FolderLayout, bool) {
+    match remembered {
             Some(l) => (l, false),
             // Adaptive, like Explorer's folder types: Pictures and Videos as a grid, Downloads
             // newest first in date groups (the rest is decided once the folder is listed)
@@ -3888,6 +4095,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                         files_first: !s.folders_first && s.files_first,
                         row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
                         grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
+                        list_size: None,
                         group: if grid { crate::settings_view::group_ix(&s.default_group) as u8 } else { 3 },
                         then: SortThen::NONE,
                     },
@@ -3909,6 +4117,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     files_first: !s.folders_first && s.files_first,
                     row_size: s.default_row_size.min(ROW_SIZES.len() as u8 - 1),
                     grid_size: s.default_grid_size.min(GRID_SIZES.len() as u8 - 1),
+                    list_size: None,
                     group: crate::settings_view::group_ix(&s.default_group) as u8,
                     then: SortThen::NONE,
                 },
@@ -4400,6 +4609,9 @@ impl FolderView {
 
     /// The "Size" slider's position for the current layout (`None`: it has no sizes).
     pub fn layout_size(&self) -> Option<u8> {
+        if self.folder_kind == FolderKind::Pending {
+            return None;
+        }
         match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => Some(self.row_size),
             (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => Some(self.grid_size),
@@ -4449,16 +4661,26 @@ impl FolderView {
     }
 
     pub fn set_layout_size(&mut self, n: u8, cx: &mut Context<Self>) {
+        if self.folder_kind == FolderKind::Pending {
+            return;
+        }
         match (self.view_mode, self.grid_style) {
             (ViewMode::Details, _) => self.row_size = n.min(ROW_SIZES.len() as u8 - 1),
             (ViewMode::Grid, GridStyle::Tiles | GridStyle::Photos) => self.grid_size = n.min(GRID_SIZES.len() as u8 - 1),
             (ViewMode::Grid, GridStyle::List) => {
-                // (one width for every folder, as the List had: kept in Settings, not with the folder's layout)
                 let n = n.min(LIST_WIDTHS.len() as u8);
                 self.list_size = n;
-                crate::settings::update(cx, |s| s.list_item_width = n);
-                cx.notify();
-                return;
+                if cx.global::<crate::settings::Settings>().sync_layout {
+                    crate::settings::update(cx, |s| s.list_item_width = n);
+                    self.remember_layout(cx);
+                    cx.notify();
+                    return;
+                }
+                if self.defaults_path().is_none() {
+                    crate::settings::update(cx, |s| s.list_item_width = n);
+                    cx.notify();
+                    return;
+                }
             }
             _ => return,
         }
@@ -7700,15 +7922,10 @@ impl FolderView {
             .when(self.name_fixed(cx).is_some(), |d| d.child(div().flex_1()))
     }
 
-    /// A header dropped on another: the dragged column takes that one's place, and the order is kept in Settings.
-    /// The Details columns shown here: the folder's own when it was given some in it (Settings › Layout › the same layout in all
-    /// folders off; issue 755), else those of Settings.
     pub(crate) fn col_prefs<'a>(&'a self, cx: &'a App) -> &'a crate::settings::ColumnPrefs {
-        self.own_cols.as_ref().unwrap_or(&cx.global::<crate::settings::Settings>().columns)
+        self.folder_cols.as_ref().unwrap_or(&cx.global::<crate::settings::Settings>().columns)
     }
 
-    /// Changes the Details columns: with each folder keeping its own layout, those of this folder (from Settings' the first time);
-    /// with one layout everywhere, or where the place is not a folder (a search, a tag), those of Settings.
     pub(crate) fn update_cols(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::ColumnPrefs)) {
         let own = (!cx.global::<crate::settings::Settings>().sync_layout).then(|| own_layout_key(self.location())).flatten();
         match own {
@@ -7716,7 +7933,7 @@ impl FolderView {
                 let mut c = self.col_prefs(cx).clone();
                 f(&mut c);
                 crate::layouts::set_columns(&dir, c.clone(), cx);
-                self.own_cols = Some(c);
+                self.folder_cols = Some(c);
             }
             None => crate::settings::update(cx, |s| f(&mut s.columns)),
         }
@@ -8330,8 +8547,7 @@ impl FolderView {
             let avail = self.content_width - px(12.);
             if self.grid_style == GridStyle::List {
                 let s = cx.global::<crate::settings::Settings>();
-                let (size, ext) = (s.list_item_width.min(LIST_WIDTHS.len() as u8), ExtDisplay::from_settings(s));
-                self.list_size = size;
+                let ext = ExtDisplay::from_settings(s);
                 self.list_tile_w = self.list_cell_width(f32::from(avail), ext, window);
             }
             let cols = ((avail / (self.grid_tile_w() + GRID_GAP)).floor() as usize).max(1);
