@@ -341,6 +341,11 @@ fn needs_apps_folder_for_running_app(tasks: &[Task]) -> bool {
     })
 }
 
+/// Whether an AppUserModelID is a Chromium browser's installed site, such as a Chrome, Edge, or Brave app.
+pub fn is_web_app(aumid: &str) -> bool {
+    aumid.contains("._crx_")
+}
+
 /// The AppUserModelID of a packaged app looks like `Package.Name_publisherid!AppId`.
 pub fn looks_packaged(aumid: &str) -> bool {
     let Some((family, app)) = aumid.split_once('!') else { return false };
