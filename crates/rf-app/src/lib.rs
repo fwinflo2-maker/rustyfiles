@@ -33,6 +33,7 @@ mod bookmarks;
 mod bulk_rename;
 mod calc;
 mod command_palette;
+mod commander;
 mod conflict_dialog;
 mod ctx_menu;
 mod nav_anim;

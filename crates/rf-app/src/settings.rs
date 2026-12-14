@@ -1094,6 +1094,8 @@ pub struct Settings {
     /// A folder opened from outside (Win+E, the desktop, another program) gets a window of its own instead of a tab in the newest
     /// window (issue 77). Off by default.
     pub launch_in_new_window: bool,
+    /// Commander mode: the two-pane keyboard workflow of `commander.rs`, as in Total Commander. Off by default; off, none of it acts.
+    pub commander_mode: bool,
     /// A saved session opened from the tab menu takes the place of this window's tabs (they can be reopened, Ctrl+Shift+T) instead of
     /// opening a new window (issue 41). Off by default.
     pub sessions_in_this_window: bool,
@@ -1912,6 +1914,7 @@ impl Default for Settings {
             pages_in_new_tab: false,
             item_hover_details: true,
             launch_in_new_window: false,
+            commander_mode: false,
             sessions_in_this_window: false,
             dual_pane_new_tabs: false,
             reveal_single_pane: false,
@@ -2721,6 +2724,7 @@ impl Settings {
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
+        crate::commander::sync(self.commander_mode);
         crate::aliases::set(self.folder_aliases.clone());
         crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());

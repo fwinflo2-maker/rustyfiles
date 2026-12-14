@@ -28,6 +28,8 @@ use crate::theme::{self, Palette};
 
 /// Details columns that are as wide as what they show.
 mod auto_cols;
+// Commander mode's cursor and [..] row (see commander.rs)
+mod commander;
 /// Columns for any Windows property (the "Diğer sütunlar…" columns).
 pub(crate) mod prop_cols;
 /// The Photos layout: justified rows of pictures under month headers.
@@ -289,6 +291,8 @@ struct GridCellCtx {
     compare_marks: Option<std::rc::Rc<rf_core::panecompare::Marks>>,
     /// The time of the frame with the "Recent changes heatmap" on (see `heat_fill`), None with it off.
     heat_now: Option<i64>,
+    /// Commander mode: the list has the keyboard focus (the tile code has no `window` to ask)
+    focused: bool,
 }
 
 /// The shaded box behind every other line of the List with Settings → "Alternating row colors", as high as the tiles of the line.
@@ -1190,6 +1194,7 @@ pub struct FolderView {
     /// Ranks for a sort by tag or path (see `sort_ext`); empty and idle for every other key.
     sortx: sort_ext::SortxState,
     cursor: Option<usize>,
+    parent_row_focused: bool,
     anchor: Option<usize>,
     /// The cursor was moved with Ctrl+arrows and no selection change has happened since: the focus outline may rest on an
     /// unselected item and `cursor_entry()` follows it (see `move_focus`). Cleared by every other selection change.
@@ -1561,6 +1566,7 @@ impl FolderView {
             sel_dur: sel_duration::SelDurationState::default(),
             sortx: Default::default(),
             cursor: None,
+            parent_row_focused: false,
             anchor: None,
             focus_walk: false,
             loading: false,
@@ -2115,6 +2121,9 @@ impl FolderView {
                     .relative()
                     .when(hand_cursor(cx.global::<crate::settings::Settings>().single_click, is_dir), |d| d.cursor_pointer())
                     .when(selected, |d| d.bg(p.selection).child(theme::selection_pill(&p)))
+                    .when(self.shows_marking_cursor(vi, window), |d| {
+                        d.child(div().absolute().inset_0().rounded(theme::RADIUS_SM).border_1().border_color(p.accent))
+                    })
                     // Settings → "Alternating row colors", as in Details
                     .when(!selected && alternating && vi % 2 == 1, |d| d.bg(p.stripe()))
                     // the "Recent changes heatmap" (Sort and group menu), as in Details
@@ -2525,6 +2534,7 @@ impl FolderView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.parent_row_focused = false;
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
@@ -4543,6 +4553,7 @@ impl FolderView {
     }
 
     fn select_only(&mut self, vi: usize) {
+        self.parent_row_focused = false;
         self.selected.clear();
         self.focus_walk = false;
         if let Some(&ei) = self.visible.get(vi) {
@@ -4553,6 +4564,7 @@ impl FolderView {
     }
 
     fn select_range(&mut self, from: usize, to: usize) {
+        self.parent_row_focused = false;
         self.focus_walk = false;
         self.cursor = Some(select_between(&mut self.selected, &self.visible, from, to));
     }
@@ -4560,6 +4572,14 @@ impl FolderView {
     /// The keyboard came to the list with Tab (issue 38): the item it is on (else the first selected) is brought into view; with
     /// nothing selected the first item is selected, so the move of the keyboard can be seen.
     pub(crate) fn keyboard_entered(&mut self, cx: &mut Context<Self>) {
+        if self.parent_row_focused {
+            cx.notify();
+            return;
+        }
+        if self.visible.is_empty() && self.has_parent_row() {
+            self.focus_parent_row(cx);
+            return;
+        }
         if self.visible.is_empty() || self.view_mode == ViewMode::Columns {
             return;
         }
@@ -4567,7 +4587,7 @@ impl FolderView {
         let vi = match vi {
             Some(vi) => vi,
             None => {
-                self.select_only(0);
+                self.point_at(0);
                 0
             }
         };
@@ -4672,7 +4692,7 @@ impl FolderView {
             self.anchor = Some(anchor);
             self.select_range(anchor, next);
         } else {
-            self.select_only(next);
+            self.point_at(next);
         }
         self.reveal_item(next);
         cx.notify();
@@ -4685,6 +4705,7 @@ impl FolderView {
             return;
         }
         let Some(next) = self.next_index(delta) else { return };
+        self.parent_row_focused = false;
         self.cursor = Some(next);
         self.focus_walk = true;
         self.reveal_item(next);
@@ -4930,6 +4951,7 @@ impl FolderView {
             hover: Palette::for_window(window).hover,
             compare_marks: self.compare_marks(cx),
             heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
+            focused: self.focus.is_focused(window),
         };
         // Settings → "Alternating row colors": every other line across all the columns, under them, from the left padding to the
         // last column's end or the view's right edge
@@ -5175,6 +5197,7 @@ impl FolderView {
             hover: p.hover,
             compare_marks: self.compare_marks(cx),
             heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
+            focused: self.focus.is_focused(window),
         };
         for u in range {
             if u >= layout.total {
@@ -5242,7 +5265,7 @@ impl FolderView {
         let units = self.grid_grouped().then(|| self.grid_units_now());
         let (_, slice_h) = self.grid_slices();
         let compare_marks = self.compare_marks(cx);
-        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms) };
+        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms), focused: self.focus.is_focused(window) };
         // the row of tiles (by its first tile) that the lines above have drawn already
         let mut drawn = None;
         for row in range {
@@ -5754,9 +5777,10 @@ impl FolderView {
             .when(selected && renaming_here, |d| d.bg(p.selection).border_1().border_color(transparent_black()))
             .when(!selected, |d| d.border_1().border_color(transparent_black()))
             // the keyboard focus walked off the selection (Ctrl+arrows): the outline alone
-            .when(is_cursor && !selected && self.focus_walk, |d| d.border_1().border_color(p.selection_border))
+            .when(is_cursor && !selected && self.focus_walk && !self.marking_cursor_at(vi, g.focused), |d| d.border_1().border_color(p.selection_border))
             // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
             .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
+            .when(self.marking_cursor_at(vi, g.focused), |d| d.border_color(p.accent))
             .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
             .when(!selected && part.is_some() && self.grid_hover.is_some_and(|(h, _)| h == vi), |d| d.bg(hover))
             .on_mouse_down(
@@ -5825,6 +5849,7 @@ impl FolderView {
         let on_text = std::mem::take(&mut self.text_hit);
         let was_renaming = self.renaming.is_some();
         let had_focus = window.is_window_active() && self.focus.is_focused(window);
+        self.parent_row_focused = false;
         let was_only = self.visible.get(vi).is_some_and(|ei| self.selected.len() == 1 && self.selected.contains(ei));
         let was_selected = self.visible.get(vi).is_some_and(|ei| self.selected.contains(ei));
         self.slow_click = None;
@@ -6591,7 +6616,7 @@ impl FolderView {
     }
 
     /// Explorer-style type-ahead: typing selects the next item whose name starts with the typed text.
-    fn on_typeahead(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_typeahead(&mut self, ev: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
         // Ctrl+Alt together is AltGr on Windows (Turkish Q: AltGr+ı = i, AltGr+Q = @): that is text
         let altgr = m.control && m.alt;
@@ -6618,6 +6643,17 @@ impl FolderView {
             return;
         }
         let now = Instant::now();
+        // In split tabs, Space marks the current row while F3 opens Quick Look.
+        if ev.keystroke.key == "space" && !m.modified() && self.uses_keyboard_marks() && self.focus.is_focused(window) {
+            if !ev.is_held {
+                if self.cursor.is_none() && !self.parent_row_focused {
+                    self.move_cursor(1, false, cx);
+                }
+                self.toggle_cursor_selection(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         // Space: Quick Look — unless a type-ahead name is being typed ("my file")
         if ev.keystroke.key == "space" && !m.shift {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
@@ -6673,7 +6709,7 @@ impl FolderView {
             let vi = (start + k) % n;
             let name = rf_core::entry::fold_case(self.entries[self.visible[vi] as usize].shown());
             if name.starts_with(&needle) {
-                self.select_only(vi);
+                self.point_at(vi);
                 self.reveal_item(vi);
                 cx.notify();
                 cx.stop_propagation();
@@ -7110,7 +7146,8 @@ impl FolderView {
             let name = path.file_name()?.to_string_lossy().into_owned();
             return Some((path, Entry::new(&name, rf_core::EntryKind::File, 0, 0, 0, 0)));
         }
-        let ei = self.cursor_entry()?;
+        let pointed = self.uses_keyboard_marks().then(|| self.cursor.and_then(|vi| self.visible.get(vi)).copied()).flatten();
+        let ei = pointed.or_else(|| self.cursor_entry())?;
         let e = self.entries.get(ei as usize)?;
         Some((self.path_of(ei)?, e.clone()))
     }
@@ -7121,6 +7158,9 @@ impl FolderView {
 
     /// Entry under the keyboard cursor, else the single selected entry.
     pub(crate) fn cursor_entry(&self) -> Option<u32> {
+        if self.parent_row_focused {
+            return None;
+        }
         // the cursor rests on an unselected item only after a Ctrl+arrow walk (`focus_walk`): keyboard commands (Quick Look
         // on Space, for one) then act on it; after any other change the cursor only answers when that item is selected
         self.cursor
@@ -7528,6 +7568,7 @@ impl FolderView {
 
     /// `at`: where the press was, when the list follows the button (a drag, or the menu on the release); `None` opens the menu now.
     fn on_row_right_down(&mut self, vi: usize, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.parent_row_focused = false;
         cx.stop_propagation();
         crate::hover_tip::press(cx);
         self.hover_pick = None;
@@ -7711,7 +7752,7 @@ impl FolderView {
             return;
         }
         let sel: Vec<u32> = match self.cursor.and_then(|c| self.visible.get(c)).copied() {
-            Some(c) if self.selected.len() <= 1 => vec![c],
+            Some(c) if self.uses_keyboard_marks() || self.selected.len() <= 1 => vec![c],
             _ => self.selected.iter().copied().collect(),
         };
         if sel.is_empty() {
@@ -8665,7 +8706,10 @@ impl FolderView {
                 .when(!selected, |d| d.hover(|s| s.bg(if alternating { p.stripe_hover() } else { p.hover })))
                 // the focused one of several: an outline laid over the row, not a border of it, which moved the row's content and its
                 // pill a pixel (issue 276)
-                .when(is_cursor && ((selected && self.selected.len() > 1) || (self.focus_walk && !selected)), |d| {
+                .when(self.shows_marking_cursor(vi, window), |d| {
+                    d.child(div().absolute().inset_0().rounded(theme::RADIUS_SM).border_1().border_color(p.accent))
+                })
+                .when(is_cursor && !self.shows_marking_cursor(vi, window) && ((selected && self.selected.len() > 1) || (self.focus_walk && !selected)), |d| {
                     d.child(div().absolute().inset_0().rounded(theme::RADIUS_SM).border_1().border_color(p.selection_border))
                 })
                 .on_mouse_down(
@@ -8928,6 +8972,7 @@ impl FolderView {
             .relative()
             .child(width_probe)
             .children(header)
+            .children(self.has_parent_row().then(|| self.render_parent_row(p, window, cx)))
             .child(
                 div()
                     .id("rows-bg")
@@ -10812,7 +10857,7 @@ impl Render for FolderView {
         };
         div()
             .id("folder-view")
-            .key_context(FOLDER_CTX)
+            .key_context(crate::commander::folder_context())
             .track_focus(&self.focus)
             .size_full()
             .on_action(cx.listener(|this, _: &BackspaceBack, window, cx| {
@@ -10828,12 +10873,13 @@ impl Render for FolderView {
             }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
                 if !this.home_arrow(HomeMove::Down, cx) {
-                    this.move_cursor(this.row_step(), false, cx)
+                    // Commander mode: the walk can reach the [..] parent row
+                    this.move_vertical(true, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &SelectPrev, _, cx| {
                 if !this.home_arrow(HomeMove::Up, cx) {
-                    this.move_cursor(-this.row_step(), false, cx)
+                    this.move_vertical(false, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.move_cursor(this.row_step(), true, cx)))
@@ -10890,21 +10936,14 @@ impl Render for FolderView {
                 this.focus_walk = false;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleSelection, _, cx| {
-                if let Some(ei) = this.cursor.and_then(|c| this.visible.get(c)).copied() {
-                    if !this.selected.remove(&ei) {
-                        this.selected.insert(ei);
-                    }
-                    cx.notify();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSelection, _, cx| this.toggle_cursor_selection(cx)))
             .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
                 // an open convert ring takes Esc for itself: it goes away and the selection stays (it is what the ring was opened for)
                 if this.ring.escape() {
                     cx.notify();
                     return;
                 }
-                if QUICK_LOOK_OPEN.load(Ordering::Relaxed) {
+                if QUICK_LOOK_OPEN.load(Ordering::Relaxed) && (!this.uses_keyboard_marks() || this.selected.is_empty()) {
                     cx.emit(FolderEvent::QuickLook);
                     return;
                 }
@@ -10926,8 +10965,10 @@ impl Render for FolderView {
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
                 if this.renaming.is_some() {
                     this.commit_rename(window, cx)
+                } else if this.parent_row_focused && this.has_parent_row() {
+                    this.up(cx);
                 } else {
-                    this.open_selected(cx)
+                    this.open_selected(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenInNewWindow, _, cx| {
@@ -11017,10 +11058,10 @@ impl Render for FolderView {
                 let bg = this.selected.is_empty();
                 this.show_context_menu(bg, window, cx)
             }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 // a key ends a wheel click's auto-scroll (and still does its own job)
                 this.end_autoscroll(cx);
-                this.on_typeahead(ev, cx)
+                this.on_typeahead(ev, window, cx)
             }))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.on_key_up(ev, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.begin_autoscroll(ev.position, window, cx)))

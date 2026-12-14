@@ -188,6 +188,21 @@ fn is_app_missing(hr: u32) -> bool {
     matches!(hr, 0x8004_01F5 | 0x8007_0483)
 }
 
+/// Whether the user has selected a persistent handler for this filename extension.
+/// The shell still resolves and invokes the effective handler, including packaged apps.
+pub fn has_user_open_choice(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else { return false };
+    if extension.is_empty() || extension.contains(['\\', '/']) {
+        return false;
+    }
+    let base = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{extension}");
+    [r"UserChoiceLatest\ProgId", "UserChoice"].iter().any(|sub| {
+        windows_registry::CURRENT_USER.open(format!(r"{base}\{sub}"))
+            .and_then(|key| key.get_string("ProgId"))
+            .is_ok_and(|id| !id.trim().is_empty())
+    })
+}
+
 /// Whether `path` is a file of a type Windows knows nothing about: no program name, no command line and no delegate for "open"
 /// (asked without Windows' fallback for unknown types), and no class of its own. Anything that is not a file (a folder, an
 /// address) keeps the shell's own "open".
