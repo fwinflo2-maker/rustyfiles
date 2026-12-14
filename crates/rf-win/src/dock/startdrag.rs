@@ -652,17 +652,11 @@ pub fn shortcut_of(app: &App) -> Option<PathBuf> {
     .flatten()
 }
 
-/// Resolves an AppsFolder identity to the app represented by its Start-menu entry, including the shortcut's arguments and icon.
+/// Resolves an AppsFolder identity to its Start-menu shortcut, or to the executable reported by AppsFolder when no shortcut matches.
 /// Blocks on shell and shortcut reads; call from a worker thread.
 pub fn pin_from_apps_folder(id: &str) -> Option<PinnedApp> {
     let app = apps_folder_app(id)?;
     let shortcut = shortcut_of(&app);
-    if !looks_packaged(&app.id) && shortcut.is_none() {
-        let target = super::startapps::target_of(&app.parsing())?;
-        if !target.to_string_lossy().eq_ignore_ascii_case(&app.id) {
-            return None;
-        }
-    }
     dock_pin_of(&app, shortcut.as_deref())
 }
 
