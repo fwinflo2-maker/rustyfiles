@@ -114,6 +114,8 @@ pub struct DockApp {
     /// How to start it; `None` for a running program that cannot be started again (no known program).
     pub launch: Option<Launch>,
     pub icon: IconSource,
+    /// The executable that is actually running, kept as a fallback when a Start-menu shortcut points to a stale target.
+    pub program_icon: Option<PathBuf>,
     /// Its task windows, the one used last first (the order [`crate::tasklist::tasks`] gives).
     pub windows: Vec<isize>,
     /// The foreground window is one of them and is not minimized.
@@ -125,11 +127,9 @@ impl DockApp {
         !self.windows.is_empty()
     }
 
-    /// Everything its icon can come from, best first: the icon the app was given, then the icon one of its task windows has set itself
-    /// (a few windows are tried: the first may be a splash screen with none), then, for a packaged app, the logo of its package. The
-    /// dock asks for them in turn and draws a letter only when none gives a picture.
+    /// Returns icon candidates in source priority order, with Shell lookups last so a stale shortcut cannot mask a better app icon.
     pub fn icon_chain(&self) -> Vec<IconSource> {
-        let mut chain = vec![self.icon.clone()];
+        let mut chain = Vec::new();
         // the same package under another letter case (the key is lower case) is the same logo
         let same = |a: &IconSource, b: &IconSource| match (a, b) {
             (IconSource::Packaged(x), IconSource::Packaged(y)) => x.eq_ignore_ascii_case(y),
@@ -140,13 +140,39 @@ impl DockApp {
                 chain.push(s);
             }
         };
+        if looks_packaged(&self.key) {
+            add(IconSource::Packaged(self.key.clone()));
+        }
+        if let IconSource::Packaged(id) = &self.icon && looks_packaged(id) {
+            add(IconSource::Packaged(id.clone()));
+        }
+        if matches!(&self.icon, IconSource::Resource { .. })
+            || matches!(&self.icon, IconSource::File(path) if super::iconload::is_picture_file(path))
+        {
+            add(self.icon.clone());
+        }
         for &w in self.windows.iter().take(3) {
             add(IconSource::Window(w));
         }
-        // (not when the app was given a picture of its own: the package logo is ranked first and would replace it, issue 785)
-        let chosen_picture = matches!(&self.icon, IconSource::File(p) if super::iconload::is_picture_file(p));
-        if looks_packaged(&self.key) && !chosen_picture {
-            add(IconSource::Packaged(self.key.clone()));
+        if let Some(program) = &self.program_icon {
+            add(IconSource::File(program.clone()));
+        }
+        match &self.icon {
+            IconSource::File(path) if super::iconload::is_program(path) || super::iconload::is_picture_file(path) => {
+                add(self.icon.clone());
+                add(IconSource::Shell(path.to_string_lossy().into_owned()));
+            }
+            IconSource::File(_) => add(self.icon.clone()),
+            IconSource::Resource { file, .. } => add(IconSource::Shell(file.to_string_lossy().into_owned())),
+            IconSource::Packaged(id) => add(IconSource::Shell(format!("shell:AppsFolder\\{id}"))),
+            IconSource::Shell(name) => add(IconSource::Shell(name.clone())),
+            IconSource::Window(_) => {}
+        }
+        if let Some(program) = &self.program_icon {
+            add(IconSource::Shell(program.to_string_lossy().into_owned()));
+        }
+        if !self.key.is_empty() && !self.key.contains('\\') && !self.key.contains('/') {
+            add(IconSource::Shell(format!("shell:AppsFolder\\{}", self.key)));
         }
         chain
     }
@@ -207,11 +233,33 @@ pub fn middle_click_action() -> ClickAction {
 const MICROSOFT_PUBLISHER: &str = "8wekyb3d8bbwe";
 
 pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
+    pin_matches_with_apps_folder(pin, group, tasks, &AppsFolderEntry::Ready(None))
+}
+
+/// Matches a pin by identity and only falls back to its executable when the window is not a separately registered AppsFolder app.
+fn pin_matches_with_apps_folder(pin: &PinnedApp, group: &str, tasks: &[Task], apps_folder: &AppsFolderEntry) -> bool {
     if let Some(id) = &pin.aumid
         && id == group
     {
         return true;
     }
+    // Two windows with different AppUserModelIDs can share a browser executable (Firefox site apps do this too). In that case the
+    // launch command, rather than the executable alone, must identify the app; otherwise one app's pin can take the other's window.
+    let has_app_id = tasks.iter().any(|t| t.app_id.is_some());
+    let different_app_id = pin.aumid.as_deref().is_some_and(|id| id != group);
+    if has_app_id && different_app_id {
+        let Some((pin_program, pin_args)) = (match &pin.launch {
+            Launch::Exe { path, args } => Some((path, args)),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let same = |p: &std::path::Path| p.to_string_lossy().eq_ignore_ascii_case(&pin_program.to_string_lossy());
+        return tasks.iter().any(|t| {
+            t.relaunch.as_ref().is_some_and(|r| same(&r.program) && r.args == *pin_args)
+        });
+    }
+    // Keep browser web apps and packaged apps separate from their host executable.
     // A browser's installed site (a Chrome, Edge or Brave web app) is an app of its own, run by the browser's program: its windows are
     // not the browser's, and the browser's windows are not its. Only its own id matches it (issue 150: a web app's window went to the
     // browser's pin, and a closed web app's pin took the browser's windows).
@@ -244,6 +292,10 @@ pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
     {
         return false;
     }
+    // A registered AppsFolder entry keeps its identity when it shares an executable with another app.
+    if apps_folder.is_registered() && !apps_folder.matches_plain_pin(pin) {
+        return false;
+    }
     if let Some(exe) = &pin.exe {
         if exe == group {
             return true;
@@ -266,6 +318,27 @@ pub fn is_web_app(aumid: &str) -> bool {
 fn is_uuid(text: &str) -> bool {
     let mut parts = text.split('-');
     [8, 4, 4, 4, 12].into_iter().all(|len| parts.next().is_some_and(|part| part.len() == len && part.bytes().all(|byte| byte.is_ascii_hexdigit()))) && parts.next().is_none()
+}
+
+/// Whether matching this pin's executable needs the registered app's shortcut metadata.
+fn needs_apps_folder_for_pin(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
+    if pin.aumid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(group)) {
+        return false;
+    }
+    if tasks.iter().any(|task| task.app_id.is_some()) && pin.aumid.as_deref().is_some_and(|id| id != group) {
+        return false;
+    }
+    let Some(exe) = pin.exe.as_deref() else { return false };
+    let same = |path: &std::path::Path| path.to_string_lossy().eq_ignore_ascii_case(exe);
+    exe.eq_ignore_ascii_case(group)
+        || tasks.iter().any(|task| task.exe.as_deref().is_some_and(same) || task.relaunch.as_ref().is_some_and(|r| same(&r.program)))
+}
+
+/// Whether a running app needs its Start-menu entry because its relaunch program is absent or unusable.
+fn needs_apps_folder_for_running_app(tasks: &[Task]) -> bool {
+    tasks.first().is_some_and(|task| {
+        task.app_id.as_deref().is_some_and(|id| !looks_packaged(id)) && task.relaunch.as_ref().is_none_or(|r| !r.program.is_file())
+    })
 }
 
 /// The AppUserModelID of a packaged app looks like `Package.Name_publisherid!AppId`.
@@ -341,7 +414,7 @@ fn relaunch_icon(r: &Relaunch, exe: Option<&PathBuf>, has_icon: impl FnOnce(&Pat
 }
 
 /// The app for a running group, with the reading of a program's resource directory given, so the icon choice is tested without the disk.
-fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> DockApp {
+fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool, apps_folder: &AppsFolderEntry) -> DockApp {
     let first = &tasks[0];
     // (a minimized window is not the active one: Show Desktop minimizes without giving another window the foreground, and the
     // foreground stayed on it, so the wide mark stayed under an app that was not on the screen)
@@ -353,36 +426,38 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         let icon = if control_panel { IconSource::Shell("shell:ControlPanelFolder".into()) } else { IconSource::Window(first.hwnd) };
         let launch = control_panel.then(|| Launch::Exe { path: first.exe.clone().unwrap_or_default(), args: "shell:ControlPanelFolder".into() });
         let name = if first.title.is_empty() { fallback_name(tasks) } else { first.title.clone() };
-        return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active, windows };
+        return DockApp { key: group.to_string(), name, pinned: false, launch, icon, program_icon: first.exe.clone(), active, windows };
     }
     // what the window asks to be started again with comes before its own program (see `tasklist::Relaunch`)
     let again = first.relaunch.as_ref();
-    // A browser's installed site whose window names nothing to start (a Chrome app window sets only its AppUserModelID) is known by
-    // that id, as a packaged app is: the shell's apps folder has it from the app's Start menu shortcut, with its icon and its start.
-    // By its program it was the browser, with the browser's icon, and a pin made from it started the browser.
-    // Only when the shell does know the id (`knows_id`): with the site's shortcut removed the id names nothing, and a pin made from it
-    // had no icon and started nothing; the browser's program is the better answer then.
-    let by_id = first.app_id.as_deref().filter(|id| looks_packaged(id) || (again.is_none() && is_web_app(&id.to_lowercase()) && knows_id(id)));
-    let launch = match (by_id, again, &first.exe) {
-        (Some(id), _, _) => Some(Launch::Packaged(id.to_string())),
-        (None, Some(r), _) => Some(Launch::Exe { path: r.program.clone(), args: r.args.clone() }),
-        (None, None, Some(exe)) => Some(Launch::Exe { path: exe.clone(), args: String::new() }),
-        (None, None, None) => None,
+    // An AppsFolder entry supplies the app's own start command and icon even when its window runs inside a shared browser process.
+    // While the lookup is pending, keep the window's AppUserModelID as a temporary shell identity; a missing entry falls back to the
+    // window's relaunch command or executable.
+    let app_entry = apps_folder.resolved();
+    let by_id = first.app_id.as_deref().filter(|id| looks_packaged(id) || apps_folder.is_registered());
+    let launch = match (app_entry, by_id, again, &first.exe) {
+        (Some(app), _, _, _) => Some(app.launch.clone()),
+        (_, Some(id), _, _) => Some(Launch::Packaged(id.to_string())),
+        (None, None, Some(r), _) => Some(Launch::Exe { path: r.program.clone(), args: r.args.clone() }),
+        (None, None, None, Some(exe)) => Some(Launch::Exe { path: exe.clone(), args: String::new() }),
+        (None, None, None, None) => None,
     };
-    let icon = match (by_id, again, &first.exe) {
-        (Some(id), _, _) => IconSource::Packaged(id.to_string()),
-        (None, Some(r), _) => relaunch_icon(r, first.exe.as_ref(), has_icon),
-        (None, None, Some(exe)) => IconSource::File(exe.clone()),
-        (None, None, None) => IconSource::Window(first.hwnd),
+    let icon = match (app_entry, by_id, again, &first.exe) {
+        (Some(app), _, _, _) => app.icon.clone(),
+        (_, Some(id), _, _) => IconSource::Packaged(id.to_string()),
+        (None, None, Some(r), _) => relaunch_icon(r, first.exe.as_ref(), has_icon),
+        (None, None, None, Some(exe)) => IconSource::File(exe.clone()),
+        (None, None, None, None) => IconSource::Window(first.hwnd),
     };
-    DockApp { key: group.to_string(), name: fallback_name(tasks), pinned: false, launch, icon, active, windows }
+    let name = app_entry.map_or_else(|| fallback_name(tasks), |app| app.name.clone());
+    DockApp { key: group.to_string(), name, pinned: false, launch, icon, program_icon: first.exe.clone(), active, windows }
 }
 
 /// The middle island's items: the pinned apps in their given order (each with its windows when it is running), then the running apps
 /// that are not pinned in the order of `groups` (the order the windows first appeared in), then a separator, then the Recycle Bin
 /// and the Downloads folder. A group is taken by the first pin that matches it and by no other.
 pub fn merge(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize) -> Vec<DockItem> {
-    let mut items = merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached, &apps_folder_knows);
+    let mut items = merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached, &apps_folder_entry);
     use_start_menu_icons(&mut items, super::linkicon::start_menu_icon);
     items
 }
@@ -397,51 +472,128 @@ fn use_start_menu_icons(items: &mut [DockItem], start_menu_icon: impl Fn(&Path) 
     }
 }
 
-/// `merge` with the choice of which program files have an icon of their own injected (issue 436: a pin can name a launcher stub
-/// whose shell picture is the generic document icon while its running window knows the real program).
-/// Whether the shell's apps folder has an app with this AppUserModelID (an installed site's Start menu shortcut gives it one). The
-/// island is built on the interface thread, so the shell is never waited for here: an id not asked about yet counts as known (the
-/// usual case, the site's shortcut is there) while a thread of its own asks the shell, and the answer, kept for five minutes, is
-/// used from the next listing on.
-fn apps_folder_knows(id: &str) -> bool {
+/// The cached result of looking up a running app's identity in the Windows AppsFolder.
+#[derive(Clone, Debug)]
+enum AppsFolderEntry {
+    Pending,
+    Ready(Option<AppsFolderApp>),
+}
+
+/// The Shell app identity and its resolved start command, kept together for Dock grouping and presentation.
+#[derive(Clone, Debug)]
+struct AppsFolderApp {
+    pin: PinnedApp,
+    args: Option<String>,
+}
+
+impl AppsFolderEntry {
+    /// Whether this identity is registered or its background lookup is still pending.
+    fn is_registered(&self) -> bool {
+        matches!(self, AppsFolderEntry::Pending | AppsFolderEntry::Ready(Some(_)))
+    }
+
+    /// The resolved Start-menu launch and icon metadata, when the entry was found.
+    fn resolved(&self) -> Option<&PinnedApp> {
+        match self {
+            AppsFolderEntry::Ready(Some(app)) => Some(&app.pin),
+            AppsFolderEntry::Pending | AppsFolderEntry::Ready(None) => None,
+        }
+    }
+
+    /// Matches the exact Start-menu shortcut first, or a plain executable launch without site-specific arguments.
+    fn matches_plain_pin(&self, pin: &PinnedApp) -> bool {
+        let Some(app) = (match self {
+            AppsFolderEntry::Ready(Some(app)) => Some(app),
+            AppsFolderEntry::Pending | AppsFolderEntry::Ready(None) => None,
+        }) else { return false };
+        if let (Launch::Link(app_link), Launch::Link(pin_link)) = (&app.pin.launch, &pin.launch)
+            && app_link.to_string_lossy().eq_ignore_ascii_case(&pin_link.to_string_lossy())
+        {
+            return true;
+        }
+        let Some((app_exe, pin_exe)) = app.pin.exe.as_deref().zip(pin.exe.as_deref()) else { return false };
+        app_exe.eq_ignore_ascii_case(pin_exe) && app.args.as_deref().is_some_and(|args| args.trim().is_empty())
+    }
+}
+
+/// Resolves a window AppUserModelID to its AppsFolder launch and icon metadata without blocking Dock enumeration.
+/// Results, including misses, are cached for five minutes; a worker performs each shell lookup.
+fn apps_folder_entry(id: &str) -> AppsFolderEntry {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static SEEN: Mutex<Option<HashMap<String, (Option<bool>, Instant)>>> = Mutex::new(None);
+    static ENTRIES: Mutex<Option<HashMap<String, (AppsFolderEntry, Instant)>>> = Mutex::new(None);
     const KEEP: Duration = Duration::from_secs(300);
-    let Ok(mut m) = SEEN.lock() else { return true };
-    let m = m.get_or_insert_with(HashMap::new);
-    if let Some((known, at)) = m.get(id) && at.elapsed() < KEEP {
-        return known.unwrap_or(true);
+    if looks_packaged(id) {
+        return AppsFolderEntry::Ready(None);
     }
-    let last = m.get(id).and_then(|(k, _)| *k).unwrap_or(true);
-    m.insert(id.to_string(), (m.get(id).and_then(|(k, _)| *k), Instant::now()));
-    let id = id.to_string();
+    let key = id.to_lowercase();
+    let Ok(mut cache) = ENTRIES.lock() else { return AppsFolderEntry::Pending };
+    let entries = cache.get_or_insert_with(HashMap::new);
+    if let Some((entry, at)) = entries.get(&key) && at.elapsed() < KEEP {
+        return entry.clone();
+    }
+    let requested = Instant::now();
+    entries.insert(key.clone(), (AppsFolderEntry::Pending, requested));
+    drop(cache);
     std::thread::spawn(move || {
-        let known = super::pins::packaged_name(&id).is_some();
-        if let Ok(mut m) = SEEN.lock() {
-            m.get_or_insert_with(HashMap::new).insert(id, (Some(known), Instant::now()));
+        let result = super::startdrag::pin_from_apps_folder(&key).map(|pin| {
+            let args = match &pin.launch {
+                Launch::Exe { args, .. } => Some(args.clone()),
+                Launch::Link(path) => super::pins::read_link(path).map(|link| link.args),
+                Launch::Packaged(_) => Some(String::new()),
+            };
+            AppsFolderApp { pin, args }
+        });
+        if let Ok(mut entries) = ENTRIES.lock() {
+            let entries = entries.get_or_insert_with(HashMap::new);
+            if entries.get(&key).is_some_and(|(entry, at)| matches!(entry, AppsFolderEntry::Pending) && *at == requested) {
+                entries.insert(key, (AppsFolderEntry::Ready(result), Instant::now()));
+            }
         }
     });
-    last
+    AppsFolderEntry::Pending
 }
 
-fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> Vec<DockItem> {
+/// `merge` with injectable icon and AppsFolder lookups, so its identity choices do not need a live shell.
+fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool, apps_folder: &dyn Fn(&str) -> AppsFolderEntry) -> Vec<DockItem> {
     let mut groups: Vec<Option<(String, Vec<Task>)>> = groups.into_iter().filter(|(_, t)| !t.is_empty()).map(Some).collect();
+    // An exact AppUserModelID owns its group even when an earlier pin can match the same program path.
+    let mut claimed: Vec<Option<(String, Vec<Task>)>> = vec![None; pins.len()];
+    for (pin_ix, pin) in pins.iter().enumerate() {
+        let Some(id) = pin.aumid.as_deref() else { continue };
+        if let Some(group_ix) = groups.iter().position(|g| g.as_ref().is_some_and(|(key, _)| key.eq_ignore_ascii_case(id))) {
+            claimed[pin_ix] = groups[group_ix].take();
+        }
+    }
     let mut items = Vec::new();
-    for pin in pins {
-        let hit = groups.iter().position(|g| g.as_ref().is_some_and(|(k, t)| pin_matches(pin, k, t)));
-        let (key, windows, active, running_icon) = match hit {
-            Some(i) => {
-                let (k, t) = groups[i].take().unwrap_or_default();
-                if t.is_empty() {
-                    (k, Vec::new(), false, None)
+    for (pin_ix, pin) in pins.iter().enumerate() {
+        let hit = claimed[pin_ix].take().or_else(|| {
+            let group_ix = groups.iter().position(|g| g.as_ref().is_some_and(|(key, tasks)| {
+                let entry = if needs_apps_folder_for_pin(pin, key, tasks) {
+                    tasks.iter().find_map(|task| task.app_id.as_deref()).map(apps_folder).unwrap_or(AppsFolderEntry::Ready(None))
                 } else {
-                    let app = running_app_with(&k, &t, foreground, &has_icon, knows_id);
-                    (k, app.windows, app.active, Some(app.icon))
-                }
+                    AppsFolderEntry::Ready(None)
+                };
+                pin_matches_with_apps_folder(pin, key, tasks, &entry)
+            }))?;
+            groups[group_ix].take()
+        });
+        let (key, windows, active, running_icon, running_program_icon) = match hit {
+            Some((k, t)) => {
+                let app = if t.is_empty() { None } else {
+                    let entry = if needs_apps_folder_for_pin(pin, &k, &t) {
+                        t.iter().find_map(|task| task.app_id.as_deref()).map(apps_folder).unwrap_or(AppsFolderEntry::Ready(None))
+                    } else {
+                        AppsFolderEntry::Ready(None)
+                    };
+                    Some(running_app_with(&k, &t, foreground, &has_icon, &entry))
+                };
+                let active = app.as_ref().is_some_and(|app| app.active);
+                let running_icon = app.map(|app| app.icon);
+                (k, t.iter().map(|t| t.hwnd).collect::<Vec<_>>(), active, running_icon, t.first().and_then(|task| task.exe.clone()))
             }
-            None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), false, None),
+            None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), false, None, None),
         };
         // A pin's own icon still wins when it is a real icon (a shortcut's icon location, a program with resources). Only a file
         // without any icon of its own - the shell then hands out its generic document picture - yields to the running app's icon.
@@ -455,12 +607,18 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
             pinned: true,
             launch: Some(pin.launch.clone()),
             icon,
+            program_icon: running_program_icon.or_else(|| pin.exe.as_deref().map(PathBuf::from)),
             active,
             windows,
         }));
     }
     for (k, t) in groups.into_iter().flatten() {
-        items.push(DockItem::App(running_app_with(&k, &t, foreground, &has_icon, knows_id)));
+        let entry = if needs_apps_folder_for_running_app(&t) {
+            t.iter().find_map(|task| task.app_id.as_deref()).map(apps_folder).unwrap_or(AppsFolderEntry::Ready(None))
+        } else {
+            AppsFolderEntry::Ready(None)
+        };
+        items.push(DockItem::App(running_app_with(&k, &t, foreground, &has_icon, &entry)));
     }
     items.push(DockItem::Separator);
     items.push(DockItem::Place(Place::RecycleBin));
@@ -587,6 +745,7 @@ mod shape_tests {
             pinned,
             launch: Some(Launch::Exe { path: PathBuf::from(format!("C:\\Apps\\{exe}")), args: String::new() }),
             icon: IconSource::Window(0),
+            program_icon: None,
             windows: Vec::new(),
             active: false,
         })
@@ -624,6 +783,7 @@ mod shape_tests {
                 pinned: true,
                 launch: Some(Launch::Packaged("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into())),
                 icon: IconSource::Window(0),
+                program_icon: None,
                 windows: Vec::new(),
                 active: false,
             })]
@@ -672,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_running_program_takes_the_picture_its_start_menu_shortcut_was_given() {
-        let mut items = merge_with(&[], vec![group(vec![task(1, r"C:\p\player.exe", None)]), group(vec![task(2, r"C:\o\other.exe", None)])], 0, |_| true, &|_| true);
+        let mut items = merge_with(&[], vec![group(vec![task(1, r"C:\p\player.exe", None)]), group(vec![task(2, r"C:\o\other.exe", None)])], 0, |_| true, &|_| AppsFolderEntry::Pending);
         let chosen = IconSource::File(PathBuf::from(r"C:\Users\u\AppData\Roaming\player\icons\official.ico"));
         use_start_menu_icons(&mut items, |p| (p == Path::new(r"C:\p\player.exe")).then(|| chosen.clone()));
         let icons: Vec<IconSource> = items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a.icon.clone()) } else { None }).collect();
@@ -708,7 +868,7 @@ mod tests {
     }
 
     fn app_of(key: &str, launch: Option<Launch>, icon: IconSource) -> DockApp {
-        DockApp { key: key.into(), name: "x".into(), pinned: false, launch, icon, windows: vec![1], active: false }
+        DockApp { key: key.into(), name: "x".into(), pinned: false, launch, icon, program_icon: None, windows: vec![1], active: false }
     }
 
     #[test]
@@ -730,9 +890,9 @@ mod tests {
             t
         };
         let pins = vec![pin("Argus", Some(stub), None)];
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"), &|_| true);
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"), &|_| AppsFolderEntry::Pending);
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(real)), "a pinned stub yields to the window's program");
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true, &|_| true);
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true, &|_| AppsFolderEntry::Pending);
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(stub)), "a launcher with its own icon keeps the pin's");
     }
 
@@ -843,7 +1003,7 @@ mod tests {
         let DockItem::App(a) = &items[0] else { panic!("an app") };
         assert_eq!(a.launch, Some(Launch::Exe { path: PathBuf::from("C:/Steam/steam.exe"), args: "-foreground".into() }));
         assert_eq!(a.name, "Steam", "named after what is started, not after the helper");
-        let chosen = |has_icon: fn(&Path) -> bool| running_app_with("valve.steam.client", &[w.clone()], 0, has_icon, &|_| true).icon;
+        let chosen = |has_icon: fn(&Path) -> bool| running_app_with("valve.steam.client", &[w.clone()], 0, has_icon, &AppsFolderEntry::Ready(None)).icon;
         assert_eq!(chosen(|_| true), IconSource::File(PathBuf::from("C:/Steam/steam.exe")), "a launcher with an icon still supplies it");
         assert_eq!(chosen(|_| false), IconSource::File(PathBuf::from("C:/Steam/bin/cef/steamwebhelper.exe")), "a stub without one does not");
         // a pin of steam.exe (Steam's own shortcut) takes that window: not a pin and a second, running Steam
@@ -891,7 +1051,8 @@ mod tests {
         let app_window = task(1, CHROME, Some("Chrome._crx_abcdefghijklmnop"));
         let tab = task(2, CHROME, Some("Chrome"));
         // the web app's window goes to its own pin, though the browser's pin comes first and runs the same program
-        let items = merge(&[browser.clone(), web.clone()], vec![group(vec![tab.clone()]), group(vec![app_window])], 0);
+        let apps_folder = |id: &str| if id == "Chrome._crx_abcdefghijklmnop" { AppsFolderEntry::Pending } else { AppsFolderEntry::Ready(None) };
+        let items = merge_with(&[browser.clone(), web.clone()], vec![group(vec![tab.clone()]), group(vec![app_window])], 0, |_| true, &apps_folder);
         let windows = |i: usize| match &items[i] {
             DockItem::App(a) => a.windows.clone(),
             _ => panic!("not an app"),
@@ -899,7 +1060,7 @@ mod tests {
         assert_eq!(windows(0), vec![2], "the browser has its own window only");
         assert_eq!(windows(1), vec![1], "the web app has its window");
         // the web app closed: its pin does not take the browser's window
-        let items = merge(&[web, browser], vec![group(vec![tab])], 0);
+        let items = merge_with(&[web, browser], vec![group(vec![tab])], 0, |_| true, &apps_folder);
         assert!(matches!(&items[0], DockItem::App(a) if a.windows.is_empty()));
         assert!(matches!(&items[1], DockItem::App(a) if a.windows == vec![2]));
     }
@@ -997,7 +1158,7 @@ mod tests {
         const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
         const ID: &str = "Chrome._crx_nmdapfmgcgajkdlodpddjgclnn";
         let window = task(7, CHROME, Some(ID));
-        let items = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| true);
+        let items = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| AppsFolderEntry::Pending);
         let a = apps(&items)[0].clone();
         assert_eq!(a.icon, IconSource::Packaged(ID.into()));
         assert_eq!(a.launch, Some(Launch::Packaged(ID.into())));
@@ -1006,7 +1167,7 @@ mod tests {
         assert!(pin_matches(&pinned, &window.group(), std::slice::from_ref(&window)));
         let tab = task(8, CHROME, Some("Chrome"));
         // the site's shortcut removed: the shell knows no such id, and the window is the browser's as before
-        let gone = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| false);
+        let gone = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| AppsFolderEntry::Ready(None));
         assert_eq!(apps(&gone)[0].icon, IconSource::File(CHROME.into()));
         assert!(!pin_matches(&pinned, &tab.group(), std::slice::from_ref(&tab)));
     }
@@ -1114,7 +1275,7 @@ mod tests {
         let mut p = pin("Firefox", Some(r"C:\f\firefox.exe"), None);
         p.icon = IconSource::File(PathBuf::from(r"C:\icons\fox.ico"));
         let picture_is_an_icon = |f: &Path| super::super::iconload::is_picture_file(f);
-        let items = merge_with(&[p], vec![group(vec![task(7, r"C:\f\firefox.exe", None)])], 0, picture_is_an_icon, &|_| true);
+        let items = merge_with(&[p], vec![group(vec![task(7, r"C:\f\firefox.exe", None)])], 0, picture_is_an_icon, &|_| AppsFolderEntry::Pending);
         match items.into_iter().next() {
             Some(DockItem::App(a)) => assert_eq!(a.icon, IconSource::File(PathBuf::from(r"C:\icons\fox.ico"))),
             _ => panic!("an app"),

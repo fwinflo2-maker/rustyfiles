@@ -1577,6 +1577,11 @@ impl StartView {
 
     /// The picture for `key` if it has arrived (a first-letter box until then); starts loading it when nobody has.
     fn picture(&mut self, key: String, src: IconSource, name: &str, logical: f32, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.picture_from_sources(key, vec![src], name, logical, pal, cx)
+    }
+
+    /// Loads the first available icon source for a Start tile; packaged assets and the AppsFolder Shell icon can fall back in order.
+    fn picture_from_sources(&mut self, key: String, srcs: Vec<IconSource>, name: &str, logical: f32, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
         let px_size = self.icon_px(logical);
         let key = format!("{key}@{px_size}");
         if let Some(img) = self.icons.get(&key) {
@@ -1585,7 +1590,6 @@ impl StartView {
         if self.icons.start_loading(&key, Instant::now()) {
             let k = key.clone();
             cx.spawn(async move |this, cx| {
-                let srcs = vec![src];
                 let bgra = cx.background_executor().spawn(async move { icons::load_bgra(&srcs, px_size) }).await;
                 let retry = this.update(cx, |me, cx| {
                     let retry = me.icons.finish(&k, bgra.and_then(icons::to_image), Instant::now());
@@ -1612,7 +1616,15 @@ impl StartView {
     }
 
     fn app_picture(&mut self, app: &AppEntry, logical: f32, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
-        self.picture(format!("app:{}", app.id), IconSource::Packaged(app.id.clone()), &app.name, logical, pal, cx)
+        let shell_icon = IconSource::Shell(format!("shell:AppsFolder\\{}", app.id));
+        self.picture_from_sources(
+            format!("app:{}", app.id),
+            vec![IconSource::Packaged(app.id.clone()), shell_icon],
+            &app.name,
+            logical,
+            pal,
+            cx,
+        )
     }
 }
 
