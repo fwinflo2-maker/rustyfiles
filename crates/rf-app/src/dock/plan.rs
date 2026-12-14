@@ -194,8 +194,182 @@ const CLOCK_CHAR: f32 = 7.0;
 const CLOCK_MIN_CHARS: usize = 10;
 /// Padding inside the clock block, so its click target is not tight around the digits.
 pub const CLOCK_PAD: f32 = 8.0;
+/// Horizontal padding inside a customized clock block so wide dates/meters stay clear of adjacent dividers.
+pub const CLOCK_CUSTOM_PAD: f32 = 12.0;
 /// The clock block's height (its click target).
 pub const CLOCK_H: f32 = 36.0;
+/// Taller clock click target when custom multi-line or larger text is active (fits inside `SIDE_HEIGHT = 48`).
+pub const CLOCK_H_TALL: f32 = 44.0;
+/// Horizontal padding inside a standalone system-meters block (keeps text clear of left/right dividers).
+pub const METERS_PAD: f32 = 12.0;
+/// Horizontal gap between individual vector-icon meter chips (`[Cpu] 27%  [Ram] 70%`).
+pub const METER_ICON_CHIP_GAP: f32 = 7.5;
+/// Gap between a meter's vector icon and its numeric reading.
+pub const METER_ICON_TEXT_GAP: f32 = 2.5;
+/// Gap between download and upload icons inside a single inline network chip.
+pub const METER_NET_PAIR_GAP: f32 = 5.0;
+
+/// Width of the separator between standalone meters and the clock (`Divider`, `Space`, or `Compact`) using `divider_gap`.
+pub fn meters_sep_width(sep: crate::settings::MetersSeparator, divider_gap: f32) -> f32 {
+    match sep {
+        crate::settings::MetersSeparator::Divider => divider_gap + SEPARATOR_WIDTH + divider_gap,
+        crate::settings::MetersSeparator::Space => (divider_gap * 1.5).max(8.0),
+        crate::settings::MetersSeparator::Compact => (divider_gap * 0.5).max(3.0),
+    }
+}
+
+/// Vector icon size (dock units) proportional to a meter line's font size.
+pub fn meter_icon_size(font_px: f32) -> f32 {
+    (font_px * 0.92).clamp(10.0, 15.0)
+}
+
+/// Visual width of one row of [`rf_win::dock::metrics::MeterChip`]s rendered at `font_px`.
+pub fn meter_chip_row_width(chips: &[rf_win::dock::metrics::MeterChip], item_sep: &str, font_px: f32) -> f32 {
+    if chips.is_empty() {
+        return 0.0;
+    }
+    let icon_sz = meter_icon_size(font_px);
+    let any_icon = chips.iter().any(|c| c.use_icon);
+    let gap_w = if any_icon { METER_ICON_CHIP_GAP } else { visual_text_width(item_sep, font_px) };
+    let mut total = 0.0_f32;
+    for (i, chip) in chips.iter().enumerate() {
+        if i > 0 {
+            total += gap_w;
+        }
+        if chip.use_icon {
+            let mut w = 0.0_f32;
+            if !chip.text.is_empty() {
+                w += icon_sz + METER_ICON_TEXT_GAP + visual_text_width(&chip.text, font_px);
+            }
+            if let Some(up) = &chip.net_up {
+                if !chip.text.is_empty() {
+                    w += METER_NET_PAIR_GAP;
+                }
+                w += icon_sz + METER_ICON_TEXT_GAP + visual_text_width(up, font_px);
+            }
+            total += w;
+        } else {
+            total += visual_text_width(&chip.text, font_px);
+        }
+    }
+    total
+}
+
+/// Returns `(font_px, line_height_px)` for line `i` of an `n`-line custom clock block, shared between layout width calculation
+/// and GPUI rendering so measured width and drawn glyphs always stay in lockstep.
+pub fn custom_clock_line_metrics(n: usize, i: usize, is_meter: bool, clock_scale: f32, meters_scale: f32) -> (f32, f32) {
+    match (n, i, is_meter) {
+        (1, _, false) => (13.5 * clock_scale, 17.5 * clock_scale),
+        (1, _, true) => (12.0 * meters_scale, 15.5 * meters_scale),
+        (2, 0, false) => (13.0 * clock_scale, 16.0 * clock_scale),
+        (2, _, true) => (11.5 * meters_scale, 14.5 * meters_scale),
+        (2, _, false) => (12.0 * clock_scale, 15.0 * clock_scale),
+        (_, 0, false) => ((12.0 * clock_scale).min(15.0), (14.0 * clock_scale).min(16.5)),
+        (_, _, true) => ((10.5 * meters_scale).min(13.0), (13.0 * meters_scale).min(15.5)),
+        _ => ((10.5 * clock_scale).min(13.0), (12.5 * clock_scale).min(15.0)),
+    }
+}
+
+/// Returns `(font_px, line_height_px)` for line `i` of a standalone meters block (`single` = 1-row vs 2-row), shared between
+/// layout width calculation and GPUI rendering.
+pub fn standalone_meter_line_metrics(single: bool, i: usize, meters_scale: f32) -> (f32, f32) {
+    if single {
+        (12.0 * meters_scale, 15.5 * meters_scale)
+    } else if i == 0 {
+        (11.5 * meters_scale, 14.5 * meters_scale)
+    } else {
+        (11.0 * meters_scale, 14.0 * meters_scale)
+    }
+}
+
+/// Estimates visual width of `s` rendered in Segoe UI at `font_px` (in dock units), calibrated against DirectWrite metrics for
+/// uppercase labels, `%`, digits, narrow punctuation, arrows, and wide scripts / emojis so text never collides with dividers.
+pub fn visual_text_width(s: &str, font_px: f32) -> f32 {
+    let ems: f32 = s
+        .chars()
+        .map(|c| match c {
+            ' ' | ':' | '.' | ',' | '·' | '|' | '\'' | 'i' | 'l' | 'I' | '!' => 0.30,
+            '/' | '-' | '(' | ')' => 0.38,
+            '0'..='9' => 0.56,
+            'm' | 'w' => 0.84,
+            'M' | 'W' => 0.88,
+            '%' => 0.84,
+            'A'..='Z' => 0.65,
+            'a'..='z' => 0.53,
+            '↓' | '↑' => 0.60,
+            '\u{FE0E}' | '\u{FE0F}' | '\u{200D}' => 0.0,
+            c if c as u32 >= 0x1F000 || ('\u{2600}'..='\u{27BF}').contains(&c) => 1.35,
+            c if c.is_ascii() => 0.60,
+            _ => 0.78,
+        })
+        .sum();
+    ems * font_px * 1.04
+}
+
+/// Weight expansion factor for Segoe UI font weights.
+pub fn clock_weight_factor(weight: crate::settings::ClockWeight) -> f32 {
+    match weight {
+        crate::settings::ClockWeight::Normal => 1.0,
+        crate::settings::ClockWeight::Medium => 1.04,
+        crate::settings::ClockWeight::Semibold => 1.07,
+        crate::settings::ClockWeight::Bold => 1.10,
+    }
+}
+
+/// Width of a custom clock block (1 to 3 lines) where `text_lines` are `(text, is_meter_line)` plus an optional structured
+/// meter chip row (`inline_chips` + worst-case `floor_chips`) placed underneath the clock.
+pub fn custom_clock_width(
+    text_lines: &[(String, bool)],
+    inline_chips: &[rf_win::dock::metrics::MeterChip],
+    floor_chips: &[rf_win::dock::metrics::MeterChip],
+    item_sep: &str,
+    clock_scale: f32,
+    meters_scale: f32,
+    weight: crate::settings::ClockWeight,
+) -> f32 {
+    let has_chips = !inline_chips.is_empty();
+    let n = (text_lines.len() + usize::from(has_chips)).max(1);
+    let w_mul = clock_weight_factor(weight);
+    let mut text_w = text_lines
+        .iter()
+        .enumerate()
+        .map(|(i, (l, is_meter))| {
+            let (font_px, _) = custom_clock_line_metrics(n, i, *is_meter, clock_scale, meters_scale);
+            let mul = if i == 0 && !*is_meter { w_mul } else { 1.0 };
+            visual_text_width(l, font_px * mul)
+        })
+        .fold(0.0_f32, f32::max);
+    if has_chips {
+        let (font_px, _) = custom_clock_line_metrics(n, text_lines.len(), true, clock_scale, meters_scale);
+        text_w = text_w
+            .max(meter_chip_row_width(inline_chips, item_sep, font_px))
+            .max(meter_chip_row_width(floor_chips, item_sep, font_px));
+    }
+    let floor_w = CLOCK_MIN_CHARS as f32 * CLOCK_CHAR * clock_scale.min(1.0);
+    text_w.max(floor_w).ceil() + CLOCK_CUSTOM_PAD
+}
+
+/// Width of the standalone system-meters block (1 or 2 rows of [`rf_win::dock::metrics::MeterChip`]s) using exact rendered
+/// sizes and worst-case floor rows so text/icons stay cleanly clear of dividers without width jitter.
+pub fn meters_block_width(
+    rows: &[Vec<rf_win::dock::metrics::MeterChip>],
+    floor_rows: &[Vec<rf_win::dock::metrics::MeterChip>],
+    item_sep: &str,
+    meters_scale: f32,
+) -> f32 {
+    let single = rows.len().max(floor_rows.len()) <= 1;
+    let measure = |list: &[Vec<rf_win::dock::metrics::MeterChip>]| {
+        list.iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let (font_px, _) = standalone_meter_line_metrics(single, i, meters_scale);
+                meter_chip_row_width(row, item_sep, font_px)
+            })
+            .fold(0.0_f32, f32::max)
+    };
+    let text_w = measure(rows).max(measure(floor_rows));
+    text_w.ceil() + METERS_PAD
+}
 
 pub fn clock_width(lines: &ClockLines) -> f32 {
     let chars = lines.time.chars().count().max(lines.date.chars().count()).max(CLOCK_MIN_CHARS);
@@ -317,7 +491,13 @@ pub fn right_width(lines: &ClockLines) -> f32 {
 /// a gap between two of them and the separator between its gaps after them; with none there is no separator either, and the clock
 /// starts at the padding (or right after the tray strip, which ends with a separator of its own).
 pub fn right_width_for(lines: &ClockLines, buttons: usize) -> f32 {
-    SIDE_PAD + status_block(buttons) + clock_width(lines) + RIGHT_GAP + BUTTON + SIDE_PAD
+    right_width_custom(buttons, 0.0, clock_width(lines), 0.0)
+}
+
+/// Generalized right-island width accounting for custom clock width and optional standalone meters before (`clock_before`) or
+/// after (`clock_after`) the clock.
+pub fn right_width_custom(buttons: usize, clock_before: f32, clock_w: f32, clock_after: f32) -> f32 {
+    SIDE_PAD + status_block(buttons) + clock_before + clock_w + clock_after + RIGHT_GAP + BUTTON + SIDE_PAD
 }
 
 /// The "Show desktop" strip at the right end of the primary monitor's right island (issue 127): its width, and what it adds to the
@@ -1087,5 +1267,41 @@ mod search_setting_tests {
         assert_eq!(icon - none, LOGO_GAP + SEARCH_BUTTON);
         assert_eq!(left_width_with(None, None, None), SIDE_PAD + LOGO + SIDE_PAD, "the logo alone");
         assert_eq!(left_width_with(Some(Search::Field), Some("12°"), None), SEARCH_LEFT + SEARCH_W + WEATHER_GAP + weather_width_lines("12°", None) + SIDE_PAD);
+    }
+
+    #[test]
+    fn custom_clock_and_meters_expand_right_island_width() {
+        use crate::settings::{ClockWeight, MetersSeparator};
+        use rf_win::dock::metrics::{MeterChip, MeterKind};
+        let chip = |kind, use_icon, text: &str| MeterChip { kind, use_icon, text: text.into(), net_up: None };
+
+        let stock = ClockLines { time: "14:05".into(), date: "12.11.2026".into() };
+        let stock_w = right_width_for(&stock, 2);
+
+        // Compact icon mode is significantly narrower than full-text mode at the exact same readable font size!
+        let icon_chips = vec![chip(MeterKind::Cpu, true, "27%"), chip(MeterKind::Ram, true, "70%"), chip(MeterKind::Gpu, true, "13%")];
+        let icon_floor = vec![chip(MeterKind::Cpu, true, "99%"), chip(MeterKind::Ram, true, "99%"), chip(MeterKind::Gpu, true, "99%")];
+        let text_chips = vec![chip(MeterKind::Cpu, false, "CPU:27%"), chip(MeterKind::Ram, false, "RAM:70%"), chip(MeterKind::Gpu, false, "GPU:13%")];
+        let text_floor = vec![chip(MeterKind::Cpu, false, "CPU:99%"), chip(MeterKind::Ram, false, "RAM:99%"), chip(MeterKind::Gpu, false, "GPU:99%")];
+
+        let cw_icon = custom_clock_width(&[("10 Dec | 3:20 PM".into(), false)], &icon_chips, &icon_floor, " | ", 1.15, 1.15, ClockWeight::Medium);
+        let cw_text = custom_clock_width(&[("12/10/2026 | 3:20:11 PM".into(), false)], &text_chips, &text_floor, " | ", 1.3, 1.3, ClockWeight::Medium);
+        assert!(cw_icon < cw_text - 50.0, "compact icon default ({cw_icon}) should be much narrower than full text ({cw_text})");
+        assert!(cw_text > 218.0, "130% text Date|Time + meters must clear DirectWrite width (~207px), got {cw_text}");
+
+        // Adjustable divider spacing scales cleanly from 0 px to 16 px
+        let sep_tight = meters_sep_width(MetersSeparator::Divider, 2.0);
+        let sep_norm = meters_sep_width(MetersSeparator::Divider, 8.0);
+        let sep_wide = meters_sep_width(MetersSeparator::Divider, 16.0);
+        assert!(sep_tight < sep_norm && sep_norm < sep_wide);
+
+        let mw = meters_block_width(
+            &[vec![chip(MeterKind::Cpu, true, "27%"), chip(MeterKind::Ram, true, "70%")]],
+            &[vec![chip(MeterKind::Cpu, true, "99%"), chip(MeterKind::Ram, true, "99%")]],
+            " | ",
+            1.15,
+        );
+        let expanded_left = right_width_custom(2, mw + sep_norm, cw_icon, 0.0);
+        assert!(expanded_left > stock_w + mw);
     }
 }

@@ -1006,11 +1006,12 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
-pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>, clock_card: Option<AnyElement>) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = vec![div().pb_1().text_sm().text_color(p.text_secondary).child(intro()).into_any_element()];
     let mut size_slider = size_slider;
     let mut side_card = side_card;
     let mut opacity_slider = opacity_slider;
+    let mut clock_card = clock_card;
     for (sec, rows) in grouped(&entries()) {
         crate::settings_view::part_at(out.len(), sec.sub());
         out.push(section(p, sec.title_at(s.dock_position)));
@@ -1052,6 +1053,9 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             // (the last entry of the section: the language at the caret, after the clock's seconds)
             if e.field == "dock_language_hint" {
                 let live = Needs::DockOn.met(s);
+                if let Some(card) = clock_card.take() {
+                    out.push(card);
+                }
                 out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(note_line(p, Needs::DockOn.reason(), false))).into_any_element());
             }
         }
@@ -1452,7 +1456,8 @@ mod tests {
                 // its own at the end of the right island's section, `dock/status_card.rs`, added by `page` above)
                 // (`dock_cc_hidden` is on this page too: what our control centre shows, a card of its own: `dock/cc_card.rs`)
                 // (`dock_side_same`, `dock_side_size` live in the side-islands size card right under `dock_size`: `dock/side_card.rs`)
-                let own_cards = ["dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size"];
+                // (`dock_clock` lives in the expandable clock & meters card right under `dock_clock_seconds`: `dock/clock_card.rs`)
+                let own_cards = ["dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size", "dock_clock"];
                 let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
                 (ours && rest.contains(':') && !rest.contains('(')).then(|| name.to_string())
             })
@@ -1739,9 +1744,9 @@ mod tests {
         let sections = grouped(&all).len();
         let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
         let ungrouped = 1 + sections + all.len() + extras;
-        assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
+        assert_eq!(page(&p, &s, None, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
         let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 2;
-        assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
+        assert_eq!(page(&p, &off, None, None, None, None).len(), 1 + sections + all.len() + off_extras);
     }
 }

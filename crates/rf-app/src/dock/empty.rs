@@ -52,7 +52,20 @@ pub struct TrayShape {
 /// The right island's controls: the tray strip's cells and chevron (when there is a strip, which makes the island `tray_extra` units
 /// wider), the island's own `buttons` (network, volume, Windows Security, safe removal: as many as it shows now, whichever they are),
 /// the clock and the bell, in the order and at the distances `right.rs` builds them.
+#[cfg(test)]
 pub fn right_controls(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, buttons: usize) -> Vec<Box4> {
+    right_controls_with_extras(clock_width, tray, tray_extra, buttons, 0.0, 0.0)
+}
+
+/// [`right_controls`] with optional standalone meter spans before (`clock_before`) or after (`clock_after`) the clock.
+pub fn right_controls_with_extras(
+    clock_width: f32,
+    tray: Option<TrayShape>,
+    tray_extra: f32,
+    buttons: usize,
+    clock_before: f32,
+    clock_after: f32,
+) -> Vec<Box4> {
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
     let mut out = Vec::new();
     let mut x = plan::SIDE_PAD;
@@ -71,11 +84,19 @@ pub fn right_controls(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32
     for i in 0..buttons {
         out.push([x + i as f32 * (plan::BUTTON + plan::RIGHT_GAP), y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
     }
-    let clock = x + plan::status_block(buttons);
-    let bell = clock + clock_width + plan::RIGHT_GAP;
+    let clock = x + plan::status_block(buttons) + clock_before;
+    let bell = clock + clock_width + clock_after + plan::RIGHT_GAP;
     out.push([clock, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]);
     out.push([bell, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
     out
+}
+
+/// Bounding box of the standalone system-meters block on the home right island (in dock units from the island's glass corner).
+pub fn meters_box(clock_width: f32, tray_extra: f32, buttons: usize, lead_extra: f32, meters_w: f32, sep_w: f32, left_of_clock: bool) -> Box4 {
+    let y = (SIDE_HEIGHT - plan::CLOCK_H) / 2.0;
+    let base = plan::SIDE_PAD + tray_extra + plan::status_block(buttons) + lead_extra;
+    let x = if left_of_clock { base } else { base + clock_width + sep_w };
+    [x, y, meters_w, plan::CLOCK_H]
 }
 
 /// A side island's empty glass at `point` (dock units from its glass's top left corner)? `width` and `height` are the glass's as it
@@ -349,5 +370,30 @@ mod tests {
         assert!(side_is_empty(w, tall, &c, (x, 12.0)), "above the button in the tall glass");
         assert!(side_is_empty(w, tall, &c, (x, 62.0)), "below it");
         assert!(!side_is_empty(w, tall, &c, (x, 80.0)), "outside the glass is not its empty glass");
+    }
+
+    #[test]
+    fn right_controls_with_meters_align_with_expanded_island_width() {
+        use crate::settings::MetersSeparator;
+        let cw = 90.0;
+        let mw = 130.0;
+        let sep = plan::meters_sep_width(MetersSeparator::Divider, plan::RIGHT_SEP_GAP);
+
+        // Left of clock
+        let c_left = right_controls_with_extras(cw, None, 0.0, 2, mw + sep, 0.0);
+        let m_left = meters_box(cw, 0.0, 2, 0.0, mw, sep, true);
+        let (clock, bell) = (c_left[2], c_left[3]);
+        assert_eq!(m_left[0], plan::SIDE_PAD + plan::status_block(2));
+        assert_eq!(clock[0], m_left[0] + mw + sep);
+        assert_eq!(bell[0] + bell[2] + plan::SIDE_PAD, plan::right_width_custom(2, mw + sep, cw, 0.0));
+
+        // Right of clock
+        let sep_gap = plan::meters_sep_width(MetersSeparator::Space, plan::RIGHT_SEP_GAP);
+        let c_right = right_controls_with_extras(cw, None, 0.0, 2, 0.0, sep_gap + mw);
+        let m_right = meters_box(cw, 0.0, 2, 0.0, mw, sep_gap, false);
+        let (clock, bell) = (c_right[2], c_right[3]);
+        assert_eq!(clock[0], plan::SIDE_PAD + plan::status_block(2));
+        assert_eq!(m_right[0], clock[0] + cw + sep_gap);
+        assert_eq!(bell[0] + bell[2] + plan::SIDE_PAD, plan::right_width_custom(2, 0.0, cw, sep_gap + mw));
     }
 }

@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as L;
@@ -28,6 +29,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::dock::clock::{self, ClockLines};
+use rf_win::dock::metrics::{self, MetricsSampler, MetricsSnapshot};
 use rf_win::dock::monitors::Content;
 use rf_win::dock::panel as geo;
 use rf_win::dock::status_order::{self, Status};
@@ -37,6 +39,237 @@ use super::backdrop::IslandGlass;
 use super::host::{Kind, MonId};
 use super::look::Palette;
 use super::plan;
+use crate::settings::{ClockAlign, ClockLayout, ClockWeight, DockClockSettings, MetersPlacement, MetersSeparator};
+
+/// Latest telemetry snapshot sampled by the primary monitor's right island, shared with secondary monitors so multi-monitor
+/// setups never spawn duplicate PDH/Win32 samplers.
+static SHARED_METRICS: LazyLock<Mutex<MetricsSnapshot>> = LazyLock::new(|| Mutex::new(MetricsSnapshot::default()));
+
+fn clock_cfg_of(cx: &App) -> DockClockSettings {
+    cx.try_global::<crate::settings::Settings>().map(|s| s.dock_clock.clone()).unwrap_or_default()
+}
+
+/// Computed right-island clock + system meters display lines and jitter-free floor estimates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClockDisplay {
+    stock: ClockLines,
+    /// `(line_text, is_meter_line)` rendered inside the clock block when `dock_clock.enabled == true`.
+    clock_lines: Vec<(String, bool)>,
+    /// Optional structured meter chips rendered underneath the clock (`BelowClock` mode).
+    clock_meter_chips: Vec<metrics::MeterChip>,
+    /// Worst-case typical inline meter chips when meters sit under the clock (prevents island width jitter).
+    clock_meter_floor: Vec<metrics::MeterChip>,
+    /// Standalone meters chip rows when `LeftOfClock` / `RightOfClock`.
+    meter_rows: Vec<Vec<metrics::MeterChip>>,
+    /// Worst-case typical standalone meter chip rows (prevents island width jitter).
+    meter_floor_rows: Vec<Vec<metrics::MeterChip>>,
+}
+
+impl ClockDisplay {
+    fn stock_only(stock: ClockLines) -> Self {
+        Self {
+            stock,
+            clock_lines: Vec::new(),
+            clock_meter_chips: Vec::new(),
+            clock_meter_floor: Vec::new(),
+            meter_rows: Vec::new(),
+            meter_floor_rows: Vec::new(),
+        }
+    }
+}
+
+struct LocaleCache {
+    formats: clock::ClockFormats,
+    long_time: String,
+    names: clock::LocaleNames,
+}
+
+impl LocaleCache {
+    fn read() -> Self {
+        Self {
+            formats: clock::system_formats(),
+            long_time: clock::system_long_time_format(),
+            names: clock::locale_names(),
+        }
+    }
+}
+
+/// Resolves stock lines, custom clock lines, structured meter chips, and stable width floors from settings + telemetry.
+fn compute_clock_display(
+    cfg: &DockClockSettings,
+    seconds: bool,
+    snap: &MetricsSnapshot,
+    home: bool,
+    cache: &mut Option<LocaleCache>,
+) -> ClockDisplay {
+    if !cfg.enabled {
+        return ClockDisplay::stock_only(clock::system_lines(seconds));
+    }
+    let now = clock::local_time();
+    let loc = cache.get_or_insert_with(LocaleCache::read);
+    let (time_str, mut date_str) = clock::format_time_date(
+        &now,
+        cfg.effective_time_pattern(),
+        cfg.effective_date_pattern(),
+        seconds,
+        &loc.formats,
+        &loc.long_time,
+        &loc.names,
+    );
+    if cfg.show_week {
+        let w = clock::iso_week_number(now.year, now.month, now.day);
+        if date_str.is_empty() {
+            date_str = format!("W{w:02}");
+        } else {
+            date_str = format!("{date_str} W{w:02}");
+        }
+    }
+    let opts = cfg.format_opts();
+    let win_order = cfg.win_meter_order();
+    let win_labels = cfg.labels.to_win();
+    let mcfg = metrics::MeterRenderCfg {
+        order: &win_order,
+        show: cfg.toggled_metrics(),
+        labels: &win_labels,
+        style: cfg.meter_style.to_win(),
+        item_sep: cfg.item_separator.as_str(),
+        disk_display: cfg.disk_display.to_win(),
+        rows: cfg.meters_rows.to_win(),
+        opts,
+    };
+
+    let sep = cfg.item_separator.as_str();
+    let mut templates_already_have_metrics = false;
+    let mut clock_lines: Vec<(String, bool)> = match cfg.layout {
+        ClockLayout::DateTimeOverMeters => vec![(format!("{date_str}{sep}{time_str}"), false)],
+        ClockLayout::TimeDateOverMeters => vec![(format!("{time_str}{sep}{date_str}"), false)],
+        ClockLayout::TimeAboveDate => vec![(time_str.clone(), false), (date_str.clone(), false)],
+        ClockLayout::DateAboveTime => vec![(date_str.clone(), false), (time_str.clone(), false)],
+        ClockLayout::TimeOnly => vec![(time_str.clone(), false)],
+        ClockLayout::Custom => {
+            let raw_templates = [cfg.top_line.as_str(), cfg.bottom_line.as_str(), cfg.extra_line.as_str()];
+            templates_already_have_metrics = metrics::templates_use_metrics(&raw_templates);
+            raw_templates
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| {
+                    let expanded = metrics::expand_template(l, &now, &time_str, &date_str, &loc.names, snap, opts);
+                    let is_meter = metrics::templates_use_metrics(&[l]);
+                    (!expanded.trim().is_empty()).then_some((expanded, is_meter))
+                })
+                .collect()
+        }
+    };
+
+    let mut clock_meter_chips = Vec::new();
+    let mut clock_meter_floor = Vec::new();
+    if cfg.meters_placement == MetersPlacement::BelowClock
+        && cfg.toggled_metrics().any()
+        && !templates_already_have_metrics
+    {
+        let chips = metrics::build_inline_meter_chips(&mcfg, snap);
+        if !chips.is_empty() {
+            clock_meter_chips = chips;
+            clock_meter_floor = metrics::stable_inline_meter_floor_chips(&mcfg);
+        }
+    }
+    if clock_lines.is_empty() && clock_meter_chips.is_empty() {
+        clock_lines.push((time_str.clone(), false));
+    }
+
+    let (meter_rows, meter_floor_rows) = if home && cfg.has_standalone_meters() {
+        (metrics::build_meter_chip_rows(&mcfg, snap), metrics::stable_meter_floor_chips(&mcfg))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    ClockDisplay {
+        stock: ClockLines { time: time_str, date: date_str },
+        clock_lines,
+        clock_meter_chips,
+        clock_meter_floor,
+        meter_rows,
+        meter_floor_rows,
+    }
+}
+
+fn meter_icon(kind: metrics::MeterKind) -> L {
+    match kind {
+        metrics::MeterKind::Cpu => L::Cpu,
+        metrics::MeterKind::Ram => L::MemoryStick,
+        metrics::MeterKind::Disk => L::HardDrive,
+        metrics::MeterKind::Gpu => L::Gpu,
+        metrics::MeterKind::Net => L::ArrowDown,
+    }
+}
+
+fn render_meter_chip_row(
+    chips: &[metrics::MeterChip],
+    item_sep: &str,
+    sz: f32,
+    lh: f32,
+    k: f32,
+    color: Hsla,
+    vertical: bool,
+) -> AnyElement {
+    let any_icon = chips.iter().any(|c| c.use_icon);
+    let icon_sz = plan::meter_icon_size(sz);
+    let mut row = h_flex()
+        .items_center()
+        .whitespace_nowrap()
+        .when(vertical, |d| d.max_w_full().overflow_hidden());
+    if any_icon {
+        row = row.gap(px(plan::METER_ICON_CHIP_GAP * k));
+    }
+    for (idx, chip) in chips.iter().enumerate() {
+        if !any_icon && idx > 0 {
+            row = row.child(
+                div()
+                    .text_size(px(sz * k))
+                    .line_height(px(lh * k))
+                    .text_color(color)
+                    .child(SharedString::from(item_sep.to_string())),
+            );
+        }
+        if chip.use_icon {
+            let mut item = h_flex().items_center().gap(px(plan::METER_ICON_TEXT_GAP * k));
+            if !chip.text.is_empty() {
+                item = item
+                    .child(Icon::new(meter_icon(chip.kind)).size(px(icon_sz * k)).text_color(color))
+                    .child(div().text_size(px(sz * k)).line_height(px(lh * k)).text_color(color).child(chip.text.clone()));
+            }
+            if let Some(up) = &chip.net_up {
+                let mut pair = h_flex().items_center().gap(px(plan::METER_ICON_TEXT_GAP * k));
+                if !chip.text.is_empty() {
+                    pair = pair.ml(px(plan::METER_NET_PAIR_GAP * k));
+                }
+                pair = pair
+                    .child(Icon::new(L::ArrowUp).size(px(icon_sz * k)).text_color(color))
+                    .child(div().text_size(px(sz * k)).line_height(px(lh * k)).text_color(color).child(up.clone()));
+                item = item.child(pair);
+            }
+            row = row.child(item);
+        } else {
+            row = row.child(
+                div()
+                    .text_size(px(sz * k))
+                    .line_height(px(lh * k))
+                    .text_color(color)
+                    .child(chip.text.clone()),
+            );
+        }
+    }
+    row.into_any_element()
+}
+
+fn gpui_weight(w: ClockWeight) -> FontWeight {
+    match w {
+        ClockWeight::Normal => FontWeight::NORMAL,
+        ClockWeight::Medium => FontWeight::MEDIUM,
+        ClockWeight::Semibold => FontWeight::SEMIBOLD,
+        ClockWeight::Bold => FontWeight::BOLD,
+    }
+}
 
 pub struct RightIsland {
     glass: Rc<RefCell<IslandGlass>>,
@@ -45,10 +278,30 @@ pub struct RightIsland {
     /// What the host's layout last said this island holds (the bell may be gone on a narrow secondary monitor).
     content: Content,
     lines: ClockLines,
+    /// Custom clock & system telemetry settings (`dock_clock`), cached to detect setting reloads.
+    clock_cfg: DockClockSettings,
+    /// Rendered custom clock text lines `(text, is_meter_line)` (empty while `clock_cfg.enabled == false`).
+    clock_lines: Vec<(String, bool)>,
+    /// Structured inline meter chips rendered underneath the clock (`BelowClock` mode).
+    clock_meter_chips: Vec<metrics::MeterChip>,
+    /// Worst-case typical inline meter chips when meters appear under the clock (stabilizes width).
+    clock_meter_floor: Vec<metrics::MeterChip>,
+    /// Rendered standalone meter chip rows (non-empty on home monitor when `LeftOfClock`/`RightOfClock` + sensors enabled).
+    meter_rows: Vec<Vec<metrics::MeterChip>>,
+    /// Worst-case typical standalone meter chip rows (stabilizes width).
+    meter_floor_rows: Vec<Vec<metrics::MeterChip>>,
+    /// Latest system metrics snapshot (kept empty while no sensors are needed).
+    metrics_snap: MetricsSnapshot,
+    /// Cached Windows locale date/time formats and weekday/month names (populated only when `clock_cfg.enabled`; avoids per-second Win32 churn).
+    locale_cache: Option<LocaleCache>,
+    /// Last minute seen by `refresh_clock` so `locale_cache` refreshes on minute boundaries without per-second overhead.
+    last_locale_minute: u8,
     /// The clock shows the seconds (`dock_clock_seconds`), as the island last read the setting.
     seconds: bool,
-    /// The task that keeps the clock on time; replaced (and so ended) when `seconds` changes.
+    /// The task that keeps the clock on time; replaced (and so ended) when `seconds` or clock templates change.
     clock_task: Option<Task<()>>,
+    /// Background telemetry sampling task (exists ONLY while `clock_cfg.effective_needs().any()`).
+    metrics_task: Option<Task<()>>,
     reported: f32,
     /// What the tray strip adds to the island's width (logical px; 0 without one).
     tray_extra: f32,
@@ -160,15 +413,52 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
+        let clock_cfg = clock_cfg_of(cx);
+        let seconds = clock_seconds_on(cx);
+        let metrics_snap = SHARED_METRICS.lock().map(|g| *g).unwrap_or_default();
+        let mut locale_cache = None;
+        let disp = if clock_cfg.enabled {
+            compute_clock_display(&clock_cfg, seconds, &metrics_snap, mon.is_home(), &mut locale_cache)
+        } else {
+            ClockDisplay::stock_only(lines)
+        };
+        let last_locale_minute = if clock_cfg.enabled { clock::local_time().minute } else { 255 };
+        let mut island = RightIsland {
+            glass,
+            mon,
+            content,
+            lines: disp.stock,
+            clock_cfg,
+            clock_lines: disp.clock_lines,
+            clock_meter_chips: disp.clock_meter_chips,
+            clock_meter_floor: disp.clock_meter_floor,
+            meter_rows: disp.meter_rows,
+            meter_floor_rows: disp.meter_floor_rows,
+            metrics_snap,
+            locale_cache,
+            last_locale_minute,
+            seconds,
+            clock_task: None,
+            metrics_task: None,
+            reported,
+            tray_extra: 0.0,
+            focus: None,
+            drives_read: false,
+            status_press: None,
+            lang: Default::default(),
+            vol_rest: 0.0,
+            tip_on: None,
+            ime_icons: Default::default(),
+        };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
+        island.start_metrics(cx);
         island
     }
 
     /// The clock follows the wall clock: one wake-up per minute (per second when it shows the seconds), a moment after it changes.
     fn start_clock(&mut self, cx: &mut Context<Self>) {
-        let seconds = self.seconds;
+        let seconds = self.clock_cfg.templates_need_seconds(self.seconds);
         self.clock_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 let now = clock::local_time();
@@ -181,13 +471,223 @@ impl RightIsland {
         }));
     }
 
-    /// The settings were read again: the seconds may have been switched on or off.
+    /// Sensors this specific monitor's island actually displays (secondary monitors omit standalone left/right meter blocks).
+    fn island_needs(&self) -> metrics::MetricNeeds {
+        if !self.clock_cfg.enabled {
+            return metrics::MetricNeeds::default();
+        }
+        if self.mon.is_home() {
+            return self.clock_cfg.effective_needs();
+        }
+        let inline_toggled = if self.clock_cfg.meters_placement == MetersPlacement::BelowClock {
+            self.clock_cfg.toggled_metrics()
+        } else {
+            metrics::MetricNeeds::default()
+        };
+        if self.clock_cfg.layout == ClockLayout::Custom {
+            let lines = [self.clock_cfg.top_line.as_str(), self.clock_cfg.bottom_line.as_str(), self.clock_cfg.extra_line.as_str()];
+            metrics::MetricNeeds::from_templates(&lines, inline_toggled)
+        } else {
+            inline_toggled
+        }
+    }
+
+    /// Starts or stops background telemetry sampling strictly when active custom templates or toggles need at least one sensor.
+    fn start_metrics(&mut self, cx: &mut Context<Self>) {
+        let needs = self.island_needs();
+        if !self.clock_cfg.enabled || !needs.any() {
+            self.metrics_task = None;
+            return;
+        }
+        let cpu_mode = self.clock_cfg.cpu_mode.to_win();
+        let interval = Duration::from_secs(self.clock_cfg.clamped_refresh_secs());
+        if self.mon.is_home() {
+            let sampler = Arc::new(Mutex::new(MetricsSampler::new()));
+            self.metrics_task = Some(cx.spawn(async move |this, cx| {
+                // Prime baseline immediately, then take a fast 250 ms warm-up sample so CPU/Disk/Net show real numbers right away.
+                let first = {
+                    let s = sampler.clone();
+                    cx.background_executor().spawn(async move { s.lock().map(|mut g| g.sample(needs, cpu_mode)).unwrap_or_default() }).await
+                };
+                if let Ok(mut g) = SHARED_METRICS.lock() {
+                    *g = first;
+                }
+                if this.update(cx, |me, cx| me.apply_metrics(first, cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                loop {
+                    let snap = {
+                        let s = sampler.clone();
+                        cx.background_executor().spawn(async move { s.lock().map(|mut g| g.sample(needs, cpu_mode)).unwrap_or_default() }).await
+                    };
+                    if let Ok(mut g) = SHARED_METRICS.lock() {
+                        *g = snap;
+                    }
+                    if this.update(cx, |me, cx| me.apply_metrics(snap, cx)).is_err() {
+                        break;
+                    }
+                    cx.background_executor().timer(interval).await;
+                }
+            }));
+        } else {
+            // Secondary monitors reuse the primary monitor's sampled snapshot (zero extra Win32/PDH queries).
+            self.metrics_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(interval).await;
+                    let snap = SHARED_METRICS.lock().map(|g| *g).unwrap_or_default();
+                    if this.update(cx, |me, cx| me.apply_metrics(snap, cx)).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn apply_metrics(&mut self, snap: MetricsSnapshot, cx: &mut Context<Self>) {
+        self.metrics_snap = snap;
+        let disp = compute_clock_display(&self.clock_cfg, self.seconds, &self.metrics_snap, self.mon.is_home(), &mut self.locale_cache);
+        let changed = disp.stock != self.lines
+            || disp.clock_lines != self.clock_lines
+            || disp.clock_meter_chips != self.clock_meter_chips
+            || disp.clock_meter_floor != self.clock_meter_floor
+            || disp.meter_rows != self.meter_rows
+            || disp.meter_floor_rows != self.meter_floor_rows;
+        if changed {
+            self.lines = disp.stock;
+            self.clock_lines = disp.clock_lines;
+            self.clock_meter_chips = disp.clock_meter_chips;
+            self.clock_meter_floor = disp.clock_meter_floor;
+            self.meter_rows = disp.meter_rows;
+            self.meter_floor_rows = disp.meter_floor_rows;
+            let w = self.wanted_width(cx);
+            if (w - self.reported).abs() > 0.5 {
+                self.reported = w;
+                super::host::set_width(self.mon, Kind::Right, w, cx);
+            }
+            cx.notify();
+        }
+        if matches!(self.tip_on, Some(OwnTip::Meters | OwnTip::Clock))
+            && let Some(tip) = self.tip_on
+            && (tip == OwnTip::Meters || (self.clock_cfg.enabled && self.clock_cfg.meters_placement == MetersPlacement::BelowClock && self.clock_cfg.toggled_metrics().any()))
+            && let Some(anchor) = self.own_anchor(tip, cx)
+        {
+            // Account for vertical centering offset on tall horizontal docks (`dock_side_tall`) when checking cursor containment.
+            let extra_down = if !super::host::vertical(cx)
+                && let Some(unit) = super::host::side_unit_on(self.mon, cx)
+            {
+                let down = ((super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0).max(0.0);
+                rf_win::dock::layout::px(down, unit)
+            } else {
+                0
+            };
+            if geo::cursor().is_some_and(|(x, y)| x >= anchor.rect.left && x < anchor.rect.right && y >= anchor.rect.top && y < anchor.rect.bottom + extra_down) {
+                cx.defer(move |cx| super::tray_tip::update(Some(anchor), cx));
+            }
+        }
+    }
+
+    /// The settings were read again: seconds, custom clock formatting, or system meter toggles may have changed.
     pub fn clock_setting_changed(&mut self, cx: &mut Context<Self>) {
         let seconds = clock_seconds_on(cx);
-        if seconds != self.seconds {
+        let cfg = clock_cfg_of(cx);
+        if seconds != self.seconds || cfg != self.clock_cfg {
+            let need_restart_clock = seconds != self.seconds || cfg.templates_need_seconds(seconds) != self.clock_cfg.templates_need_seconds(self.seconds);
+            let need_restart_metrics = cfg.enabled != self.clock_cfg.enabled
+                || cfg.effective_needs() != self.clock_cfg.effective_needs()
+                || cfg.meters_placement != self.clock_cfg.meters_placement
+                || cfg.cpu_mode != self.clock_cfg.cpu_mode
+                || cfg.refresh_secs != self.clock_cfg.refresh_secs;
             self.seconds = seconds;
-            self.start_clock(cx);
-            self.refresh_clock(cx);
+            self.clock_cfg = cfg;
+            self.locale_cache = None;
+            if need_restart_clock {
+                self.start_clock(cx);
+            }
+            if need_restart_metrics {
+                self.start_metrics(cx);
+            }
+            self.refresh_clock_force(cx);
+        }
+    }
+
+    fn divider_gap(&self) -> f32 {
+        if self.clock_cfg.enabled { self.clock_cfg.divider_gap_units() } else { plan::RIGHT_SEP_GAP }
+    }
+
+    fn lead_extra(&self, buttons: usize) -> f32 {
+        if buttons > 0 && self.clock_cfg.enabled {
+            2.0 * (self.divider_gap() - plan::RIGHT_SEP_GAP)
+        } else {
+            0.0
+        }
+    }
+
+    fn clock_line_count(&self) -> usize {
+        self.clock_lines.len() + usize::from(!self.clock_meter_chips.is_empty())
+    }
+
+    /// Rendered height of the clock block in dock units (shared by `clock_w(true, cx)` and `render()` so vertical layout never overflows).
+    fn clock_h(&self, vertical: bool, cx: &App) -> f32 {
+        if !self.clock_cfg.enabled {
+            return if vertical { self.vertical_clock_h(cx) } else { plan::CLOCK_H };
+        }
+        let cs = self.clock_cfg.clamped_font_scale();
+        let ms = self.clock_cfg.clamped_meters_scale();
+        if self.clock_line_count() >= 3 || cs > 1.08 || ms > 1.08 {
+            plan::CLOCK_H_TALL
+        } else {
+            40.0
+        }
+    }
+
+    /// Rendered height of the standalone meters block in dock units (shared by `meters_layout(true)` and `render()`).
+    fn meters_h(&self) -> f32 {
+        let ms = if self.clock_cfg.enabled { self.clock_cfg.clamped_meters_scale() } else { 1.0 };
+        if self.meter_rows.len() >= 2 && ms > 1.05 { plan::CLOCK_H_TALL } else { 40.0 }
+    }
+
+    fn clock_w(&self, vertical: bool, cx: &App) -> f32 {
+        if vertical {
+            return self.clock_h(true, cx);
+        }
+        if self.clock_cfg.enabled {
+            plan::custom_clock_width(
+                &self.clock_lines,
+                &self.clock_meter_chips,
+                &self.clock_meter_floor,
+                self.clock_cfg.item_separator.as_str(),
+                self.clock_cfg.clamped_font_scale(),
+                self.clock_cfg.clamped_meters_scale(),
+                self.clock_cfg.font_weight,
+            )
+        } else {
+            plan::clock_width(&self.lines)
+        }
+    }
+
+    /// Returns `(meters_w, sep_w, lead_extra, clock_before, clock_after)` in dock units for standalone meters & adjustable dividers.
+    fn meters_layout(&self, vertical: bool, buttons: usize) -> (f32, f32, f32, f32, f32) {
+        let lead_extra = self.lead_extra(buttons);
+        if !self.mon.is_home() || !self.clock_cfg.has_standalone_meters() || self.meter_rows.is_empty() {
+            return (0.0, 0.0, lead_extra, lead_extra, 0.0);
+        }
+        let div_gap = self.divider_gap();
+        let sep_w = plan::meters_sep_width(self.clock_cfg.meters_separator, div_gap);
+        let meters_w = if vertical {
+            self.meters_h()
+        } else {
+            plan::meters_block_width(
+                &self.meter_rows,
+                &self.meter_floor_rows,
+                self.clock_cfg.item_separator.as_str(),
+                self.clock_cfg.clamped_meters_scale(),
+            )
+        };
+        if self.clock_cfg.meters_placement == MetersPlacement::LeftOfClock {
+            (meters_w, sep_w, lead_extra, lead_extra + meters_w + sep_w, 0.0)
+        } else {
+            (meters_w, sep_w, lead_extra, lead_extra, sep_w + meters_w)
         }
     }
 
@@ -421,20 +921,21 @@ impl RightIsland {
         cx.notify();
     }
 
-    /// The width the content needs now (logical px). The primary monitor's: the symbols, the clock and the bell, and the tray strip's
-    /// room; a secondary monitor's: the clock and, when there is room, the bell.
+    /// The width the content needs now (logical px). The primary monitor's: the symbols, the clock (plus optional standalone
+    /// meters) and the bell, and the tray strip's room; a secondary monitor's: the clock and, when there is room, the bell.
     fn wanted_width(&self, cx: &App) -> f32 {
-        if super::host::vertical(cx) {
-            let buttons = self.status_buttons(cx).len();
+        let vertical = super::host::vertical(cx);
+        let buttons = self.status_buttons(cx).len();
+        let clock_w = self.clock_w(vertical, cx);
+        let (_, _, _, clock_before, clock_after) = self.meters_layout(vertical, buttons);
+        if vertical {
             let status = plan::status_block(buttons);
-            // (the clock's length along the edge is its packed lines' height, never less than the horizontal block's, issue 1932)
-            let clock = plan::vertical_height(&self.lines, plan::vertical_room(super::host::side_height_on(self.mon, cx))).max(plan::CLOCK_H);
-            return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
+            return 2.0 * plan::SIDE_PAD + status + clock_before + clock_w + clock_after + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
-            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::right_width_custom(buttons, clock_before, clock_w, clock_after) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
-            plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
+            plan::right_width_secondary(clock_w, self.content.bell)
         }
     }
 
@@ -453,9 +954,27 @@ impl RightIsland {
 
     /// Reads the time and the user's formats again (a minute or a second went by, or the system time or zone changed).
     pub fn refresh_clock(&mut self, cx: &mut Context<Self>) {
-        let lines = clock::system_lines(self.seconds);
-        if lines != self.lines {
-            self.lines = lines;
+        if self.clock_cfg.enabled {
+            let m = clock::local_time().minute;
+            if m != self.last_locale_minute {
+                self.last_locale_minute = m;
+                self.locale_cache = None;
+            }
+        }
+        let disp = compute_clock_display(&self.clock_cfg, self.seconds, &self.metrics_snap, self.mon.is_home(), &mut self.locale_cache);
+        if disp.stock != self.lines
+            || disp.clock_lines != self.clock_lines
+            || disp.clock_meter_chips != self.clock_meter_chips
+            || disp.clock_meter_floor != self.clock_meter_floor
+            || disp.meter_rows != self.meter_rows
+            || disp.meter_floor_rows != self.meter_floor_rows
+        {
+            self.lines = disp.stock;
+            self.clock_lines = disp.clock_lines;
+            self.clock_meter_chips = disp.clock_meter_chips;
+            self.clock_meter_floor = disp.clock_meter_floor;
+            self.meter_rows = disp.meter_rows;
+            self.meter_floor_rows = disp.meter_floor_rows;
             let w = self.wanted_width(cx);
             if (w - self.reported).abs() > 0.5 {
                 self.reported = w;
@@ -463,6 +982,26 @@ impl RightIsland {
             }
             cx.notify();
         }
+    }
+
+    fn refresh_clock_force(&mut self, cx: &mut Context<Self>) {
+        self.locale_cache = None;
+        if self.clock_cfg.enabled {
+            self.last_locale_minute = clock::local_time().minute;
+        }
+        let disp = compute_clock_display(&self.clock_cfg, self.seconds, &self.metrics_snap, self.mon.is_home(), &mut self.locale_cache);
+        self.lines = disp.stock;
+        self.clock_lines = disp.clock_lines;
+        self.clock_meter_chips = disp.clock_meter_chips;
+        self.clock_meter_floor = disp.clock_meter_floor;
+        self.meter_rows = disp.meter_rows;
+        self.meter_floor_rows = disp.meter_floor_rows;
+        let w = self.wanted_width(cx);
+        if (w - self.reported).abs() > 0.5 {
+            self.reported = w;
+            super::host::set_width(self.mon, Kind::Right, w, cx);
+        }
+        cx.notify();
     }
 
     /// The tray strip needs `extra` logical px of the island's width (0: it has gone). All three islands are placed again.
@@ -597,9 +1136,12 @@ impl RightIsland {
 
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
-        let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let vertical = super::host::vertical(cx);
+        let buttons = self.status_buttons(cx).len();
+        let clock_width = self.clock_w(vertical, cx);
+        let (_, _, _, clock_before, clock_after) = self.meters_layout(vertical, buttons);
         if self.mon.is_home() {
-            let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
+            let mut c = super::empty::right_controls_with_extras(clock_width, super::tray_strip::shape(cx), self.tray_extra, buttons, clock_before, clock_after);
             // the "Show desktop" strip after the bell (the last box), the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
@@ -637,51 +1179,80 @@ impl RightIsland {
     fn own_anchor(&self, which: OwnTip, cx: &App) -> Option<super::tray_tip::Anchor> {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
-        let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
+        let vertical = super::host::vertical(cx);
+        let buttons = self.status_buttons(cx);
+        let clock_w = self.clock_w(vertical, cx);
+        let (meters_w, sep_w, lead_extra, clock_before, clock_after) = self.meters_layout(vertical, buttons.len());
         let (controls, first_button) = if self.mon.is_home() {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
-            (super::empty::right_controls(clock_w, shape, self.tray_extra, self.status_buttons(cx).len()), cells)
+            (super::empty::right_controls_with_extras(clock_w, shape, self.tray_extra, buttons.len(), clock_before, clock_after), cells)
         } else {
             (super::empty::right_controls_secondary(clock_w, self.content.bell), 0)
         };
-        let buttons = self.status_buttons(cx);
         let clock_ix = if self.mon.is_home() { first_button + buttons.len() } else { 0 };
-        let (ix, text) = match which {
-            OwnTip::Status(s) => (
-                first_button + buttons.iter().position(|b| *b == s)?,
-                // (the battery says its level and what it is doing, as Windows' own does)
-                match s {
-                    Status::Battery => super::sysstate::battery_tip(cx),
-                    // (the volume says its level, as Windows' own symbol does: issue 147, "the Volume % when changing the volume")
-                    Status::Volume => volume_tip(rf_win::sysstatus::audio::snapshot().filter(|a| a.available).map(|a| (a.volume, a.muted))),
-                    // (the IME's mode by its name, as Windows' own symbol says it; the symbol itself for an IME whose modes have no
-                    // name here)
-                    Status::ImeMode if self.ime_off() => crate::t!("IME devre dışı").to_string(),
-                    Status::ImeMode => self.lang.mode.map_or_else(|| self.lang.ime.clone(), |m| super::island_menu::mode_name(m).to_string()),
-                    // (the input language with an IME: the IME in use by its name, when it can be told)
-                    Status::Language if self.lang.ime_layout => self.lang.tool.as_ref().map_or_else(|| super::status_card::name(s).to_string(), |t| t.name.clone()),
-                    _ => super::status_card::name(s).to_string(),
-                },
-            ),
-            OwnTip::Clock => (clock_ix, rf_win::dock::clock::long_date().unwrap_or_else(|| self.lines.date.clone())),
-            OwnTip::Bell => (clock_ix + 1, crate::t!("Bildirimler").to_string()),
-            OwnTip::ShowDesktop => (clock_ix + 2, crate::t!("Masaüstünü göster").to_string()),
-        };
-        let b = match (which, controls.get(ix).copied()) {
-            (_, Some(b)) => b,
-            // (the "Show desktop" strip is not among the controls: it stands after the bell, the island's full height)
-            (OwnTip::ShowDesktop, None) => {
-                let bell = controls.last().copied()?;
-                [bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W, super::host::side_height_on(self.mon, cx)]
+        let (b, text) = match which {
+            OwnTip::Meters => {
+                if meters_w <= 0.0 {
+                    return None;
+                }
+                let left = self.clock_cfg.meters_placement == MetersPlacement::LeftOfClock;
+                let bx = super::empty::meters_box(clock_w, self.tray_extra, buttons.len(), lead_extra, meters_w, sep_w, left);
+                let tip = metrics::tooltip_summary(self.clock_cfg.toggled_metrics(), &self.metrics_snap, self.clock_cfg.format_opts());
+                if tip.is_empty() {
+                    return None;
+                }
+                (bx, tip)
             }
-            _ => return None,
+            _ => {
+                let (ix, text) = match which {
+                    OwnTip::Status(s) => (
+                        first_button + buttons.iter().position(|b| *b == s)?,
+                        // (the battery says its level and what it is doing, as Windows' own does)
+                        match s {
+                            Status::Battery => super::sysstate::battery_tip(cx),
+                            // (the volume says its level, as Windows' own symbol does: issue 147, "the Volume % when changing the volume")
+                            Status::Volume => volume_tip(rf_win::sysstatus::audio::snapshot().filter(|a| a.available).map(|a| (a.volume, a.muted))),
+                            // (the IME's mode by its name, as Windows' own symbol says it; the symbol itself for an IME whose modes have no
+                            // name here)
+                            Status::ImeMode if self.ime_off() => crate::t!("IME devre dışı").to_string(),
+                            Status::ImeMode => self.lang.mode.map_or_else(|| self.lang.ime.clone(), |m| super::island_menu::mode_name(m).to_string()),
+                            // (the input language with an IME: the IME in use by its name, when it can be told)
+                            Status::Language if self.lang.ime_layout => self.lang.tool.as_ref().map_or_else(|| super::status_card::name(s).to_string(), |t| t.name.clone()),
+                            _ => super::status_card::name(s).to_string(),
+                        },
+                    ),
+                    OwnTip::Clock => {
+                        let base = rf_win::dock::clock::long_date().unwrap_or_else(|| self.lines.date.clone());
+                        let text = if self.clock_cfg.enabled && self.clock_cfg.meters_placement == MetersPlacement::BelowClock && self.clock_cfg.toggled_metrics().any() {
+                            let summary = metrics::tooltip_summary(self.clock_cfg.toggled_metrics(), &self.metrics_snap, self.clock_cfg.format_opts());
+                            if summary.is_empty() { base } else { format!("{base}  —  {summary}") }
+                        } else {
+                            base
+                        };
+                        (clock_ix, text)
+                    }
+                    OwnTip::Bell => (clock_ix + 1, crate::t!("Bildirimler").to_string()),
+                    OwnTip::ShowDesktop => (clock_ix + 2, crate::t!("Masaüstünü göster").to_string()),
+                    OwnTip::Meters => unreachable!(),
+                };
+                let bx = match (which, controls.get(ix).copied()) {
+                    (_, Some(b)) => b,
+                    // (the "Show desktop" strip is not among the controls: it stands after the bell, the island's full height)
+                    (OwnTip::ShowDesktop, None) => {
+                        let bell = controls.last().copied()?;
+                        [bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W, super::host::side_height_on(self.mon, cx)]
+                    }
+                    _ => return None,
+                };
+                (bx, text)
+            }
         };
         let d = |v: f32| rf_win::dock::layout::px(v, unit);
         let edge = super::host::dock_edge(cx);
         let logical = rf_win::dock::layout::edge_axes(glass, edge);
         let down = (super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
-        let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
+        let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if vertical { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
         Some(super::tray_tip::Anchor { key: which.key(), text, rect, clear_top: glass.top.min(rect.top) })
     }
 
@@ -912,16 +1483,18 @@ enum OwnTip {
     Clock,
     Bell,
     ShowDesktop,
+    Meters,
 }
 
 impl OwnTip {
     /// The tip machine's key: apart from every tray icon's (theirs are hashes; the chevron's is `u64::MAX`).
     fn key(self) -> super::tray_source::IconKey {
         let n = match self {
-            OwnTip::Status(s) => 4 + s as u64,
+            OwnTip::Status(s) => 5 + s as u64,
             OwnTip::Clock => 1,
             OwnTip::Bell => 2,
             OwnTip::ShowDesktop => 3,
+            OwnTip::Meters => 4,
         };
         u64::MAX - 0x100 - n
     }
@@ -1092,10 +1665,74 @@ impl Render for RightIsland {
 
         // the island's own buttons, in the user's order (none on a secondary monitor's island, and none when the user hid them all)
         let buttons = self.status_buttons(cx);
-        // (issue 1932: on the right edge the island is a narrow column, so the clock breaks at its separators into as many centred
-        // lines as the column holds — `plan::vertical_lines` — shrunk only when one piece alone is wider than the column; the
-        // block takes their height, `vertical_clock_h`)
-        let (clock_h, clock_lines): (f32, Vec<gpui::AnyElement>) = if vertical {
+        let clock_w = self.clock_w(vertical, cx);
+        let (meters_w, _, _, _, _) = self.meters_layout(vertical, buttons.len());
+        let has_meters = meters_w > 0.0 && !self.meter_rows.is_empty();
+        let meters_left = has_meters && self.clock_cfg.meters_placement == MetersPlacement::LeftOfClock;
+        let meters_right = has_meters && self.clock_cfg.meters_placement == MetersPlacement::RightOfClock;
+        let div_gap = self.divider_gap();
+        let lead_gap = if buttons.is_empty() { 0.0 } else { div_gap };
+        let cs = if self.clock_cfg.enabled { self.clock_cfg.clamped_font_scale() } else { 1.0 };
+        let ms = if self.clock_cfg.enabled { self.clock_cfg.clamped_meters_scale() } else { 1.0 };
+        let item_sep = self.clock_cfg.item_separator.as_str();
+
+        let total_clock_lines = self.clock_line_count();
+        let clock_h = self.clock_h(vertical, cx);
+        let clock_pad_x = if self.clock_cfg.enabled { plan::CLOCK_CUSTOM_PAD / 2.0 } else { plan::CLOCK_PAD / 2.0 };
+        let mut clock = v_flex()
+            .id("dock-clock")
+            .flex_shrink_0()
+            // (when meters are on the left, the lead gap belongs to the meters block instead of the clock;
+            // keep exact fixed `.w(...)` while disabled for stock parity, and `.min_w(...)` while enabled so custom text never crosses dividers)
+            .when(!vertical, |d| {
+                let d = d.ml(px(if meters_left { 0.0 } else { lead_gap } * k));
+                if self.clock_cfg.enabled { d.min_w(px(clock_w * k)) } else { d.w(px(clock_w * k)) }
+            })
+            .when(vertical, |d| d.mt(px(if meters_left { 0.0 } else { lead_gap } * k)).w_full())
+            .h(px(clock_h * k))
+            .px(px(clock_pad_x * k))
+            .justify_center()
+            .rounded(px(8. * k))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(pressed));
+        clock = if vertical {
+            clock.items_center()
+        } else if self.clock_cfg.enabled {
+            match self.clock_cfg.align {
+                ClockAlign::Right => clock.items_end(),
+                ClockAlign::Center => clock.items_center(),
+                ClockAlign::Left => clock.items_start(),
+            }
+        } else {
+            clock.items_end()
+        };
+        if self.clock_cfg.enabled {
+            let weight = gpui_weight(self.clock_cfg.font_weight);
+            let n = total_clock_lines.max(1);
+            for (i, (line, is_meter)) in self.clock_lines.iter().enumerate() {
+                let (sz, lh) = plan::custom_clock_line_metrics(n, i, *is_meter, cs, ms);
+                clock = clock.child(
+                    div()
+                        .text_size(px(sz * k))
+                        .line_height(px(lh * k))
+                        .whitespace_nowrap()
+                        .when(vertical, |d| d.max_w_full().overflow_hidden().text_ellipsis())
+                        .when(i == 0 && !*is_meter, |d| d.font_weight(weight))
+                        .when(i > 0, |d| d.text_color(pal.text_secondary().hsla()))
+                        .child(line.clone()),
+                );
+            }
+            if !self.clock_meter_chips.is_empty() {
+                let idx = self.clock_lines.len();
+                let (sz, lh) = plan::custom_clock_line_metrics(n, idx, true, cs, ms);
+                let color = if idx == 0 { pal.text().hsla() } else { pal.text_secondary().hsla() };
+                clock = clock.child(render_meter_chip_row(&self.clock_meter_chips, item_sep, sz, lh, k, color, vertical));
+            }
+        } else if vertical {
+            // (issue 1932: on the right edge the island is a narrow column, so the clock breaks at its separators into as many centred
+            // lines as the column holds — `plan::vertical_lines` — shrunk only when one piece alone is wider than the column; the
+            // block takes their height, `vertical_clock_h`)
             let room = plan::vertical_room(super::host::side_height_on(self.mon, cx));
             let scale = plan::vertical_scale(&self.lines, room);
             let lines = plan::vertical_lines(&self.lines, room)
@@ -1108,32 +1745,79 @@ impl Render for RightIsland {
                     };
                     div().text_size(px(size * k)).line_height(px(line * k)).text_color(color).text_center().child(l.text).into_any_element()
                 })
-                .collect();
-            (self.vertical_clock_h(cx), lines)
+                .collect::<Vec<_>>();
+            clock = clock.children(lines);
         } else {
-            (plan::CLOCK_H, vec![])
-        };
-        let clock = v_flex()
-            .id("dock-clock")
-            // (the gap after the separator that follows the buttons; without buttons there is no separator)
-            .when(!vertical, |d| d.ml(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w(px(plan::clock_width(&self.lines) * k)))
-            .when(vertical, |d| d.mt(px(if buttons.is_empty() { 0.0 } else { plan::RIGHT_SEP_GAP } * k)).w_full())
-            .h(px(clock_h * k))
-            .px(px(plan::CLOCK_PAD / 2.0 * k))
-            .when(!vertical, |d| d.items_end()).when(vertical, |d| d.items_center())
-            .justify_center()
-            .rounded(px(8. * k))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(pressed))
-            .children(clock_lines)
-            .when(!vertical, |d| {
-                d.child(div().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
-                    .child(div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()))
-            })
+            clock = clock
+                .child(div().text_size(px(plan::CLOCK_TIME_SIZE * k)).line_height(px(plan::CLOCK_TIME_LINE * k)).child(self.lines.time.clone()))
+                .child(div().text_size(px(plan::CLOCK_DATE_SIZE * k)).line_height(px(plan::CLOCK_DATE_LINE * k)).text_color(pal.text_secondary().hsla()).child(self.lines.date.clone()));
+        }
+        let clock = clock
             .on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Clock, *on, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| super::tray_tip::press(cx))
             .on_click(move |_, _, cx| open_calendar(mon, cx));
+
+        let meters_el = has_meters.then(|| {
+            let m_h = self.meters_h();
+            let mut m = v_flex()
+                .id("dock-meters")
+                .flex_shrink_0()
+                .when(!vertical, |d| d.ml(px(if meters_left { lead_gap } else { 0.0 } * k)).min_w(px(meters_w * k)))
+                .when(vertical, |d| d.mt(px(if meters_left { lead_gap } else { 0.0 } * k)).w_full())
+                .h(px(m_h * k))
+                .px(px(plan::METERS_PAD / 2.0 * k))
+                .items_center()
+                .justify_center()
+                .rounded(px(8. * k))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed));
+            let single = self.meter_rows.len() == 1;
+            for (i, row) in self.meter_rows.iter().enumerate() {
+                let (sz, lh) = plan::standalone_meter_line_metrics(single, i, ms);
+                let color = if i == 0 { pal.text().hsla() } else { pal.text_secondary().hsla() };
+                m = m.child(render_meter_chip_row(row, item_sep, sz, lh, k, color, vertical));
+            }
+            m.on_hover(cx.listener(|me, on: &bool, _, cx| me.own_hover(OwnTip::Meters, *on, cx)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    super::tray_tip::press(cx);
+                    cx.stop_propagation();
+                })
+                .on_click(|_, _, _| super::actions::open_task_manager())
+        });
+
+        let meters_sep = has_meters.then(|| {
+            let sep_space = plan::meters_sep_width(self.clock_cfg.meters_separator, div_gap);
+            match self.clock_cfg.meters_separator {
+                MetersSeparator::Divider => div()
+                    .flex_shrink_0()
+                    .when(!vertical, |d| {
+                        d.ml(px(div_gap * k))
+                            .mr(px(div_gap * k))
+                            .w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k))
+                            .h(px(plan::RIGHT_SEP_HEIGHT * k))
+                    })
+                    .when(vertical, |d| {
+                        d.mt(px(div_gap * k))
+                            .mb(px(div_gap * k))
+                            .h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k))
+                            .w(px(plan::RIGHT_SEP_HEIGHT * k))
+                    })
+                    .bg(pal.separator().hsla()),
+                MetersSeparator::Space | MetersSeparator::Compact => div()
+                    .flex_shrink_0()
+                    .when(!vertical, |d| d.w(px(sep_space * k)).h(px(1.)))
+                    .when(vertical, |d| d.h(px(sep_space * k)).w(px(1.))),
+            }
+        });
+
+        let (meters_before, sep_before, sep_after, meters_after) = if meters_left {
+            (meters_el, meters_sep, None, None)
+        } else if meters_right {
+            (None, None, meters_sep, meters_el)
+        } else {
+            (None, None, None, None)
+        };
 
         // The island's own buttons with a gap between two of them. One that is being dragged is faint, and a thin mark in the accent
         // colour stands where it would land (as in the tray strip beside them).
@@ -1219,9 +1903,13 @@ impl Render for RightIsland {
                 // the island's own buttons (`status_row` above), then the separator
                 .children(status_row)
                 .when(!buttons.is_empty(), |d| {
-                    d.child(div().when(!vertical, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
+                    d.child(div().when(!vertical, |d| d.ml(px(div_gap * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(div_gap * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
                 })
+                .children(meters_before)
+                .children(sep_before)
                 .child(clock)
+                .children(sep_after)
+                .children(meters_after)
                 .when(self.content.bell, |d| {
                     d.child(
                         div()

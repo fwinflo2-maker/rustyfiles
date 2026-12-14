@@ -72,6 +72,35 @@ pub fn weekday_mon0(year: u16, month: u8, day: u8) -> usize {
     (sun0 + 6) % 7
 }
 
+fn is_leap_year(year: u16) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+fn day_of_year(year: u16, month: u8, day: u8) -> u16 {
+    const CUM: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    let m = (month as usize).clamp(1, 12);
+    let leap = u16::from(m > 2 && is_leap_year(year));
+    CUM[m - 1] + leap + u16::from(day.clamp(1, 31))
+}
+
+/// ISO-8601 week number (`1..=53`) for a Gregorian calendar date.
+pub fn iso_week_number(year: u16, month: u8, day: u8) -> u8 {
+    let doy = i32::from(day_of_year(year, month, day));
+    let dow = weekday_mon0(year, month, day) as i32 + 1; // 1 = Mon .. 7 = Sun
+    let w = (doy - dow + 10) / 7;
+    if w < 1 {
+        let prev = year.saturating_sub(1);
+        return iso_week_number(prev, 12, 31);
+    }
+    if w == 53 {
+        let dec31_dow = weekday_mon0(year, 12, 31) as i32 + 1;
+        if dec31_dow < 4 {
+            return 1;
+        }
+    }
+    w as u8
+}
+
 /// Fills a Windows time or date pattern. Understood: `d dd` (day), `M MM` (month number), `y yy yyyy` (year), `h hh` (12 hour clock),
 /// `H HH` (24 hour clock), `m mm`, `s ss`, `t tt` (first letter of, or the whole AM / PM word) and `'quoted text'`. Without
 /// [`LocaleNames`] (`format_pattern`), `ddd`/`dddd` and `MMM`/`MMMM` fall back to numbers; use [`format_pattern_named`] to resolve
@@ -282,14 +311,30 @@ pub fn locale_names() -> LocaleNames {
     }
 }
 
+/// The user's long time format (with seconds) if readable from Windows, else `"HH:mm:ss"`.
+pub fn system_long_time_format() -> String {
+    use windows::Win32::Globalization::LOCALE_STIMEFORMAT;
+    locale_string(LOCALE_STIMEFORMAT).unwrap_or_else(|| "HH:mm:ss".into())
+}
+
+/// Formats `(time, date)` for a moment using optional custom patterns (empty falls back to Windows locale formats) and locale names.
+pub fn format_time_date(t: &ClockTime, time_pattern: &str, date_pattern: &str, seconds: bool, f: &ClockFormats, long_time: &str, names: &LocaleNames) -> (String, String) {
+    let tp = if time_pattern.trim().is_empty() {
+        if seconds { long_time } else { f.time.as_str() }
+    } else {
+        time_pattern
+    };
+    let dp = if date_pattern.trim().is_empty() { f.date.as_str() } else { date_pattern };
+    (format_pattern_named(tp, t, &f.am, &f.pm, Some(names)), format_pattern_named(dp, t, &f.am, &f.pm, Some(names)))
+}
+
 /// The clock as the island shows it now, with or without the seconds (with them the time is in the user's long form). The
 /// formats can change while the app runs (the user switches region settings): read them again with [`system_formats`] now and
 /// then (at every minute change is cheap) rather than keeping them for ever.
 pub fn system_lines(seconds: bool) -> ClockLines {
-    use windows::Win32::Globalization::LOCALE_STIMEFORMAT;
     let mut f = system_formats();
     if seconds {
-        f.time = locale_string(LOCALE_STIMEFORMAT).unwrap_or_else(|| "HH:mm:ss".into());
+        f.time = system_long_time_format();
     }
     let t = local_time();
     if f.date.contains("ddd") || f.date.contains("MMM") {
@@ -367,17 +412,21 @@ mod tests {
     }
 
     #[test]
-    fn named_patterns_resolve_weekday_and_month_names() {
+    fn named_patterns_and_iso_week_resolve_weekday_and_month_names() {
         let names = LocaleNames::default();
-        // 2026-11-12 is Thursday (mon0 = 3); 2026-12-09 is Wednesday (mon0 = 2); 2024-02-29 is leap-day Thursday
+        // 2026-11-12 is Thursday (mon0 = 3, ISO week 46); 2026-12-09 is Wednesday (mon0 = 2); 2024-02-29 is leap-day Thursday
         let t = at(14, 5);
         assert_eq!(weekday_mon0(2026, 11, 12), 3);
+        assert_eq!(iso_week_number(2026, 11, 12), 46);
         assert_eq!(weekday_mon0(2026, 12, 9), 2);
+        assert_eq!(weekday_mon0(2026, 12, 10), 3);
         assert_eq!(weekday_mon0(2024, 2, 29), 3);
+        assert_eq!(iso_week_number(2026, 1, 1), 1);
         let dec9 = ClockTime { year: 2026, month: 12, day: 9, ..t };
         assert_eq!(format_pattern_named("ddd, MMMM d, yyyy", &dec9, "AM", "PM", Some(&names)), "Wed, December 9, 2026");
         assert_eq!(format_pattern_named("ddd, d MMM yyyy", &t, "AM", "PM", Some(&names)), "Thu, 12 Nov 2026");
         assert_eq!(format_pattern_named("dddd, MMMM dd", &t, "AM", "PM", Some(&names)), "Thursday, November 12");
+        assert_eq!(format_pattern_named("dddd · MMMM dd", &t, "AM", "PM", Some(&names)), "Thursday · November 12");
         assert_eq!(format_pattern_named("'ddd' MMM", &t, "AM", "PM", Some(&names)), "ddd Nov");
     }
 

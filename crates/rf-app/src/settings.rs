@@ -254,6 +254,535 @@ pub enum DockMagnify {
     Full,
 }
 
+/// Text alignment inside the Dock's custom clock block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockAlign {
+    #[default]
+    Right,
+    Center,
+    Left,
+}
+
+/// Font weight for the Dock's custom clock primary line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockWeight {
+    #[default]
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+
+/// Preset arrangement for the Dock's custom clock lines (no manual `%token%` syntax required).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockLayout {
+    /// Line 1: `Date | Time`, Line 2: compact system meters when placed under the clock.
+    #[default]
+    DateTimeOverMeters,
+    /// Line 1: `Time | Date`, Line 2: compact system meters when placed under the clock.
+    TimeDateOverMeters,
+    /// Classic 2-line clock: `Time` above `Date` (meters on a 3rd line if placed under the clock).
+    TimeAboveDate,
+    /// `Date` above `Time`.
+    DateAboveTime,
+    /// Single-line `Time` only (meters on line 2 if placed under the clock).
+    TimeOnly,
+    /// Power-user mode: custom `%time%` / `%date%` / `%cpu%` line templates.
+    Custom,
+}
+
+/// Simple preset choices for how time is formatted (avoids typing `HH:mm:ss` unless `Custom` is picked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeFormatPreset {
+    #[default]
+    System,
+    H24,
+    H24Seconds,
+    H12,
+    H12Seconds,
+    Custom,
+}
+
+impl TimeFormatPreset {
+    pub fn pattern<'a>(self, custom: &'a str) -> &'a str {
+        match self {
+            Self::System => "",
+            Self::H24 => "HH:mm",
+            Self::H24Seconds => "HH:mm:ss",
+            Self::H12 => "hh:mm tt",
+            Self::H12Seconds => "hh:mm:ss tt",
+            Self::Custom => custom,
+        }
+    }
+}
+
+/// Simple preset choices for how the date is formatted (avoids typing `ddd, d MMM` unless `Custom` is picked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DateFormatPreset {
+    #[default]
+    System,
+    DayMonthShort,
+    DayMonthLong,
+    Iso,
+    DayMonthYear,
+    MonthDayYear,
+    DayMonthOnly,
+    DayMonthShortNum,
+    MonthDayShort,
+    Custom,
+}
+
+impl DateFormatPreset {
+    pub fn pattern<'a>(self, custom: &'a str) -> &'a str {
+        match self {
+            Self::System => "",
+            Self::DayMonthShort => "ddd, d MMM",
+            Self::DayMonthLong => "dddd, d MMMM",
+            Self::Iso => "yyyy-MM-dd",
+            Self::DayMonthYear => "dd/MM/yyyy",
+            Self::MonthDayYear => "MM/dd/yyyy",
+            Self::DayMonthOnly => "d MMM",
+            Self::DayMonthShortNum => "dd/MM",
+            Self::MonthDayShort => "MM/dd",
+            Self::Custom => custom,
+        }
+    }
+}
+
+/// How system meter prefixes are rendered in the Dock (`Icons` keeps the right island compact while keeping numbers large).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MeterStylePref {
+    /// Crisp native vector icons (CPU, RAM, Disk, GPU, Net) beside each reading; custom labels override individual sensors.
+    #[default]
+    Icons,
+    /// Compact 1-letter prefixes (`C:27%`, `R:70%`, `D:0%`, `G:13%`).
+    Short,
+    /// Full text labels (`CPU:27%`, `RAM:70%`, `DISK:0%`, `GPU:13%`, or custom text / emoji).
+    Text,
+}
+
+impl MeterStylePref {
+    pub fn to_win(self) -> rf_win::dock::metrics::MeterDisplayStyle {
+        match self {
+            Self::Icons => rf_win::dock::metrics::MeterDisplayStyle::Icons,
+            Self::Short => rf_win::dock::metrics::MeterDisplayStyle::Short,
+            Self::Text => rf_win::dock::metrics::MeterDisplayStyle::Text,
+        }
+    }
+}
+
+/// Separator placed between Date & Time on a shared line and between individual system meters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemSeparator {
+    #[default]
+    Pipe,
+    Dot,
+    Dash,
+    Slash,
+    Space,
+}
+
+impl ItemSeparator {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pipe => " | ",
+            Self::Dot => " · ",
+            Self::Dash => " - ",
+            Self::Slash => " / ",
+            Self::Space => "  ",
+        }
+    }
+}
+
+/// Where system performance meters appear relative to the Dock clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MetersPlacement {
+    /// Underneath the clock (pairs cleanly with `Date | Time` on line 1 for a crisp 2-line block).
+    #[default]
+    #[serde(alias = "integrated")]
+    BelowClock,
+    /// Dedicated block to the left of the clock (above on a vertical dock), expanding the right island cleanly.
+    LeftOfClock,
+    /// Dedicated block to the right of the clock (below on a vertical dock), expanding the right island cleanly.
+    RightOfClock,
+    /// Meters hidden (tokens written in `Custom` templates still expand if present).
+    Off,
+}
+
+/// Visual separator between standalone system meters and the clock when placed side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MetersSeparator {
+    /// Crisp vertical divider bar matching the right island's native separator.
+    #[default]
+    Divider,
+    /// Clean open spacing with no line.
+    Space,
+    /// Minimal tight gap to save horizontal island width.
+    Compact,
+}
+
+/// Row layout for standalone meters beside the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MetersRowsPref {
+    #[default]
+    Auto,
+    OneRow,
+    TwoRows,
+}
+
+impl MetersRowsPref {
+    pub fn to_win(self) -> rf_win::dock::metrics::MeterRows {
+        match self {
+            Self::Auto => rf_win::dock::metrics::MeterRows::Auto,
+            Self::OneRow => rf_win::dock::metrics::MeterRows::OneRow,
+            Self::TwoRows => rf_win::dock::metrics::MeterRows::TwoRows,
+        }
+    }
+}
+
+/// What the Disk meter displays when enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskDisplayPref {
+    #[default]
+    Percent,
+    Speed,
+    Both,
+}
+
+impl DiskDisplayPref {
+    pub fn to_win(self) -> rf_win::dock::metrics::DiskDisplay {
+        match self {
+            Self::Percent => rf_win::dock::metrics::DiskDisplay::Percent,
+            Self::Speed => rf_win::dock::metrics::DiskDisplay::Speed,
+            Self::Both => rf_win::dock::metrics::DiskDisplay::Both,
+        }
+    }
+}
+
+/// Selectable meter identity for user-defined display ordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeterKindPref {
+    Cpu,
+    Ram,
+    Disk,
+    Gpu,
+    Net,
+}
+
+impl MeterKindPref {
+    pub const DEFAULT_ORDER: [Self; 5] = [Self::Cpu, Self::Ram, Self::Disk, Self::Gpu, Self::Net];
+
+    pub fn to_win(self) -> rf_win::dock::metrics::MeterKind {
+        match self {
+            Self::Cpu => rf_win::dock::metrics::MeterKind::Cpu,
+            Self::Ram => rf_win::dock::metrics::MeterKind::Ram,
+            Self::Disk => rf_win::dock::metrics::MeterKind::Disk,
+            Self::Gpu => rf_win::dock::metrics::MeterKind::Gpu,
+            Self::Net => rf_win::dock::metrics::MeterKind::Net,
+        }
+    }
+}
+
+/// User-customizable labels for each system meter (text, punctuation, emoji, or empty).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeterLabelsPref {
+    pub cpu: String,
+    pub ram: String,
+    pub disk: String,
+    pub gpu: String,
+    pub net_down: String,
+    pub net_up: String,
+}
+
+impl Default for MeterLabelsPref {
+    fn default() -> Self {
+        Self {
+            cpu: "CPU:".into(),
+            ram: "RAM:".into(),
+            disk: "DISK:".into(),
+            gpu: "GPU:".into(),
+            net_down: "↓".into(),
+            net_up: "↑".into(),
+        }
+    }
+}
+
+impl MeterLabelsPref {
+    pub fn to_win(&self) -> rf_win::dock::metrics::MeterLabels {
+        rf_win::dock::metrics::MeterLabels {
+            cpu: self.cpu.clone(),
+            ram: self.ram.clone(),
+            disk: self.disk.clone(),
+            gpu: self.gpu.clone(),
+            net_down: self.net_down.clone(),
+            net_up: self.net_up.clone(),
+        }
+    }
+}
+
+/// CPU calculation mode for Dock system meters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CpuMetricMode {
+    #[default]
+    Utility,
+    Time,
+}
+
+impl CpuMetricMode {
+    pub fn to_win(self) -> rf_win::dock::metrics::CpuMode {
+        match self {
+            CpuMetricMode::Utility => rf_win::dock::metrics::CpuMode::Utility,
+            CpuMetricMode::Time => rf_win::dock::metrics::CpuMode::Time,
+        }
+    }
+}
+
+/// Network speed unit preference for Dock system meters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NetUnitPref {
+    #[default]
+    AutoBytes,
+    AutoBits,
+    FixedKBs,
+    FixedMBs,
+    FixedMbps,
+}
+
+impl NetUnitPref {
+    pub fn to_win(self) -> rf_win::dock::metrics::NetUnit {
+        match self {
+            NetUnitPref::AutoBytes => rf_win::dock::metrics::NetUnit::AutoBytes,
+            NetUnitPref::AutoBits => rf_win::dock::metrics::NetUnit::AutoBits,
+            NetUnitPref::FixedKBs => rf_win::dock::metrics::NetUnit::FixedKBs,
+            NetUnitPref::FixedMBs => rf_win::dock::metrics::NetUnit::FixedMBs,
+            NetUnitPref::FixedMbps => rf_win::dock::metrics::NetUnit::FixedMbps,
+        }
+    }
+}
+
+/// Dock right-island clock customization and live system performance meters.
+/// Off by default: zero background polling or layout changes until explicitly enabled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockClockSettings {
+    /// Master switch: off leaves the stock Windows-locale clock untouched with zero polling overhead.
+    pub enabled: bool,
+    /// Visual layout preset (normal users pick a layout here without typing `%time%` tokens).
+    pub layout: ClockLayout,
+    /// Time format preset (`System`, `24h`, `12h`, with or without seconds, or `Custom`).
+    pub time_preset: TimeFormatPreset,
+    /// Date format preset (`System`, `Wed, 30 Sep`, `ISO`, etc., or `Custom`).
+    pub date_preset: DateFormatPreset,
+    /// Append ISO week number (e.g. `W50`) to the date.
+    pub show_week: bool,
+    /// Separator used between Date & Time on one line and between system meters (` | `, ` · `, etc.).
+    pub item_separator: ItemSeparator,
+    /// Power-user custom templates (active only when `layout == ClockLayout::Custom`).
+    pub top_line: String,
+    pub bottom_line: String,
+    pub extra_line: String,
+    /// Custom Windows time pattern (active only when `time_preset == TimeFormatPreset::Custom`).
+    pub time_format: String,
+    /// Custom Windows date pattern (active only when `date_preset == DateFormatPreset::Custom`).
+    pub date_format: String,
+    /// Horizontal text alignment inside the clock block.
+    pub align: ClockAlign,
+    /// Clock text size scale in percent (`75..=140`, default `100`).
+    pub font_scale: u8,
+    /// Independent system meters text size scale in percent (`75..=130`, default `100`).
+    pub meters_scale: u8,
+    /// Primary clock line font weight.
+    pub font_weight: ClockWeight,
+    /// Right-pad percentages (` 4%` vs `4%`) to reduce width jitter.
+    pub pad_percent: bool,
+    /// Where system meters are shown relative to the clock.
+    pub meters_placement: MetersPlacement,
+    /// How meter prefixes are rendered (`Icons` = compact vector icons, `Short` = `C:/R:/D:/G:`, `Text` = `CPU:/RAM:`).
+    pub meter_style: MeterStylePref,
+    /// Separator between standalone meters and the clock (`Divider`, `Space`, or `Compact`).
+    pub meters_separator: MetersSeparator,
+    /// Horizontal spacing (dock units, `0..=20`, default `6`) on each side of the Dock's divider bars around clock & meters.
+    pub divider_spacing: u8,
+    /// Row count for standalone meters beside the clock (`Auto`, `OneRow`, or `TwoRows`).
+    pub meters_rows: MetersRowsPref,
+    /// Display order of the system meters.
+    pub meter_order: Vec<MeterKindPref>,
+    /// Customizable labels for each meter (e.g. `CPU:`, `DISK:`, `DSK 💽`, or empty).
+    pub labels: MeterLabelsPref,
+    pub show_cpu: bool,
+    pub show_ram: bool,
+    pub show_disk: bool,
+    pub show_net: bool,
+    pub show_gpu: bool,
+    pub cpu_mode: CpuMetricMode,
+    pub disk_display: DiskDisplayPref,
+    pub net_unit: NetUnitPref,
+    /// Decimal places for network and disk transfer rates (`0..=2`, default `1`).
+    pub speed_decimals: u8,
+    /// Metrics refresh cadence in seconds (`1`, `2`, or `5`; default `1`).
+    pub refresh_secs: u8,
+}
+
+impl Default for DockClockSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            layout: ClockLayout::DateTimeOverMeters,
+            time_preset: TimeFormatPreset::System,
+            date_preset: DateFormatPreset::DayMonthOnly,
+            show_week: false,
+            item_separator: ItemSeparator::Pipe,
+            top_line: "%date% | %time%".into(),
+            bottom_line: String::new(),
+            extra_line: String::new(),
+            time_format: String::new(),
+            date_format: String::new(),
+            align: ClockAlign::Center,
+            font_scale: 115,
+            meters_scale: 115,
+            font_weight: ClockWeight::Medium,
+            pad_percent: false,
+            meters_placement: MetersPlacement::BelowClock,
+            meter_style: MeterStylePref::Icons,
+            meters_separator: MetersSeparator::Divider,
+            divider_spacing: 6,
+            meters_rows: MetersRowsPref::Auto,
+            meter_order: MeterKindPref::DEFAULT_ORDER.to_vec(),
+            labels: MeterLabelsPref::default(),
+            show_cpu: true,
+            show_ram: true,
+            show_disk: false,
+            show_net: false,
+            show_gpu: true,
+            cpu_mode: CpuMetricMode::Utility,
+            disk_display: DiskDisplayPref::Percent,
+            net_unit: NetUnitPref::AutoBytes,
+            speed_decimals: 1,
+            refresh_secs: 1,
+        }
+    }
+}
+
+impl DockClockSettings {
+    /// Active Windows time pattern resolved from `time_preset` (or `time_format` when `Custom`).
+    pub fn effective_time_pattern(&self) -> &str {
+        self.time_preset.pattern(&self.time_format)
+    }
+
+    /// Active Windows date pattern resolved from `date_preset` (or `date_format` when `Custom`).
+    pub fn effective_date_pattern(&self) -> &str {
+        self.date_preset.pattern(&self.date_format)
+    }
+
+    /// Normalized 5-element display order covering every `MeterKindPref` exactly once.
+    pub fn normalized_meter_order(&self) -> Vec<MeterKindPref> {
+        let mut out = Vec::with_capacity(5);
+        for &k in &self.meter_order {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        for k in MeterKindPref::DEFAULT_ORDER {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    }
+
+    /// Normalized order converted to `rf_win::dock::metrics::MeterKind`.
+    pub fn win_meter_order(&self) -> Vec<rf_win::dock::metrics::MeterKind> {
+        self.normalized_meter_order().into_iter().map(MeterKindPref::to_win).collect()
+    }
+
+    /// Toggled sensors (used for standalone meters and below-clock meters).
+    pub fn toggled_metrics(&self) -> rf_win::dock::metrics::MetricNeeds {
+        if !self.enabled || self.meters_placement == MetersPlacement::Off {
+            return rf_win::dock::metrics::MetricNeeds::default();
+        }
+        rf_win::dock::metrics::MetricNeeds {
+            cpu: self.show_cpu,
+            ram: self.show_ram,
+            disk: self.show_disk,
+            gpu: self.show_gpu,
+            net: self.show_net,
+            battery: false,
+        }
+    }
+
+    /// Exact sensors required by active custom templates + enabled meters (empty when `enabled == false`).
+    pub fn effective_needs(&self) -> rf_win::dock::metrics::MetricNeeds {
+        if !self.enabled {
+            return rf_win::dock::metrics::MetricNeeds::default();
+        }
+        if self.layout == ClockLayout::Custom {
+            let lines = [self.top_line.as_str(), self.bottom_line.as_str(), self.extra_line.as_str()];
+            rf_win::dock::metrics::MetricNeeds::from_templates(&lines, self.toggled_metrics())
+        } else {
+            self.toggled_metrics()
+        }
+    }
+
+    /// Whether standalone meters sit beside the clock (`LeftOfClock` or `RightOfClock`) with at least one metric enabled.
+    pub fn has_standalone_meters(&self) -> bool {
+        self.enabled
+            && matches!(self.meters_placement, MetersPlacement::LeftOfClock | MetersPlacement::RightOfClock)
+            && self.toggled_metrics().any()
+    }
+
+    pub fn format_opts(&self) -> rf_win::dock::metrics::FormatOpts {
+        rf_win::dock::metrics::FormatOpts {
+            net_unit: self.net_unit.to_win(),
+            decimals: self.speed_decimals.min(2),
+            pad_percent: self.pad_percent,
+        }
+    }
+
+    pub fn clamped_font_scale(&self) -> f32 {
+        f32::from(self.font_scale.clamp(75, 140)) / 100.0
+    }
+
+    pub fn clamped_meters_scale(&self) -> f32 {
+        f32::from(self.meters_scale.clamp(75, 130)) / 100.0
+    }
+
+    pub fn divider_gap_units(&self) -> f32 {
+        f32::from(self.divider_spacing.min(20))
+    }
+
+    pub fn clamped_refresh_secs(&self) -> u64 {
+        u64::from(self.refresh_secs.clamp(1, 10))
+    }
+
+    pub fn templates_need_seconds(&self, dock_clock_seconds: bool) -> bool {
+        if !self.enabled {
+            return dock_clock_seconds;
+        }
+        let tf = self.effective_time_pattern();
+        if self.layout == ClockLayout::Custom {
+            let lines = [self.top_line.as_str(), self.bottom_line.as_str(), self.extra_line.as_str()];
+            rf_win::dock::metrics::templates_need_seconds(&lines, tf, dock_clock_seconds)
+        } else {
+            dock_clock_seconds || tf.contains('s')
+        }
+    }
+}
+
 /// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor (or always when `dock_backdrop_always` is on; issue 984).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1678,6 +2207,8 @@ pub struct Settings {
     pub dock_hypertask: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
+    /// Custom clock formatting and optional live system telemetry meters on the right island (off by default).
+    pub dock_clock: DockClockSettings,
     /// The battery button shows the percentage under its symbol, and both take a colour when it runs low or charges (off). A user
     /// on Discord, 2026-12-05: "I forget to charge my laptop because the icon remains white and with no battery level".
     pub dock_battery_level: bool,
@@ -2253,6 +2784,7 @@ impl Default for Settings {
             dock_show_desktop: false,
             dock_hypertask: false,
             dock_clock_seconds: false,
+            dock_clock: DockClockSettings::default(),
             dock_battery_level: false,
             dock_labels: false,
             dock_pins_left: false,
