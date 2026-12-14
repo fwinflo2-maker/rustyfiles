@@ -444,7 +444,7 @@ impl MiddleIsland {
         // An app whose chain changed what the icon can come from (a lone window became a group, a pin's picture gave way to the
         // running program) is asked for again. The key is the app's own and does not change with that, so the change is noticed here;
         // the old picture stays on show until the new one arrives (the icon cache keeps a stale picture).
-        let shapes: std::collections::HashMap<&str, (Option<&IconSource>, usize, isize)> =
+        let shapes: std::collections::HashMap<&str, (Vec<IconSource>, usize, isize)> =
             self.icon_srcs.iter().flatten().map(|(k, s)| (k.as_str(), icon_shape(s))).collect();
         for (key, srcs) in icon_srcs.iter().flatten() {
             if shapes.get(key.as_str()).is_some_and(|shape| *shape != icon_shape(srcs)) {
@@ -477,7 +477,7 @@ impl MiddleIsland {
     }
 
     /// Lets go of the icons of apps that are not in the dock any more once there are many (a long session sees many apps come and go):
-    /// the sets are given back to the toolkit, the states forgotten. The icons of the items now in the dock are never touched.
+    /// the sets are given back to the toolkit. The icons of the items now in the dock are never touched.
     fn prune_icons(&mut self, cx: &mut Context<Self>) {
         let live: std::collections::HashSet<String> = self.icon_srcs.iter().flatten().map(|(k, _)| k.clone()).collect();
         let dropped = self.levels.prune(&live, icon_levels::LIMIT);
@@ -1315,8 +1315,8 @@ fn icon_count(slots: &[Slot]) -> usize {
     slots.iter().filter(|s| **s == Slot::Icon).count()
 }
 
-/// Where an item's icon can come from, best first: an app's own, then what its windows have set themselves, then its package's logo;
-/// a place's own. Only when none gives a picture does the island draw the app's letter.
+/// Where an item's icon can come from: app package and shortcut assets, window and program icons, then Shell; places use their Shell or
+/// file icon. Only when none gives a picture does the island draw the app's letter.
 fn item_icons(item: &DockItem) -> Option<Vec<IconSource>> {
     match item {
         DockItem::App(a) => Some(a.icon_chain()),
@@ -1341,18 +1341,19 @@ fn icon_sources(items: &[DockItem]) -> Vec<Option<(String, Vec<IconSource>)>> {
         .collect()
 }
 
-/// What a chain's icon can depend on, apart from the cache key: the source it starts with and the windows that can supply one. A group
-/// of several windows is pictured after the app whatever its order; a lone window may bring its own. Pure.
-fn icon_shape(srcs: &[IconSource]) -> (Option<&IconSource>, usize, isize) {
+/// What a chain's icon can depend on, apart from the cache key: all non-window sources and whether one specific window may supply its
+/// own icon. Multiple windows stand for the app as a group, regardless of their order. Pure.
+fn icon_shape(srcs: &[IconSource]) -> (Vec<IconSource>, usize, isize) {
+    let sources = srcs.iter().filter(|s| !matches!(s, IconSource::Window(_))).cloned().collect();
     let windows: Vec<isize> = srcs.iter().filter_map(|s| match s {
         IconSource::Window(h) => Some(*h),
         _ => None,
     })
     .collect();
     match windows.as_slice() {
-        [one] => (srcs.first(), 1, *one),
-        [] => (srcs.first(), 0, 0),
-        _ => (srcs.first(), 2, 0),
+        [one] => (sources, 1, *one),
+        [] => (sources, 0, 0),
+        _ => (sources, 2, 0),
     }
 }
 
@@ -1810,7 +1811,8 @@ impl Render for MiddleIsland {
                     // The picture kept at the size nearest above the one this icon is drawn at in this frame (device px: its width in
                     // dock units times the unit), so it is reduced by a quarter at most - and not at all at rest and at the peak.
                     let drawn_px = w * scale;
-                    let shown = self.icon_srcs.get(ix).and_then(|k| k.as_ref()).and_then(|(key, _)| self.levels.get(key).map(|l| l.pick(drawn_px).clone()).or_else(|| self.icons.get(key)));
+                    let entry = self.icon_srcs.get(ix).and_then(|k| k.as_ref());
+                    let shown = entry.and_then(|(key, _)| self.levels.get(key).map(|l| l.pick(drawn_px).clone()).or_else(|| self.icons.get(key)));
                     // (the icon's own shadow layer, under it: only on the dock's own sets, and only while the glass is light)
                     let under = shadow_o.zip(self.icon_srcs.get(ix).and_then(|k| k.as_ref())).and_then(|(o, (key, _))| Some((self.levels.get(key)?.shadow(drawn_px)?, o)));
                     let picture: AnyElement = match shown {

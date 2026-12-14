@@ -150,29 +150,16 @@ impl IconCache {
     }
 }
 
-/// Asks for the icon at `px` device px square, from the best source of `srcs` (a package's own logo files, a program's icon frame, the
-/// shell, a window's icon last: `rf_win::dock::iconload`), resampled by us. Blocks (the disk, COM, the shell, other programs'
+/// Asks for the icon at `px` device px square, from the best source of `srcs` (`rf_win::dock::iconload`), resampled by us. Blocks (the disk, COM, the shell, other programs'
 /// windows): worker thread only.
 pub fn load_bgra(srcs: &[IconSource], px: u32) -> Option<rf_win::thumbs::Bgra> {
-    match rf_win::dock::iconload::load_one(srcs, px) {
-        Ok(bgra) => Some(bgra),
-        Err(e) => {
-            log::debug!("dock icon {:?}: {e:#}", srcs.first());
-            None
-        }
-    }
+    rf_win::dock::iconload::load_one(srcs, px).ok()
 }
 
 /// The same icon at every one of `sizes` (ascending; see `rf_win::dock::iconpick::level_sizes`), each made from the one best picture.
 /// Worker thread only.
 pub fn load_levels(srcs: &[IconSource], sizes: &[u32]) -> Option<Vec<rf_win::thumbs::Bgra>> {
-    match rf_win::dock::iconload::load_levels(srcs, sizes) {
-        Ok(got) => Some(got.levels),
-        Err(e) => {
-            log::debug!("dock icon {:?}: {e:#}", srcs.first());
-            None
-        }
-    }
+    rf_win::dock::iconload::load_levels(srcs, sizes).ok().map(|got| got.levels)
 }
 
 /// What a load made for one icon at one list of sizes, held by every dock that asked for exactly that while any of them still holds it.

@@ -112,7 +112,12 @@ pub fn pin_from_app(app: &DockApp) -> Option<OwnPin> {
     let launch = app.launch.as_ref()?;
     let (launch_rec, exe, aumid) = match launch {
         Launch::Link(path) => (LaunchRec::Link { path: path.clone() }, None, None),
-        Launch::Exe { path, args } => (LaunchRec::Exe { path: path.clone(), args: args.clone() }, Some(path.to_string_lossy().to_lowercase()), looks_packaged(&app.key).then(|| app.key.to_lowercase())),
+        Launch::Exe { path, args } => {
+            let program = path.to_string_lossy().to_lowercase();
+            let key = app.key.to_lowercase();
+            let aumid = (looks_packaged(&key) || key != program).then_some(key);
+            (LaunchRec::Exe { path: path.clone(), args: args.clone() }, Some(program), aumid)
+        }
         Launch::Packaged(id) => (LaunchRec::Packaged { id: id.clone() }, None, Some(id.to_lowercase())),
     };
     // the icon: the app's own; a running window's own icon cannot be kept, so the program's (or the package's) is used
@@ -184,11 +189,28 @@ impl PinFile {
         same(&|p| p.aumid.as_deref() == Some(key.as_str()))
             .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str())))
             .or_else(|| {
-                let theirs = match &app.launch {
-                    Some(Launch::Exe { path, .. }) | Some(Launch::Link(path)) => Some(path.to_string_lossy().to_lowercase()),
-                    _ => None,
-                }?;
-                same(&|p| p.program().as_deref() == Some(theirs.as_str()))
+                let (theirs, args) = match &app.launch {
+                    Some(Launch::Exe { path, args }) => (path.to_string_lossy().to_lowercase(), Some(args.as_str())),
+                    Some(Launch::Link(path)) => (path.to_string_lossy().to_lowercase(), None),
+                    _ => return None,
+                };
+                let has_app_identity = key != theirs;
+                same(&|p| {
+                    if p.program().as_deref() != Some(theirs.as_str()) {
+                        return false;
+                    }
+                    if has_app_identity && p.aumid.as_deref() != Some(key.as_str()) {
+                        return match (args, &p.launch) {
+                            (Some(app_args), LaunchRec::Exe { args: pin_args, .. }) => !app_args.trim().is_empty() && app_args == pin_args,
+                            _ => false,
+                        };
+                    }
+                    match (args, &p.launch) {
+                        (Some(app_args), LaunchRec::Exe { args: pin_args, .. })
+                            if !app_args.trim().is_empty() && !pin_args.trim().is_empty() => app_args == pin_args,
+                        _ => true,
+                    }
+                })
             })
             .or_else(|| {
                 // The name is the weakest evidence: a different program with the same name (a second build of the same app, a copy)
@@ -205,10 +227,15 @@ impl PinFile {
 
     /// Pins an app at the end of the list. False when it already is, or cannot be.
     pub fn pin(&mut self, app: &DockApp) -> bool {
+        self.pin_as(app, pin_from_app(app))
+    }
+
+    /// Pins an app using an already resolved Start-menu entry when one is available.
+    pub fn pin_as(&mut self, app: &DockApp, resolved: Option<OwnPin>) -> bool {
         if self.is_pinned(app) {
             return false;
         }
-        match pin_from_app(app) {
+        match resolved.or_else(|| pin_from_app(app)) {
             Some(p) => {
                 self.pins.push(p);
                 true
@@ -546,7 +573,7 @@ mod tests {
     }
 
     fn dock_app(name: &str, key: &str, launch: Option<Launch>, pinned: bool) -> DockApp {
-        DockApp { key: key.into(), name: name.into(), pinned, launch, icon: IconSource::Window(7), windows: vec![7], active: false }
+        DockApp { key: key.into(), name: name.into(), pinned, launch, icon: IconSource::Window(7), program_icon: None, windows: vec![7], active: false }
     }
 
     fn tmp(name: &str) -> PathBuf {
