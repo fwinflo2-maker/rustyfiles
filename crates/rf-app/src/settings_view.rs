@@ -44,6 +44,29 @@ pub enum Page {
     About,
 }
 
+#[derive(Clone)]
+struct MenuDrag {
+    ix: usize,
+    label: SharedString,
+}
+
+impl gpui_kit::Render for MenuDrag {
+    fn render(&mut self, window: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+        let p = crate::theme::Palette::for_window(window);
+        gpui_kit::div()
+            .px_3()
+            .py_1p5()
+            .rounded(crate::theme::RADIUS)
+            .bg(p.tab_active)
+            .border_1()
+            .border_color(p.accent)
+            .text_sm()
+            .text_color(p.text)
+            .shadow_md()
+            .child(self.label.clone())
+    }
+}
+
 const PAGES: [(Page, L, &str); 17] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
@@ -2103,40 +2126,94 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         L::SquareMenu,
         t!("Bağlam menüsü seçenekleri"),
         Some(t!("Menüde hangi komutların görüneceği")),
-        None,
+        (!m.order.is_empty()).then(|| {
+            div()
+                .id("reset-order-header")
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::RADIUS_SM)
+                .cursor_pointer()
+                .hover(|s| s.bg(pp.hover))
+                .child(Icon::new(L::RotateCcw).size(px(14.)).text_color(pp.text_secondary))
+                .on_click(|_, _, cx| {
+                    settings::update(cx, |s| s.menu.order.clear());
+                })
+                .into_any_element()
+        }),
         move || {
             type Set = fn(&mut Settings, bool);
-            let rows: [(&str, bool, Set); 20] = [
-                (t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v),
-                (t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v),
-                (t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v),
-                (t!("Öğe yolunu kopyala"), m.copy_path, |s, v| s.menu.copy_path = v),
-                (t!("Kısayol oluştur"), m.create_shortcut, |s, v| s.menu.create_shortcut = v),
-                (t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v),
-                (t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v),
-                (t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v),
-                (t!("Etiketler"), m.tags, |s, v| s.menu.tags = v),
-                (t!("Seç"), m.select, |s, v| s.menu.select = v),
-                (t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v),
-                (t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v),
-                (t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v),
-                (t!("Yazdır"), m.print, |s, v| s.menu.print = v),
-                (t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v),
-                (t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v),
-                (t!("Aç"), m.open, |s, v| s.menu.open = v),
-                (t!("Özellikler"), m.properties, |s, v| s.menu.properties = v),
-                (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
-                (t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v),
-            ];
-            rows.into_iter()
-                .enumerate()
-                .map(|(i, (label, on, set))| {
-                    // (Create shortcut is one of the seldom-used commands, which come with Shift+F10 (Shift+right-click is Windows' classic menu, issue 833): said here, where its switch is, since
-                    // a Discord report took the switch for broken)
-                    let hint = (label == t!("Kısayol oluştur")).then(|| t!("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken"));
-                    sub(&pp, label, hint, switch(("ctx-sw", i), &pp, on, move |_, cx| settings::update(cx, |s| set(s, !on))))
-                })
-                .collect()
+            let mut all: std::collections::HashMap<&'static str, (&'static str, bool, Set) >= std::collections::HashMap::new();
+            all.insert("open_in_new_tab", (t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v));
+            all.insert("open_in_background_tab", (t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v));
+            all.insert("open_in_new_window", (t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v));
+            all.insert("copy_path", (t!("Öğe yolunu kopyala"), m.copy_path, |s, v| s.menu.copy_path = v));
+            all.insert("create_shortcut", (t!("Kısayol oluştur"), m.create_shortcut, |s, v| s.menu.create_shortcut = v));
+            all.insert("pin", (t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v));
+            all.insert("compress", (t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v));
+            all.insert("convert", (t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v));
+            all.insert("tags", (t!("Etiketler"), m.tags, |s, v| s.menu.tags = v));
+            all.insert("select", (t!("Seç"), m.select, |s, v| s.menu.select = v));
+            all.insert("shelf", (t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v));
+            all.insert("terminal", (t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v));
+            all.insert("send_to", (t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v));
+            all.insert("print", (t!("Yazdır"), m.print, |s, v| s.menu.print = v));
+            all.insert("move_to", (t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v));
+            all.insert("git_menu", (t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v));
+            all.insert("open", (t!("Aç"), m.open, |s, v| s.menu.open = v));
+            all.insert("properties", (t!("Özellikler"), m.properties, |s, v| s.menu.properties = v));
+            all.insert("refresh", (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v));
+            all.insert("show_hidden", (t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v));
+
+            let current_order = crate::menu_order::order_keys(&m);
+
+            let mut elements = Vec::new();
+            for (i, id) in current_order.iter().enumerate() {
+                let Some(&(label, on, set)) = all.get(id) else { continue };
+                let hint = (label == t!("Kısayol oluştur")).then(|| t!("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken"));
+                let this_index = i;
+
+                let label_shared: SharedString = label.into();
+                let row = h_flex()
+                    .id(("ctx-row", i))
+                    .w_full()
+                    .group("ctx-row")
+                    .items_center()
+                    .rounded(theme::RADIUS_SM)
+                    .hover(|s| s.bg(pp.hover))
+                    .on_drag(MenuDrag { ix: i, label: label_shared }, |d: &MenuDrag, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<MenuDrag>(move |s, _, _, _| s.border_t_2().border_color(pp.accent))
+                    .on_drop(move |dropped: &MenuDrag, _, cx| {
+                        let from = dropped.ix;
+                        let to = this_index;
+                        if from == to { return; }
+                        let current = crate::menu_order::order_keys(&cx.global::<crate::settings::Settings>().menu);
+                        let mut new_order = current;
+                        let item = new_order.remove(from);
+                        new_order.insert(to, item);
+                        let strings: Vec<String> = new_order.into_iter().map(|s| s.to_string()).collect();
+                        settings::update(cx, move |s| s.menu.order = strings.clone());
+                    })
+                    .child(
+                        div()
+                            .id(("ctx-drag", i))
+                            .px_2()
+                            .mr_2()
+                            .opacity(0.3)
+                            .group_hover("ctx-row", |s| s.opacity(1.0))
+                            .child(Icon::new(L::Grip).size(px(14.)).text_color(pp.text_tertiary))
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            sub(&pp, label, hint, switch(("ctx-sw", i), &pp, on, move |_, cx| settings::update(cx, |s| set(s, !on))))
+                        )
+                    );
+
+                elements.push(row.into_any_element());
+            }
+
+            elements
         },
         cx,
     ));

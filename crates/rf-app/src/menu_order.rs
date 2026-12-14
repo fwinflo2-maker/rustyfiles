@@ -11,21 +11,22 @@ pub const ITEMS: &[(&str, &str)] = &[
     ("open_in_new_tab", "Yeni sekmede aç"),
     ("open_in_background_tab", "Yeni sekmede arka planda aç"),
     ("open_in_new_window", "Yeni pencerede aç"),
+    ("send_to", "Gönder"),
+    ("pin", "Kenar çubuğuna sabitle"),
     ("copy_path", "Öğe yolunu kopyala"),
     ("create_shortcut", "Kısayol oluştur"),
-    ("pin", "Kenar çubuğuna sabitle"),
+    ("show_hidden", "Gizli öğeleri göster"),
     ("compress", "Sıkıştır / Çıkar"),
     ("convert", "Dönüştür"),
     ("tags", "Etiketler"),
     ("select", "Seç"),
     ("shelf", "Rafa ekle"),
     ("terminal", "Terminalde aç"),
-    ("send_to", "Gönder"),
     ("print", "Yazdır"),
+    ("move_to", "Klasöre taşı"),
+    ("git_menu", "Git alt menüsü (depo başlat, klonla)"),
     ("properties", "Özellikler"),
-    // background menu items
     ("refresh", "Yenile"),
-    ("show_hidden", "Gizli öğeleri göster"),
 ];
 
 /// The IDs in the order the user chose, with the built-in order for any item the user did
@@ -61,47 +62,30 @@ pub fn label_of(id: &str) -> Option<&'static str> {
 /// as a block: the first switchable item's position is where the reordered block goes.
 pub fn reorder_in_place(v: &mut Vec<Item>, mp: &MenuPrefs) {
     use crate::fluent_menu::Item;
-    
+
     if mp.order.is_empty() {
         return;
     }
-    // 1. Find the indices of the switchable items and remember their items by ID.
-    let mut positions: Vec<(usize, &'static str)> = Vec::new();
-    let mut taken: std::collections::HashMap<&'static str, Item> = std::collections::HashMap::new();
 
-    let mut i = 0;
-    while i < v.len() {
-        if let Some(id) = item_id(&v[i]) {
-            if positions.iter().any(|(_, k)| *k == id) {
-            // already taken (a duplicate like the side button)? leave it
-            } else {
-                positions.push((i, id));
-            }
-        }
-        i += 1;
-    }
-
-    if positions.is_empty() {
+    // Find the indices of reorderable items.
+    let indices: Vec<usize> = (0..v.len()).filter(|&i| item_id(&v[i]).is_some()).collect();
+    if indices.is_empty() {
         return;
     }
 
-    // 2. Take each switchable item out of v, preserving the order it was found in.
-    //    We take them out from the back to keep the indices stable.
-    for &(ix, id) in positions.iter().rev() {
-        let item = v.remove(ix);
-        taken.insert(id, item);
-    }
-    let at = positions.iter().map(|(ix, _)| *ix).min().unwrap_or(0);
+    // Extract them.
+    let mut items: Vec<Item> = indices.iter().map(|&i| v[i].clone()).collect();
 
-    // 3. Push them back in the user's order, starting at `at`.
-    let mut put_back = Vec::new();
-    for key in order_keys(mp) {
-        if let Some(item) = taken.remove(key) {
-            put_back.push(item);
-        }
-    }
-    for item in put_back.into_iter().rev() {
-        v.insert(at, item);
+    // Sort them according to order_keys.
+    let order = order_keys(mp);
+    items.sort_by_key(|it| {
+        let id = item_id(it).unwrap_or("");
+        order.iter().position(|&k| k == id).unwrap_or(usize::MAX)
+    });
+
+    // Put them back at the same indices.
+    for (&i, item) in indices.iter().zip(items) {
+        v[i] = item;
     }
 }
 
