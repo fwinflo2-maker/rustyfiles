@@ -287,6 +287,34 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
+    /// Each tile is its own HoverView. A scroll sends it mouseEntered as it passes under the
+    /// pointer and no mouseExited once it has passed, so every file the pointer swept keeps
+    /// its box. The grid drops all of them except the tile the pointer is on now.
+    private var scrollHover: ScrollHover?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { scrollHover?.cancel(); return }
+        if scrollHover == nil { scrollHover = ScrollHover { [weak self] in self?.refreshPointerHover() } }
+        scrollHover?.install(on: self)
+    }
+
+    private func refreshPointerHover() {
+        guard let window else { return }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let under = window.pointerIsOver && visibleRect.contains(p) ? indexPathForItem(at: p) : nil
+        for item in visibleItems() {
+            guard let tile = (item as? TileItem)?.tile else { continue }
+            if under != nil && indexPath(for: item) == under {
+                tile.hoverPoint = tile.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                tile.hovered = true
+            } else if tile.hovered || tile.hoverPoint != nil {
+                tile.hoverPoint = nil
+                tile.hovered = false
+            }
+        }
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         guard AppSettings.selectOnHover else { return }
