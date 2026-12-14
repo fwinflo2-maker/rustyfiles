@@ -15,7 +15,7 @@ use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, FolderAnimPref, IconThemePref, IdePref, PlaceholderIconsPref, ProgramCommands, RendererPref,
+    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, FolderAnimPref, IconThemePref, IdePref, MenuPlace, PlaceholderIconsPref, ProgramCommands, RendererPref,
     Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
@@ -2102,39 +2102,60 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         p,
         L::SquareMenu,
         t!("Bağlam menüsü seçenekleri"),
-        Some(t!("Menüde hangi komutların görüneceği")),
+        Some(t!("Her komutun ana menüde mi, Diğer seçeneklerde mi görüneceği yoksa gizli mi olacağı")),
         None,
         move || {
             type Set = fn(&mut Settings, bool);
-            let rows: [(&str, bool, Set); 20] = [
-                (t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v),
-                (t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v),
-                (t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v),
-                (t!("Öğe yolunu kopyala"), m.copy_path, |s, v| s.menu.copy_path = v),
-                (t!("Kısayol oluştur"), m.create_shortcut, |s, v| s.menu.create_shortcut = v),
-                (t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v),
-                (t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v),
-                (t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v),
-                (t!("Etiketler"), m.tags, |s, v| s.menu.tags = v),
-                (t!("Seç"), m.select, |s, v| s.menu.select = v),
-                (t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v),
-                (t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v),
-                (t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v),
-                (t!("Yazdır"), m.print, |s, v| s.menu.print = v),
-                (t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v),
-                (t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v),
-                (t!("Aç"), m.open, |s, v| s.menu.open = v),
-                (t!("Özellikler"), m.properties, |s, v| s.menu.properties = v),
-                (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
-                (t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v),
+            let rows: [(&'static str, &str, bool, Set); 20] = [
+                ("open_in_new_tab", t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v),
+                ("open_in_background_tab", t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v),
+                ("open_in_new_window", t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v),
+                ("copy_path", t!("Öğe yolunu kopyala"), m.copy_path, |s, v| s.menu.copy_path = v),
+                ("create_shortcut", t!("Kısayol oluştur"), m.create_shortcut, |s, v| s.menu.create_shortcut = v),
+                ("pin", t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v),
+                ("compress", t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v),
+                ("convert", t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v),
+                ("tags", t!("Etiketler"), m.tags, |s, v| s.menu.tags = v),
+                ("select", t!("Seç"), m.select, |s, v| s.menu.select = v),
+                ("shelf", t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v),
+                ("terminal", t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v),
+                ("send_to", t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v),
+                ("print", t!("Yazdır"), m.print, |s, v| s.menu.print = v),
+                ("move_to", t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v),
+                ("git_menu", t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v),
+                ("open", t!("Aç"), m.open, |s, v| s.menu.open = v),
+                ("properties", t!("Özellikler"), m.properties, |s, v| s.menu.properties = v),
+                ("refresh", t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
+                ("show_hidden", t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v),
             ];
             rows.into_iter()
                 .enumerate()
-                .map(|(i, (label, on, set))| {
+                .map(|(i, (id, label, on, set))| {
                     // (Create shortcut is one of the seldom-used commands, which come with Shift+F10 (Shift+right-click is Windows' classic menu, issue 833): said here, where its switch is, since
                     // a Discord report took the switch for broken)
-                    let hint = (label == t!("Kısayol oluştur")).then(|| t!("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken"));
-                    sub(&pp, label, hint, switch(("ctx-sw", i), &pp, on, move |_, cx| settings::update(cx, |s| set(s, !on))))
+                    let hint = (id == "create_shortcut").then(|| t!("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken"));
+                    let place = m.builtin_place(on, id);
+                    sub(
+                        &pp,
+                        label,
+                        hint,
+                        menu_place_picker(("ctx-place", i), &pp, place, move |next, cx| {
+                            settings::update(cx, |s| match next {
+                                MenuPlace::Main => {
+                                    set(s, true);
+                                    s.menu.set_in_more(id, false);
+                                }
+                                MenuPlace::More => {
+                                    set(s, true);
+                                    s.menu.set_in_more(id, true);
+                                }
+                                MenuPlace::Hidden => {
+                                    set(s, false);
+                                    s.menu.set_in_more(id, false);
+                                }
+                            });
+                        }),
+                    )
                 })
                 .collect()
         },
@@ -2196,7 +2217,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.menu.program_commands = v,
         ),
     ));
-    v.push(hidden_commands_card(p, s));
+    v.push(program_commands_card(p, s, cx));
     v.push(card(
         p,
         L::Menu,
@@ -2389,62 +2410,120 @@ fn more_hidden_row(p: &Palette, bar_hidden: &[String]) -> AnyElement {
     sub(p, t!("Diğer menüsünden gizlenenler"), Some(t!("Bir komuta tıklayınca Diğer menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Çubuktan kaldırılan komutlar Diğer'e düşer.")), row.into_any_element())
 }
 
-fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
-    use crate::ctx_menu::CommandOrigin;
-    let mut all: Vec<(String, String, Option<CommandOrigin>)> = crate::ctx_menu::seen_commands().into_iter().map(|(k, shown, o)| (k, shown, Some(o))).collect();
-    for h in &s.menu.hidden_commands {
-        if !all.iter().any(|(k, _, _)| k == h) {
-            all.push((h.clone(), h.clone(), None));
-        }
-    }
-    all.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
-    if all.is_empty() {
-        row = row.child(div().text_sm().text_color(p.text_tertiary).child(t!("Henüz bir menü açılmadı")));
-    }
-    for (i, (key, shown, origin)) in all.into_iter().enumerate() {
-        let off = s.menu.hidden_commands.contains(&key);
-        let tip: SharedString = match origin {
-            Some(CommandOrigin::NewMenu) => t!("Windows 11'in yeni menüsünden").into(),
-            Some(CommandOrigin::Classic) => t!("Klasik menüden").into(),
-            None => t!("Gizli").into(),
-        };
-        row = row.child(
+/// Three-state placement picker (`Main menu` | `More` | `Off`) shared by built-in and external right-click commands.
+fn menu_place_picker(
+    id: (&'static str, usize),
+    p: &Palette,
+    current: MenuPlace,
+    set: impl Fn(MenuPlace, &mut App) + 'static,
+) -> AnyElement {
+    let set = std::rc::Rc::new(set);
+    let opts = [
+        (MenuPlace::Main, t!("Ana menü")),
+        (MenuPlace::More, t!("Diğer")),
+        (MenuPlace::Hidden, t!("Kapalı")),
+    ];
+    let mut strip = h_flex()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(theme::RADIUS_SM)
+        .bg(p.hover)
+        .border_1()
+        .border_color(p.border);
+    for (j, (val, label)) in opts.into_iter().enumerate() {
+        let active = val == current;
+        let set = set.clone();
+        strip = strip.child(
             h_flex()
-                .id(("cmd-hide", i))
-                .h(px(28.))
-                .px_2p5()
-                .gap_1p5()
+                .id((id.0, id.1 * 4 + j))
+                .h(px(24.))
+                .px_2()
                 .items_center()
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(if off { p.accent } else { p.border })
-                .bg(p.hover)
-                .text_sm()
-                .when(off, |d| d.text_color(p.text_secondary))
+                .rounded(px(4.))
+                .text_xs()
                 .cursor_pointer()
-                .hover(|d| d.bg(p.pressed))
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                .child(Icon::new(if off { L::EyeOff } else { L::Eye }).size(px(14.)))
-                .child(div().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
+                .when(active, |d| d.bg(p.accent).text_color(p.accent_text))
+                .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.pressed).text_color(p.text)))
+                .child(label.to_string())
                 .on_click(move |_, _, cx| {
-                    let key = key.clone();
-                    settings::update(cx, move |s| {
-                        if off {
-                            s.menu.hidden_commands.retain(|h| *h != key);
-                        } else if !s.menu.hidden_commands.contains(&key) {
-                            s.menu.hidden_commands.push(key);
-                        }
-                    })
+                    if !active {
+                        set(val, cx);
+                    }
                 }),
         );
     }
-    card(
+    strip.into_any_element()
+}
+
+/// Programs' commands seen in right-click menus since rustyfiles started, plus any saved in `pinned_commands` / `hidden_commands`:
+/// each row chooses whether the command appears in the main menu, under "Show more options", or is hidden.
+fn program_commands_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    use crate::ctx_menu::CommandOrigin;
+    let mut all: Vec<(String, String, Option<CommandOrigin>)> = crate::ctx_menu::seen_commands().into_iter().map(|(k, shown, o)| (k, shown, Some(o))).collect();
+    for k in s.menu.pinned_commands.iter().chain(s.menu.hidden_commands.iter()) {
+        if !all.iter().any(|(existing, _, _)| existing == k) {
+            all.push((k.clone(), k.clone(), None));
+        }
+    }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let pinned_n = s.menu.pinned_commands.len();
+    let hidden_n = s.menu.hidden_commands.len();
+    let badge = if pinned_n > 0 || hidden_n > 0 {
+        let mut parts = Vec::new();
+        if pinned_n > 0 {
+            parts.push(format!("{pinned_n} {}", t!("Ana menü")));
+        }
+        if hidden_n > 0 {
+            parts.push(format!("{hidden_n} {}", t!("Kapalı")));
+        }
+        Some(div().text_xs().text_color(p.text_secondary).child(parts.join(" · ")).into_any_element())
+    } else if !all.is_empty() {
+        Some(div().text_xs().text_color(p.text_secondary).child(all.len().to_string()).into_any_element())
+    } else {
+        None
+    };
+
+    let m = s.menu.clone();
+    let pp = *p;
+    expander(
+        "prog-cmds",
         p,
-        L::EyeOff,
-        t!("Gizlenen komutlar"),
-        Some(t!("Bir komuta tıklayınca sağ tık menüsünde gösterilmez; yeniden tıklayınca yine gösterilir. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve gizlenenler var.")),
-        row.into_any_element(),
+        L::SlidersHorizontal,
+        t!("Sabitlenen ve gizlenen komutlar"),
+        Some(t!("Her program komutunun ana menüde mi, Diğer seçeneklerde mi görüneceğini yoksa gizli mi kalacağını seçin. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve kayıtlı olanlar var.")),
+        badge,
+        move || {
+            if all.is_empty() {
+                return vec![sub(
+                    &pp,
+                    t!("Henüz bir menü açılmadı"),
+                    Some(t!("Programların komutlarını burada görmek için bir dosya ya da klasöre sağ tıklayın.")),
+                    div().into_any_element(),
+                )];
+            }
+            all.into_iter()
+                .enumerate()
+                .map(|(i, (key, shown, origin))| {
+                    let place = m.command_place(&key);
+                    let origin_text = match origin {
+                        Some(CommandOrigin::NewMenu) => t!("Windows 11'in yeni menüsünden"),
+                        Some(CommandOrigin::Classic) => t!("Klasik menüden"),
+                        None => t!("Kayıtlı"),
+                    };
+                    sub(
+                        &pp,
+                        &shown,
+                        Some(origin_text),
+                        menu_place_picker(("prog-place", i), &pp, place, move |next, cx| {
+                            let key = key.clone();
+                            settings::update(cx, move |s| s.menu.set_command_place(&key, next));
+                        }),
+                    )
+                })
+                .collect()
+        },
+        cx,
     )
 }
 

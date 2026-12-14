@@ -616,6 +616,14 @@ pub enum QuickCompress {
     Rar,
 }
 
+/// Where a right-click menu command is shown: in the main menu, inside "Show more options", or hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuPlace {
+    Main,
+    More,
+    Hidden,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuPrefs {
@@ -665,6 +673,12 @@ pub struct MenuPrefs {
     /// Programs' commands left out one by one (Settings › Menu › "Hidden commands"), by name: without access keys, a trailing
     /// ellipsis or case, as `ctx_menu::plain_title` gives it.
     pub hidden_commands: Vec<String>,
+    /// Programs' commands promoted out of "Show more options" into the main right-click menu
+    /// (Settings › Right-click menu), by the same normalized key as `hidden_commands`. Empty by default.
+    pub pinned_commands: Vec<String>,
+    /// Built-in menu command ids moved from the main right-click menu into "Show more options"
+    /// (e.g. `"copy_path"`, `"compress"`, `"tags"`). Empty by default: today's menu is unchanged.
+    pub more_items: Vec<String>,
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
@@ -711,6 +725,8 @@ impl Default for MenuPrefs {
             prefer_classic_commands: false,
             program_commands: ProgramCommands::Both,
             hidden_commands: Vec::new(),
+            pinned_commands: Vec::new(),
+            more_items: Vec::new(),
             always_classic: false,
             shift_classic: false,
             home_recent_own_menu: false,
@@ -719,6 +735,57 @@ impl Default for MenuPrefs {
             properties: true,
             refresh: true,
             show_hidden: true,
+        }
+    }
+}
+
+impl MenuPrefs {
+    /// Whether the built-in command `id` is placed under "Show more options" instead of the main menu.
+    pub fn in_more(&self, id: &str) -> bool {
+        self.more_items.iter().any(|k| k == id)
+    }
+
+    /// Moves the built-in command `id` into or out of "Show more options" without duplicating entries.
+    pub fn set_in_more(&mut self, id: &str, more: bool) {
+        if more {
+            if !self.in_more(id) {
+                self.more_items.push(id.to_string());
+            }
+        } else {
+            self.more_items.retain(|k| k != id);
+        }
+    }
+
+    /// Placement of a built-in menu command (`enabled` is its existing bool field).
+    pub fn builtin_place(&self, enabled: bool, id: &str) -> MenuPlace {
+        if !enabled {
+            MenuPlace::Hidden
+        } else if self.in_more(id) {
+            MenuPlace::More
+        } else {
+            MenuPlace::Main
+        }
+    }
+
+    /// Placement of an external program command by its normalized key (`ctx_menu::command_key`).
+    pub fn command_place(&self, key: &str) -> MenuPlace {
+        if self.hidden_commands.iter().any(|k| k == key) {
+            MenuPlace::Hidden
+        } else if self.pinned_commands.iter().any(|k| k == key) {
+            MenuPlace::Main
+        } else {
+            MenuPlace::More
+        }
+    }
+
+    /// Sets where an external program command appears, keeping `pinned_commands` and `hidden_commands` mutually exclusive.
+    pub fn set_command_place(&mut self, key: &str, place: MenuPlace) {
+        self.hidden_commands.retain(|k| k != key);
+        self.pinned_commands.retain(|k| k != key);
+        match place {
+            MenuPlace::Main => self.pinned_commands.push(key.to_string()),
+            MenuPlace::Hidden => self.hidden_commands.push(key.to_string()),
+            MenuPlace::More => {}
         }
     }
 }
@@ -3448,6 +3515,46 @@ show_hidden = true").unwrap();
         assert!(prefs.refresh, "Refresh should be visible by default");
         assert!(prefs.show_hidden, "Show hidden items should be visible by default");
         assert!(!prefs.open_in_background_tab, "Open in new tab in background is off by default: \"Open in new tab\" stays a side button");
+        assert!(prefs.pinned_commands.is_empty(), "No external commands are pinned out of Show more options by default");
+        assert!(prefs.more_items.is_empty(), "No built-in commands are moved to Show more options by default");
+    }
+
+    #[test]
+    fn menu_placement_round_trips_and_stays_mutually_exclusive() {
+        use crate::settings::{MenuPlace, MenuPrefs};
+
+        let mut prefs = MenuPrefs::default();
+        assert_eq!(prefs.command_place("edit with notepad++"), MenuPlace::More);
+        prefs.set_command_place("edit with notepad++", MenuPlace::Main);
+        assert_eq!(prefs.command_place("edit with notepad++"), MenuPlace::Main);
+        assert_eq!(prefs.pinned_commands, vec!["edit with notepad++"]);
+        assert!(prefs.hidden_commands.is_empty());
+
+        // Switching from Main to Hidden removes it from pinned_commands cleanly.
+        prefs.set_command_place("edit with notepad++", MenuPlace::Hidden);
+        assert_eq!(prefs.command_place("edit with notepad++"), MenuPlace::Hidden);
+        assert!(prefs.pinned_commands.is_empty());
+        assert_eq!(prefs.hidden_commands, vec!["edit with notepad++"]);
+
+        // Switching back to More clears both lists.
+        prefs.set_command_place("edit with notepad++", MenuPlace::More);
+        assert_eq!(prefs.command_place("edit with notepad++"), MenuPlace::More);
+        assert!(prefs.pinned_commands.is_empty());
+        assert!(prefs.hidden_commands.is_empty());
+
+        // Built-in More placement helpers and TOML round-trip.
+        prefs.set_command_place("7-zip", MenuPlace::Main);
+        prefs.set_in_more("copy_path", true);
+        prefs.set_in_more("copy_path", true);
+        assert_eq!(prefs.more_items, vec!["copy_path"]);
+        assert_eq!(prefs.builtin_place(true, "copy_path"), MenuPlace::More);
+        assert_eq!(prefs.builtin_place(false, "copy_path"), MenuPlace::Hidden);
+
+        let s = Settings { menu: prefs, ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.menu.pinned_commands, vec!["7-zip"]);
+        assert_eq!(back.menu.more_items, vec!["copy_path"]);
     }
 }
 

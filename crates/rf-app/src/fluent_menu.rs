@@ -1112,6 +1112,35 @@ fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
     }
 }
 
+/// Inserts `extra` into `root` right before the lazy submenu `key` (or at the end when `key` was held back),
+/// separated cleanly from surrounding rows. Returns `(new_root, inserted_at)`.
+fn insert_before_pending_items(root: &[Item], key: &str, extra: Vec<Item>) -> (Vec<Item>, Option<usize>) {
+    if extra.is_empty() {
+        return (root.to_vec(), None);
+    }
+    let pos = root.iter().position(|it| matches!(it, Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key));
+    let (prefix, suffix) = match pos {
+        Some(ix) => (&root[..ix], &root[ix..]),
+        None => (root, &[][..]),
+    };
+    let mut out = without_stray_separators(prefix.to_vec());
+    if !out.is_empty() {
+        out.push(Item::Separator);
+    }
+    let extra = without_stray_separators(extra);
+    if extra.is_empty() {
+        return (root.to_vec(), None);
+    }
+    let start = out.len();
+    out.extend(extra);
+    let suffix = without_stray_separators(suffix.to_vec());
+    if !suffix.is_empty() {
+        out.push(Item::Separator);
+        out.extend(suffix);
+    }
+    (out, Some(start))
+}
+
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -1158,6 +1187,29 @@ impl MenuView {
         cx.notify();
     }
 
+    /// Inserts `extra` right before the lazy submenu `key` (or at the end when `key` was held back).
+    pub fn insert_before_pending(&mut self, key: &'static str, mut extra: Vec<Item>, cx: &mut Context<Self>) {
+        if extra.is_empty() {
+            return;
+        }
+        if !cx.global::<crate::settings::Settings>().menu_side_buttons {
+            extra = expand_sides(extra);
+        }
+        let (root, inserted_at) = insert_before_pending_items(&self.root, key, extra);
+        self.root = Rc::new(root);
+        self.root_gen += 1;
+        if !keep_open_before_inlined(&self.open, inserted_at) {
+            self.open.clear();
+        }
+        if let Some((0, hl)) = self.hl
+            && hl >= self.root.len()
+        {
+            self.hl = None;
+        }
+        self.glides.borrow_mut().clear();
+        cx.notify();
+    }
+
     /// Takes the lazy submenu `key` out of the menu for now: it is added at the end (after a line) when its items arrive and are not
     /// empty, and never shown when they are (issue 368: "Show more options" showed for a moment and then went).
     pub fn hold_back(&mut self, key: &'static str) {
@@ -1170,7 +1222,12 @@ impl MenuView {
         }
     }
 
-    pub fn set_pending(&mut self, key: &'static str, p: Pending, cx: &mut Context<Self>) {
+    pub fn set_pending(&mut self, key: &'static str, mut p: Pending, cx: &mut Context<Self>) {
+        if !cx.global::<crate::settings::Settings>().menu_side_buttons
+            && let Pending::Ready(items) = p
+        {
+            p = Pending::Ready(Rc::new(expand_sides((*items).clone())));
+        }
         let empty = matches!(&p, Pending::Ready(v) if v.is_empty());
         // a held-back row whose items came: it joins the menu at the end
         if !empty && matches!(p, Pending::Ready(_)) && let Some(item) = self.held.remove(key) {
@@ -1650,6 +1707,9 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
             }
             Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(inner), click } => {
                 out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
+            }
+            Item::Sub { hint, mnemonic, label, icon, items: Sub::Pending { key, fallback: Some(inner) }, click } => {
+                out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Pending { key, fallback: Some(Rc::new(expand_sides((*inner).clone()))) }, click })
             }
             other => out.push(other),
         }
@@ -2267,5 +2327,40 @@ mod tests {
         let m = super::liquid::metrics(false);
         assert_eq!(super::quick_sep_bottom(&m), (m.sep_h - 1.) / 2.);
         assert_eq!(super::quick_h(&m), super::quick_row_h() + 1. + (m.sep_h - 1.) / 2.);
+    }
+
+    #[test]
+    fn inserting_pinned_items_before_more_preserves_trailing_properties_and_avoids_double_separators() {
+        use super::{Item, MenuIcon, Sub, insert_before_pending_items};
+
+        let act = |name: &'static str| Item::action(name, MenuIcon::None, |_, _| {});
+        let more = Item::Sub {
+            hint: None,
+            mnemonic: None,
+            label: "Show more options".into(),
+            icon: MenuIcon::None,
+            items: Sub::Pending { key: "more", fallback: None },
+            click: None,
+        };
+        fn names_of(items: &[Item]) -> Vec<&str> {
+            items
+                .iter()
+                .map(|it| match it {
+                    Item::Action { label, .. } | Item::Sub { label, .. } => label.as_ref(),
+                    Item::Separator => "---",
+                    Item::Pair { .. } => "pair",
+                })
+                .collect()
+        }
+        let root = vec![act("Open"), Item::Separator, more.clone(), act("Properties")];
+        let (out, inserted_at) = insert_before_pending_items(&root, "more", vec![act("Edit with Notepad++")]);
+        assert_eq!(inserted_at, Some(2));
+        assert_eq!(names_of(&out), ["Open", "---", "Edit with Notepad++", "---", "Show more options", "Properties"]);
+
+        // When "more" was held back, pinned items append cleanly after one separator.
+        let held_root = vec![act("Open")];
+        let (held_out, held_at) = insert_before_pending_items(&held_root, "more", vec![act("7-Zip")]);
+        assert_eq!(held_at, Some(2));
+        assert_eq!(names_of(&held_out), ["Open", "---", "7-Zip"]);
     }
 }

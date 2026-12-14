@@ -3331,5 +3331,10 @@ pub const EN: &[(&str, &str)] = &[
     // Hide system tray icon (issue 2504): English in both places (Turkish left for the maintainer)
     ("Hide system tray icon", "Hide system tray icon"),
     ("Keep running in the background without showing an icon in the notification area", "Keep running in the background without showing an icon in the notification area"),
+    ("Ana menü", "Main menu"),
+    ("Her komutun ana menüde mi, Diğer seçeneklerde mi görüneceği yoksa gizli mi olacağı", "Choose whether each command appears in the main menu, under Show more options, or is hidden"),
+    ("Sabitlenen ve gizlenen komutlar", "Pinned and hidden commands"),
+    ("Her program komutunun ana menüde mi, Diğer seçeneklerde mi görüneceğini yoksa gizli mi kalacağını seçin. Burada rustyfiles açıldığından beri menülerde görülen komutlar ve kayıtlı olanlar var.", "Choose whether each program's command appears in the main menu, under Show more options, or is hidden. Lists commands seen in menus since rustyfiles started as well as saved ones."),
+    ("Programların komutlarını burada görmek için bir dosya ya da klasöre sağ tıklayın.", "Right-click a file or folder first to list installed programs' commands here."),
 ];
 
