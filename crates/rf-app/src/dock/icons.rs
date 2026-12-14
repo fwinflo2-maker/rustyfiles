@@ -156,6 +156,20 @@ pub fn load_bgra(srcs: &[IconSource], px: u32) -> Option<rf_win::thumbs::Bgra> {
     rf_win::dock::iconload::load_one(srcs, px).ok()
 }
 
+/// Loads an AppsFolder app icon from its matching Start-menu shortcut and program before trying the supplied shell fallbacks.
+/// Resolves shell and shortcut data, so call from a worker thread.
+pub fn load_app_bgra(id: &str, fallback: &[IconSource], px: u32) -> Option<rf_win::thumbs::Bgra> {
+    let mut sources = Vec::new();
+    if let Some(app) = rf_win::dock::startdrag::pin_from_apps_folder(id) {
+        sources.push(app.icon);
+        if let Some(exe) = app.exe {
+            sources.push(IconSource::File(exe.into()));
+        }
+    }
+    sources.extend_from_slice(fallback);
+    load_bgra(&sources, px)
+}
+
 /// The same icon at every one of `sizes` (ascending; see `rf_win::dock::iconpick::level_sizes`), each made from the one best picture.
 /// Worker thread only.
 pub fn load_levels(srcs: &[IconSource], sizes: &[u32]) -> Option<Vec<rf_win::thumbs::Bgra>> {
