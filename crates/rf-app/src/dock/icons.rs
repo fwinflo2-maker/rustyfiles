@@ -167,7 +167,7 @@ pub fn load_app_bgra(id: &str, fallback: &[IconSource], px: u32) -> Option<rf_wi
         }
     }
     sources.extend_from_slice(fallback);
-    load_bgra(&sources, px)
+    rf_win::dock::iconload::load_levels_in_order(&sources, &[px]).ok()?.levels.into_iter().next()
 }
 
 /// The same icon at every one of `sizes` (ascending; see `rf_win::dock::iconpick::level_sizes`), each made from the one best picture.
