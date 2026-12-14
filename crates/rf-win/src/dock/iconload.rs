@@ -54,10 +54,17 @@ pub struct Loaded {
     pub source: usize,
 }
 
-/// Gives package and shortcut assets priority, followed by program files, window icons, and Shell fallbacks.
+/// Gives package and shortcut assets priority, followed by program files, window icons, and Shell fallbacks. Firefox site windows
+/// try their own icon before the host browser's package and executable.
 pub fn rank(srcs: &[IconSource]) -> Vec<usize> {
     let window_count = srcs.iter().filter(|source| matches!(source, IconSource::Window(_))).count();
+    // Firefox taskbar tabs expose a per-site id, but the package asset and executable still identify Firefox. Keep their own window
+    // icon ahead of those host icons (Gmail's tab otherwise took Firefox's logo).
+    let firefox_site = firefox_site_sources(srcs);
     let class = |s: &IconSource| match s {
+        IconSource::Window(_) if firefox_site => 2,
+        IconSource::File(path) if firefox_site && is_firefox_executable(path) => 3,
+        IconSource::Packaged(_) if firefox_site => 5,
         IconSource::Packaged(_) => 0,
         IconSource::Resource { .. } => 1,
         IconSource::File(path) if is_picture_file(path) => 1,
@@ -69,6 +76,31 @@ pub fn rank(srcs: &[IconSource]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..srcs.len()).collect();
     order.sort_by_key(|&i| class(&srcs[i]));
     order
+}
+
+fn firefox_site_sources(srcs: &[IconSource]) -> bool {
+    let is_site_id = |id: &str| {
+        id.to_ascii_lowercase().contains(":taskbartab")
+            || (id.split('-').map(str::len).collect::<Vec<_>>() == [8, 4, 4, 4, 12]
+                && id.bytes().all(|byte| byte == b'-' || byte.is_ascii_hexdigit()))
+    };
+    let apps_folder_ids = srcs.iter().filter_map(|source| match source {
+        IconSource::Packaged(id) => Some(id.as_str()),
+        IconSource::Shell(name) => name.strip_prefix("shell:AppsFolder\\"),
+        _ => None,
+    });
+    let taskbar_tab = srcs.iter().any(|source| match source {
+        IconSource::Packaged(id) => id.to_ascii_lowercase().contains(":taskbartab"),
+        IconSource::Shell(name) => name.to_ascii_lowercase().contains(":taskbartab"),
+        _ => false,
+    });
+    taskbar_tab
+        || (srcs.iter().any(|source| matches!(source, IconSource::File(path) if is_firefox_executable(path)))
+            && apps_folder_ids.into_iter().any(is_site_id))
+}
+
+fn is_firefox_executable(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("firefox.exe"))
 }
 
 /// The size two pictures are compared at: the sizes a window sets its icon in, without the detail that differs only because one tool
@@ -606,6 +638,30 @@ mod tests {
         assert_eq!(rank(&[]), Vec::<usize>::new());
         // an item with only its own icon keeps it
         assert_eq!(rank(&[IconSource::File("a.exe".into())]), vec![0]);
+    }
+
+    #[test]
+    fn a_firefox_site_tries_its_window_icon_before_the_browser_package_and_executable() {
+        let id = "Mozilla.Firefox_n80bbvh6b1yt2!App:taskbartab-123e4567-e89b-12d3-a456-426614174000";
+        let srcs = [
+            IconSource::Packaged(id.into()),
+            IconSource::Window(7),
+            IconSource::File(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()),
+            IconSource::Shell(format!("shell:AppsFolder\\{id}")),
+            IconSource::Shell(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()),
+        ];
+        assert_eq!(rank(&srcs), vec![1, 2, 0, 3, 4]);
+    }
+
+    #[test]
+    fn a_firefox_uuid_site_tries_its_window_icon_before_the_browser_executable() {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        let srcs = [
+            IconSource::File(r"C:\Program Files\Mozilla Firefox\firefox.exe".into()),
+            IconSource::Window(7),
+            IconSource::Shell(format!("shell:AppsFolder\\{id}")),
+        ];
+        assert_eq!(rank(&srcs), vec![1, 0, 2]);
     }
 
     #[test]
