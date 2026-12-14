@@ -278,6 +278,7 @@ fn pin_matches_with_apps_folder(pin: &PinnedApp, group: &str, tasks: &[Task], ap
         && pin_publisher != Some(MICROSOFT_PUBLISHER)
         && pin.aumid.as_deref().is_some_and(looks_packaged)
         && looks_packaged(group);
+    let unregistered_host_app = has_app_id && !looks_packaged(group) && !apps_folder.is_registered();
     if same_publisher && pin.exe.is_some() && pin.exe.as_deref() == tasks.first().and_then(|t| t.exe.as_deref()).map(|p| p.to_string_lossy().to_lowercase()).as_deref() {
         return true;
     }
@@ -289,7 +290,7 @@ fn pin_matches_with_apps_folder(pin: &PinnedApp, group: &str, tasks: &[Task], ap
     if firefox_site
         || is_web_app(group)
         || (looks_packaged(group) && !same_publisher)
-        || pin.aumid.as_deref().is_some_and(|id| is_web_app(id) || (looks_packaged(id) && !same_publisher))
+        || pin.aumid.as_deref().is_some_and(|id| is_web_app(id) || (looks_packaged(id) && !same_publisher && !unregistered_host_app))
     {
         return false;
     }
