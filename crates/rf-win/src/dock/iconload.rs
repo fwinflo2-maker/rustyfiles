@@ -80,12 +80,27 @@ pub fn load_levels(srcs: &[IconSource], sizes: &[u32]) -> anyhow::Result<Loaded>
     load_levels_with(srcs, sizes, fetch)
 }
 
+/// Loads sources in the supplied order. The Start menu uses this for a shortcut, its program, then its AppsFolder fallbacks: the
+/// dock's general ranking would move a later package icon ahead of the shortcut the user sees in Start.
+pub fn load_levels_in_order(srcs: &[IconSource], sizes: &[u32]) -> anyhow::Result<Loaded> {
+    load_levels_with_order(srcs, sizes, 0..srcs.len(), fetch)
+}
+
 /// [`load_levels`] with the reading of one source given (a test passes its own, so the order the sources are tried in is checked
 /// without a window, a disk or the shell).
 fn load_levels_with(srcs: &[IconSource], sizes: &[u32], get: impl Fn(&IconSource, u32) -> anyhow::Result<(Bgra, Used)>) -> anyhow::Result<Loaded> {
+    load_levels_with_order(srcs, sizes, order(srcs), get)
+}
+
+fn load_levels_with_order(
+    srcs: &[IconSource],
+    sizes: &[u32],
+    indices: impl IntoIterator<Item = usize>,
+    get: impl Fn(&IconSource, u32) -> anyhow::Result<(Bgra, Used)>,
+) -> anyhow::Result<Loaded> {
     let need = sizes.iter().copied().max().ok_or_else(|| anyhow::anyhow!("no size asked for"))?;
     let mut first_error = None;
-    for i in order(srcs) {
+    for i in indices {
         match get(&srcs[i], need) {
             Ok((raw, used)) => {
                 let native_px = raw.width.max(raw.height);
@@ -591,6 +606,27 @@ mod tests {
         assert_eq!(rank(&[]), Vec::<usize>::new());
         // an item with only its own icon keeps it
         assert_eq!(rank(&[IconSource::File("a.exe".into())]), vec![0]);
+    }
+
+    #[test]
+    fn explicit_start_menu_order_keeps_a_shortcut_ahead_of_a_later_package_fallback() {
+        use std::cell::RefCell;
+
+        let srcs = [
+            IconSource::Resource { file: r"C:\StartMenu\App.ico".into(), index: 0 },
+            IconSource::File(r"C:\apps\app.exe".into()),
+            IconSource::Packaged("vendor.apps.id".into()),
+        ];
+        let tried = RefCell::new(Vec::new());
+        let loaded = load_levels_with_order(&srcs, &[32], 0..srcs.len(), |src, _| {
+            tried.borrow_mut().push(src.clone());
+            Ok((Bgra { width: 1, height: 1, data: vec![0, 0, 255, 255] }, Used::IconFile))
+        })
+        .unwrap();
+
+        assert_eq!(loaded.source, 0, "the shortcut's explicit icon wins");
+        assert_eq!(tried.borrow().as_slice(), &srcs[..1]);
+        assert_eq!(rank(&srcs), vec![2, 0, 1], "the dock ranking still puts package assets first");
     }
 
     fn group_bytes(entries: &[(u8, u8, u16, u16)]) -> Vec<u8> {

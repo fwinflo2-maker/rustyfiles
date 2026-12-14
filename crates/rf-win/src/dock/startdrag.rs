@@ -625,6 +625,19 @@ fn resolve_resource(reference: &str) -> Option<String> {
     Some(crate::wide::from_wide(&buf)).filter(|s| !s.is_empty())
 }
 
+/// Whether an AppsFolder entry resolves to this shortcut by AppUserModelID or by its target and arguments.
+fn shortcut_matches_app(id: &str, target: Option<&Path>, args: Option<&str>, link: &super::pins::LinkFacts) -> bool {
+    if link.aumid.as_deref().is_some_and(|link_id| link_id.eq_ignore_ascii_case(id)) {
+        return true;
+    }
+    let Some(target) = target else { return false };
+    if !crate::apps_direct::same_target(&link.target, target) {
+        return false;
+    }
+    // AppsFolder omits System.Link.Arguments when the shortcut has no arguments.
+    link.args.trim().eq_ignore_ascii_case(args.unwrap_or_default().trim())
+}
+
 /// The Start-menu shortcut of an app, if it has one. A packaged app has none (it is started by its AppUserModelID, there is no file to
 /// hand to a folder or the desktop), and a classic app whose shortcut cannot be found by its name has none either: such an app can be
 /// dropped on the dock only. Reads the disk: a worker thread.
@@ -640,11 +653,7 @@ pub fn shortcut_of(app: &App) -> Option<PathBuf> {
         if target.is_some() {
             return crate::apps_direct::find_shortcut_in(&crate::apps_direct::start_menu_roots(), &app.name, &|path| {
                 let Some(link) = super::pins::read_link(path) else { return false };
-                if let Some(id) = &link.aumid {
-                    return id.eq_ignore_ascii_case(&app.id);
-                }
-                target.as_ref().is_some_and(|target| crate::apps_direct::same_target(&link.target, target))
-                    && args.as_deref().is_some_and(|expected| link.args.trim().eq_ignore_ascii_case(expected.trim()))
+                shortcut_matches_app(&app.id, target.as_deref(), args.as_deref(), &link)
             });
         }
         None
@@ -925,6 +934,21 @@ mod folder_tests {
 mod tests {
     use super::*;
     use crate::dock::model::IconSource;
+
+    #[test]
+    fn a_start_shortcut_with_no_arguments_matches_when_apps_folder_omits_the_empty_arguments_property() {
+        let target = Path::new(r"C:\Program Files\Vendor\app.exe");
+        let link = super::super::pins::LinkFacts { target: target.to_path_buf(), ..Default::default() };
+        assert!(shortcut_matches_app("vendor.apps.folder.id", Some(target), None, &link));
+    }
+
+    #[test]
+    fn an_apps_folder_id_difference_can_fall_back_to_matching_target_and_arguments() {
+        let target = Path::new(r"C:\Program Files\Vendor\app.exe");
+        let link = super::super::pins::LinkFacts { target: target.to_path_buf(), aumid: Some("vendor.shortcut.id".into()), args: "--profile main".into(), ..Default::default() };
+        assert!(shortcut_matches_app("vendor.apps.folder.id", Some(target), Some("--profile main"), &link));
+        assert!(!shortcut_matches_app("vendor.apps.folder.id", Some(target), Some("--profile other"), &link));
+    }
 
     #[test]
     fn a_packaged_apps_shortcut_is_named_after_the_app() {
