@@ -186,16 +186,46 @@ struct PathEntry {
     tries: u8,
 }
 
-/// The buttons of its own that the dock's right island draws (`right.rs`: `dock-network` and `dock-volume`, always; `dock-battery` on a
-/// machine with a battery, issue 149). A notification icon that is Windows' own indicator for one of these is left out of the strip (see
-/// `rf_win::trayhost::own_icons`): the dock already shows it. If the right island ever hides one of its buttons or gets a battery,
-/// this is the one place to change (a test reads `right.rs` and fails when the two disagree).
+/// The buttons of its own that the dock's right island can draw (`right.rs`: `dock-network`, `dock-volume`, and `dock-battery` on a
+/// machine with a battery, issue 149): all of them, what the island has until it first says which it draws ([`set_island_buttons`]).
+/// A notification icon that is Windows' own indicator for one of these is left out of the strip (see `rf_win::trayhost::own_icons`)
+/// only while the island draws that button: the dock already shows it.
 pub const OWN_BUTTONS: OwnButtons = OwnButtons { volume: true, network: true, power: true };
 
-/// Whether the right island draws its Windows Security button now: the user can hide it (Settings > Dock > "Durum simgeleri"), and
-/// then Windows Security's own tray icon is the only one and stays. Set by `right.rs` each time it works out its buttons; on (the
-/// default order shows the button) until then.
-pub static SECURITY_BUTTON_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Which of its own buttons the right island draws now, as bits ([`VOLUME`] ...): set by `right.rs` each time it works out its
+/// buttons ([`set_island_buttons`]), all on until then (the default order shows them all).
+///
+/// WHY it follows the island (issue 2741): the user can hide any of these buttons (Settings > Dock > "Durum simgeleri"). The strip
+/// took volume, network and power as always drawn, and it was made again only when the tray host had news, so a button turned Off
+/// left the island while Windows' own icon for it stayed out of the strip and its ^ panel: it could not be reached from the dock at
+/// all (Windows Security's flag was followed, but only at the host's next change, which may not come for hours).
+static ISLAND_BUTTONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(VOLUME | NETWORK | POWER | SECURITY);
+const VOLUME: u8 = 1;
+const NETWORK: u8 = 2;
+const POWER: u8 = 4;
+const SECURITY: u8 = 8;
+
+fn button_bits(buttons: OwnButtons, security: bool) -> u8 {
+    [(buttons.volume, VOLUME), (buttons.network, NETWORK), (buttons.power, POWER), (security, SECURITY)].into_iter().filter(|(on, _)| *on).fold(0, |a, (_, b)| a | b)
+}
+
+fn buttons_of_bits(bits: u8) -> (OwnButtons, bool) {
+    (OwnButtons { volume: bits & VOLUME != 0, network: bits & NETWORK != 0, power: bits & POWER != 0 }, bits & SECURITY != 0)
+}
+
+/// The right island worked out its buttons: which of Windows' indicators it draws, and whether it draws Windows Security. When that
+/// changed, the strip is made again now, not at the host's next change.
+pub fn set_island_buttons(buttons: OwnButtons, security: bool) {
+    let bits = button_bits(buttons, security);
+    if ISLAND_BUTTONS.swap(bits, std::sync::atomic::Ordering::Relaxed) != bits {
+        global().wake();
+    }
+}
+
+/// What [`set_island_buttons`] was last told.
+fn island_buttons() -> (OwnButtons, bool) {
+    buttons_of_bits(ISLAND_BUTTONS.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// The Windows directory (`C:\Windows`), where the programs of Windows itself live.
 fn windows_dir() -> String {
@@ -215,8 +245,9 @@ pub struct FeedCounts {
 
 pub struct Converter {
     paths: Box<dyn PathResolver>,
-    /// Which of Windows' own indicators the dock shows as buttons, and where Windows is: what [`own_icons::duplicate_of`] needs.
-    buttons: OwnButtons,
+    /// Which of Windows' own indicators the dock shows as buttons (and whether it shows Windows Security), when a test fixes them;
+    /// `None`: what the right island draws now ([`island_buttons`]). And where Windows is: what [`own_icons::duplicate_of`] needs.
+    buttons: Option<(OwnButtons, bool)>,
     windows_dir: String,
     /// What the last [`Converter::convert`] saw, as counts (for one log line; see [`FeedCounts`]).
     counts: FeedCounts,
@@ -235,7 +266,7 @@ impl Converter {
     pub fn new(paths: Box<dyn PathResolver>) -> Converter {
         Converter {
             paths,
-            buttons: OWN_BUTTONS,
+            buttons: None,
             windows_dir: windows_dir(),
             counts: FeedCounts::default(),
             epoch: 0,
@@ -255,7 +286,7 @@ impl Converter {
     /// For tests: other buttons and another Windows directory.
     #[cfg(test)]
     pub fn with_buttons(mut self, buttons: OwnButtons, windows_dir: &str) -> Converter {
-        self.buttons = buttons;
+        self.buttons = Some((buttons, true));
         self.windows_dir = windows_dir.to_string();
         self
     }
@@ -305,9 +336,10 @@ impl Converter {
     /// Whether the dock already shows this icon as a button of its own (a Windows indicator whose button is there): see
     /// `rf_win::trayhost::own_icons`. Only the three indicator GUIDs ever cost a process lookup.
     fn duplicates_own_button(&mut self, ic: &rf_win::trayhost::TrayIcon) -> bool {
+        let (buttons, security) = self.buttons.unwrap_or_else(island_buttons);
         // Windows Security's icon is told by its program (no GUID of the indicator family): only that program's icons are looked up
         if ic.owner_exe.trim().eq_ignore_ascii_case(own_icons::SECURITY_PROGRAM) {
-            if !SECURITY_BUTTON_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+            if !security {
                 return false;
             }
             let path = self.owner_path(ic);
@@ -327,7 +359,7 @@ impl Converter {
             None if !ic.owner_exe.is_empty() => Owner::Name(&ic.owner_exe),
             None => Owner::Unknown,
         };
-        own_icons::duplicate_of(owner, Some(&guid), &self.windows_dir, self.buttons).is_some()
+        own_icons::duplicate_of(owner, Some(&guid), &self.windows_dir, buttons).is_some()
     }
 
     /// The strip's icons for a model: hidden icons left out (`NIS_HIDDEN` means the program does not want to be shown), and Windows'
@@ -401,6 +433,8 @@ impl Slot {
 
 struct Pump {
     quit: Sender<()>,
+    /// Asks for a rebuild without news from the host: the dock's own buttons changed ([`set_island_buttons`]).
+    wake: Sender<()>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -503,6 +537,7 @@ impl Feed {
         self.detach();
         let log_only = port.log_only();
         let (quit_tx, quit_rx) = crossbeam_channel::bounded::<()>(0);
+        let (wake_tx, wake_rx) = crossbeam_channel::bounded::<()>(1);
         let epoch = {
             let mut g = self.lock();
             g.epoch = g.epoch.wrapping_add(1);
@@ -511,9 +546,9 @@ impl Feed {
         };
         if !log_only {
             let feed = self.clone();
-            let spawned = std::thread::Builder::new().name("rf-tray-feed".into()).spawn(move || run_pump(feed, port, events, quit_rx, paths, gap, epoch));
+            let spawned = std::thread::Builder::new().name("rf-tray-feed".into()).spawn(move || run_pump(feed, port, events, quit_rx, wake_rx, paths, gap, epoch));
             match spawned {
-                Ok(thread) => self.lock().pump = Some(Pump { quit: quit_tx, thread: Some(thread) }),
+                Ok(thread) => self.lock().pump = Some(Pump { quit: quit_tx, wake: wake_tx, thread: Some(thread) }),
                 Err(e) => {
                     log::warn!("tray feed: the pump thread could not start: {e}");
                     self.lock().port = None;
@@ -521,6 +556,14 @@ impl Feed {
             }
         }
         Attachment { feed: Some(self.clone()), epoch }
+    }
+
+    /// Makes the strip again soon (after the pump's gap), though the host has no news. Nothing while no pump runs.
+    pub fn wake(&self) {
+        if let Some(p) = self.lock().pump.as_ref() {
+            // (a wake already waiting is enough)
+            let _ = p.wake.try_send(());
+        }
     }
 
     /// Ends the pump, forgets the host, and tells the subscribers the snapshot is gone. Safe to call at any time and twice.
@@ -624,7 +667,8 @@ impl Drop for Attachment {
     }
 }
 
-fn run_pump(feed: Arc<Feed>, port: Arc<dyn HostPort>, events: Receiver<TrayEvent>, quit: Receiver<()>, paths: Box<dyn PathResolver>, gap: Duration, epoch: u32) {
+#[allow(clippy::too_many_arguments)]
+fn run_pump(feed: Arc<Feed>, port: Arc<dyn HostPort>, events: Receiver<TrayEvent>, quit: Receiver<()>, wake: Receiver<()>, paths: Box<dyn PathResolver>, gap: Duration, epoch: u32) {
     let mut conv = Converter::new(paths).with_epoch(epoch);
     // (what the strip is made of, as counts: said in the log when it changes, so that a run tells whether the duplicate rule found
     // anything (`left_out`) and how many icons are Explorer's own or carry a GUID, which is what the rule goes by)
@@ -653,9 +697,11 @@ fn run_pump(feed: Arc<Feed>, port: Arc<dyn HostPort>, events: Receiver<TrayEvent
                     return;
                 }
             }
+            recv(wake) -> _ => {}
         }
         // everything queued is one rebuild; hints are read BEFORE the model so that a change that lands meanwhile wakes us again
         while events.try_recv().is_ok() {}
+        while wake.try_recv().is_ok() {}
         rebuild(&mut conv);
     }
 }
@@ -812,6 +858,34 @@ mod tests {
         assert!(right.contains("\"dock-volume\"") && right.contains("\"dock-network\""));
         assert!(right.contains("\"dock-battery\""), "the battery button (issue 149)");
         assert_eq!(OWN_BUTTONS, OwnButtons { volume: true, network: true, power: true });
+        // the island says which it draws (issue 2741: a hidden button's Windows icon is back in the strip)
+        assert!(right.contains("tray_feed::set_island_buttons("));
+    }
+
+    /// Issue 2741: each of the island's buttons is told apart, and all on is what the strip assumes before the island says.
+    #[test]
+    fn the_island_buttons_go_through_their_bits_unchanged() {
+        for bits in 0..16u8 {
+            let (b, sec) = buttons_of_bits(bits);
+            assert_eq!(button_bits(b, sec), bits);
+        }
+        assert_eq!(buttons_of_bits(VOLUME | NETWORK | POWER | SECURITY), (OWN_BUTTONS, true));
+        assert_eq!(buttons_of_bits(NETWORK), (OwnButtons { volume: false, network: true, power: false }, false));
+    }
+
+    /// Issue 2741: a converter that follows the island leaves Windows' own volume icon out while the island has its button, and keeps
+    /// it once the button is hidden (a converter of its own each time, so that the path cache plays no part).
+    #[test]
+    fn a_hidden_island_button_brings_windows_own_icon_back() {
+        let h = FakeHost::new(false);
+        h.add(&system_spec(1, 10, "explorer.exe", own_icons::SystemIcon::Volume));
+        let shown = |buttons: Option<(OwnButtons, bool)>| {
+            let mut c = Converter::new(table(&[(10, "C:\\Windows\\explorer.exe")]).0).with_buttons(OWN_BUTTONS, "C:\\Windows");
+            c.buttons = buttons;
+            c.convert(&h.view.snapshot()).len()
+        };
+        assert_eq!(shown(Some((OWN_BUTTONS, true))), 0, "the island draws a volume button: Windows' icon is left out");
+        assert_eq!(shown(Some((OwnButtons { volume: false, ..OWN_BUTTONS }, true))), 1, "the volume button is hidden: Windows' icon is back");
     }
 
     #[test]
