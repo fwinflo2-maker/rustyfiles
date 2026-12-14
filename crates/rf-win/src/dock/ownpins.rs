@@ -200,6 +200,9 @@ impl PinFile {
                         return false;
                     }
                     if has_app_identity && p.aumid.as_deref() != Some(key.as_str()) {
+                        if p.aumid.is_none() && args.is_some_and(|app_args| app_args.trim().is_empty()) {
+                            return true;
+                        }
                         return match (args, &p.launch) {
                             (Some(app_args), LaunchRec::Exe { args: pin_args, .. }) => !app_args.trim().is_empty() && app_args == pin_args,
                             _ => false,

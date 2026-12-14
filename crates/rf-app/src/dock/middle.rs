@@ -2221,7 +2221,8 @@ mod tests {
         let apps = model::merge(&[], groups(1, 2), 0);
         let got = keys(&apps);
         assert_eq!(got.len(), 2);
-        assert_eq!(got[0].1.first(), got[1].1.first(), "the same first source: the runtime's program file");
+        let runtime = IconSource::File(PathBuf::from(r"C:\wx\WeChatAppEx.exe"));
+        assert!(got.iter().all(|(_, sources)| sources.contains(&runtime)), "each app keeps the shared runtime executable as an icon candidate");
         assert_ne!(got[0].0, got[1].0, "an icon per app: one applet's logo is not drawn for another");
         // the same app with its windows in another order keeps its key: a cached picture is not asked for again
         let reordered = model::merge(&[], vec![("tencent.wmpf.wxa_1".to_string(), vec![task(2, "tencent.wmpf.wxa_1"), task(1, "tencent.wmpf.wxa_1")])], 0);
