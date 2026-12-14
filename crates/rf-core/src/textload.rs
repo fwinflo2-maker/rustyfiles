@@ -61,6 +61,20 @@ pub fn detect_and_decode(bytes: &[u8]) -> (String, &'static str) {
     (s.into_owned(), enc.name())
 }
 
+/// `text` in the encoding `original` was read in by [`detect_and_decode`], with its byte order mark if it had one (issue 1914:
+/// a block copied into a compared file). `None` when that cannot be done exactly: a character the encoding has no place for
+/// (encoding_rs would write it as `&#…;`), or an encoding it does not write (UTF-16, which it turns into UTF-8).
+pub fn encode_like(text: &str, original: &[u8]) -> Option<Vec<u8>> {
+    let (enc, bom) = detect(&original[..original.len().min(SNIFF)]);
+    let (bytes, used, unmappable) = enc.encode(text);
+    if unmappable || used != enc {
+        return None;
+    }
+    let mut out = original[..bom].to_vec();
+    out.extend_from_slice(&bytes);
+    Some(out)
+}
+
 /// Satır satır okunan metin dosyası. Satır başları arka planda dizinlenir; dizinlenmiş her
 /// satır hemen okunabilir.
 pub struct TextFile {
@@ -274,5 +288,42 @@ mod tests {
         assert_eq!(f.line_count(), 3);
         assert_eq!(f.line(2).unwrap(), "üç");
         let _ = std::fs::remove_file(&path);
+    }
+
+    mod encode_like {
+        use super::super::{detect_and_decode, encode_like};
+
+        /// Read as `detect_and_decode` reads it and written back unchanged: the same bytes.
+        fn round_trip(bytes: &[u8]) -> Option<Vec<u8>> {
+            encode_like(&detect_and_decode(bytes).0, bytes)
+        }
+
+        #[test]
+        fn a_text_goes_back_to_the_same_bytes_with_its_bom() {
+            let plain = "fn main() {}\r\nlet é = 1;\r\n".as_bytes();
+            assert_eq!(round_trip(plain).as_deref(), Some(plain));
+            let bom = [&[0xEF, 0xBB, 0xBF][..], "a\nb\n".as_bytes()].concat();
+            assert_eq!(round_trip(&bom), Some(bom.clone()));
+            assert_eq!(encode_like("x\n", &bom), Some([&[0xEF, 0xBB, 0xBF][..], b"x\n"].concat()));
+        }
+
+        #[test]
+        fn a_one_byte_encoding_keeps_its_accents() {
+            // windows-1252 / latin-1: "café crème à la française"
+            let text: String = std::iter::repeat("café crème à la française, déjà vu\n").take(40).collect();
+            let latin: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+            let (read, enc) = detect_and_decode(&latin);
+            assert_ne!(enc, "UTF-8");
+            assert_eq!(read, text);
+            assert_eq!(encode_like(&read, &latin), Some(latin.clone()));
+            // a character it has no place for: nothing is written
+            assert_eq!(encode_like(&format!("{read}日本\n"), &latin), None);
+        }
+
+        #[test]
+        fn utf16_is_not_written() {
+            let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("a\nb\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+            assert_eq!(round_trip(&utf16), None);
+        }
     }
 }

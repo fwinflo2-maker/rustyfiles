@@ -203,9 +203,23 @@ impl LookManager {
     }
 
     pub fn close(cx: &mut App) {
-        Self::with_active(cx, |_, w, _| w.remove_window());
+        // changes not saved in the window: it stays and asks about them (issue 1914)
+        if Self::with_active(cx, |v, w, cx| v.close_window(w, cx)) == Some(false) {
+            return;
+        }
         Self::global(cx).active = None;
         Self::report_windows(cx);
+    }
+
+    /// A window holding changes not saved asks about them (issue 1914): then nothing quits.
+    pub fn asks_before_quitting(cx: &mut App) -> bool {
+        let m = Self::global(cx);
+        let handles: Vec<_> = m.active.iter().chain(m.pinned.iter()).copied().collect();
+        let mut asks = false;
+        for h in handles {
+            asks |= h.update(cx, |v, _, cx| v.asks_about_changes(cx)).unwrap_or(false);
+        }
+        asks
     }
 
     pub fn reload(cx: &mut App) {

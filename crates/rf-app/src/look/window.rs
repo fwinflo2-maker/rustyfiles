@@ -214,9 +214,12 @@ impl LookWindow {
                 return;
             }
             if cx.global::<LookSettings>().look_close_on_lost_focus {
-                window.remove_window();
+                this.close_window(window, cx);
             }
         })];
+        // Alt+F4 and the title bar's close button: changes not saved are asked about first (issue 1914)
+        let me = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| me.update(cx, |v, cx| !v.asks_about_changes(cx)).unwrap_or(true));
         // Windows' light / dark switch: the tooltips and the other toolkit widgets follow it (issue 954)
         subs.push(cx.observe_window_appearance(window, |_: &mut Self, _, cx| {
             crate::settings::follow_system_appearance(cx);
@@ -265,7 +268,7 @@ impl LookWindow {
                         return;
                     }
                     if close {
-                        let _ = cx.update(|window, _| window.remove_window());
+                        let _ = this.update_in(cx, |v, window, cx| v.close_window(window, cx));
                         return;
                     }
                 }
@@ -451,7 +454,9 @@ impl LookWindow {
             while rx.next().await.is_some() {
                 let now = stamp(&path);
                 let auto = this.update(cx, |_, cx| cx.global::<LookSettings>().look_auto_reload).unwrap_or(false);
-                let reload = should_reload(auto, last.is_some(), now.is_some(), now != last);
+                // changes not saved are kept: the file is not read again under them (issue 1914)
+                let unsaved = this.update(cx, |v, cx| v.viewer.unsaved(cx)).unwrap_or(false);
+                let reload = !unsaved && should_reload(auto, last.is_some(), now.is_some(), now != last);
                 last = now;
                 if reload {
                     let _ = this.update_in(cx, |v, window, cx| {
@@ -465,6 +470,9 @@ impl LookWindow {
     }
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_about_changes(cx) {
+            return;
+        }
         self.path = path;
         self.other = None;
         self.reload_viewer(true, window, cx);
@@ -472,6 +480,9 @@ impl LookWindow {
 
     /// Shows two files side by side; the next `set_path` goes back to one.
     pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_about_changes(cx) {
+            return;
+        }
         self.path = left;
         self.other = Some(right);
         self.reload_viewer(true, window, cx);
@@ -479,7 +490,32 @@ impl LookWindow {
 
     /// F5 / Yeniden yükle: aynı dosya, aynı boyut.
     pub(crate) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asks_about_changes(cx) {
+            return;
+        }
         self.reload_viewer(false, window, cx);
+    }
+
+    /// The viewer holds changes not saved (issue 1914): it asks what to do with them, and the window keeps it (true).
+    pub(crate) fn asks_about_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        let asks = self.viewer.ask_before_closing(cx);
+        if asks {
+            // asked from rustyfiles (Space, another selection), the question would be behind it: in front, without the keyboard
+            if !self.topmost {
+                rf_win::look::win::raise_without_focus(self.hwnd);
+            }
+            cx.notify();
+        }
+        asks
+    }
+
+    /// Closes the window, unless the viewer asks about changes not saved first (issue 1914). Whether it closed.
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.asks_about_changes(cx) {
+            return false;
+        }
+        window.remove_window();
+        true
     }
 
     pub(crate) fn set_topmost(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -628,9 +664,9 @@ impl LookWindow {
                 self.button("look-openwith", L::SquareArrowOutUpRight, t!("Birlikte aç").into(), false, p)
                     .on_click(cx.listener(|v, _, _, _| v.open_with())),
             )
-            .child(self.button("look-open", L::ExternalLink, run_tip, false, p).on_click(cx.listener(|v, _, window, _| {
+            .child(self.button("look-open", L::ExternalLink, run_tip, false, p).on_click(cx.listener(|v, _, window, cx| {
                 v.open_file();
-                window.remove_window();
+                v.close_window(window, cx);
             })))
             .when(show_reload, |d| {
                 d.child(self.button("look-reload", L::RefreshCw, t!("Yeniden yükle").into(), false, p).on_click(cx.listener(|v, _, window, cx| {
@@ -642,6 +678,9 @@ impl LookWindow {
                 cx.notify();
             })));
         TitleBar::new()
+            .on_close_window(cx.listener(|v, _, window, cx| {
+                v.close_window(window, cx);
+            }))
             .h(theme::TITLEBAR_H)
             .bg(if overlay { hsla(0., 0., 0., 0.55) } else { p.titlebar_bg })
             .border_color(gpui_kit::transparent_black())
@@ -798,8 +837,9 @@ impl Render for LookWindow {
                     if v.viewer.on_key(k, m, window, cx) {
                         cx.notify();
                     } else if k == "w" && m.control && !m.alt && !m.shift && !m.platform {
-                        // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292)
-                        window.remove_window();
+                        // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292); changes not saved are
+                        // asked about first (issue 1914)
+                        v.close_window(window, cx);
                     } else if k == "c" && m.control && !m.alt && !m.shift && !m.platform {
                         // Ctrl+C copies what is selected in the text the toolkit draws (Markdown, an e-mail); the toolkit's own Ctrl+C
                         // works only while that text has the keyboard focus, which this window's own focus can take back (when it comes to the
@@ -815,10 +855,12 @@ impl Render for LookWindow {
                     return;
                 }
                 match k {
-                    "escape" | "space" => window.remove_window(),
+                    "escape" | "space" => {
+                        v.close_window(window, cx);
+                    }
                     "enter" => {
                         v.open_file();
-                        window.remove_window();
+                        v.close_window(window, cx);
                     }
                     "f11" => window.toggle_fullscreen(),
                     "f5" => v.reload(window, cx),

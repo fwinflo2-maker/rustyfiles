@@ -133,6 +133,15 @@ pub trait Viewer: 'static {
         false
     }
     fn cleanup(&mut self) {}
+    /// Changes made in the viewer and not saved yet (issue 1914: blocks copied between two compared files): the window does not
+    /// replace the viewer then (another file, a reload).
+    fn unsaved(&self, _cx: &App) -> bool {
+        false
+    }
+    /// The window is about to close: with changes not saved, the viewer asks what to do with them and the window stays (true).
+    fn ask_before_closing(&mut self, _cx: &mut App) -> bool {
+        false
+    }
 }
 
 /// Öncelik sırasıyla ilk işleyebilen görüntüleyici (eşit öncelikte kayıt sırası); hiçbiri yoksa Bilgi kartı.

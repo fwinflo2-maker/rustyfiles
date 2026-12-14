@@ -159,7 +159,9 @@ fn handle(msg: Msg, cx: &mut App) {
         }
         Msg::Quit => {
             // A standalone rustyfiles picker can send Quit as it hands back the save path.
-            if cx.default_global::<PngSaves>().request_quit() {
+            if LookManager::asks_before_quitting(cx) {
+                // changes not saved in a comparison: it asks about them instead (issue 1914)
+            } else if cx.default_global::<PngSaves>().request_quit() {
                 quit(cx);
             } else {
                 log::debug!("look: waiting for pending PNG saves before quitting");
