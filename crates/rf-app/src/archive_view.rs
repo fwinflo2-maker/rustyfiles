@@ -21,8 +21,21 @@ pub fn is_browsable(p: &Path) -> bool {
         || (n.ends_with(".001") && rf_archive::is_supported(p))
 }
 
-const ARCHIVE_SUFFIXES: [&str; 18] =
-    [".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.bz2", ".tbz2", ".tbz", ".jar", ".apk", ".nupkg", ".vsix", ".rar", ".iso"];
+const ARCHIVE_SUFFIXES: [&str; 20] =
+    [".zip", ".7z", ".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.bz2", ".tbz2", ".tbz", ".jar", ".war", ".ear", ".apk", ".nupkg", ".vsix", ".rar", ".iso"];
+
+/// Zip-based packages that belong to their own program: a `.jar` starts with Java, a `.vsix`
+/// installs into the editor, as a double click in Explorer has it. They stay browsable (the
+/// right-click menu opens them as archives), but a double click opens them with the program
+/// Windows has for them instead of browsing inside.
+const PACKAGE_SUFFIXES: [&str; 6] = [".jar", ".war", ".ear", ".apk", ".nupkg", ".vsix"];
+
+/// Whether a double click on `p` opens it with its own program rather than browsing it as an
+/// archive (see [`PACKAGE_SUFFIXES`]). From the name alone; never opens the file.
+pub fn opens_with_own_app(p: &Path) -> bool {
+    let n = lower_name(p);
+    PACKAGE_SUFFIXES.iter().any(|s| n.len() > s.len() && n.ends_with(s))
+}
 
 fn lower_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
@@ -757,6 +770,24 @@ mod tests {
         assert_eq!(first_part(Path::new(r"C:\d\AmazingGame.zip.004")), Some(PathBuf::from(r"C:\d\AmazingGame.zip.001")));
         assert_eq!(first_part(Path::new("backup.7z.0012")), Some(PathBuf::from("backup.7z.0001")));
         assert_eq!(first_part(Path::new("backup.7z.001")), None);
+    }
+
+    #[test]
+    fn packages_open_with_their_own_app_but_stay_browsable() {
+        for name in ["app.jar", "app.WAR", "app.ear", "app.apk", "app.nupkg", "app.vsix"] {
+            let p = Path::new(name);
+            assert!(opens_with_own_app(p), "{name}");
+            assert!(is_browsable_by_name(p), "{name}");
+        }
+        // plain archives still browse on a double click, and other files are neither
+        for name in ["a.zip", "a.7z", "a.rar", "a.tar.gz", "a.iso"] {
+            let p = Path::new(name);
+            assert!(is_browsable_by_name(p) && !opens_with_own_app(p), "{name}");
+        }
+        for name in ["notes.txt", "app.jar2", "xjar", ".jar"] {
+            let p = Path::new(name);
+            assert!(!opens_with_own_app(p), "{name}");
+        }
     }
 
     #[test]

@@ -406,6 +406,12 @@ impl FolderView {
             open_row = Some(v.len());
             v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_selected(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
         }
+        // a package opens with its own program on a double click, so browsing inside it gets
+        // its own row here, whatever the new-tab and new-window rows are set to
+        if single_archive && crate::archive_view::opens_with_own_app(&items[0]) {
+            let p = items[0].clone();
+            v.push(Item::action(t!("Arşiv olarak aç"), icon(L::FileArchive), act(me, move |v, _, cx| v.navigate(Location::Path(p.clone()), cx))));
+        }
         // the commands of the file's own type go here, right below Open (see `raise`)
         let mut type_at = v.len();
         if single_dir || single_archive {

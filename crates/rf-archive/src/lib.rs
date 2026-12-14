@@ -304,11 +304,20 @@ const SUFFIXES: &[(&str, Kind)] = &[
     (".cbr", Kind::Rar),
     (".cb7", Kind::SevenZ),
     (".cbt", Kind::Tar),
+    // zip-based packages: Java archives, Android packages, NuGet and VS Code extensions. They are
+    // read as zip so they can be browsed and extracted; a double click still opens them with
+    // their own program, as in Explorer (the folder view decides that, not the engine)
+    (".jar", Kind::Zip),
+    (".war", Kind::Zip),
+    (".ear", Kind::Zip),
+    (".apk", Kind::Zip),
+    (".nupkg", Kind::Zip),
+    (".vsix", Kind::Zip),
 ];
 
 /// Extensions (without dot) that [`list`] / [`extract`] can read.
 pub fn formats() -> &'static [&'static str] {
-    &["zip", "7z", "rar", "iso", "tar", "tar.gz", "tgz", "tar.zst", "tzst", "tar.xz", "txz", "tar.bz2", "tbz2", "tbz", "gz", "xz", "zst", "bz2", "001", "cbz", "cbr", "cb7", "cbt"]
+    &["zip", "7z", "rar", "iso", "tar", "tar.gz", "tgz", "tar.zst", "tzst", "tar.xz", "txz", "tar.bz2", "tbz2", "tbz", "gz", "xz", "zst", "bz2", "001", "cbz", "cbr", "cb7", "cbt", "jar", "war", "ear", "apk", "nupkg", "vsix"]
 }
 
 /// Whether `path` has an extension we can read.
@@ -3292,5 +3301,13 @@ mod tests {
     fn formats_listed() {
         assert!(formats().contains(&"7z") && formats().contains(&"tar.zst"));
         assert!(is_supported(Path::new("a.TAR.GZ")) && !is_supported(Path::new("a.docx")));
+        // the zip-based packages read as zip, so browsing one no longer fails as unsupported
+        for name in ["a.jar", "a.WAR", "a.ear", "a.apk", "a.nupkg", "a.vsix"] {
+            assert!(is_supported(Path::new(name)), "{name}");
+            assert_eq!(kind_of_name(&name.to_lowercase()), Some(Kind::Zip), "{name}");
+        }
+        for ext in ["jar", "war", "ear", "apk", "nupkg", "vsix"] {
+            assert!(formats().contains(&ext), "{ext}");
+        }
     }
 }

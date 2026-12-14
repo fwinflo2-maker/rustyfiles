@@ -7768,10 +7768,13 @@ impl FolderView {
             .filter(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.entries.iter().any(|x| *x.name == *n)));
         // (in an Open dialog an archive is a file to hand to the program, as in Explorer's: issue 283, a zip picked to upload
         // somewhere opened as a folder instead)
+        // a package (.jar, .apk, .vsix...) opens with its own program on a double click, as in
+        // Explorer; browsing inside it is the right-click menu's "Open as archive"
         let browse = !e.is_dir()
             && !self.picking
             && cx.global::<crate::settings::Settings>().browse_archives
-            && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path));
+            && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path))
+            && !crate::archive_view::opens_with_own_app(&path);
         let path = if browse { first.unwrap_or(path) } else { path };
         // an archive goes where the setting says (its own tab or window, or here as a folder)
         let archive_to = if e.is_dir() { crate::settings::ArchiveOpen::Here } else { cx.global::<crate::settings::Settings>().archives_open_in };

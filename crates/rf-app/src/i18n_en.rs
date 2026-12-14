@@ -150,6 +150,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Uygulama", "Application"),
     ("Kısayol", "Shortcut"),
     ("Arşiv", "Archive"),
+    ("Arşiv olarak aç", "Open as archive"),
     ("Sıkıştırılmış arşiv", "Compressed archive"),
     ("Hızlı dosya yöneticisi", "Fast file manager"),
     ("Dal değiştirilemedi: yerel değişiklikler çakışıyor. Değişiklikleri saklayın ya da atın.", "Could not switch branches: local changes conflict. Stash or discard them first."),
