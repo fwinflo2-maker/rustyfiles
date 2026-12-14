@@ -17,7 +17,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::addons::{self, AddonInfo, Manifest};
-use crate::settings_view::{button, card, section};
+use crate::settings_view::{button, card, card_body_marked, section, shell};
 use crate::t;
 use crate::theme::Palette;
 
@@ -68,6 +68,8 @@ fn load(cx: &mut App) {
 fn description(id: &str) -> Option<&'static str> {
     match id {
         "hyperdownload" => Some(t!("İndirme yöneticisi: bir dosyayı birçok bağlantıyla birden indirir, duraklatılıp kaldığı yerden sürdürülür; torrent ve magnet bağlantılarını da indirir")),
+        "hypertask" => Some(t!("Görev yöneticisi: çalışan işlemler, hizmetler ve işlemci, bellek, disk, ağ ve ekran kartı kullanımı")),
+        "inalterm" => Some(t!("Terminal: bölünmüş paneller, dosya ağacı, HyperGlass ve Zed temaları")),
         _ => None,
     }
 }
@@ -508,6 +510,29 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             }
             (None, Some(h)) => {
                 let mut row = h_flex().gap_2();
+                // a program of its own (HyperTask): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
+                // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
+                if id != crate::hyperdownload::ID
+                    && let Some(exe) = addons::program(&id)
+                {
+                    row = row.child(button(SharedString::from(format!("addon-open-{id}")), p, t!("Aç"), move |_, cx| {
+                        // (the add-on takes rustyfiles' theme and language for its first frame: HyperTask's README)
+                        let s = cx.global::<crate::settings::Settings>();
+                        let theme = match s.theme {
+                            crate::settings::ThemePref::System => "system",
+                            crate::settings::ThemePref::Light => "light",
+                            crate::settings::ThemePref::Dark => "dark",
+                            crate::settings::ThemePref::Black => "black",
+                        };
+                        let args = ["--theme".to_string(), theme.to_string(), "--lang".to_string(), s.language.code().to_string()];
+                        let exe = exe.clone();
+                        std::thread::spawn(move || {
+                            if let Err(e) = std::process::Command::new(&exe).args(&args).spawn() {
+                                log::warn!("add-on: could not start {}: {e}", exe.display());
+                            }
+                        });
+                    }));
+                }
                 if available && addons::newer(&info.version, &h.version) {
                     let i = info.clone();
                     row = row.child(button(SharedString::from(format!("addon-update-{id}")), p, t!("Güncelle"), move |_, cx| install(i.clone(), cx)));
@@ -521,9 +546,21 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             }
             (None, None) => div().into_any_element(),
         };
-        out.push(card(p, L::Download, &info.name, Some(&desc), control));
+        out.push(
+            shell(p)
+                .child(card_body_marked(p, L::Download, info.name.clone().into(), info.experimental, Some(desc.into()), Some(control)))
+                .into_any_element(),
+        );
         if id == crate::hyperdownload::ID && have.is_some() {
             out.push(download_folder_card(p, cx));
+            let own = cx.global::<crate::settings::Settings>().hd_own_window;
+            out.push(card(
+                p,
+                L::PictureInPicture2,
+                t!("İndirilenler ayrı pencerede açılsın"),
+                Some(t!("Kenar çubuğundaki HyperDownload satırı, sayfayı sekme yerine kendi penceresinde açar")),
+                crate::settings_view::switch("hd-own-window", p, own, move |_, cx| crate::settings::update(cx, |s| s.hd_own_window = !own)),
+            ));
             out.extend(extension_card(&info, p, cx));
         }
         let source = info.source.clone();

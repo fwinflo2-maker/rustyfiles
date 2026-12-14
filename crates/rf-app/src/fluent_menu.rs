@@ -213,13 +213,26 @@ pub enum Pending {
     Failed,
 }
 
-/// The menu's width: narrower with compact menus, whose text is smaller.
+/// The menu's width: narrower with compact menus, whose text is smaller. Like the rows it follows Settings › Appearance › "Text size".
 fn menu_w() -> f32 {
-    if crate::settings::compact_menus() { 280. } else { 300. }
+    sized(if crate::settings::compact_menus() { 280. } else { 300. })
 }
 /// The quick bar's height: lower with compact menus.
 fn quick_h() -> f32 {
-    if crate::settings::compact_menus() { 37. } else { 45. }
+    sized(if crate::settings::compact_menus() { 37. } else { 45. })
+}
+/// A measure given at the usual text size, at the one chosen in Settings › Appearance › "Text size", in whole pixels.
+fn sized(v: f32) -> f32 {
+    (v * crate::settings::text_scale()).round()
+}
+/// A menu's icon: 16 px at the usual text size, growing and shrinking with the text it stands beside. (The leading column of ticks
+/// and side buttons keeps its 22 px, and its icons theirs: the rows' icons line up across it.)
+fn icon_size() -> Pixels {
+    px(sized(16.))
+}
+/// The text of compact menus: Windows' 12 px at the usual text size.
+fn compact_text() -> Pixels {
+    px(12. * crate::settings::text_scale())
 }
 const EDGE: f32 = 8.;
 const HOVER_DELAY: Duration = Duration::from_millis(220);
@@ -390,7 +403,7 @@ fn show_ex(
 
     // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
     // menu inside the window.
-    if std::env::var_os("RF_INWINDOW_MENU").is_none() {
+    if !in_window_menus() {
         let anchor = window.bounds().origin + pos;
         let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
         let display = crate::theme::popup_display(window, cx);
@@ -419,9 +432,21 @@ fn show_ex(
     view
 }
 
+/// Menus drawn inside the window instead of in popup windows of their own: with RF_INWINDOW_MENU=1, and always on Linux, where a
+/// Wayland program cannot place a window of its own: the compositor put every menu where it puts any new window (Hyprland tiled
+/// it beside the app, issue 2).
+pub fn in_window_menus() -> bool {
+    cfg!(target_os = "linux") || std::env::var_os("RF_INWINDOW_MENU").is_some()
+}
+
 /// Whether any menu is open (toolbar buttons hide their tooltips meanwhile).
 pub fn is_open(cx: &App) -> bool {
     host(cx).is_some()
+}
+
+/// Whether `view` is the menu that is open now (a menu that was replaced or closed is not).
+pub fn is_showing(view: &Entity<MenuView>, cx: &App) -> bool {
+    host(cx).is_some_and(|h| h.view == *view)
 }
 
 /// Whether an open menu belongs to `window`.
@@ -718,6 +743,11 @@ fn open_level(
         } else {
             theme::window_material(background)
         },
+        // GPUI draws a window that is not the active one at 30 frames a second at most (`inactive_frame_interval`, 33 ms), and a
+        // submenu's window never is: the keys stay with the first level. Its highlight then came up to 33 ms after the pointer and
+        // its glide ran in three or four steps, two rows behind a moving pointer (Discord, 2026-12-10: measured with the pointer of a
+        // real hand, the first level drew every 3 ms and the submenu every 33 ms). A menu's window lives only while the menu is open.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let r = cx.open_window(opts, move |w, cx| {
@@ -729,6 +759,10 @@ fn open_level(
                 }
                 rf_win::window::set_dark_mode(h.hwnd.get(), dark);
                 crate::glass::keep_out_of_capture(h.hwnd.get());
+                // A submenu never takes the focus, and Windows draws an inactive window's Acrylic flat grey.
+                if !focus {
+                    rf_win::window::look_active(h.hwnd.get());
+                }
             }
         }
         cx.new(|cx| LevelView::new(view, level, liquid.then_some(dark), opaque, w, cx))
@@ -764,6 +798,8 @@ impl LevelView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // Settings › Appearance › "Text size": a window of its own does not get the main window's base size, which its texts are given in
+        window.set_rem_size(px(crate::settings::text_rem()));
         let subs = vec![
             cx.observe(&menu, |_, _, cx| cx.notify()),
             // clicking anywhere outside the menu's windows closes it
@@ -949,6 +985,21 @@ fn level_height(items: &[Item], quick: bool, m: &Metrics) -> f32 {
     m.pad_y * 2. + if quick { quick_h() } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
 }
 
+/// Where the first level of a menu of height `h` stands inside `ay..=bottom` when it is opened at `py`: below the pointer when it
+/// fits there, above it when it does not, and never off the area. A click within `EDGE` of the top edge used to fall in the "does
+/// not fit below" branch and land on the *bottom* edge, a screen away from the pointer (issue 1795).
+fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
+    let y = if py + h > bottom - EDGE { py - h } else { py };
+    y.clamp(ay + EDGE, (bottom - EDGE - h).max(ay + EDGE))
+}
+
+fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
+    match (open.first(), inlined_at) {
+        (Some(&open_ix), Some(at)) => open_ix < at,
+        _ => false,
+    }
+}
+
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -964,10 +1015,14 @@ impl MenuView {
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
         let items = items.clone();
+        let mut at = None;
         let mut root: Vec<Item> = Vec::with_capacity(self.root.len() + items.len());
-        for it in self.root.iter() {
+        for (i, it) in self.root.iter().enumerate() {
             match it {
-                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => root.extend(items.iter().cloned()),
+                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => {
+                    at.get_or_insert(i);
+                    root.extend(items.iter().cloned());
+                }
                 other => root.push(other.clone()),
             }
         }
@@ -977,7 +1032,16 @@ impl MenuView {
         }
         self.root = Rc::new(root);
         self.root_gen += 1;
-        self.open.clear();
+        // keep an open submenu above the inlined placeholder (e.g. Sort or Group on a slow phone background while "more" arrives at
+        // the end, issue 1084), as `set_pending` does when a held-back row joins at the end
+        if !keep_open_before_inlined(&self.open, at) {
+            self.open.clear();
+        }
+        if let Some((0, hl)) = self.hl
+            && hl >= self.root.len()
+        {
+            self.hl = None;
+        }
         self.glides.borrow_mut().clear();
         cx.notify();
     }
@@ -1132,6 +1196,11 @@ impl MenuView {
                     self.hl = Some((self.open.len(), usize::MAX));
                 }
                 self.skip_to_selectable(if key == "down" { 1 } else { -1 }, cx);
+                // a list taller than the screen scrolls with the highlight (discussion 1868: only the mouse moved it). In the liquid
+                // look the highlight's capsule is the list's first child, so the rows come one later.
+                if let Some((lv, ix)) = self.hl {
+                    self.scroll_of(lv).scroll_to_item(ix + usize::from(self.liquid));
+                }
                 cx.notify();
             }
             "right" => {
@@ -1221,8 +1290,8 @@ impl MenuView {
                 div()
                     .id(("mq", i))
                     .when(explorer_toolbar, |d| d.flex_1())
-                    .when(!explorer_toolbar, |d| d.w(px(36.)))
-                    .h(px(if crate::settings::compact_menus() { 28. } else { 32. }))
+                    .when(!explorer_toolbar, |d| d.w(px(sized(36.))))
+                    .h(px(sized(if crate::settings::compact_menus() { 28. } else { 32. })))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1235,15 +1304,15 @@ impl MenuView {
                             .on_click(cx.listener(move |_, _, window, cx| run_in_main(run.clone(), window, cx)))
                     })
                     .child(if self.original_icons {
-                        Icon::new(q.icon).size(px(16.)).into_any_element()
+                        Icon::new(q.icon).size(icon_size()).into_any_element()
                     } else if self.windows_icons {
                         lucide_menu_icon(icon, true, false, tint)
                     } else {
-                        Icon::new(q.icon).size(px(16.)).into_any_element()
+                        Icon::new(q.icon).size(icon_size()).into_any_element()
                     }),
             );
             if explorer_toolbar && i + 1 < self.quick.len() {
-                row = row.child(div().w(px(1.)).h(px(30.)).bg(p.divider));
+                row = row.child(div().w(px(1.)).h(px(sized(30.))).bg(p.divider));
             }
         }
         v_flex().child(row).child(div().h(px(1.)).mx(px(-liquid::metrics(self.liquid).pad_x)).bg(p.divider)).into_any_element()
@@ -1363,9 +1432,9 @@ impl MenuView {
                         .rounded(px(if self.liquid { m.hl_h / 2.0 } else { 4.0 }))
                         .hover(|d| d.bg(p.hover))
                         .active(|d| d.bg(p.pressed))
-                        .map(|d| if crate::settings::compact_menus() { d.text_size(px(12.)) } else { d.text_sm() })
+                        .map(|d| if crate::settings::compact_menus() { d.text_size(compact_text()) } else { d.text_sm() })
                         .text_color(p.text)
-                        .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(lucide_menu_icon(h.icon, self.windows_icons, self.original_icons, None)))
+                        .child(div().w(icon_size()).flex_shrink_0().flex().items_center().justify_center().child(lucide_menu_icon(h.icon, self.windows_icons, self.original_icons, None)))
                         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h.label.clone()))
                         .on_click(cx.listener(move |_, _, window, cx| run_in_main(run.clone(), window, cx)))
                 };
@@ -1387,8 +1456,10 @@ impl MenuView {
                     // this spacer, the 4 px gap and the half's 8 px come before it. The spacer was 16 px also for the ordinary menus, so
                     // both halves of "Rotate left / right" stood 8 px left of the other icons: issue 1161, after #796.)
                     // (compact menus keep no side column: their side buttons stand at the row's end)
+                    // (the paddings and gaps are given in rem, which follows Settings › Appearance › "Text size": the ordinary rows' come
+                    // to half a rem more than these, 8 px at the usual 16)
                     .when((side_col && !crate::settings::compact_menus()) || column, |d| {
-                        d.child(div().w(px(if crate::settings::compact_menus() { liquid::TICK_COL - 6. } else { liquid::TICK_COL + 2. })).flex_shrink_0())
+                        d.child(div().w(px(if crate::settings::compact_menus() { liquid::TICK_COL - 6. } else { liquid::TICK_COL - 6. + crate::settings::text_rem() / 2. })).flex_shrink_0())
                     })
                     .child(l)
                     .child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(p.divider))
@@ -1556,16 +1627,16 @@ fn row_content(
         MenuIcon::Tinted(l, c) => lucide_menu_icon(l, explorer_context, original_icons, Some(c)),
         MenuIcon::Image(img) => div()
             .when(!enabled, |d| d.opacity(0.45))
-            .child(gpui_kit::img(img).size(px(16.)))
+            .child(gpui_kit::img(img).size(icon_size()))
             .into_any_element(),
         MenuIcon::Mask(mask) => {
             let color = if enabled { p.text } else { p.text_tertiary };
             match shell_mask_image(&mask, color, cx) {
-                Some(img) => div().child(gpui_kit::img(img).size(px(16.))).into_any_element(),
+                Some(img) => div().child(gpui_kit::img(img).size(icon_size())).into_any_element(),
                 None => div().into_any_element(),
             }
         }
-        MenuIcon::Dot(c) => div().size(px(10.)).rounded_full().bg(c).into_any_element(),
+        MenuIcon::Dot(c) => div().size(px(sized(10.))).rounded_full().bg(c).into_any_element(),
     };
     // Compact menus: Windows' 12 px text, the label 36 px from the edge. A row's side button stands at its end, before the shortcut,
     // instead of in the leading column, which is then there only for the ticks of a level that has them.
@@ -1574,7 +1645,7 @@ fn row_content(
     let lead = lead_side.is_some() || tick != liquid::TickSlot::None;
     h_flex()
         .h_full()
-        .map(|d| if compact { d.px_2().gap_2().text_size(px(12.)) } else { d.px_3().gap_3().text_sm() })
+        .map(|d| if compact { d.px_2().gap_2().text_size(compact_text()) } else { d.px_3().gap_3().text_sm() })
         .items_center()
         .text_color(if enabled { p.text } else { p.text_tertiary })
         // one leading column for both the side buttons and the ticks, at the leading edge (a column for each took
@@ -1584,33 +1655,37 @@ fn row_content(
                 .then(|| Icon::new(L::Check).size(px(14.)).text_color(if enabled { p.text } else { p.text_tertiary }).into_any_element());
             d.child(div().w(px(liquid::TICK_COL)).ml(px(-6.)).flex_shrink_0().flex().items_center().justify_center().children(lead_side.flatten().or(ticked)))
         })
-        .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
+        .child(div().w(icon_size()).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
         .children(end_side.map(|b| div().flex_shrink_0().flex().items_center().justify_center().child(b)))
         .children(hint.map(|h| div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(h)))
-        .when(sub, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_secondary)))
+        .when(sub, |d| d.child(Icon::new(L::ChevronRight).size(px(sized(12.))).text_color(p.text_secondary)))
         .into_any_element()
 }
 
-/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14.
+/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14. It folds inside the panel: a menu's
+/// window is the menu and nothing more, so a tip wider than the menu was cut off at the window's edge (issue 1878).
 fn menu_tooltip(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
-    let tooltip = gpui_kit::component::tooltip::Tooltip::new(tip.into());
-    if crate::settings::compact_menus() { tooltip.text_size(px(12.)).build(window, cx) } else { tooltip.build(window, cx) }
+    let tip = tip.into();
+    // (the panel's width less the tip's own margin and padding, and a little slack)
+    let room = px(menu_w() - 48.);
+    let tooltip = gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(room).child(tip.clone()));
+    if crate::settings::compact_menus() { tooltip.text_size(compact_text()).build(window, cx) } else { tooltip.build(window, cx) }
 }
 
 fn lucide_menu_icon(icon: L, explorer_context: bool, original_icons: bool, tint: Option<Hsla>) -> AnyElement {
     #[cfg(target_os = "windows")]
     if explorer_context && !original_icons {
         if let Some(glyph) = crate::icons::windows_theme_icon_glyph(icon) {
-            return crate::icons::windows_theme_glyph(glyph, px(16.));
+            return crate::icons::windows_theme_glyph(glyph, icon_size());
         }
     }
 
     if original_icons {
-        return Icon::new(icon).size(px(16.)).into_any_element();
+        return Icon::new(icon).size(icon_size()).into_any_element();
     }
 
-    let icon = Icon::new(icon).size(px(16.));
+    let icon = Icon::new(icon).size(icon_size());
     match tint {
         Some(color) => icon.text_color(color).into_any_element(),
         None => icon.into_any_element(),
@@ -1642,10 +1717,7 @@ impl MenuView {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
                     let mut x = if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
                     x = x.clamp(ax + EDGE, (right - EDGE - self.width()).max(ax + EDGE));
-                    let mut y = if py_ + h > bottom - EDGE { py_ - h } else { py_ };
-                    if y < ay + EDGE {
-                        y = (bottom - EDGE - h).max(ay + EDGE);
-                    }
+                    let y = menu_y(ay, bottom, py_, h);
                     (x, y)
                 }
                 Some(prev) => {
@@ -1985,5 +2057,42 @@ mod tests {
         assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
         assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
         assert!(light[7] > 200, "foreground stays visible");
+    }
+
+    #[test]
+    fn inlining_late_items_at_the_end_keeps_an_open_submenu_above_them() {
+        use super::keep_open_before_inlined;
+        assert!(keep_open_before_inlined(&[1], Some(5)));
+        assert!(keep_open_before_inlined(&[2, 0], Some(5)));
+        assert!(!keep_open_before_inlined(&[5], Some(5)));
+        assert!(!keep_open_before_inlined(&[6], Some(5)));
+        assert!(!keep_open_before_inlined(&[], Some(5)));
+        assert!(!keep_open_before_inlined(&[1], None));
+    }
+
+    /// Issue 1795: a right click in the top `EDGE` pixels of the screen (the very top of a maximized window) put the menu on the
+    /// screen's bottom edge instead of under the pointer.
+    #[test]
+    fn a_menu_opened_at_the_top_edge_stays_at_the_top() {
+        use super::menu_y;
+        let (ay, bottom, h) = (0., 1080., 600.);
+        for py in [0., 2., 7., 8.] {
+            assert_eq!(menu_y(ay, bottom, py, h), 8., "a click {py} px from the top: the menu hangs from the top edge");
+        }
+        assert_eq!(menu_y(ay, bottom, 100., h), 100., "past the margin the menu is under the pointer");
+    }
+
+    /// The rest of the placement: under the pointer when it fits, above it when it does not, never off the area.
+    #[test]
+    fn a_menu_stays_inside_the_area_around_the_pointer() {
+        use super::menu_y;
+        let (ay, bottom) = (0., 1080.);
+        assert_eq!(menu_y(ay, bottom, 1000., 600.), 400., "near the bottom it opens upwards");
+        assert_eq!(menu_y(ay, bottom, 500., 1064.), 8., "taller than the area: from the top edge, scrolling");
+        assert_eq!(menu_y(ay, bottom, 20., 300.), 20., "room below: under the pointer");
+        assert_eq!(menu_y(ay, bottom, -40., 600.), 8., "the pointer above the area: the top edge, not the bottom");
+        assert_eq!(menu_y(ay, bottom, 1200., 300.), 772., "the pointer below the area: the bottom edge, above it");
+        // a menu at a display that does not start at the screen's top (a monitor above the main one)
+        assert_eq!(menu_y(-1200., -120., -1190., 600.), -1190., "the pointer's own display is the area");
     }
 }

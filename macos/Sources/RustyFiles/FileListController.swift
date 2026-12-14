@@ -64,9 +64,20 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// The Home page, the same way.
     private var homeView: HomeView?
     private var diskView: DiskUsageView?
-    /// A page of the app's own (Settings, Home, Disk usage) fills the card.
-    private var pageShown: Bool { [settingsView as NSView?, homeView, diskView].contains { $0.map { !$0.isHidden } ?? false } }
+    /// HyperDownload's page.
+    private var downloadsView: DownloadsPageView?
+    /// A page of the app's own (Settings, Home, Disk usage, HyperDownload) fills the card.
+    private var pageShown: Bool { [settingsView as NSView?, homeView, diskView, downloadsView].contains { $0.map { !$0.isHidden } ?? false } }
     private let message = NSTextField(wrappingLabelWithString: "")
+    /// A search with nothing found yet: a turning wheel under "Searching…" in the empty list.
+    private let searchSpinner: NSProgressIndicator = {
+        let p = NSProgressIndicator()
+        p.style = .spinning
+        p.controlSize = .regular
+        p.isIndeterminate = true
+        p.isHidden = true
+        return p
+    }()
     private let display = ItemDisplay()
     private var geometry = ListGeometry()
     /// The glass lens under the selected row when exactly one row is selected; it slides from
@@ -249,7 +260,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         message.textColor = .secondaryLabelColor
         message.isHidden = true
 
-        [commandBar, header, scroll, tileScroll, status, message, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
+        [commandBar, header, scroll, tileScroll, status, message, searchSpinner, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
         for col in millerLeft + [millerNext] {
             col.isHidden = true
             col.icon = { [weak self] item, path in self?.display.icon(item, path: path) ?? NSImage() }
@@ -311,7 +322,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             return
         }
         var chain: [(URL, String)] = []
-        var child = url
+        // Rebuilt from the path: a root URL that came from mountedVolumeURLs is `file:///` in a form
+        // whose deletingLastPathComponent() gives "/..", "/../.." and never equals itself, so the
+        // loop below never stopped at "/" and the Columns view listed "/" in two side columns.
+        var child = URL(fileURLWithPath: url.path, isDirectory: true)
         for _ in 0..<2 {
             let parent = child.deletingLastPathComponent()
             guard parent.path != child.path else { break }
@@ -483,10 +497,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             }
         }
         message.frame = NSRect(x: 40, y: top + 40, width: b.width - 80, height: 80)
+        searchSpinner.frame = NSRect(x: message.frame.midX - 16, y: top + 72, width: 32, height: 32)
         layoutPrivacyButton()
         settingsView?.frame = card.bounds
         homeView?.frame = card.bounds
         diskView?.frame = card.bounds
+        downloadsView?.frame = card.bounds
 
         defer { placeListLens(animated: false) }
         let gutter = Metrics.gutter(listWidth: b.width)
@@ -711,6 +727,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         url = nil
         homeView?.isHidden = true
         diskView?.isHidden = true
+        downloadsView?.isHidden = true
         let v = settingsView ?? SettingsView()
         if settingsView == nil {
             settingsView = v
@@ -733,6 +750,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         archive = nil
         settingsView?.isHidden = true
         diskView?.isHidden = true
+        downloadsView?.isHidden = true
         let v = homeView ?? HomeView()
         if homeView == nil {
             homeView = v
@@ -750,6 +768,29 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     func reloadHome() { homeView?.reload() }
 
+    /// HyperDownload's page fills the card, as Settings does.
+    func showDownloads() {
+        setLoadingHold(false)
+        selectFirstIn = nil
+        displayedFolder = nil
+        url = nil
+        archive = nil
+        settingsView?.isHidden = true
+        homeView?.isHidden = true
+        diskView?.isHidden = true
+        let v = downloadsView ?? DownloadsPageView()
+        if downloadsView == nil {
+            downloadsView = v
+            card.addSubview(v)
+        }
+        v.frame = card.bounds
+        v.isHidden = false
+        v.start()
+        hideBrowserViews()
+        hideSidePanes()
+        selectionChanged()
+    }
+
     /// The disk usage page for `root` fills the card; returns the walk (the tab keeps it).
     func showDiskUsage(_ root: URL, scan: DiskScan?, onRescan: @escaping (DiskScan) -> Void) -> DiskScan {
         setLoadingHold(false)
@@ -759,6 +800,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         archive = nil
         settingsView?.isHidden = true
         homeView?.isHidden = true
+        downloadsView?.isHidden = true
         let v = diskView ?? DiskUsageView()
         if diskView == nil {
             diskView = v
@@ -781,7 +823,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var onDiskUsage: ((URL) -> Void)?
 
     private func hideSettings() {
-        let pages = [settingsView as NSView?, homeView as NSView?, diskView as NSView?].compactMap { $0 }.filter { !$0.isHidden }
+        let pages = [settingsView as NSView?, homeView as NSView?, diskView as NSView?, downloadsView as NSView?].compactMap { $0 }.filter { !$0.isHidden }
         guard !pages.isEmpty else { return }
         pages.forEach { $0.isHidden = true }
         commandBar.isHidden = false
@@ -864,11 +906,13 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         displayedFolder = folder
         self.url = url
         self.archive = archive
-        if isGathered != columnsGathered { rebuildColumns() }
+        if isGathered != columnsGathered || isCloudFolder != columnsCloud { rebuildColumns() }
         arrange(folder)
         hideSettings()
         loadColumnData(url)
         message.isHidden = true
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
         if card.subviews.contains(privacyButton) { privacyButton.isHidden = true }
         header.sortKey = sortKey
         header.ascending = ascending
@@ -952,8 +996,30 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         status.performance = ""
         message.stringValue = String(localized: "Loading…")
         message.isHidden = false
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
         card.needsLayout = true
         selectionChanged()
+    }
+
+    /// A search is walking the folders (`on`) or has finished: the status bar's arc turns, and while
+    /// nothing is found yet the empty list says "Searching…" with a wheel (or "Nothing found").
+    func showSearching(_ on: Bool) {
+        status.searching = on
+        let empty = (displayedFolder?.count() ?? 0) == 0
+        if on && empty {
+            message.stringValue = String(localized: "Searching…")
+            message.isHidden = false
+            searchSpinner.isHidden = false
+            searchSpinner.startAnimation(nil)
+        } else {
+            searchSpinner.stopAnimation(nil)
+            searchSpinner.isHidden = true
+            if !on, empty, url?.scheme == "rustyfiles", url?.path == "search" {
+                message.stringValue = String(localized: "Nothing found")
+                message.isHidden = false
+            }
+        }
     }
 
     func show(error text: String, at url: URL, needsAccess: Bool) {
@@ -971,6 +1037,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         (millerLeft + [millerNext]).forEach { $0.show(nil, showHidden: showHidden) }
         message.stringValue = text
         message.isHidden = false
+        searchSpinner.stopAnimation(nil)
+        searchSpinner.isHidden = true
         selectionChanged()
     }
 
@@ -980,10 +1048,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func rearrange() {
         guard let folder else { return }
-        let keep = selectedNames
+        // by item, not name: two search results can share a name (#1975)
+        let keep = folder.itemsAt(rows: selectedRows.map { UInt32($0) })
         arrange(folder)
         reloadItems()
-        let rows = IndexSet(keep.compactMap { folder.rowOf(name: $0).map(Int.init) })
+        let rows = IndexSet(folder.rowsOfItems(items: keep).map(Int.init))
         selectRows(rows, scrollToFirst: true)
         selectionChanged()
     }
@@ -1680,6 +1749,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var onFocus: (() -> Void)?
     /// Whether the columns were made for a gathered listing (with the Folder column).
     var columnsGathered = false
+    var columnsCloud = false
+
+    /// A folder of iCloud Drive or of a File Provider (Google Drive, Dropbox, OneDrive…): its
+    /// items can be online-only, so the list shows the Status column (issue 1719).
+    var isCloudFolder: Bool {
+        guard let url, url.isFileURL, archive == nil else { return false }
+        let lib = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library").path
+        let p = url.path
+        return p.hasPrefix(lib + "/CloudStorage/") || p.hasPrefix(lib + "/Mobile Documents/")
+    }
+
+    /// Whether an item's contents are still in the cloud (macOS marks it "dataless").
+    static func isOnlineOnly(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && st.st_flags & 0x4000_0000 != 0
+    }
     /// The grid's groups: the first row of each, and its title.
     var gridStarts: [Int] = [0]
     var gridTitles: [String] = []
@@ -1714,6 +1799,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 }
             } else if archive == nil && rows.count == 1 && DiskImages.isDiskImage(u) {
                 onOpenDiskImage?(u)
+            } else if archive == nil, rows.count == 1, let target = FinderAlias.folder(u) {
+                // a Finder alias of a folder opens that folder here, not in Finder (issue 2344)
+                (AppSettings.foldersInNewTab ? onOpenInNewTab : onOpenFolder)?(target)
             } else {
                 files.append(u)
             }
@@ -1814,7 +1902,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func sideColumnMenu(_ u: URL, isDir: Bool, isPackage: Bool) -> NSMenu {
         let b = MenuBuilder()
         b.add(String(localized: "Open"), "folder-open") { [weak self] in
-            if isDir && !isPackage { self?.onOpenFolder?(u) } else { NSWorkspace.shared.open(u) }
+            if isDir && !isPackage { self?.onOpenFolder?(u) } else if let target = FinderAlias.folder(u) { self?.onOpenFolder?(target) } else { NSWorkspace.shared.open(u) }
         }
         if isPackage {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
@@ -1956,6 +2044,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let hasFiles = !singleDir
         let exts = urls.map { $0.pathExtension.lowercased() }
         let allArchives = !urls.isEmpty && urls.allSatisfy { isArchive(path: $0.path) }
+
+        // a file found by a search: first of all, the way to the folder it is in
+        if let u = urls.first, urls.count == 1, url?.scheme == "rustyfiles", url?.path == "search" {
+            b.add(String(localized: "Show in folder"), "folder-search") { [weak self] in self?.onReveal?(u) }
+            b.separator()
+        }
 
         b.quick([
             ("scissors", String(localized: "Cut (⌘X)"), true, { [weak self] in self?.cutItems() }),
@@ -2318,8 +2412,18 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         cell.alignRight = col == .size
         cell.isLink = false
         cell.onClick = nil
+        cell.icon = nil
         cell.alphaValue = faded(item, row: row) ? 0.5 : 1
         switch col {
+        case .status:
+            // as on Windows: a cloud for online-only, a quiet check for what is on this Mac
+            if let path = folder.childPath(row: UInt32(row)), Self.isOnlineOnly(path) {
+                cell.icon = ("cloud", true)
+                cell.text = String(localized: "Online-only")
+            } else {
+                cell.icon = ("circle-check", false)
+                cell.text = String(localized: "Available on this device")
+            }
         case .modified: cell.text = display.date(item.modifiedMs)
         case .created: cell.text = item.createdMs > 0 ? display.date(item.createdMs) : ""
         case .tags: cell.text = tagsByName[item.name] ?? ""
@@ -2590,6 +2694,16 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             guard let text = event.characters, let c = text.unicodeScalars.first, text.unicodeScalars.count == 1,
                 c.value >= 0x21, !(0xF700...0xF8FF).contains(c.value) else { return false }
             onTypeToFilter?(text)
+        // Type-ahead ("find as you type", issue 2347): in Tiles, Cards and List a letter selects
+        // the next item whose name starts with what was typed, as the Windows list does
+        // (folder_view.rs on_typeahead). The table (Details, Columns) type-selects by itself, so
+        // this is the grid's share only; "Filters this folder" above keeps the letter first.
+        case _ where viewMode.isGrid && mods.subtracting([.shift, .capsLock]).isEmpty && !pageShown:
+            guard let text = event.characters, let c = text.unicodeScalars.first, text.unicodeScalars.count == 1,
+                c.value >= 0x21, !(0xF700...0xF8FF).contains(c.value) else { return false }
+            guard let folder = displayedFolder, let row = folder.typeaheadRow(typed: text, cursor: selectedRows.first.map(UInt32.init)) else { return true }
+            selectRows([Int(row)], scrollToFirst: true)
+            selectionChanged()
         default: return false
         }
         return true
@@ -2742,7 +2856,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tile.isSelected = item.isSelected
         tile.detailTip = AppSettings.hoverDetails ? { [weak self] in self?.hoverDetails(row: row) } : nil
         tile.onStripedLine = { [weak self, weak item] in item.map { self?.onStripedLine($0) ?? false } ?? false }
-        if AppSettings.showThumbnails, let thumb = ThumbnailCache.shared.cached(path) {
+        let thumbKey = ThumbnailCache.key(path, size: entry.size, modifiedMs: entry.modifiedMs)
+        item.thumbKey = thumbKey
+        if AppSettings.showThumbnails, let thumb = ThumbnailCache.shared.cached(thumbKey) {
             tile.picture.image = thumb
             tile.isThumbnail = true
         } else {
@@ -2750,8 +2866,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             tile.isThumbnail = false
             if !entry.isDir && AppSettings.showThumbnails && archive == nil {
                 let scale = collectionView.window?.backingScaleFactor ?? 2
-                ThumbnailCache.shared.request(path, scale: scale) { [weak item] image in
-                    guard let item, item.path == path else { return }
+                ThumbnailCache.shared.request(path, key: thumbKey, scale: scale) { [weak item] image in
+                    guard let item, item.thumbKey == thumbKey else { return }
                     item.tile.picture.image = image
                     item.tile.isThumbnail = true
                 }
@@ -2969,7 +3085,8 @@ extension FileListController {
     func rebuildColumns() {
         for c in table.tableColumns { table.removeTableColumn(c) }
         columnsGathered = isGathered
-        let cols = [ListColumn.name] + (isGathered ? [.folder] : []) + AppSettings.columns
+        columnsCloud = isCloudFolder
+        let cols = [ListColumn.name] + (isGathered ? [.folder] : []) + AppSettings.columns + (columnsCloud ? [.status] : [])
         for (i, col) in cols.enumerated() {
             let c = NSTableColumn(identifier: .init(col.rawValue))
             c.width = col.defaultWidth + (col == .name ? ListGeometry.lead : 0) + (i == cols.count - 1 ? geometry.trail : 0)

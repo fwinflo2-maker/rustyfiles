@@ -74,9 +74,9 @@ pub fn ready_line(win_key: bool, own_switcher: bool, combos: bool, log_only: boo
     if win_key {
         parts.push("a tap of the Windows key opens our Start panel");
         parts.push(if combos {
-            "Win+E opens a file window, Win+D shows the desktop, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel"
+            "Win+E opens a file window, Win+D shows the desktop, Win+R opens Run, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel"
         } else {
-            "Win+E, Win+D, Win+Shift+S, Win+. and Win+V are left to Explorer"
+            "Win+E, Win+D, Win+R, Win+Shift+S, Win+. and Win+V are left to Explorer"
         });
     }
     if own_switcher {
@@ -101,10 +101,18 @@ pub trait Actions {
     fn open_files_window(&mut self);
     /// Win+D: our Show Desktop (minimizes the windows, or brings them back).
     fn show_desktop(&mut self);
+    /// Win+R: Windows' native Run dialog (issue 1075). False when it could not be opened.
+    fn open_run_dialog(&mut self) -> bool;
+    /// Fallback when Windows' native Run dialog cannot open without Explorer (issue 1075).
+    fn open_quick_search(&mut self);
+    /// Win+I: Windows Settings, which only Explorer opens for that key (issue 2279).
+    fn open_windows_settings(&mut self);
     /// Win+Shift+S: our screen snip.
     fn start_snip(&mut self);
     /// Win+. or Win+V: ask Windows to show the appropriate input panel view.
     fn show_input_panel(&mut self, view: View);
+    /// Win+Space: the window in front switches to the next keyboard layout.
+    fn next_layout(&mut self);
     /// Win+1 .. Win+9: the dock's n-th app (0-based), as a click on its icon.
     fn dock_app(&mut self, n: u8);
     /// An effect of the chord, for the open switcher.
@@ -174,6 +182,24 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log("win+d: show desktop toggled");
             }
         }
+        Posted::WinCombo(Combo::Run) => {
+            if log_only {
+                a.log("win+r: would open the Run dialog (log only)");
+            } else if a.open_run_dialog() {
+                a.log("win+r: opened the Run dialog");
+            } else {
+                a.open_quick_search();
+                a.log("win+r: Windows' Run dialog could not be opened; quick search was opened");
+            }
+        }
+        Posted::WinCombo(Combo::Settings) => {
+            if log_only {
+                a.log("win+i: would open Windows Settings (log only)");
+            } else {
+                a.open_windows_settings();
+                a.log("win+i: opened Windows Settings");
+            }
+        }
         Posted::WinCombo(Combo::App(n)) => {
             if log_only {
                 a.log(&format!("win+{}: would open the dock's app (log only)", n + 1));
@@ -195,6 +221,13 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log(&format!("{}: would ask for the Windows input panel (log only)", view.shortcut()));
             } else {
                 a.show_input_panel(view);
+            }
+        }
+        Posted::WinCombo(Combo::NextLayout) => {
+            if log_only {
+                a.log("win+space: would switch to the next keyboard layout (log only)");
+            } else {
+                a.next_layout();
             }
         }
         Posted::Lost => {
@@ -286,6 +319,19 @@ impl Actions for GpuiActions<'_> {
         toggle_show_desktop();
     }
 
+    fn open_run_dialog(&mut self) -> bool {
+        rf_win::shell::open_run_dialog()
+    }
+
+    fn open_quick_search(&mut self) {
+        crate::dock::actions::run_rustyfiles(vec![crate::quick_search::LAUNCH_ARG.to_string()]);
+    }
+
+    fn open_windows_settings(&mut self) {
+        // (as the Start menu's Settings: lets Settings come to the front, opens on a thread of its own)
+        crate::dock::panel_parts::open_uri("ms-settings:");
+    }
+
     fn start_snip(&mut self) {
         crate::snip::start(self.cx);
     }
@@ -294,6 +340,14 @@ impl Actions for GpuiActions<'_> {
         self.cx.background_executor().spawn(async move {
             if let Err(e) = input_panel::show(view) {
                 log::warn!("{}: the Windows input panel request failed: {e}", view.shortcut());
+            }
+        }).detach();
+    }
+    fn next_layout(&mut self) {
+        // (a message to another program's window: off the UI thread, like the input panel)
+        self.cx.background_executor().spawn(async move {
+            if !input_panel::next_keyboard_layout() {
+                log::info!("win+space: no window in front to switch the keyboard layout of");
             }
         }).detach();
     }
@@ -327,6 +381,16 @@ pub(crate) fn toggle_show_desktop() {
     use rf_win::desktop::showdesktop::{Driver, SystemOps};
     static DRIVER: parking_lot::Mutex<Option<Driver<SystemOps>>> = parking_lot::Mutex::new(None);
     let spawned = std::thread::Builder::new().name("rf-show-desktop".into()).spawn(|| {
+        // Over Explorer's own desktop (no cover of ours): Explorer's Show Desktop. Ours minimizes the windows that have a minimize box
+        // and then raises OUR desktop above the rest; without our desktop there was nothing to raise, so a program with no minimize
+        // box (a game launcher drawing its own frame) stayed in front (issue 1811). Explorer's puts its desktop above those too.
+        let driver_busy = DRIVER.lock().as_ref().is_some_and(|d| d.showing());
+        if !driver_busy && !rf_win::desktop::cover::has_covers() && rf_win::desktop::showdesktop::explorer_running() {
+            match rf_win::desktop::showdesktop::explorer_toggle_desktop() {
+                Ok(()) => return,
+                Err(e) => log::info!("show desktop: Explorer's did not answer ({e}), ours instead"),
+            }
+        }
         DRIVER.lock().get_or_insert_with(|| Driver::new(SystemOps)).toggle_show_desktop();
     });
     if let Err(e) = spawned {
@@ -441,8 +505,8 @@ fn apply(cx: &mut App, role: Role) {
             // the one line that says the layer is ready and what it does now (again when that changes, e.g. Explorer came back)
             let mut line = ready_line(win, alt, combos, host.log_only);
             if win_e && !combos {
-                // (with Win+E taken for the default file manager, only the other two chords are left to Explorer)
-                line = line.replace("Win+E, Win+D and Win+Shift+S are left to Explorer", "Win+D and Win+Shift+S are left to Explorer");
+                // (with Win+E taken for the default file manager, only the other three chords are left to Explorer)
+                line = line.replace("Win+E, Win+D, Win+R and Win+Shift+S are left to Explorer", "Win+D, Win+R and Win+Shift+S are left to Explorer");
                 line = if win || alt { format!("{line}; Win+E opens rustyfiles (the default file manager)") } else { "keys: ready - Win+E opens rustyfiles (the default file manager)".to_string() };
             }
             if line != host.last_ready {
@@ -581,8 +645,13 @@ mod tests {
         switcher_up: bool,
         files: u32,
         desktops: u32,
+        runs: u32,
+        settings: u32,
+        run_works: bool,
+        quick_searches: u32,
         snips: u32,
         input_panels: Vec<View>,
+        layouts: u32,
         apps: Vec<u8>,
     }
 
@@ -605,6 +674,16 @@ mod tests {
         fn show_desktop(&mut self) {
             self.desktops += 1;
         }
+        fn open_run_dialog(&mut self) -> bool {
+            self.runs += 1;
+            self.run_works
+        }
+        fn open_quick_search(&mut self) {
+            self.quick_searches += 1;
+        }
+        fn open_windows_settings(&mut self) {
+            self.settings += 1;
+        }
         fn dock_app(&mut self, n: u8) {
             self.apps.push(n);
         }
@@ -613,6 +692,9 @@ mod tests {
         }
         fn show_input_panel(&mut self, view: View) {
             self.input_panels.push(view);
+        }
+        fn next_layout(&mut self) {
+            self.layouts += 1;
         }
         fn apply(&mut self, effect: Effect) {
             self.applied.push(effect);
@@ -852,6 +934,16 @@ mod tests {
     }
 
     #[test]
+    fn win_space_switches_the_layout_and_nothing_in_log_only_mode() {
+        let mut f = Fake::default();
+        handle(Posted::WinCombo(rf_win::winkey::Combo::NextLayout), true, &shared(), &mut f);
+        assert_eq!(f.layouts, 0);
+        assert!(f.lines.last().unwrap().contains("would"));
+        handle(Posted::WinCombo(rf_win::winkey::Combo::NextLayout), false, &shared(), &mut f);
+        assert_eq!(f.layouts, 1);
+    }
+
+    #[test]
     fn win_shift_s_starts_the_screen_snip_and_says_so() {
         let mut f = Fake::default();
         handle(Posted::WinCombo(rf_win::winkey::Combo::Snip), false, &shared(), &mut f);
@@ -860,12 +952,37 @@ mod tests {
     }
 
     #[test]
+    fn win_r_opens_the_run_dialog_or_falls_back_to_quick_search() {
+        let mut ok = Fake { run_works: true, ..Default::default() };
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Run), false, &shared(), &mut ok);
+        assert_eq!((ok.runs, ok.quick_searches), (1, 0));
+        assert_eq!(ok.lines, vec!["win+r: opened the Run dialog"]);
+
+        let mut fb = Fake { run_works: false, ..Default::default() };
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Run), false, &shared(), &mut fb);
+        assert_eq!((fb.runs, fb.quick_searches), (1, 1));
+        assert_eq!(fb.lines, vec!["win+r: Windows' Run dialog could not be opened; quick search was opened"]);
+    }
+
+    #[test]
+    fn win_i_opens_windows_settings_and_nothing_in_log_only_mode() {
+        let mut f = Fake::default();
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Settings), true, &shared(), &mut f);
+        assert_eq!(f.settings, 0);
+        assert!(f.lines.last().unwrap().contains("would"));
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Settings), false, &shared(), &mut f);
+        assert_eq!(f.settings, 1);
+        assert_eq!(f.lines.last().unwrap(), "win+i: opened Windows Settings");
+    }
+
+    #[test]
     fn in_log_only_mode_the_chords_open_and_toggle_nothing() {
         let mut f = Fake::default();
         handle(Posted::WinCombo(rf_win::winkey::Combo::Explorer), true, &shared(), &mut f);
         handle(Posted::WinCombo(rf_win::winkey::Combo::Desktop), true, &shared(), &mut f);
+        handle(Posted::WinCombo(rf_win::winkey::Combo::Run), true, &shared(), &mut f);
         handle(Posted::WinCombo(rf_win::winkey::Combo::Snip), true, &shared(), &mut f);
-        assert_eq!((f.files, f.desktops, f.snips), (0, 0, 0));
+        assert_eq!((f.files, f.desktops, f.runs, f.quick_searches, f.snips), (0, 0, 0, 0, 0));
         assert!(f.lines.iter().all(|l| l.contains("would")), "{:?}", f.lines);
     }
 
@@ -889,8 +1006,8 @@ mod tests {
 
     #[test]
     fn the_ready_line_says_what_each_key_does_and_names_no_key_code() {
-        assert_eq!(ready_line(true, false, true, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E opens a file window, Win+D shows the desktop, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel");
-        assert_eq!(ready_line(true, true, false, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E, Win+D, Win+Shift+S, Win+. and Win+V are left to Explorer; Alt+Tab opens our switcher");
+        assert_eq!(ready_line(true, false, true, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E opens a file window, Win+D shows the desktop, Win+R opens Run, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel");
+        assert_eq!(ready_line(true, true, false, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E, Win+D, Win+R, Win+Shift+S, Win+. and Win+V are left to Explorer; Alt+Tab opens our switcher");
         assert_eq!(ready_line(false, true, false, true), "keys: ready - Alt+Tab opens our switcher (log only: nothing is swallowed, sent or opened)");
     }
 }

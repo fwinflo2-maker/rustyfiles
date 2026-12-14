@@ -6,7 +6,7 @@ import AppKit
 /// background of its own: the window's glass shows.
 @MainActor
 final class SidebarView: FlippedView {
-    enum Kind { case home, place, pinned, cloud, drive, tag, tree, trash, settings, header }
+    enum Kind { case home, place, pinned, cloud, drive, tag, tree, downloads, trash, settings, header }
 
     struct Item {
         let kind: Kind
@@ -181,7 +181,7 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func settingsChanged(_ note: Notification) {
-        if ["sidebarSectionOrder", "sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
+        if ["addons", "sidebarSectionOrder", "sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
     }
 
     @available(*, unavailable)
@@ -269,6 +269,10 @@ final class SidebarView: FlippedView {
             }
         }
         defer { needsLayout = true }
+        // HyperDownload's page, once the add-on is installed (above Trash, as on Windows)
+        if HyperDownload.isInstalled {
+            items.append(Item(kind: .downloads, title: "HyperDownload", icon: "download", url: BrowserTab.downloadsURL))
+        }
         items.append(Item(kind: .trash, title: String(localized: "Trash"), icon: "trash", url: fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")))
         list.items = items
         needsLayout = true
@@ -479,7 +483,10 @@ final class SidebarListView: HoverView {
             DispatchQueue.global(qos: .userInitiated).async {
                 let pairs = (try? FileOps.trash(urls)) ?? []
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash")) }
+                    MainActor.assumeIsolated {
+                        FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash"))
+                        FileOps.notifyChanged(pairs.flatMap { [$0.from.deletingLastPathComponent(), $0.to.deletingLastPathComponent()] })
+                    }
                 }
             }
             return true

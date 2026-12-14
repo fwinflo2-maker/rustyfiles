@@ -177,8 +177,8 @@ pub struct CompressOptions {
     /// 7z only: the LZMA2 dictionary in bytes instead of the level's own (a bigger one finds
     /// repeats further apart and needs about 11 times its size in memory per thread).
     pub dict_size: Option<u64>,
-    /// Splits the finished archive into parts of this many bytes (`name.zip.001`, `.002`, ...,
-    /// as 7-Zip does); an archive that fits in one part stays one file.
+    /// Writes the archive in parts of this many bytes (`name.zip.001`, `.002`, ..., as 7-Zip
+    /// does); an archive that fits in one part stays one file.
     pub volume_size: Option<u64>,
 }
 
@@ -319,7 +319,31 @@ fn file_name_lower(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+// A browser can add a copy number before the final extension (issue 1973).
+fn numbered_tar_kind(name: &str) -> Option<Kind> {
+    let (stem, ext) = name.rsplit_once('.')?;
+    let (tar, number) = stem.strip_suffix(')')?.rsplit_once(" (")?;
+    if tar.strip_suffix(".tar")?.is_empty() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match ext {
+        "gz" => Some(Kind::TarGz),
+        "zst" => Some(Kind::TarZst),
+        "xz" => Some(Kind::TarXz),
+        "bz2" => Some(Kind::TarBz2),
+        _ => None,
+    }
+}
+
+/// Whether a lowercase filename is a compressed tar archive with a download copy number.
+pub fn is_numbered_tar_name(name: &str) -> bool {
+    numbered_tar_kind(name).is_some()
+}
+
 fn kind_of_name(n: &str) -> Option<Kind> {
+    if let Some(kind) = numbered_tar_kind(n) {
+        return Some(kind);
+    }
     if let Some(k) = SUFFIXES.iter().find(|(s, _)| n.len() > s.len() && n.ends_with(s)).map(|(_, k)| *k) {
         return Some(k);
     }
@@ -412,6 +436,43 @@ fn unique_path(p: &Path, keep_ext: bool) -> PathBuf {
         }
     }
     p.to_path_buf()
+}
+
+/// `rel` with every folder of it that a link already holds in `dest` made under a free name instead (`sub (2)`), the same name for
+/// every member below it (`relinked` remembers them for one extraction). `last` says whether `rel`'s own last part is a folder to look at too (a folder member);
+/// a file's last part is left to `create_new`, which never opens through a link.
+///
+/// WHY (a private security report): the member names are checked (no `..`, nothing absolute, no link
+/// members), but the folders between `dest` and a member were not. An archive member `sub/x.txt` extracted into a folder that
+/// holds a link `sub -> <somewhere else>` was written there: `create_dir_all` and `open` follow a link at any of them. "Extract
+/// here" reached it, since an archive with one top folder is extracted straight into the current folder. Only a real link counts
+/// (a symbolic link; on Windows a junction too): a OneDrive folder is a reparse point as well and must still be merged into.
+/// `dest` itself is not looked at: the user chose it, and it may well be reached through a link.
+pub(crate) fn unlinked(dest: &Path, rel: &Path, last: bool, relinked: &mut std::collections::HashMap<PathBuf, PathBuf>) -> Result<PathBuf> {
+    let parts: Vec<_> = rel.components().collect();
+    let checked = if last { parts.len() } else { parts.len().saturating_sub(1) };
+    let mut out = PathBuf::new();
+    for (i, part) in parts.iter().enumerate() {
+        out.push(part);
+        if i >= checked {
+            continue;
+        }
+        if let Some(moved) = relinked.get(&out) {
+            out = moved.clone();
+            continue;
+        }
+        let full = dest.join(&out);
+        if fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+            let free = unique_path(&full, false);
+            let moved = free.strip_prefix(dest).map(Path::to_path_buf).unwrap_or_default();
+            if free == full || moved.as_os_str().is_empty() {
+                bail!(crate::tr::tr("Güvensiz arşiv girdisi (bağlantı): {name}").replace("{name}", &rel.display().to_string()));
+            }
+            relinked.insert(out.clone(), moved.clone());
+            out = moved;
+        }
+    }
+    Ok(out)
 }
 
 /// Files' "Extract to <name>\" target: a folder next to the archive, named after it without the
@@ -819,6 +880,9 @@ struct Extractor<'a> {
     /// [`Options::max_bytes`], and what the finished members wrote.
     max: u64,
     written_all: u64,
+    /// A folder of the archive whose name was taken in the destination by a link, and the free name it is made under instead (both
+    /// relative to `dest`): see [`Extractor::unlinked`].
+    relinked: std::collections::HashMap<PathBuf, PathBuf>,
 }
 
 impl<'a> Extractor<'a> {
@@ -843,7 +907,13 @@ impl<'a> Extractor<'a> {
             only: Only::default(),
             max: MAX_BYTES.with(|m| m.get()),
             written_all: 0,
+            relinked: std::collections::HashMap::new(),
         }
+    }
+
+    /// `rel` with every folder that a link already holds in the destination made under a free name instead: see [`unlinked`].
+    fn unlinked(&mut self, rel: &Path, last: bool) -> Result<PathBuf> {
+        unlinked(self.dest, rel, last, &mut self.relinked)
     }
 
     fn only(mut self, only: Only) -> Self {
@@ -868,7 +938,7 @@ impl<'a> Extractor<'a> {
         if !self.only.wants(rel) {
             return Ok(());
         }
-        let target = self.dest.join(rel);
+        let target = self.dest.join(self.unlinked(rel, true)?);
         fs::create_dir_all(&target).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &target.display().to_string()))?;
         self.stats.dirs += 1;
         self.emit(display, false);
@@ -878,11 +948,20 @@ impl<'a> Extractor<'a> {
     fn file(&mut self, rel: &Path, display: &str, r: &mut dyn Read, mtime: Option<SystemTime>) -> Result<()> {
         self.check_cancel()?;
         if !self.only.wants(rel) {
-            // read past it: some readers (solid 7z) expect each member to be consumed
-            io::copy(r, &mut io::sink()).with_context(|| crate::tr::tr("Arşiv girdisi okunamadı: {display}").replace("{display}", &display.to_string()))?;
+            // Read past it in chunks. Some readers expect each member to be consumed.
+            // WHY (issue 1951): one copy to the sink never asked about cancel. Copying
+            // one member out of a solid archive could decode a huge skipped member
+            // first and both cancel buttons looked dead for all of it.
+            loop {
+                self.check_cancel()?;
+                let k = r.read(&mut self.buf).with_context(|| crate::tr::tr("Arşiv girdisi okunamadı: {display}").replace("{display}", &display.to_string()))?;
+                if k == 0 {
+                    break;
+                }
+            }
             return Ok(());
         }
-        let wanted = self.dest.join(rel);
+        let wanted = self.dest.join(self.unlinked(rel, false)?);
         if let Some(parent) = wanted.parent() {
             fs::create_dir_all(parent).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &parent.display().to_string()))?;
         }
@@ -1208,7 +1287,7 @@ fn extract_tar(
                     }
                     pooled += data.len() as u64;
                     ex.emit(&name, false);
-                    pw.submit(dest.join(&rel), data, mt)?;
+                    pw.submit(dest.join(ex.unlinked(&rel, false)?), data, mt)?;
                 } else {
                     ex.file(&rel, &name, &mut e, mt)?;
                 }
@@ -1453,7 +1532,7 @@ pub fn compress_with(
         Some(_) => unique_split_path(dest_archive),
         None => unique_path(dest_archive, true),
     };
-    let part = {
+    let part_path = {
         let mut s = final_path.clone().into_os_string();
         s.push(".part");
         PathBuf::from(s)
@@ -1461,31 +1540,36 @@ pub fn compress_with(
     if let Some(parent) = final_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
-    let items = collect(sources, &[final_path.clone(), part.clone()])?;
+    if volume.is_some() {
+        volume::remove_leftover_parts(&final_path);
+    }
+    let items = collect(sources, &[final_path.clone(), part_path.clone()])?;
     let total: u64 = items.iter().map(|i| i.size).sum();
     let mut ctx = CompressCtx { progress, cancelled, done: 0, total, last_emit: 0, was_cancelled: false, current: String::new() };
 
+    let mut part = match volume {
+        Some(v) => Part::Split(volume::VolumeWriter::new(&final_path, v)?),
+        None => Part::One(create_part(&part_path).with_context(|| crate::tr::tr("Oluşturulamadı: {path}").replace("{path}", &part_path.display().to_string()))?, part_path.clone()),
+    };
     let res = match format {
-        Format::Zip => write_zip(&items, &part, level, password, &mut ctx),
-        Format::SevenZ => write_7z(&items, &part, level, password, opts.dict_size, &mut ctx),
-        Format::TarZst => write_tar_zst(&items, &part, level, &mut ctx),
-        Format::Tar => write_tar(&items, &part, &mut ctx),
-        Format::TarGz => write_tar_gz(&items, &part, level, &mut ctx),
+        Format::Zip => write_zip(&items, &mut part, level, password, &mut ctx),
+        Format::SevenZ => write_7z(&items, &mut part, level, password, opts.dict_size, &mut ctx),
+        Format::TarZst => write_tar_zst(&items, &mut part, level, &mut ctx),
+        Format::Tar => write_tar(&items, &mut part, &mut ctx),
+        Format::TarGz => write_tar_gz(&items, &mut part, level, &mut ctx),
     };
     match res {
         Ok(()) => {
-            let archive_bytes = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-            let path = match volume {
-                Some(v) if archive_bytes > v => match split_into_volumes(&part, &final_path, v, ctx.cancelled) {
-                    Ok(first) => first,
-                    Err(e) => {
-                        let _ = fs::remove_file(&part);
-                        return if (ctx.cancelled)() { Err(Cancelled.into()) } else { Err(e) };
-                    }
-                },
-                _ => {
-                    fs::rename(&part, &final_path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
-                    final_path.clone()
+            let (path, archive_bytes) = match part {
+                Part::One(file, _) => {
+                    drop(file);
+                    let archive_bytes = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+                    fs::rename(&part_path, &final_path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
+                    (final_path.clone(), archive_bytes)
+                }
+                Part::Split(parts) => {
+                    let archive_bytes = parts.len();
+                    (parts.finish()?, archive_bytes)
                 }
             };
             ctx.emit(true);
@@ -1498,7 +1582,13 @@ pub fn compress_with(
             })
         }
         Err(e) => {
-            let _ = fs::remove_file(&part);
+            match part {
+                Part::One(file, _) => {
+                    drop(file);
+                    let _ = fs::remove_file(&part_path);
+                }
+                Part::Split(parts) => parts.discard(),
+            }
             if ctx.was_cancelled || (ctx.cancelled)() { Err(Cancelled.into()) } else { Err(e) }
         }
     }
@@ -1520,57 +1610,6 @@ fn unique_split_path(p: &Path) -> PathBuf {
     let (stem, ext) = split_name(&name);
     let dir = p.parent().unwrap_or(Path::new(""));
     (2..100_000u32).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|c| free(c)).unwrap_or_else(|| p.to_path_buf())
-}
-
-/// Cuts the finished archive `part` into `final.001`, `final.002`, ... of `size` bytes (the
-/// last one shorter) and removes `part`. Returns the first part. On failure the parts written
-/// so far are removed.
-fn split_into_volumes(part: &Path, final_path: &Path, size: u64, cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
-    let name = |n: u32| {
-        let mut s = final_path.as_os_str().to_os_string();
-        s.push(format!(".{n:03}"));
-        PathBuf::from(s)
-    };
-    let mut written: Vec<PathBuf> = Vec::new();
-    let mut run = || -> Result<()> {
-        let mut src = File::open(part)?;
-        let total = src.metadata()?.len();
-        let mut buf = vec![0u8; CHUNK.min(1 << 20)];
-        let mut done = 0u64;
-        let mut n = 1u32;
-        while done < total {
-            let path = name(n);
-            // (a name picked as free a moment ago: made new, never opened through something put there since, as `create_part`)
-            let mut out = fs::OpenOptions::new().write(true).create_new(true).open(&path).with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &path.display().to_string()))?;
-            written.push(path);
-            let mut left = size.min(total - done);
-            while left > 0 {
-                if cancelled() {
-                    bail!("iptal");
-                }
-                let want = (buf.len() as u64).min(left) as usize;
-                src.read_exact(&mut buf[..want])?;
-                out.write_all(&buf[..want])?;
-                left -= want as u64;
-                done += want as u64;
-            }
-            out.flush()?;
-            n += 1;
-        }
-        Ok(())
-    };
-    match run() {
-        Ok(()) => {
-            let _ = fs::remove_file(part);
-            Ok(name(1))
-        }
-        Err(e) => {
-            for p in &written {
-                let _ = fs::remove_file(p);
-            }
-            Err(e)
-        }
-    }
 }
 
 fn feed<'a, 'b>(item: &Item, ctx: &'a mut CompressCtx<'b>) -> Result<Feed<'a, 'b>> {
@@ -1619,12 +1658,12 @@ fn zip_put<W: Write + Seek>(
     Ok(())
 }
 
-fn write_zip(items: &[Item], part: &Path, level: u32, password: Option<&str>, ctx: &mut CompressCtx) -> Result<()> {
+fn write_zip(items: &[Item], part: &mut Part, level: u32, password: Option<&str>, ctx: &mut CompressCtx) -> Result<()> {
     // our parallel writer; a password needs WinZip AES from the zip crate
     if password.is_none() {
         return zipwrite::write(items, part, level, ctx, false);
     }
-    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, create_part(part)?));
+    let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, part));
     for item in items {
         zip_put(&mut zw, item, level, password, ctx)?;
     }
@@ -1746,10 +1785,50 @@ pub(crate) fn create_part(part: &Path) -> std::io::Result<File> {
     fs::OpenOptions::new().write(true).create_new(true).open(part)
 }
 
-fn write_7z(items: &[Item], part: &Path, level: u32, password: Option<&str>, dict: Option<u64>, ctx: &mut CompressCtx) -> Result<()> {
+/// What [`compress_with`] writes an archive into before it gets its name: its `.part` file, or the parts it is split into.
+pub(crate) enum Part {
+    One(File, PathBuf),
+    Split(volume::VolumeWriter),
+}
+
+impl Part {
+    /// The file's name for messages: the `.part` file's, or the archive's for its parts.
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Part::One(_, path) => path,
+            Part::Split(v) => v.path(),
+        }
+    }
+}
+
+impl Write for Part {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Part::One(f, _) => f.write(buf),
+            Part::Split(v) => v.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Part::One(f, _) => f.flush(),
+            Part::Split(v) => v.flush(),
+        }
+    }
+}
+
+impl Seek for Part {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        match self {
+            Part::One(f, _) => f.seek(from),
+            Part::Split(v) => v.seek(from),
+        }
+    }
+}
+
+fn write_7z(items: &[Item], part: &mut Part, level: u32, password: Option<&str>, dict: Option<u64>, ctx: &mut CompressCtx) -> Result<()> {
     use sevenz_rust2::{ArchiveEntry, SourceReader};
-    let file = create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
-    let mut sw = sevenz_rust2::ArchiveWriter::new(file).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
+    let mut sw = sevenz_rust2::ArchiveWriter::new(part).map_err(|e| anyhow::Error::new(e).context(crate::tr::tr("7z oluşturulamadı")))?;
     sw.set_content_methods(sz_content_methods_mt(level, password, true, dict));
     // folders and empty files carry no data
     for item in items.iter().filter(|i| i.is_dir || i.size == 0) {
@@ -1808,8 +1887,8 @@ fn tar_put<W: Write>(tb: &mut tar::Builder<W>, item: &Item, ctx: &mut CompressCt
     Ok(())
 }
 
-fn write_tar_zst(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) -> Result<()> {
-    let mut enc = zstd::Encoder::new(BufWriter::with_capacity(CHUNK, create_part(part)?), zstd_level(level))?;
+fn write_tar_zst(items: &[Item], part: &mut Part, level: u32, ctx: &mut CompressCtx) -> Result<()> {
+    let mut enc = zstd::Encoder::new(BufWriter::with_capacity(CHUNK, part), zstd_level(level))?;
     let _ = enc.long_distance_matching(level >= 7);
     // zstd's own worker threads (it compresses jobs of ~a few MB in parallel)
     let _ = enc.multithread(std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) as u32);
@@ -1822,8 +1901,8 @@ fn write_tar_zst(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx)
     Ok(())
 }
 
-fn write_tar(items: &[Item], part: &Path, ctx: &mut CompressCtx) -> Result<()> {
-    let mut tb = tar::Builder::new(BufWriter::with_capacity(CHUNK, create_part(part)?));
+fn write_tar(items: &[Item], part: &mut Part, ctx: &mut CompressCtx) -> Result<()> {
+    let mut tb = tar::Builder::new(BufWriter::with_capacity(CHUNK, part));
     for item in items {
         tar_put(&mut tb, item, ctx)?;
     }
@@ -1831,8 +1910,8 @@ fn write_tar(items: &[Item], part: &Path, ctx: &mut CompressCtx) -> Result<()> {
     Ok(())
 }
 
-fn write_tar_gz(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) -> Result<()> {
-    let enc = flate2::write::GzEncoder::new(BufWriter::with_capacity(CHUNK, create_part(part)?), flate2::Compression::new(level.min(9)));
+fn write_tar_gz(items: &[Item], part: &mut Part, level: u32, ctx: &mut CompressCtx) -> Result<()> {
+    let enc = flate2::write::GzEncoder::new(BufWriter::with_capacity(CHUNK, part), flate2::Compression::new(level.min(9)));
     let mut tb = tar::Builder::new(enc);
     for item in items {
         tar_put(&mut tb, item, ctx)?;
@@ -1845,6 +1924,16 @@ fn write_tar_gz(items: &[Item], part: &Path, level: u32, ctx: &mut CompressCtx) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbered_tar_downloads_keep_the_compressed_tar_format() {
+        assert_eq!(kind_of_name("project.tar (1).gz"), Some(Kind::TarGz));
+        assert_eq!(kind_of_name("project.tar (12).xz"), Some(Kind::TarXz));
+        assert_eq!(kind_of_name("project.tar (2).zst"), Some(Kind::TarZst));
+        assert_eq!(kind_of_name("project.tar (3).bz2"), Some(Kind::TarBz2));
+        assert_eq!(kind_of_name("notes (1).gz"), Some(Kind::Gz));
+        assert_eq!(kind_of_name("project.tar (draft).gz"), Some(Kind::Gz));
+    }
+
     /// A private security report: a link someone put at the `.part` name is never written through, and a name that is taken when the file is
     /// made fails instead of being opened (what closes the window between the removal and the open).
     #[test]
@@ -2111,6 +2200,79 @@ mod tests {
         }
     }
 
+    /// Every format, straight into its parts. Parts of 10 KB make the 700 KB file span more parts than stay open, so the headers
+    /// zip and 7z fill in at the end go into reopened parts.
+    #[test]
+    fn every_format_is_written_into_its_parts() {
+        let root = make_tree();
+        let pw = "gizli-şifre";
+        let cases = [
+            (Format::Zip, "a.zip", None),
+            (Format::Zip, "p.zip", Some(pw)),
+            (Format::SevenZ, "a.7z", None),
+            (Format::SevenZ, "p.7z", Some(pw)),
+            (Format::Tar, "a.tar", None),
+            (Format::TarGz, "a.tar.gz", None),
+            (Format::TarZst, "a.tar.zst", None),
+        ];
+        for (format, name, password) in cases {
+            let out = tmp("parts");
+            let opts = CompressOptions { password: password.map(str::to_string), volume_size: Some(10_000), ..Default::default() };
+            let st = compress_with(&[root.clone()], &out.join(name), format, 0, &opts, &mut |_| {}, &|| false).unwrap();
+            let parts: Vec<PathBuf> = fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).collect();
+            assert!(parts.iter().all(|p| p.extension().is_none_or(|e| e != "part")), "{name}: {parts:?}");
+            assert!(parts.iter().all(|p| fs::metadata(p).unwrap().len() <= 10_000), "{name}");
+            assert_eq!(parts.iter().map(|p| fs::metadata(p).unwrap().len()).sum::<u64>(), st.archive_bytes, "{name}");
+            if st.archive_bytes > 10_000 {
+                assert_eq!(st.path, out.join(format!("{name}.001")), "{name}");
+                assert_eq!(parts.len() as u64, st.archive_bytes.div_ceil(10_000), "{name}");
+            } else {
+                assert_eq!(st.path, out.join(name), "{name}");
+            }
+            if format == Format::Zip && password.is_none() {
+                let whole = out.join("whole").join(name);
+                compress_with(&[root.clone()], &whole, format, 0, &CompressOptions::default(), &mut |_| {}, &|| false).unwrap();
+                let mut joined = Vec::new();
+                volume::VolumeReader::open(&volume_set(&st.path)).unwrap().read_to_end(&mut joined).unwrap();
+                assert!(joined == fs::read(&whole).unwrap(), "{name}: the parts differ from the archive written whole");
+            }
+            let o = Options { password: password.map(str::to_string), ..Default::default() };
+            let dest = out.join("back");
+            let es = extract_with(&st.path, &dest, &o, &mut |_| {}, &|| false).unwrap();
+            assert_eq!(es.files, 4, "{name}");
+            assert_same(&root, &dest.join("proje"));
+            let _ = fs::remove_dir_all(&out);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Cancelled halfway, an archive being split leaves none of its parts behind.
+    #[test]
+    fn a_cancelled_split_archive_leaves_no_part() {
+        let root = make_tree();
+        let out = tmp("parts-cancel");
+        let opts = CompressOptions { volume_size: Some(10_000), ..Default::default() };
+        let parts_made = || fs::read_dir(&out).map_or(0, |d| d.count());
+        let e = compress_with(&[root.clone()], &out.join("c.zip"), Format::Zip, 0, &opts, &mut |_| {}, &|| parts_made() >= 3).unwrap_err();
+        assert!(e.downcast_ref::<Cancelled>().is_some(), "{e:#}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&out);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A part that a run which stopped halfway left in the folder being packed is not packed into the new archive.
+    #[test]
+    fn a_leftover_part_is_not_packed() {
+        let root = make_tree();
+        fs::write(root.join("proje.zip.001.part"), b"left behind").unwrap();
+        let opts = CompressOptions { volume_size: Some(10_000), ..Default::default() };
+        let st = compress_with(&[root.clone()], &root.join("proje.zip"), Format::Zip, 0, &opts, &mut |_| {}, &|| false).unwrap();
+        let entries = list(&st.path).unwrap();
+        assert!(!entries.iter().any(|e| e.path.contains("proje.zip")), "{:?}", entries.iter().map(|e| &e.path).collect::<Vec<_>>());
+        assert_eq!(entries.iter().filter(|e| !e.is_dir).count(), 4);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A tar's small files go through the writer pool; `Options::max_bytes` must count those too, or a crafted `.tar.gz`
     /// of many small files fills TEMP for the preview (the pool once wrote them without looking at the limit).
     #[test]
@@ -2158,6 +2320,61 @@ mod tests {
         let free = out.join("free");
         extract_with(&arch, &free, &Options::default(), &mut |_| {}, &|| false).unwrap();
         assert_eq!(fs::metadata(free.join("big.bin")).unwrap().len(), 4 << 20);
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    /// A private security report: a folder of the archive whose name a link already holds in the destination is
+    /// made under a free name instead; nothing is written through the link. A junction on Windows (no Developer Mode needed), a
+    /// symbolic link elsewhere.
+    #[test]
+    fn extraction_never_writes_through_a_link_already_in_the_destination() {
+        let out = tmp("link-in-dest");
+        let outside = out.join("outside");
+        let dest = out.join("work");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(dest.join("sub"))
+            .arg(&outside)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, dest.join("sub")).is_ok();
+        assert!(linked, "the link could be made");
+        let arch = out.join("a.zip");
+        {
+            let mut zw = zip::ZipWriter::new(File::create(&arch).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            zw.add_directory("sub/", o).unwrap();
+            zw.start_file("sub/x.txt", o).unwrap();
+            zw.write_all(b"data").unwrap();
+            zw.start_file("sub/deep/y.txt", o).unwrap();
+            zw.write_all(b"data2").unwrap();
+            zw.finish().unwrap();
+        }
+        extract(&arch, &dest, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing was written through the link");
+        assert_eq!(fs::read(dest.join("sub (2)").join("x.txt")).unwrap(), b"data");
+        assert_eq!(fs::read(dest.join("sub (2)").join("deep").join("y.txt")).unwrap(), b"data2");
+        // a tar.gz goes another way (its small members are written by a pool, `parwrite`)
+        let tgz = out.join("a.tar.gz");
+        {
+            let enc = flate2::write::GzEncoder::new(File::create(&tgz).unwrap(), flate2::Compression::default());
+            let mut tb = tar::Builder::new(enc);
+            for (name, data) in [("sub/t.txt", &b"tar1"[..]), ("sub/deep/u.txt", &b"tar2"[..])] {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(data.len() as u64);
+                h.set_mode(0o644);
+                tb.append_data(&mut h, name, data).unwrap();
+            }
+            tb.into_inner().unwrap().finish().unwrap();
+        }
+        extract(&tgz, &dest, &mut |_| {}, &|| false).unwrap();
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "nothing was written through the link (tar)");
+        assert!(dest.join("sub (3)").join("t.txt").is_file() || dest.join("sub (2)").join("t.txt").is_file(), "the tar's members are inside the destination");
+        let _ = fs::remove_dir(dest.join("sub"));
         let _ = fs::remove_dir_all(&out);
     }
 

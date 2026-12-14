@@ -54,6 +54,13 @@ fn backdrop(s: &LookSettings) -> WindowBackgroundAppearance {
     })
 }
 
+/// The path in the platform's own separators. Windows: the shell's APIs cannot parse `C:/a/b` (properties and thumbnails came
+/// back empty), so `/` becomes `\`. Elsewhere `\` is a letter of a name and `/` the separator: turning them made every file
+/// "not found" on Linux (issue 2).
+fn native(path: PathBuf) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(path.to_string_lossy().replace('/', "\\")) } else { path }
+}
+
 impl LookManager {
     fn global(cx: &mut App) -> &mut LookManager {
         cx.default_global::<LookManager>()
@@ -103,8 +110,7 @@ impl LookManager {
 
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
         trace::start();
-        // kabuk API'leri `C:/a/b` biçimini ayrıştıramaz (özellikler, küçük resimler boş gelir)
-        let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+        let path = native(path);
         if opts.pin {
             Self::pin_current(cx);
         } else if Self::with_active(cx, |v, w, cx| v.set_path(path.clone(), w, cx)).is_some() {
@@ -113,19 +119,23 @@ impl LookManager {
             }
             return;
         }
-        Self::open(path, opts, cx);
+        Self::open(path, opts, None, cx);
         if opts.pin {
             Self::pin_current(cx);
         }
     }
 
-    fn open(path: PathBuf, opts: ShowOpts, cx: &mut App) {
+    /// `other`: a second file, compared with `path` (see [`LookManager::compare`]).
+    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
         let work = rect(rf_win::look::win::work_area_at_cursor());
-        // a file in a slow place (a network drive) opens off the UI thread, in the window
-        let slow = rf_win::drives::slow_to_read(&path);
-        let (viewer, prepared): (Box<dyn viewer::Viewer>, _) =
-            if slow { (Box::new(window::Opening), window::Opening::prepared(&path)) } else { window::prepare_viewer(&path, cx) };
+        // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
+        let slow = other.is_none() && rf_win::drives::slow_to_read(&path);
+        let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = match &other {
+            Some(o) => viewers::compare::open(&path, o, cx),
+            None if slow => (Box::new(window::Opening), window::Opening::prepared(&path)),
+            None => window::prepare_viewer(&path, cx),
+        };
         let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
         let r = geometry::first_rect(size, work);
         let topmost = opts.topmost || s.look_topmost;
@@ -146,6 +156,9 @@ impl LookManager {
             focus: s.look_focus_on_open,
             ..TitleBar::window_options()
         };
+        // (a name of its own on Linux: the compositor's rules can float the preview instead of tiling it beside the list, issue 2)
+        #[cfg(target_os = "linux")]
+        let options = WindowOptions { app_id: Some("com.rustyfiles.directlook".into()), ..options };
         let show_in_taskbar = s.look_show_in_taskbar;
         match cx.open_window(options, move |window, cx| {
             let hwnd = window::hwnd_of(window);
@@ -153,7 +166,11 @@ impl LookManager {
             if topmost {
                 rf_win::look::win::set_topmost(hwnd, true);
             }
-            cx.new(|cx| LookWindow::new(path, topmost, viewer, prepared, window, cx))
+            cx.new(|cx| {
+                let mut w = LookWindow::new(path, topmost, viewer, prepared, window, cx);
+                w.other = other;
+                w
+            })
         }) {
             Ok(h) => {
                 // opened without focus and not kept on top: in front of the window it was opened from all the same, without taking
@@ -174,6 +191,17 @@ impl LookManager {
         }
     }
 
+    /// Two files side by side (Space on two selected files in rustyfiles): in the open window,
+    /// else in a new one.
+    pub fn compare(left: PathBuf, right: PathBuf, cx: &mut App) {
+        trace::start();
+        let (left, right) = (native(left), native(right));
+        if Self::with_active(cx, |v, w, cx| v.set_pair(left.clone(), right.clone(), w, cx)).is_some() {
+            return;
+        }
+        Self::open(left, ShowOpts::default(), Some(right), cx);
+    }
+
     pub fn close(cx: &mut App) {
         Self::with_active(cx, |_, w, _| w.remove_window());
         Self::global(cx).active = None;
@@ -190,7 +218,7 @@ impl LookManager {
 
     /// Seçim değişti: açık pencere yeni dosyayı gösterir.
     pub fn switch(path: PathBuf, cx: &mut App) {
-        let path = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+        let path = native(path);
         if Self::current_path(cx).as_ref() == Some(&path) {
             return;
         }

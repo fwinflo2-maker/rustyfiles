@@ -21,7 +21,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::image_cache::ImageCache;
-use crate::settings::{Settings, WebSearch};
+use crate::settings::{BackdropPref, Settings, WebSearch};
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -32,14 +32,21 @@ pub const LAUNCH_ARG: &str = "--quick-search";
 
 const WIDTH: f32 = 680.;
 const ROW_H: f32 = 46.;
+/// How tall the list grows at most before it scrolls, in rows: what the default numbers of results need (4 apps, 7 files,
+/// 3 bookmarks and the web row: 15 rows, and about two more for the section titles), so only a raised number of files scrolls.
+const LIST_ROWS: f32 = 17.;
 /// What a match on an app's program file name is worth less than the same match on its display name.
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
 const RUN_COMMAND: i32 = 990;
 /// Results per kind.
 const MAX_APPS: usize = 4;
-const MAX_FILES: usize = 7;
+pub(crate) const DEFAULT_FILE_RESULT_LIMIT: usize = 7;
+/// The most file candidates the index returns per drive (issue 1847).
+pub(crate) const MAX_FILE_RESULT_LIMIT: usize = 60;
 const MAX_BOOKMARKS: usize = 3;
+/// Minimum pointer travel (logical px) before a held press becomes a file drag.
+const DRAG_THRESHOLD_PX: f32 = 8.0;
 /// An app list older than this is refreshed (in the background) when the window opens.
 const APPS_STALE: Duration = Duration::from_secs(300);
 
@@ -748,6 +755,7 @@ pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
         WebSearch::Google => format!("https://www.google.com/search?q={enc}"),
         WebSearch::Bing => format!("https://www.bing.com/search?q={enc}"),
         WebSearch::DuckDuckGo => format!("https://duckduckgo.com/?q={enc}"),
+        WebSearch::Brave => format!("https://search.brave.com/search?q={enc}"),
         WebSearch::Yandex => format!("https://yandex.com/search/?text={enc}"),
     }
 }
@@ -757,6 +765,7 @@ pub(crate) fn engine_name(engine: WebSearch) -> &'static str {
         WebSearch::Google => "Google",
         WebSearch::Bing => "Bing",
         WebSearch::DuckDuckGo => "DuckDuckGo",
+        WebSearch::Brave => "Brave Search",
         WebSearch::Yandex => "Yandex",
     }
 }
@@ -884,11 +893,16 @@ pub(crate) struct FilesFound {
 /// shortcut of SendTo (`%APPDATA%\Microsoft\Windows\SendTo`) that Everything finds.
 static INCLUDE_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(crate) fn set_include_hidden(on: bool) {
-    INCLUDE_HIDDEN.store(on, std::sync::atomic::Ordering::Relaxed);
+// Both the HyperSearch popup and the Dock search for files off the UI thread.
+static FILE_RESULT_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(DEFAULT_FILE_RESULT_LIMIT);
+
+pub(crate) fn set_file_search_options(include_hidden: bool, result_limit: usize) {
+    INCLUDE_HIDDEN.store(include_hidden, std::sync::atomic::Ordering::Relaxed);
+    FILE_RESULT_LIMIT.store(result_limit, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
+    let limit = FILE_RESULT_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
     let q = fold(query.trim());
     let (used, lift) = lifts(query);
     let mut index_building = false;
@@ -926,7 +940,7 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         // tens of thousands of files)
         let rank = |name: &str| if glob { Some(500) } else { score(name, &q) };
         let hidden = INCLUDE_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
-        if let Some(found) = rf_win::indexer::search_ranked(query.trim(), &root, hidden, 60, &rank) {
+        if let Some(found) = rf_win::indexer::search_ranked(query.trim(), &root, hidden, MAX_FILE_RESULT_LIMIT, &rank) {
             for (_, p) in found {
                 add(p, &mut hits);
             }
@@ -950,7 +964,7 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         })
         .collect();
     f.sort_by_key(|i| std::cmp::Reverse(i.score));
-    f.truncate(MAX_FILES);
+    f.truncate(limit);
     for i in &mut f {
         if let Target::Path { path, dir } = &mut i.target {
             *dir = std::fs::metadata(&*path).is_ok_and(|m| m.is_dir());
@@ -1019,6 +1033,19 @@ pub fn close(cx: &mut App) {
     }
 }
 
+fn search_background(backdrop: BackdropPref, glassy: bool, opaque: bool) -> WindowBackgroundAppearance {
+    use WindowBackgroundAppearance::*;
+    if opaque {
+        return Opaque;
+    }
+    match backdrop {
+        BackdropPref::Acrylic => Blurred,
+        BackdropPref::MicaAlt => MicaAltBackdrop,
+        BackdropPref::Glass if glassy => Transparent,
+        BackdropPref::Mica | BackdropPref::Solid | BackdropPref::Glass => MicaBackdrop,
+    }
+}
+
 /// The hotkey: opens the window, or closes it when it is open.
 pub fn toggle(cx: &mut App) {
     if let Some(w) = host(cx).window {
@@ -1051,9 +1078,11 @@ pub fn toggle(cx: &mut App) {
         .map(|d| d.id());
     // automated UI tests: shown without taking the foreground from the user
     let test = std::env::var_os("RUSTYFILES_QUICK_SEARCH_NOACTIVATE").is_some();
-    // with HyperGlass as the app's backdrop the search is on the same glass; else Windows' acrylic as before
-    let glassy = crate::settings::glass_available()
-        && cx.try_global::<Settings>().is_some_and(|s| s.backdrop_in_use() == crate::settings::BackdropPref::Glass);
+    // Match the file manager's material and tint (issue 1796).
+    let backdrop = cx.try_global::<Settings>().map_or(BackdropPref::Mica, Settings::backdrop_in_use);
+    let black = theme::black_popups();
+    let glassy = backdrop == BackdropPref::Glass && crate::settings::glass_available() && !black;
+    let opaque = black || theme::cleartype_solid();
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(WIDTH), px(64.))))),
         display_id,
@@ -1065,15 +1094,15 @@ pub fn toggle(cx: &mut App) {
         is_resizable: false,
         is_minimizable: false,
         // (opaque with "ClearType text" while the material is Solid; Windows rounds its corners)
-        window_background: if !glassy && crate::theme::cleartype_solid() { WindowBackgroundAppearance::Opaque } else { crate::theme::popup_material(glassy) },
+        window_background: theme::window_material(search_background(backdrop, glassy, opaque)),
         ..Default::default()
     };
     match cx.open_window(opts, move |window, cx| {
         let hwnd = crate::look::window::hwnd_of(window);
         rf_win::window::set_dark_mode(hwnd, Palette::for_window(window).dark);
-        if !glassy && (crate::theme::cleartype_solid() || crate::theme::black_popups()) {
+        if opaque {
             rf_win::window::set_rounded_no_border(hwnd);
-            if crate::theme::black_popups() {
+            if black {
                 // black on black needs an edge: the palette's border (white at 14%) over black
                 rf_win::window::set_border_color(hwnd, 0x0024_2424);
             }
@@ -1088,6 +1117,13 @@ pub fn toggle(cx: &mut App) {
         Ok(w) => host(cx).window = Some(w),
         Err(e) => log::warn!("quick search window: {e:#}"),
     }
+}
+
+struct DragPress {
+    path: PathBuf,
+    item: Item,
+    origin: Point<Pixels>,
+    button: MouseButton,
 }
 
 pub struct QuickSearch {
@@ -1107,6 +1143,9 @@ pub struct QuickSearch {
     scroll: ScrollHandle,
     /// The keyboard moved the selection: bring it into view.
     reveal: bool,
+    drag_press: Option<DragPress>,
+    dragging: bool,
+    suppress_click: bool,
     /// The glass behind the window, when HyperGlass is the app's backdrop (`None`: Windows' acrylic).
     glass: Option<crate::glass_watch::PopupGlass>,
     _glass_watch: Option<Task<()>>,
@@ -1122,8 +1161,11 @@ impl QuickSearch {
                 this.run_search(cx);
             }
         })];
-        subs.push(cx.observe_window_activation(window, |_, window, cx| {
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                if this.dragging || rf_win::dnd::our_drag_running() {
+                    return;
+                }
                 let wid = window.window_handle().window_id();
                 if crate::fluent_menu::is_open_for(wid, cx) {
                     crate::fluent_menu::on_dismiss_for(wid, close, cx);
@@ -1133,7 +1175,7 @@ impl QuickSearch {
                 // It may have come back (a window of the system passing through, or none at all for an instant), and then the search
                 // stays; otherwise it closes, and the log says which window took the foreground, so that the next report names it.
                 let me = crate::look::window::hwnd_of(window);
-                cx.spawn(async move |_, cx| {
+                cx.spawn(async move |this, cx| {
                     // (up to half a second: the foreground back to the search keeps it; another window's closes it; nobody's waits)
                     let mut front = 0;
                     for _ in 0..4 {
@@ -1142,6 +1184,9 @@ impl QuickSearch {
                         if front != 0 {
                             break;
                         }
+                    }
+                    if rf_win::dnd::our_drag_running() || this.read_with(cx, |me, _| me.dragging).unwrap_or(false) {
+                        return;
                     }
                     if stays_open(me, front) {
                         log::info!("quick search: the foreground went away for a moment and came back: the window stays");
@@ -1175,6 +1220,9 @@ impl QuickSearch {
             max_h,
             scroll: ScrollHandle::new(),
             reveal: false,
+            drag_press: None,
+            dragging: false,
+            suppress_click: false,
             glass,
             _glass_watch: glass_watch,
             _search: None,
@@ -1285,6 +1333,84 @@ impl QuickSearch {
             close_later(cx);
         }
     }
+
+    fn drag_down(&mut self, ev: &MouseDownEvent) {
+        if self.dragging {
+            return;
+        }
+        if ev.button == MouseButton::Left {
+            self.suppress_click = false;
+        }
+        self.drag_press = None;
+    }
+
+    fn drag_up(&mut self, ev: &MouseUpEvent) {
+        if self.drag_press.as_ref().is_some_and(|p| p.button == ev.button) {
+            self.drag_press = None;
+        }
+    }
+
+    fn drag_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging {
+            return;
+        }
+        let Some(press) = self.drag_press.as_ref() else { return };
+        if ev.pressed_button != Some(press.button) {
+            self.drag_press = None;
+            return;
+        }
+        if !moved_past_drag_threshold(press.origin, ev.position) {
+            return;
+        }
+        let press = self.drag_press.take().unwrap();
+        self.start_drag(press, window, cx);
+    }
+
+    fn start_drag(&mut self, press: DragPress, window: &mut Window, cx: &mut Context<Self>) {
+        self.dragging = true;
+        self.suppress_click = true;
+        let wid = window.window_handle().window_id();
+        let me_hwnd = crate::look::window::hwnd_of(window);
+        let query = self.input.read(cx).value().to_string();
+        let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        unsafe {
+            // Release GPUI's mouse capture so the Windows shell OLE drag loop can take over.
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        }
+        rf_win::dnd::drag_asked();
+        let (tx, rx) = futures::channel::oneshot::channel::<Result<u32, String>>();
+        let path = press.path;
+        rf_win::sta::run_drag(move |owner| {
+            let done = rf_win::dnd::drag_out(owner, ui_thread, &[path]).map(|effect| effect.0).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(done);
+        });
+        let item = press.item;
+        cx.spawn(async move |this, cx| {
+            let answer = rx.await;
+            let _ = this.update(cx, |me, cx| {
+                me.dragging = false;
+                let effect = match answer {
+                    Ok(Ok(effect)) => effect,
+                    Ok(Err(e)) => {
+                        log::warn!("quick search: drag: {e}");
+                        0
+                    }
+                    Err(_) => {
+                        log::warn!("quick search: drag: shell thread gave no answer");
+                        0
+                    }
+                };
+                if effect != 0 {
+                    remember_for(&query, &item);
+                }
+                if should_close_after_drag(effect, me_hwnd, rf_win::window::foreground()) && host(cx).window.is_some_and(|w| w.window_id() == wid) {
+                    close_later(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1306,6 +1432,22 @@ fn open_url(url: String) {
 /// itself). No window in front at all after the wait closes it too: a search without the keyboard is no use.
 fn stays_open(me: isize, front: isize) -> bool {
     front == me && me != 0
+}
+
+fn drag_path(target: &Target) -> Option<PathBuf> {
+    match target {
+        // `rf_win::dnd::data_object` requires a parent folder, so drive roots (e.g. `C:\`) cannot be dragged as items.
+        Target::Path { path, .. } if path.parent().is_some() => Some(path.clone()),
+        _ => None,
+    }
+}
+
+fn moved_past_drag_threshold(origin: Point<Pixels>, pos: Point<Pixels>) -> bool {
+    (pos.x - origin.x).abs() + (pos.y - origin.y).abs() > px(DRAG_THRESHOLD_PX)
+}
+
+fn should_close_after_drag(effect: u32, me: isize, front: isize) -> bool {
+    effect != 0 || !stays_open(me, front)
 }
 
 /// The class and the program of a window, for the log: "Chrome_WidgetWin_1 of chrome.exe".
@@ -1354,7 +1496,7 @@ impl QuickSearch {
                 let name = file_name(path);
                 let e = rf_core::Entry::new(&name, if *dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File }, 0, 0, 0, 0);
                 let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                self.images.update(cx, |c, cx| c.icon(&parent, &e, cx))
+                self.images.update(cx, |c, cx| c.icon_sized(&parent, &e, crate::image_cache::ICON_PX, cx))
             }
             _ => None,
         };
@@ -1483,7 +1625,31 @@ impl Render for QuickSearch {
                                 })),
                         )
                     })
+                    .when_some(drag_path(&item.target), |d, path| {
+                        let item_l = item.clone();
+                        let path_r = path.clone();
+                        let item_r = item.clone();
+                        d.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                                if !this.dragging {
+                                    this.drag_press = Some(DragPress { path: path.clone(), item: item_l.clone(), origin: ev.position, button: MouseButton::Left });
+                                }
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                                if !this.dragging {
+                                    this.drag_press = Some(DragPress { path: path_r.clone(), item: item_r.clone(), origin: ev.position, button: MouseButton::Right });
+                                }
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        if this.dragging || std::mem::take(&mut this.suppress_click) {
+                            return;
+                        }
                         this.selected = ix;
                         let m = ev.modifiers();
                         this.activate(if m.control { How::ShowInFolder } else if m.shift { How::Preview } else { How::Open }, cx);
@@ -1496,17 +1662,27 @@ impl Render for QuickSearch {
         let max_h = self.max_h;
         // what is left for the list under the search box, the notes and the key hints
         let notes = if self.index_building || self.index_off { 26. } else { 0. };
-        let list_max = (max_h - 61. - 31. - notes).max(ROW_H * 2.);
+        // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
+        // screen's height, issue 2287)
+        let list_max = (max_h - 61. - 31. - notes).min(ROW_H * LIST_ROWS).max(ROW_H * 2.);
         if std::mem::take(&mut self.reveal) {
             self.scroll.scroll_to_item(selected_child);
         }
         // over glass a wash, or the plain fill until the glass runs (never a see-through window with nothing behind it)
-        let fill = self.glass.as_ref().map(|g| crate::glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p)).or_else(|| crate::theme::cleartype_popup_fill(&p));
+        let mut tint = p.window_bg;
+        if !crate::settings::materials_available() || theme::cleartype_solid() || theme::black_popups() {
+            tint.a = 1.;
+        }
+        let fill = self.glass.as_ref().map_or(tint, |g| crate::glass_watch::panel_fill(p.dark, g.fallback()));
         v_flex()
             .size_full()
-            .when_some(fill, |d, f| d.bg(f))
+            .bg(fill)
             .text_color(p.text)
             .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                if this.dragging {
+                    cx.stop_propagation();
+                    return;
+                }
                 let m = &ev.keystroke.modifiers;
                 match ev.keystroke.key.as_str() {
                     "down" if n > 0 => {
@@ -1547,6 +1723,12 @@ impl Render for QuickSearch {
                                 .px_4()
                                 .gap_3()
                                 .items_center()
+                                .relative()
+                                // the New Year's frost (seasonal.rs), rounded like the window's top (8 px on Windows 11, none on 10)
+                                .when(crate::seasonal::on(cx), |d| {
+                                    let corner = if rf_win::osver::build() >= 22000 { f32::from(theme::RADIUS) } else { 0. };
+                                    d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
+                                })
                                 .child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary))
                                 .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false))),
                         )
@@ -1576,7 +1758,8 @@ impl Render for QuickSearch {
                         }),
                 )
                 // the window follows the content's height
-                .child(
+                .child({
+                    let me = cx.entity().downgrade();
                     canvas(
                         move |b, window, _| {
                             let h = b.size.height.ceil().min(px(max_h));
@@ -1584,17 +1767,50 @@ impl Render for QuickSearch {
                                 window.on_next_frame(move |w, _| w.resize(size(px(width), h)));
                             }
                         },
-                        |_, _, _, _| {},
+                        move |_, _, window, _| {
+                            let v = me.clone();
+                            window.on_mouse_event(move |ev: &MouseDownEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = v.update(cx, |this, _| this.drag_down(ev));
+                                }
+                            });
+                            let v = me.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = v.update(cx, |this, cx| this.drag_move(ev, window, cx));
+                                }
+                            });
+                            let v = me.clone();
+                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    let _ = v.update(cx, |this, _| this.drag_up(ev));
+                                }
+                            });
+                        },
                     )
                     .absolute()
-                    .inset_0(),
-                ),
+                    .inset_0()
+                }),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_search_uses_the_file_managers_backdrop() {
+        use super::{BackdropPref, search_background};
+        use super::WindowBackgroundAppearance::*;
+
+        assert!(matches!(search_background(BackdropPref::Mica, false, false), MicaBackdrop));
+        assert!(matches!(search_background(BackdropPref::MicaAlt, false, false), MicaAltBackdrop));
+        assert!(matches!(search_background(BackdropPref::Acrylic, false, false), Blurred));
+        assert!(matches!(search_background(BackdropPref::Solid, false, false), MicaBackdrop));
+        assert!(matches!(search_background(BackdropPref::Solid, false, true), Opaque));
+        assert!(matches!(search_background(BackdropPref::Glass, true, false), Transparent));
+        assert!(matches!(search_background(BackdropPref::Glass, false, false), MicaBackdrop));
+    }
+
     // (not `super::*`: gpui's own `test` attribute would come with it)
     use super::{Bookmark, WebSearch, fold, parse_bookmarks, score, score_with, web_url};
 
@@ -1647,6 +1863,17 @@ mod tests {
     fn web_search_urls() {
         assert_eq!(web_url(WebSearch::Google, "rust gpui"), "https://www.google.com/search?q=rust+gpui");
         assert_eq!(web_url(WebSearch::DuckDuckGo, "ç&="), "https://duckduckgo.com/?q=%C3%A7%26%3D");
+        assert_eq!(web_url(WebSearch::Brave, "rust gpui ç"), "https://search.brave.com/search?q=rust+gpui+%C3%A7");
+    }
+
+    #[test]
+    fn brave_is_kept_in_the_settings_file_by_its_name() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct File {
+            web_search: WebSearch,
+        }
+        assert_eq!(toml::to_string(&File { web_search: WebSearch::Brave }).unwrap().trim(), "web_search = \"brave\"");
+        assert_eq!(toml::from_str::<File>("web_search = \"brave\"").unwrap().web_search, WebSearch::Brave);
     }
 }
 
@@ -1799,6 +2026,43 @@ mod pick_tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got["ph"]["app:shop"], Pick { count: 2, last: 5 });
         assert!(parse_picks(b"not json").is_empty());
+    }
+
+    #[test]
+    fn only_file_and_folder_targets_can_be_dragged_out() {
+        use super::{Target, drag_path};
+        use std::path::PathBuf;
+        let file = PathBuf::from(r"C:\docs\report.pdf");
+        let dir = PathBuf::from(r"C:\docs");
+        assert_eq!(drag_path(&Target::Path { path: file.clone(), dir: false }), Some(file));
+        assert_eq!(drag_path(&Target::Path { path: dir.clone(), dir: true }), Some(dir));
+        assert_eq!(drag_path(&Target::Path { path: PathBuf::from(r"C:\"), dir: true }), None);
+        assert_eq!(drag_path(&Target::App { id: "app".into(), name: "App".into() }), None);
+        assert_eq!(drag_path(&Target::Url { url: "https://example.com".into() }), None);
+        assert_eq!(drag_path(&Target::Web { query: "rust".into() }), None);
+        assert_eq!(drag_path(&Target::Setting { launch: "ms-settings:display".into(), name: "Display".into() }), None);
+        assert_eq!(drag_path(&Target::Calc { result: "42".into() }), None);
+    }
+
+    #[test]
+    fn drag_starts_only_past_the_threshold() {
+        use super::moved_past_drag_threshold;
+        use gpui_kit::{point, px};
+        let origin = point(px(100.), px(200.));
+        assert!(!moved_past_drag_threshold(origin, origin));
+        assert!(!moved_past_drag_threshold(origin, point(px(108.), px(200.))));
+        assert!(!moved_past_drag_threshold(origin, point(px(104.), px(204.))));
+        assert!(moved_past_drag_threshold(origin, point(px(109.), px(200.))));
+        assert!(moved_past_drag_threshold(origin, point(px(105.), px(204.))));
+    }
+
+    #[test]
+    fn drag_completion_closes_on_drop_or_lost_focus() {
+        use super::should_close_after_drag;
+        assert!(should_close_after_drag(1, 42, 42), "dropped onto a target");
+        assert!(!should_close_after_drag(0, 42, 42), "cancelled while quick search still has focus");
+        assert!(should_close_after_drag(0, 42, 7), "cancelled after another window took focus");
+        assert!(should_close_after_drag(0, 0, 0));
     }
 }
 

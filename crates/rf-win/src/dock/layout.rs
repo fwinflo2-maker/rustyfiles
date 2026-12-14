@@ -185,9 +185,61 @@ pub fn islands_with(work: Rect, scale: f32, widths: Widths, side_height: f32) ->
     Islands { left, middle, right }
 }
 
+fn islands_sized_cross(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, side_base: f32, apps_left: bool) -> Islands {
+    let bottom = work.bottom - px(MARGIN_BOTTOM, scale);
+    let (lw, mw, rw) = (px(widths.left, side_scale).max(0), px(widths.middle, scale).max(0), px(widths.right, side_scale).max(0));
+    let mh = px(MIDDLE_HEIGHT, scale);
+    let own_sh = px(side_base, side_scale);
+    let sh = if side_tall { own_sh.max(mh) } else { own_sh };
+    let side = px(MARGIN_SIDE, scale);
+    let gap = px(MIN_GAP, scale);
+
+    let left = Rect::from_xywh(work.left + side, bottom - sh, lw, sh);
+    let right = Rect::from_xywh(work.right - side - rw, bottom - sh, rw, sh);
+
+    let room_l = left.right + gap;
+    let room_r = right.left - gap;
+    let room = (room_r - room_l).max(0);
+    let w = mw.min(room);
+    let centred = work.left + (work.width() - w) / 2;
+    // The apps beside Start and search, as Windows 10 had them (issue 2004). Not right against the left island: the glass widens on
+    // both sides while the icons grow under the pointer (`growth_room` takes the smaller side), so it keeps the room its window
+    // reserves for that, as far as the screen allows; a centred island has it on both sides anyway.
+    let x = if apps_left { room_l + px(MIDDLE_RESERVE, scale).min((room_r - w - room_l).max(0)) } else { centred.clamp(room_l, (room_r - w).max(room_l)) };
+    let middle = Rect::from_xywh(x, bottom - mh, w, mh);
+    Islands { left, middle, right }
+}
+
+/// [`islands_with`] with an independent dock unit `side_scale` for the left and right islands.
+///
+/// The middle island, baseline, outer side margins and neighbour gaps keep `scale`; the left and right islands scale their widths
+/// and heights by `side_scale`. When `side_tall` is true, side islands are at least as tall as the middle island
+/// (`px(MIDDLE_HEIGHT, scale)`) while never shrinking below their own scaled height (`px(SIDE_HEIGHT, side_scale)`). When
+/// `side_scale == scale`, this matches [`islands_with`] pixel for pixel.
+pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool) -> Islands {
+    islands_sized_cross(work, scale, side_scale, widths, side_tall, SIDE_HEIGHT, false)
+}
+
 /// Place the three islands along an edge. Widths are lengths along that edge.
 pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32, edge: DockEdge) -> Islands {
     let layout = islands_with(edge_axes(work, edge), scale, widths, side_height);
+    Islands {
+        left: edge_axes(layout.left, edge),
+        middle: edge_axes(layout.middle, edge),
+        right: edge_axes(layout.right, edge),
+    }
+}
+
+/// Place the three islands along an edge with an independent dock unit `side_scale` for the side islands.
+/// On `DockEdge::Right` with `side_tall`, side islands keep their own scaled column width (`px(MIDDLE_HEIGHT, side_scale)`) so
+/// vertical content like the clock never gets squeezed into a narrow `SIDE_HEIGHT` column when `side_scale > scale`.
+/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (the bottom edge only; issue 2004).
+pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool) -> Islands {
+    let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
+    // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
+    // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
+    let at_least_middle = side_tall && edge != DockEdge::Right;
+    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && edge == DockEdge::Bottom);
     Islands {
         left: edge_axes(layout.left, edge),
         middle: edge_axes(layout.middle, edge),
@@ -314,6 +366,31 @@ mod tests {
     use super::*;
 
     const W: Widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
+
+    #[test]
+    fn bottom_apps_can_start_next_to_the_left_island() {
+        // (issue 2004; after vtinev's test in pull request 2021)
+        for width in [1920, 900] {
+            let work = Rect::from_xywh(-1920, 0, width, 1080);
+            let place = |edge, left| islands_sized_on_edge(work, 1.25, 1.0, W, false, edge, left);
+            let centred = place(DockEdge::Bottom, false);
+            let aligned = place(DockEdge::Bottom, true);
+            assert_eq!(aligned.left, centred.left);
+            assert_eq!(aligned.right, centred.right);
+            assert_eq!(aligned.middle.width(), centred.middle.width());
+            assert!(aligned.middle.right <= aligned.right.left - px(MIN_GAP, 1.25));
+            if width == 1920 {
+                assert!(aligned.middle.left < centred.middle.left);
+                // the room the glass widens into while the icons grow is kept on the left side too
+                assert_eq!(aligned.middle.left, aligned.left.right + px(MIN_GAP, 1.25) + px(MIDDLE_RESERVE, 1.25));
+                assert_eq!(growth_room(&aligned, 1.25), px(MIDDLE_RESERVE, 1.25));
+            } else {
+                // a narrow screen: the island takes what is left, never over its neighbours
+                assert!(aligned.middle.left >= aligned.left.right + px(MIN_GAP, 1.25));
+            }
+            assert_eq!(place(DockEdge::Right, true), place(DockEdge::Right, false));
+        }
+    }
 
     #[test]
     fn right_edge_uses_the_same_geometry_without_overlap_or_coordinate_drift() {
@@ -592,5 +669,58 @@ mod tests {
         assert!(r.contains(10, 20) && !r.contains(40, 20) && !r.contains(10, 60));
         assert!(Rect::new(0, 0, 100, 100).covers(&r));
         assert!(!r.covers(&Rect::new(0, 0, 100, 100)));
+    }
+
+    #[test]
+    fn islands_sized_scales_side_islands_independently_and_matches_when_equal() {
+        let work = Rect::new(0, 0, 1920, 1080);
+        for edge in [DockEdge::Bottom, DockEdge::Right] {
+            for tall in [false, true] {
+                assert_eq!(
+                    islands_sized_on_edge(work, 1.25, 1.25, W, tall, edge, false),
+                    islands_on_edge(work, 1.25, W, side_height(tall), edge),
+                    "equal scales must match islands_on_edge ({edge:?}, tall={tall})"
+                );
+            }
+        }
+        // middle at 75%, side islands at 125%: middle stays 75%, sides grow to 125%, all share the same baseline
+        let scaled = islands_sized(work, 0.75, 1.25, W, false);
+        let base = islands(work, 0.75, W);
+        assert_eq!(scaled.middle.height(), base.middle.height());
+        assert_eq!(scaled.middle.width(), base.middle.width());
+        assert_eq!(scaled.left.bottom, scaled.middle.bottom);
+        assert_eq!(scaled.right.bottom, scaled.middle.bottom);
+        assert_eq!(scaled.left.height(), px(SIDE_HEIGHT, 1.25));
+        assert_eq!(scaled.left.width(), px(W.left, 1.25));
+        assert_eq!(scaled.right.width(), px(W.right, 1.25));
+        assert!(scaled.left.height() > scaled.middle.height(), "125% sides (60 px) exceed 75% middle (54 px)");
+        // with side_tall on, side islands never shrink below their own scaled height
+        let tall_scaled = islands_sized(work, 0.75, 1.25, W, true);
+        assert_eq!(tall_scaled.left.height(), px(SIDE_HEIGHT, 1.25));
+        // when middle (100% = 72 px) is taller than side (125% = 60 px), side_tall grows side islands to 72 px
+        let tall_grown = islands_sized(work, 1.0, 1.25, W, true);
+        assert_eq!(tall_grown.left.height(), px(MIDDLE_HEIGHT, 1.0));
+        // right edge (vertical dock): unequal scales align along the right edge without overlap, and enlarged side islands keep full
+        // MIDDLE_HEIGHT width in their own scale so vertical content (like the clock) is never squeezed into a narrow 48-unit column
+        let right_edge = islands_sized_on_edge(work, 0.75, 1.25, Widths { left: 120.0, middle: 400.0, right: 120.0 }, true, DockEdge::Right, false);
+        assert_eq!(right_edge.left.right, right_edge.middle.right);
+        assert_eq!(right_edge.right.right, right_edge.middle.right);
+        assert_eq!(right_edge.left.width(), px(MIDDLE_HEIGHT, 1.25));
+        assert_eq!(right_edge.right.width(), px(MIDDLE_HEIGHT, 1.25));
+        assert_eq!(right_edge.left.height(), px(120.0, 1.25));
+        assert_eq!(right_edge.right.height(), px(120.0, 1.25));
+        assert!(right_edge.left.bottom + px(MIN_GAP, 0.75) <= right_edge.middle.top);
+        assert!(right_edge.middle.bottom + px(MIN_GAP, 0.75) <= right_edge.right.top);
+        // smaller side islands are narrower columns, at their own size, still against the edge
+        let right_smaller_sides = islands_sized_on_edge(work, 1.25, 0.75, Widths { left: 120.0, middle: 400.0, right: 120.0 }, true, DockEdge::Right, false);
+        assert_eq!(right_smaller_sides.left.width(), px(MIDDLE_HEIGHT, 0.75));
+        assert_eq!(right_smaller_sides.right.width(), px(MIDDLE_HEIGHT, 0.75));
+        assert_eq!(right_smaller_sides.left.right, right_smaller_sides.middle.right);
+        // secondary monitor (offset, narrower): side islands scale independently and never overlap the middle
+        let secondary = Rect::new(1920, 0, 1920 + 1366, 768);
+        let sec = islands_sized(secondary, 0.85, 1.25, Widths { left: 260.0, middle: 500.0, right: 120.0 }, false);
+        assert!(sec.left.left >= secondary.left && sec.right.right <= secondary.right);
+        assert!(sec.left.right + px(MIN_GAP, 0.85) <= sec.middle.left);
+        assert!(sec.middle.right + px(MIN_GAP, 0.85) <= sec.right.left);
     }
 }

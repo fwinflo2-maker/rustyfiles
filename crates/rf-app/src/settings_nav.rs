@@ -34,6 +34,7 @@ pub enum Sub {
     GeneralStartup,
     GeneralOps,
     GeneralBackup,
+    GeneralSeasonal,
     AppearanceTheme,
     AppearanceWindow,
     AppearanceBars,
@@ -105,16 +106,29 @@ pub struct SubInfo {
     pub ready: bool,
 }
 
+impl SubInfo {
+    /// The page's name as shown: the Dock's island pages are "top" and "bottom" with the Dock on the right edge of the screen
+    /// (discussion 1594: "Dock: left island" named the island at the top). Turkish source text, translated where it is drawn.
+    pub fn shown_name(&self) -> &'static str {
+        match (self.sub, crate::settings::dock_on_right()) {
+            (Sub::DockLeft, true) => "Dock: üst ada",
+            (Sub::DockRight, true) => "Dock: alt ada",
+            _ => self.name,
+        }
+    }
+}
+
 const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str, ready: bool) -> SubInfo {
     SubInfo { sub, cat, icon, name, blurb, ready }
 }
 
 /// Every sub-page, in the order of its category's cards.
-pub static SUBS: [SubInfo; 45] = [
+pub static SUBS: [SubInfo; 46] = [
     s(Sub::GeneralLanguage, Cat::General, L::Languages, "Dil ve bölge", "Arayüzün dili, tarih ve boyut biçimi", true),
     s(Sub::GeneralStartup, Cat::General, L::Power, "Başlangıç", "Açılışta ne açılır, Windows ile başlatma, arka planda çalışma", true),
     s(Sub::GeneralOps, Cat::General, L::ListChecks, "İşlemler ve bildirimler", "Kopyalama ilerlemesi, bitince bildirim ve ses", true),
     s(Sub::GeneralBackup, Cat::General, L::Archive, "Ayarları yedekle", "Ayarları dışa ve içe aktarma, ayar dosyası", true),
+    s(Sub::GeneralSeasonal, Cat::General, L::Snowflake, "Sezonsal", "Yılbaşı gibi dönemlerin süsleri", true),
     s(Sub::AppearanceTheme, Cat::Appearance, L::Palette, "Tema ve renkler", "Açık ve koyu tema, arka plan, simge teması, yazı tipi", true),
     s(Sub::AppearanceWindow, Cat::Appearance, L::AppWindow, "Pencere", "Animasyonlar, menüler, Dosya Gezgini görünümü, durum çubuğu", true),
     s(Sub::AppearanceBars, Cat::Appearance, L::PanelTop, "Araç ve adres çubuğu", "Araç çubuğunun düğmeleri ve sırası, adres çubuğu", true),
@@ -268,6 +282,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::GeneralStartup => "startup",
         Sub::GeneralOps => "operations",
         Sub::GeneralBackup => "backup",
+        Sub::GeneralSeasonal => "seasonal",
         Sub::AppearanceTheme => "theme",
         Sub::AppearanceWindow => "window",
         Sub::AppearanceBars => "bars",

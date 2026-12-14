@@ -109,6 +109,8 @@ pub struct Pinned {
     pub title: String,
     pub path: PathBuf,
     pub icon: L,
+    /// A shell item ("::{CLSID}") whose picture the Windows look shows instead of the folder's, as Explorer does for cloud folders.
+    pub shell_icon: Option<String>,
 }
 
 #[derive(Clone)]
@@ -348,27 +350,33 @@ fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// Cloud folders (OneDrive, Dropbox, iCloud, Google Drive) and WSL distributions.
 fn load_cloud_and_wsl() -> Vec<Pinned> {
     let mut out = Vec::new();
-    let mut add = |title: String, path: PathBuf, icon: L| {
+    let mut add = |title: String, path: PathBuf, icon: L, shell_icon: Option<String>| {
         // (one folder written two ways is one row: issue 987, Nextcloud registers each account twice, once with a trailing
         // separator; both rows were listed and both lit up when one was open)
         if !path.is_dir() {
             return;
         }
         match out.iter_mut().find(|p: &&mut Pinned| same_folder(&p.path, &path)) {
-            // (the longer name says more: "Nextcloud - cloud.example.com - User" over a bare "Nextcloud")
-            Some(known) if title.chars().count() > known.title.chars().count() => known.title = title,
-            Some(_) => {}
-            None => out.push(Pinned { title, path, icon }),
+            Some(known) => {
+                // (the longer name says more: "Nextcloud - cloud.example.com - User" over a bare "Nextcloud")
+                if title.chars().count() > known.title.chars().count() {
+                    known.title = title;
+                }
+                if known.shell_icon.is_none() {
+                    known.shell_icon = shell_icon;
+                }
+            }
+            None => out.push(Pinned { title, path, icon, shell_icon }),
         }
     };
     for (var, title) in [("OneDriveConsumer", "OneDrive"), ("OneDriveCommercial", "OneDrive (İş)"), ("OneDrive", "OneDrive")] {
         if let Some(v) = std::env::var_os(var) {
-            add(title.into(), PathBuf::from(v), L::Cloud);
+            add(title.into(), PathBuf::from(v), L::Cloud, None);
         }
     }
     if let Some(home) = dirs::home_dir() {
-        add("iCloud Drive".into(), home.join("iCloudDrive"), L::Cloud);
-        add("Dropbox".into(), home.join("Dropbox"), L::Cloud);
+        add("iCloud Drive".into(), home.join("iCloudDrive"), L::Cloud, None);
+        add("Dropbox".into(), home.join("Dropbox"), L::Cloud, None);
     }
     if let Some(local) = dirs::data_local_dir() {
         // Dropbox records its real location in info.json
@@ -376,22 +384,25 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
             if let Some(i) = t.find("\"path\": \"") {
                 let rest = &t[i + 9..];
                 if let Some(j) = rest.find('"') {
-                    add("Dropbox".into(), PathBuf::from(rest[..j].replace("\\\\", "\\")), L::Cloud);
+                    add("Dropbox".into(), PathBuf::from(rest[..j].replace("\\\\", "\\")), L::Cloud, None);
                 }
             }
         }
     }
     for letter in ['G', 'H'] {
-        add("Google Drive".into(), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud);
+        add("Google Drive".into(), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud, None);
     }
     // every other sync root Windows knows (issue 141: Proton Drive, pCloud, Nextcloud, Box, MEGA ...), as Explorer lists them; one
-    // that is already in the list above (OneDrive) stays as it is
-    for r in rf_win::syncroots::list() {
-        add(r.name, r.path, L::Cloud);
+    // that is already in the list above (OneDrive) stays as it is. Each with its navigation-pane item's picture, as in Explorer.
+    let roots = rf_win::syncroots::list();
+    for r in &roots {
+        add(r.name.clone(), r.path.clone(), L::Cloud, r.shell_item());
     }
-    // and the folders a client pins to Explorer's navigation pane itself (MEGA's sync folders)
-    for r in rf_win::syncroots::pinned_folders() {
-        add(r.name, r.path, L::Cloud);
+    // and the folders a client pins to Explorer's navigation pane itself (MEGA's sync folders), but not a root's own item (Proton
+    // Drive pins its account folder, which holds its root "My files")
+    for r in rf_win::syncroots::without_root_items(rf_win::syncroots::pinned_folders(), &roots) {
+        let shell_icon = r.shell_item();
+        add(r.name, r.path, L::Cloud, shell_icon);
     }
     // WSL distributions registered for this user
     if let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") {
@@ -400,7 +411,7 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
                 if let Ok(d) = lxss.open(&k) {
                     if let Ok(name) = d.get_string("DistributionName") {
                         let path = PathBuf::from(format!(r"\\wsl.localhost\{name}"));
-                        out.push(Pinned { title: format!("WSL: {name}"), path, icon: L::SquareTerminal });
+                        out.push(Pinned { title: format!("WSL: {name}"), path, icon: L::SquareTerminal, shell_icon: None });
                     }
                 }
             }
@@ -537,7 +548,64 @@ impl Places {
             cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
         })
         .detach();
+        // The drives' free space moves without a drive coming or going (an install, a delete, a download), and nothing else reads
+        // it again: the bars kept the numbers of the window's first reading (issue 2331). Read it when a rustyfiles window comes in
+        // front (the change was most likely made in another app) and every 10 s while one stays there, off the UI thread. Not on
+        // network drives: a share that is gone can hold the call for seconds.
+        cx.spawn(async move |this, cx| {
+            let (mut was_front, mut read_at) = (false, None::<std::time::Instant>);
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let front = rf_win::window::app_in_front();
+                let due = space_due(front, was_front, read_at.map(|t| t.elapsed()));
+                was_front = front;
+                if !due {
+                    if this.upgrade().is_none() {
+                        break;
+                    }
+                    continue;
+                }
+                read_at = Some(std::time::Instant::now());
+                let Ok(roots) = this.update(cx, |p, _| {
+                    p.drives.iter().filter(|d| d.kind != DriveKind::Network && !d.no_media).map(|d| (d.letter, d.root.clone())).collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                let read: Vec<(char, u64, u64)> = cx
+                    .background_spawn(async move { roots.into_iter().filter_map(|(l, root)| rf_win::drives::space_of(&root).map(|(free, total)| (l, free, total))).collect() })
+                    .await;
+                let alive = this
+                    .update(cx, |p, cx| {
+                        if put_space(&mut p.drives, &read) {
+                            p.remember_read();
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
         this
+    }
+
+    /// Updates the cached Recycle Bin fullness and notifies sidebar observers only when it changed.
+    pub fn set_recycle_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        if apply_recycle_full(&mut self.recycle_full, full) {
+            cx.notify();
+        }
+    }
+
+    /// Asks the shell once whether the Recycle Bin holds any items and updates [`Self::recycle_full`].
+    pub fn refresh_recycle_icon(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok((item_count, _)) = cx.background_spawn(async { rf_win::recycle::info() }).await {
+                let _ = this.update(cx, |places, cx| places.set_recycle_full(item_count > 0, cx));
+            }
+        })
+        .detach();
     }
 
     pub fn set_recycle_icon_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -558,11 +626,7 @@ impl Places {
                         error_logged = false;
                         if this
                             .update(cx, |places, cx| {
-                                let full = item_count > 0;
-                                if places.recycle_full != Some(full) {
-                                    places.recycle_full = Some(full);
-                                    cx.notify();
-                                }
+                                places.set_recycle_full(item_count > 0, cx);
                             })
                             .is_err()
                         {
@@ -631,24 +695,28 @@ impl Places {
         // the registry and cost nothing. The pinned folders and the drives need none of that.
         // The lists are not complete until the second piece is in, so the jump list waits for it again after a refresh.
         self.extras_loaded = false;
+        // (issue 2027: each piece says when it is done and how long it took, so a place that never answers shows in the log)
+        log::debug!("places: reading");
         let work = cx.background_spawn(async move {
+            let t = std::time::Instant::now();
             let known = rf_win::known_folders();
             // (SHGetKnownFolderPath: a folder moved to another drive or into a sync folder is found where it is now)
             let user_folders: Vec<(KnownFolder, Pinned)> =
-                known.iter().map(|(k, path)| (*k, Pinned { title: k.title().to_string(), path: path.clone(), icon: known_icon(*k) })).collect();
+                known.iter().map(|(k, path)| (*k, Pinned { title: k.title().to_string(), path: path.clone(), icon: known_icon(*k), shell_icon: None })).collect();
             let pinned = match user_pins {
                 None => known
                     .into_iter()
-                    .map(|(k, path)| Pinned { title: k.title().to_string(), path, icon: known_icon(k) })
+                    .map(|(k, path)| Pinned { title: k.title().to_string(), path, icon: known_icon(k), shell_icon: None })
                     .collect::<Vec<_>>(),
                 Some(paths) => paths
                     .into_iter()
                     .map(|path| match known.iter().find(|(_, p)| *p == path) {
-                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k) },
+                        Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k), shell_icon: None },
                         None => Pinned {
                             title: rf_core::history::pin_name(&path),
                             path,
                             icon: L::Folder,
+                            shell_icon: None,
                         },
                     })
                     .collect(),
@@ -657,6 +725,7 @@ impl Places {
             let drives = rf_win::drives::visible_drives();
             let libraries = rf_win::libraries::list();
             let network = rf_win::network::network_shortcuts();
+            log::debug!("places: pins, drives, libraries and network read in {} ms", t.elapsed().as_millis());
             (pinned, user_folders, drives, libraries, network)
         });
         let began = std::time::Instant::now();
@@ -665,7 +734,9 @@ impl Places {
             // the localized names the jump list and the Home view show for these folders are read here, on this thread: the
             // drawing only looks in the cache (see rf_win::localized::label_if_known)
             rf_win::localized::warm(recent.iter().filter(|r| r.is_dir).flat_map(|r| crate::nav_touch::label_paths(&r.target)));
-            (recent, rf_win::dock::startrecent::recent_tracking_on(), load_cloud_and_wsl())
+            let r = (recent, rf_win::dock::startrecent::recent_tracking_on(), load_cloud_and_wsl());
+            log::debug!("places: recent, cloud and WSL read in {} ms", began.elapsed().as_millis());
+            r
         });
         self._task = Some(cx.spawn(async move |this, cx| {
             let (pinned, user_folders, drives, libraries, network) = work.await;
@@ -780,6 +851,63 @@ pub fn pins_follow(cx: &mut App, from: &std::path::Path, to: Option<&std::path::
     }
 }
 
+/// Whether the drives' space is read now: when a rustyfiles window has just come in front, or 10 s after the last reading while
+/// one stays there (`since` is the time since that reading, None before the first). Pure.
+fn space_due(front: bool, was_front: bool, since: Option<std::time::Duration>) -> bool {
+    front && (!was_front || since.is_none_or(|d| d >= std::time::Duration::from_secs(10)))
+}
+
+/// Puts the sizes just read (letter, free, total) on their drives; true when one of them changed. Pure.
+fn put_space(drives: &mut [Drive], read: &[(char, u64, u64)]) -> bool {
+    let mut changed = false;
+    for &(letter, free, total) in read {
+        if let Some(d) = drives.iter_mut().find(|d| d.letter == letter)
+            && (d.free, d.total) != (free, total)
+        {
+            (d.free, d.total) = (free, total);
+            changed = true;
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod space_tests {
+    use super::put_space;
+    use rf_win::{Drive, DriveKind};
+    use std::path::PathBuf;
+
+    fn drive(letter: char, free: u64, total: u64) -> Drive {
+        Drive { root: PathBuf::from(format!("{letter}:\\")), letter, label: String::new(), kind: DriveKind::Fixed, total, free, fs: String::new(), external: false, no_media: false }
+    }
+
+    /// Issue 2331: a drive whose free space moved shows the new number; the same numbers again change nothing (no redraw).
+    #[test]
+    fn a_drive_takes_its_new_free_space() {
+        let mut drives = vec![drive('C', 100, 500), drive('D', 7, 9)];
+        assert!(put_space(&mut drives, &[('C', 80, 500), ('D', 7, 9)]));
+        assert_eq!((drives[0].free, drives[1].free), (80, 7));
+        assert!(!put_space(&mut drives, &[('C', 80, 500), ('D', 7, 9)]));
+        // (a drive that left the list meanwhile is skipped)
+        assert!(!put_space(&mut drives, &[('E', 1, 2)]));
+    }
+
+    /// Issue 2331: the space is read when a window comes in front (it was most likely changed in another app), then every 10 s;
+    /// never while no rustyfiles window is in front.
+    #[test]
+    fn the_space_is_read_on_coming_in_front_and_then_every_ten_seconds() {
+        use super::space_due;
+        use std::time::Duration;
+        let s = Duration::from_secs;
+        assert!(space_due(true, false, Some(s(2))), "just came in front");
+        assert!(!space_due(true, true, Some(s(2))), "in front, read 2 s ago");
+        assert!(space_due(true, true, Some(s(10))), "in front, read 10 s ago");
+        assert!(space_due(true, true, None), "in front, never read");
+        assert!(!space_due(false, true, Some(s(60))), "not in front");
+        assert!(!space_due(false, false, None), "not in front");
+    }
+}
+
 #[cfg(test)]
 mod cloud_row_tests {
     use super::same_folder;
@@ -863,13 +991,26 @@ fn steady_devices(
     out
 }
 
+/// Maps cached Recycle Bin fullness to `shell_icon_state_ui`'s state slot (0 = shell live, 1 = empty, 2 = full).
+pub(crate) fn recycle_icon_state(recycle_full: Option<bool>) -> u8 {
+    recycle_full.map_or(0, |full| if full { 2 } else { 1 })
+}
+
+fn apply_recycle_full(current: &mut Option<bool>, full: bool) -> bool {
+    if *current == Some(full) {
+        return false;
+    }
+    *current = Some(full);
+    true
+}
+
 #[cfg(test)]
 mod steady_device_tests {
     use super::steady_devices;
     use rf_win::shellfolder::ShellChild;
 
     fn dev(name: &str) -> ShellChild {
-        ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None }
+        ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None }
     }
 
     #[test]
@@ -891,5 +1032,16 @@ mod steady_device_tests {
         // the third look in a row without it: gone
         shown = steady_devices(&shown, vec![dev("phone")], &mut misses, 3);
         assert_eq!(shown.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["phone"]);
+    }
+
+    #[test]
+    fn recycle_icon_state_tracks_transitions_from_full_to_empty() {
+        let mut full = None;
+        assert_eq!(super::recycle_icon_state(full), 0);
+        assert!(super::apply_recycle_full(&mut full, true));
+        assert_eq!(super::recycle_icon_state(full), 2);
+        assert!(!super::apply_recycle_full(&mut full, true));
+        assert!(super::apply_recycle_full(&mut full, false));
+        assert_eq!(super::recycle_icon_state(full), 1);
     }
 }

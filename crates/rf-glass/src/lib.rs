@@ -1,5 +1,8 @@
 //! Glass: a window background that bends and frosts the live screen behind the window (the experimental "Glass" backdrop).
 //!
+//! ITS OWN CRATE (2026-12-12): it uses nothing of rf-win, and HyperTask, the task manager add-on, draws the same glass through a git
+//! dependency on this crate alone instead of all of rf-win. rf-win re-exports it, so `rf_win::glass::...` still works everywhere.
+//!
 //! HOW IT WORKS. The screen is captured, the window itself is kept out of that capture (otherwise the glass would bend its own picture),
 //! and one pixel shader (`glass.hlsl`) draws the glass over a cropped, mip-blurred copy of the screen into a swap chain that
 //! DirectComposition shows BEHIND the window's own scene. GPUI is not changed: it makes its composition target with `topmost = true`,
@@ -72,6 +75,7 @@ mod lens;
 mod luma;
 mod rest;
 mod retry;
+mod reveal;
 mod spring;
 #[cfg(test)]
 mod lens_tests;
@@ -84,6 +88,11 @@ mod tests;
 mod watch;
 mod wgc;
 
+/// Held by the tests that draw with the software renderer, which loads every core (it was rf-win's lock, shared with rf-win's timing
+/// tests; a test binary of its own now keeps the two apart, and this keeps the drawing tests from piling up on each other).
+#[cfg(test)]
+pub(crate) static TEST_QUIET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -94,6 +103,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
+
+pub use reveal::{RevealGuard, reveal_for_capture};
 
 /// What a window's glass is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,6 +369,10 @@ pub(crate) enum Cmd {
     /// A popup menu opened somewhere (the watch thread's event): the windows of other processes are looked at now and not at the
     /// scan's next turn, so that the menu is out of the capture before it has stood in the glass for long.
     ScanNow,
+    /// Cross-process snip reveal started: pause drawing on the command channel and lift `WDA_EXCLUDEFROMCAPTURE` during `BitBlt`.
+    RevealStart,
+    /// Cross-process snip reveal ended: restore `WDA_EXCLUDEFROMCAPTURE`, flush DWM, and resume capture.
+    RevealEnd,
 }
 
 impl Cmd {
@@ -375,6 +390,8 @@ impl Cmd {
             Cmd::Freezable { .. } => "freezable",
             Cmd::CareChanged => "care",
             Cmd::ScanNow => "scan",
+            Cmd::RevealStart => "reveal_start",
+            Cmd::RevealEnd => "reveal_end",
         }
     }
 }
@@ -396,6 +413,16 @@ static ENGINE: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
 static LENSES_SENT: Mutex<BTreeMap<(isize, u8), LensSpec>> = Mutex::new(BTreeMap::new());
 /// The look of the glass, one value for the whole process: the engine reads it at every draw, so a window attached later has it too.
 static LOOK: Mutex<LookParams> = Mutex::new(LookParams::DEFAULT);
+/// True while `CaptureMode::Affinity` has temporarily lifted `WDA_EXCLUDEFROMCAPTURE` for Rustyfiles's own snip capture.
+static REVEALING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn is_revealing() -> bool {
+    REVEALING.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_revealing(on: bool) {
+    REVEALING.store(on, Ordering::Release);
+}
 /// The setting "freeze the glass while not in front" (see [`set_freeze_when_behind`]).
 static FREEZE_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Other windows of ours (menus, flyouts, the Properties window, the preview pane's host) that asked to stay out of the screen capture.
@@ -442,7 +469,7 @@ pub fn present_seq(hwnd: isize) -> u64 {
 }
 
 /// Engine side: records that a glass frame was just presented on `hwnd`.
-pub(super) fn bump_present_seq(hwnd: isize) {
+pub(crate) fn bump_present_seq(hwnd: isize) {
     let mut seqs = present_seqs();
     let seq = seqs.entry(hwnd).or_insert(0);
     *seq = seq.wrapping_add(1);
@@ -498,6 +525,16 @@ pub(crate) fn clear_affinity(hwnd: isize) {
     let mut a = 0u32;
     if unsafe { GetWindowDisplayAffinity(hwnd_of(hwnd), &mut a) }.is_ok() && a != WDA_NONE.0 {
         let _ = set_affinity(hwnd, false);
+    }
+}
+
+/// Lifts a leftover capture exclusion from a window that has no glass now: a popup opened without glass (the Dock's solid look) kept the
+/// flag its earlier glass gave it when the engine no longer held it, and was missing from screen sharing (issue 2125, measured by
+/// svqeh: 0x11 on Start with no glass attached). A window still registered with [`exclude_from_capture`] gets it again with the next
+/// glass, as before.
+pub fn lift_leftover_exclusion(hwnd: isize) {
+    if hwnd != 0 && !matches!(state(hwnd), GlassState::Starting | GlassState::Running) {
+        clear_affinity(hwnd);
     }
 }
 
@@ -648,7 +685,9 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
             return true;
         }
     }
-    let affinity = capture_mode() == CaptureMode::Affinity;
+    let affinity = capture_mode() == CaptureMode::Affinity && !is_revealing();
+    // (issue 2125: which window takes glass, and so leaves screen capture, could only be guessed from the outside)
+    log::debug!("glass: window {hwnd:#x} attached (hidden from capture: {affinity})");
     if affinity && let Err(e) = set_affinity(hwnd, true) {
         return fail_now(format!("the window cannot be excluded from screen capture: {e}"));
     }
@@ -835,6 +874,7 @@ pub fn exclude_from_capture(hwnd: isize, on: bool) {
         return;
     }
     if on {
+        log::debug!("glass: window {hwnd:#x} kept out of capture while glass runs (a popup of ours)");
         {
             // menus come and go all day without glass ever being on: do not let their handles pile up
             let mut e = extras();
@@ -857,7 +897,7 @@ pub fn exclude_from_capture(hwnd: isize, on: bool) {
         // not chosen yet: the engine reads the registry when it chooses
         CaptureMode::Off => {}
         CaptureMode::Affinity => {
-            if let Err(e) = set_affinity(hwnd, on) {
+            if (!on || !is_revealing()) && let Err(e) = set_affinity(hwnd, on) {
                 log::debug!("glass: display affinity of {hwnd:#x} not changed: {e}");
             }
         }

@@ -153,7 +153,26 @@ pub fn category(e: &Entry) -> Category {
     if e.is_dir() {
         return Category::Folder;
     }
+    if part_of_archive(e).is_some() {
+        return Category::Archive;
+    }
     category_for_ext(&e.ext)
+}
+
+/// The extension of the split archive `e` is a part of (`x.zip.004`: "zip").
+pub fn part_of_archive(e: &Entry) -> Option<&'static str> {
+    if e.is_dir() || e.ext.len() < 3 || !e.ext.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    crate::archive_view::split_part(&e.name).map(|(ext, _)| ext)
+}
+
+/// The extension whose icon `e` shows: a split archive's part shows the archive's.
+pub fn icon_ext(e: &Entry) -> &str {
+    match part_of_archive(e) {
+        Some(ext) => ext.rsplit('.').next().unwrap_or(ext),
+        None => &e.ext,
+    }
 }
 
 /// Every extension [`category_for_ext`] gives a kind (the same words, in the same order): what a search by kind asks for
@@ -246,7 +265,15 @@ pub fn icon_for(cat: Category) -> L {
 }
 
 pub fn type_label(e: &Entry) -> String {
-    type_label_of(e.is_dir(), &e.ext)
+    match part_of_archive(e) {
+        Some(ext) => part_label(ext),
+        None => type_label_of(e.is_dir(), &e.ext),
+    }
+}
+
+/// The type of a part of a split archive with the extension `ext` ("ZIP archive part").
+pub fn part_label(ext: &str) -> String {
+    format!("{} {}", ext.to_uppercase(), t!("arşiv parçası"))
 }
 
 /// [`type_label`] for a folder or for a file's extension (lower case, no dot).

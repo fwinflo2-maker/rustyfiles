@@ -2108,7 +2108,7 @@ struct Look {
 }
 
 /// The picture GPUI draws from decoded BGRA pixels (the bytes were cut down on the media thread; this only wraps them).
-fn art_image(a: &Artwork) -> Option<Arc<RenderImage>> {
+pub(crate) fn art_image(a: &Artwork) -> Option<Arc<RenderImage>> {
     let buf = image::RgbaImage::from_raw(a.size, a.size, a.bgra.clone())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }

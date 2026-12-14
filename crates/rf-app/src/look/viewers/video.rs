@@ -120,7 +120,8 @@ fn open_media(path: &std::path::Path) -> Opened {
         return Opened(kind, prepared);
     }
     let name = super::file_name(path);
-    let opened = rf_player::open(path);
+    // (stopped when the window lets the file go, see `LoadAbort`)
+    let opened = rf_player::open_abortable(path, crate::look::window::load_abort(path));
     let (kind, prepared) = match opened {
         Ok(media) => match media.info().video.clone() {
             // FilmCraft decodes on the CPU: 4K, or anything past 1080p60, doesn't keep up (4K60
@@ -234,6 +235,28 @@ mod heavy_tests {
         assert!(super::too_heavy(2160, 3840, 60000.0 / 1001.0));
         assert!(super::too_heavy(2560, 1440, 60.0));
         assert!(!super::too_heavy(1280, 720, 0.0));
+    }
+}
+
+/// Whether Media Foundation is worth trying for a video FilmCraft could not decode. Windows has no
+/// decoder for 4:4:4 H.264 (High 4:4:4 Predictive, what graphics and grading programs export): its
+/// own decoder takes 4:2:0 only and DXVA has no 4:4:4 H.264 profile. Handed over, such a file
+/// showed a black window until `poll_mf` gave up waiting for it to open.
+///
+/// `codec` and `pixel_format` as FilmCraft names them ("H.264 (High 4:4:4)", "YUV 4:4:4 8-bit").
+fn windows_may_decode(codec: &str, pixel_format: &str) -> bool {
+    !(codec.starts_with("H.264") && pixel_format.contains("4:4:4"))
+}
+
+#[cfg(test)]
+mod windows_decode_tests {
+    #[test]
+    fn h264_444_is_not_handed_to_windows() {
+        assert!(!super::windows_may_decode("H.264 (High 4:4:4)", "YUV 4:4:4 8-bit"));
+        assert!(super::windows_may_decode("H.264 (High)", "YUV 4:2:0 8-bit"));
+        assert!(super::windows_may_decode("H.264 (High 4:2:2)", "YUV 4:2:2 10-bit"));
+        assert!(super::windows_may_decode("HEVC", "YUV 4:4:4 8-bit"));
+        assert!(super::windows_may_decode("unknown", ""));
     }
 }
 
@@ -535,12 +558,16 @@ impl MediaView {
     /// FilmCraft bazı biçimleri (ör. 4:2:2 HEVC) açar ama karesini çözemez: ilk kare arka planda
     /// denenir, olmazsa Media Foundation'a (o da yoksa açıklamaya) geçilir.
     fn probe_first_frame(&mut self, media: rf_player::Media, cx: &mut Context<Self>) {
+        let windows_may = media.info().video.as_ref().is_none_or(|i| windows_may_decode(&i.codec, &i.pixel_format));
         let probe = cx.background_spawn(async move { media.frame_at(0.0).err().map(|e| format!("{e:#}")) });
         self._tasks.push(cx.spawn(async move |this, cx| {
             let Some(err) = probe.await else { return };
             let _ = this.update(cx, |v, cx| {
                 v.player = None;
-                if rf_win::preview_host::is_playable(&v.path) {
+                if !windows_may {
+                    log::info!("look: neither FilmCraft nor Windows decodes {}: {err}", v.path.display());
+                    v.failed = Some(t!("Bu biçim desteklenmiyor (ne FilmCraft ne de Windows çözebildi)").to_string());
+                } else if rf_win::preview_host::is_playable(&v.path) {
                     log::info!("look: rf-player cannot decode {}, Media Foundation: {err}", v.path.display());
                     v.opened_at = Instant::now();
                     v.start_mf(cx);

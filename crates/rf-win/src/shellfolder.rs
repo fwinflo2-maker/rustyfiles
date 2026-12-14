@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::FILETIME;
-use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
+use windows::Win32::Storage::EnhancedStorage::{PKEY_DateCreated, PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -42,6 +42,7 @@ pub struct ShellChild {
     pub size: Option<u64>,
     /// Unix time in milliseconds.
     pub modified_ms: Option<i64>,
+    pub created_ms: Option<i64>,
 }
 
 /// A resolved shell folder.
@@ -152,18 +153,26 @@ fn child_of(item: &IShellItem) -> Option<ShellChild> {
     let a = attrs(item, SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM);
     let is_folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
     let fs_path = a.contains(SFGAO_FILESYSTEM).then(|| display(item, SIGDN_FILESYSPATH)).flatten().map(PathBuf::from);
-    let (mut size, mut modified_ms) = (None, None);
+    let (mut size, mut modified_ms, mut created_ms) = (None, None, None);
     if let Ok(i2) = item.cast::<IShellItem2>() {
         if !is_folder {
             size = unsafe { i2.GetUInt64(&PKEY_Size).ok() };
         }
         modified_ms = unsafe { i2.GetFileTime(&PKEY_DateModified).ok() }.map(filetime_ms).filter(|&m| m > 0);
+        // devices and shell folders that report a creation time fill Date created for sorting and grouping (issue 1084)
+        created_ms = unsafe { i2.GetFileTime(&PKEY_DateCreated).ok() }.map(filetime_ms).filter(|&m| m > 0);
     }
-    Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms })
+    Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms, created_ms })
 }
 
 fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
-    let en: IEnumShellItems = unsafe { item.BindToHandler(None, &BHID_EnumItems)? };
+    let en: IEnumShellItems = match unsafe { item.BindToHandler(None, &BHID_EnumItems) } {
+        Ok(en) => en,
+        // A folder from an older shell extension can have no item enumerator at all and answers "no such interface" (0x80004002):
+        // a Xunlei (Thunder) device folder did, issue 2210. Explorer lists those through the folder's own IShellFolder, and so do we.
+        Err(e) if needs_folder_enum(e.code()) => return enumerate_folder(item, per_batch, cancel, on_batch),
+        Err(e) => return Err(e.into()),
+    };
     let mut total = 0;
     let per_batch = per_batch.clamp(1, 32);
     loop {
@@ -185,6 +194,50 @@ fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_
         if (got as usize) < per_batch {
             break;
         }
+    }
+    Ok(total)
+}
+
+/// Whether a failed bind to the item enumerator means "this folder only has the older IShellFolder way". Pure.
+fn needs_folder_enum(code: windows::core::HRESULT) -> bool {
+    code == windows::Win32::Foundation::E_NOINTERFACE || code == windows::Win32::Foundation::E_NOTIMPL
+}
+
+/// The older way to list a shell folder: its IShellFolder's EnumObjects, every child turned into an item with
+/// `SHCreateItemWithParent` (so the rest of the listing is the same as for the item enumerator).
+fn enumerate_folder(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
+    use windows::Win32::UI::Shell::{BHID_SFObject, IEnumIDList, IShellFolder, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_NONFOLDERS, SHCreateItemWithParent};
+    let folder: IShellFolder = unsafe { item.BindToHandler(None, &BHID_SFObject)? };
+    let mut en: Option<IEnumIDList> = None;
+    let flags = (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0) as u32;
+    // (S_FALSE with no enumerator: an empty folder)
+    unsafe { folder.EnumObjects(windows::Win32::Foundation::HWND::default(), flags, &mut en) }.ok()?;
+    let Some(en) = en else { return Ok(0) };
+    let per_batch = per_batch.clamp(1, 32);
+    let mut total = 0;
+    let mut batch = Vec::with_capacity(per_batch);
+    loop {
+        if cancel() {
+            break;
+        }
+        let mut pidl = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
+        let mut got = 0u32;
+        if unsafe { en.Next(&mut pidl, Some(&mut got)) }.is_err() || got == 0 {
+            break;
+        }
+        let child: Option<IShellItem> = unsafe { SHCreateItemWithParent(None, &folder, pidl[0]) }.ok();
+        unsafe { CoTaskMemFree(Some(pidl[0] as *const _)) };
+        if let Some(c) = child.as_ref().and_then(child_of) {
+            batch.push(c);
+        }
+        if batch.len() >= per_batch {
+            total += batch.len();
+            on_batch(std::mem::take(&mut batch));
+        }
+    }
+    if !batch.is_empty() {
+        total += batch.len();
+        on_batch(batch);
     }
     Ok(total)
 }
@@ -219,7 +272,7 @@ pub fn from_lines(text: &str) -> Vec<ShellChild> {
             let folder = parts.next()? == "1";
             let parsing = parts.next().filter(|p| !p.is_empty())?.to_string();
             let name = parts.next()?.to_string();
-            Some(ShellChild { name, parsing, is_folder: folder, fs_path: None, size: None, modified_ms: None })
+            Some(ShellChild { name, parsing, is_folder: folder, fs_path: None, size: None, modified_ms: None, created_ms: None })
         })
         .collect()
 }
@@ -361,11 +414,26 @@ mod tests {
     #[test]
     fn a_kept_list_reads_back() {
         let kids = vec![
-            ShellChild { name: "NAS".into(), parsing: r"\\NAS".into(), is_folder: true, fs_path: None, size: None, modified_ms: None },
-            ShellChild { name: "Printer".into(), parsing: "::{X}\\uuid:1".into(), is_folder: false, fs_path: None, size: None, modified_ms: None },
+            ShellChild { name: "NAS".into(), parsing: r"\\NAS".into(), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None },
+            ShellChild { name: "Printer".into(), parsing: "::{X}\\uuid:1".into(), is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None },
         ];
         assert_eq!(from_lines(&to_lines(&kids)), kids);
         assert!(from_lines("garbage\n\t\t\n").is_empty());
+    }
+
+    #[test]
+    fn shell_items_read_creation_and_modification_times() {
+        assert!(filetime_ms(FILETIME::default()) <= 0, "an unset FILETIME filters out to None");
+        let dir = std::env::temp_dir().join(format!("rf-shellfolder-dates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("photo.jpg"), b"jpeg").unwrap();
+        let mut got = Vec::new();
+        list(&dir.to_string_lossy(), &|| false, &mut |b| got.extend(b)).expect("temp dir enumerates");
+        let _ = std::fs::remove_dir_all(&dir);
+        let item = got.iter().find(|c| c.name.starts_with("photo")).unwrap_or_else(|| panic!("photo.jpg in {got:?}"));
+        assert!(item.modified_ms.is_some_and(|m| m > 0), "{item:?}");
+        assert!(item.created_ms.is_some_and(|c| c > 0), "{item:?}");
     }
 
     #[test]
@@ -471,6 +539,14 @@ mod walk_tests {
     use super::leads_to;
 
     #[test]
+    fn a_folder_without_an_item_enumerator_is_listed_the_older_way() {
+        use windows::Win32::Foundation::{E_ACCESSDENIED, E_NOINTERFACE, E_NOTIMPL};
+        assert!(super::needs_folder_enum(E_NOINTERFACE), "0x80004002, the Xunlei folder of issue 2210");
+        assert!(super::needs_folder_enum(E_NOTIMPL));
+        assert!(!super::needs_folder_enum(E_ACCESSDENIED), "a refusal stays a refusal");
+    }
+
+    #[test]
     fn a_child_leads_to_the_target_when_it_is_the_target_or_a_folder_above_it() {
         let phone = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#vid_18d1&pid_4ee1#3a1#{6ac27878-a6fa-4155-ba85-f98f491d4f33}";
         let storage = format!(r"{phone}\SID-{{10001,,118648832000}}");
@@ -499,3 +575,4 @@ mod walk_tests {
         assert_eq!(found.map(|s| s.to_lowercase()), Some(target.to_lowercase()));
     }
 }
+

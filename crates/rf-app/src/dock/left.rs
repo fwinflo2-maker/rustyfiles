@@ -203,7 +203,30 @@ impl LeftIsland {
             self.open_glass_menu(cx);
             return;
         }
-        let k = super::host::size_on(self.mon, cx);
+        if self.on_glass(at, cx) {
+            self.open_glass_menu(cx);
+        }
+    }
+
+    /// A left press at `at` (the window's logical px), the `clicks`-th press in a row: the second of a double click on the island's empty
+    /// glass shows the desktop (again: brings the windows back), as the dock's own menu says beside "Masaüstünü göster" - the gesture
+    /// lived only in the right island's strip, so this island's "Çift tık" promised something it never did (issue 1835).
+    fn left_down(&mut self, at: Point<Pixels>, clicks: usize, cx: &mut Context<Self>) {
+        // While the glass has grown into the Start panel this row is its bottom row, under the panel's own content: a press on its
+        // empty glass belongs to the panel, not to the dock.
+        if super::grow_host::island_fade(self.mon, Kind::Left, cx).is_some() {
+            return;
+        }
+        if clicks == 2 && self.on_glass(at, cx) {
+            crate::shell::keylayer::toggle_show_desktop();
+        }
+    }
+
+    /// Whether `at` (the window's logical px) is the island's empty glass: not the logo, the field, the weather or a pinned launcher,
+    /// whose boxes mirror the row below (`empty.rs::left_controls`; change one, change both). Both the right click that opens the dock's
+    /// menu and the left double click that shows the desktop ask this, so they agree on what "the glass" is.
+    fn on_glass(&self, at: Point<Pixels>, cx: &App) -> bool {
+        let k = super::host::side_size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Left, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let vertical = super::host::vertical(cx);
@@ -220,9 +243,7 @@ impl LeftIsland {
         } else {
             super::empty::left_controls_secondary(self.search)
         };
-        if super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point) {
-            self.open_glass_menu(cx);
-        }
+        super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point)
     }
 
     /// Tells the host the width the content needs now. Also while the Start panel is grown out of this island: the row stays as it is
@@ -247,8 +268,9 @@ impl LeftIsland {
         self.sync_room(cx);
         let wanted = self.wanted_length(cx);
         if let Some(w) = width_to_report(self.reported, wanted) {
-            self.reported = w;
-            super::host::set_width(self.mon, Kind::Left, w, cx);
+            // (the host has no dock for this island yet while it is made: a width it did not take is asked for again, issue 2192)
+            let taken = super::host::set_width(self.mon, Kind::Left, w, cx);
+            self.reported = plan::remembered_width(self.reported, w, taken);
         }
     }
 
@@ -420,10 +442,11 @@ impl Render for LeftIsland {
         if grown.is_some_and(|g| g.moving) {
             window.request_animation_frame();
         }
-        // every length below is a dock unit (the default size's logical px) times the dock's size factor
-        let k = super::host::size_on(self.mon, cx);
+        // every length below is a dock unit (the default size's logical px) times the side islands' size factor
+        let k = super::host::side_size_on(self.mon, cx);
         let me = cx.entity();
         let mon = self.mon;
+        let logo_glass = self.glass.clone();
         let vertical = super::host::vertical(cx);
         let logo = div()
             .id("dock-logo")
@@ -433,25 +456,17 @@ impl Render for LeftIsland {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(start_button::logo(frames, k, scale_factor, pal.mix))
+            .child(start_button::logo(frames, k, scale_factor, pal.mix, crate::seasonal::on(cx)))
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| pointer_probe(me, bounds, window)).absolute().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_press(cx)))
-            // a right click: the button's own menu of system tools, in the Start panel (as Windows' Start button has one; ours only
-            // when the Start panel is ours)
-            // (a plain handler, NOT a listener of this view: opening the panel makes every left island draw again, and a view cannot be
-            // updated from inside its own update; the first version did that and the dock ended with a panic on the first right click)
+            // A right click opens the Start button's own menu of system tools in a standalone pop-up window (issue 156).
             .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, _, cx| {
                 // Shift+Right-click anywhere on the island opens the dock's own menu instead of Start's.
                 if ev.modifiers.shift {
                     return;
                 }
                 cx.stop_propagation();
-                if own_start(cx) {
-                    super::panel::start_system_menu_on(mon, cx);
-                } else {
-                    // our Start is off: Windows' own menu, as its Start button's right click gives (issue 156: it did nothing)
-                    rf_win::dock::triggers::power_user_menu();
-                }
+                super::sys_menu::open(mon, logo_glass.clone(), cx);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(true, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_release(false, cx)))
@@ -475,6 +490,9 @@ impl Render for LeftIsland {
             .when(button, |d| d.justify_center())
             .rounded_full()
             .bg(pal.field_fill().hsla())
+            .relative()
+            // the New Year's frost (seasonal.rs)
+            .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(if button { plan::SEARCH_BUTTON } else { plan::SEARCH_H } * k / 2.0, pal.mix < 0.5)))
             // (away: the panel's field stands in its place, same size, same look, with the keyboard; this one keeps its room, so the
             // weather does not move, and takes the press for the panel's field, which lies under this window: the text cursor over it,
             // and a press gives the keyboard to the panel's field and does not close the panel)
@@ -594,11 +612,16 @@ impl Render for LeftIsland {
                 row
             });
 
+        // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
+        let snow = (crate::seasonal::on(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx)).then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
         super::host::island_box(pal, fallback, k)
+            .children(snow)
             // a right click on the glass between and around the controls (or Shift+Right-click anywhere on the island): dock menu
             // (the controls are told from the glass by their boxes, `empty.rs::left_controls`, which mirror the row below: padding,
             // logo, gap, field; change one, change both)
             .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.right_click(ev.position, ev.modifiers.shift, cx)))
+            // a double click on the same glass shows the desktop (again: brings the windows back), as the island's menu says
+            .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.left_down(ev.position, ev.click_count, cx)))
             .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(weather).children(launchers))
     }
 }

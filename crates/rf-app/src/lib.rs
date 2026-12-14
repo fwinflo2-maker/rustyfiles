@@ -4,7 +4,14 @@ mod actions;
 mod admin_helper;
 mod torrent_choice;
 mod state_api;
+mod convert_audio;
 mod convert_cli;
+mod convert_defaults;
+mod convert_ring;
+mod convert_table;
+mod convert_video;
+mod convert_video_helper;
+mod convert_documents;
 mod aliases;
 mod app_icon;
 mod background;
@@ -29,6 +36,7 @@ mod command_palette;
 mod commander;
 mod conflict_dialog;
 mod ctx_menu;
+mod nav_anim;
 mod disk_dupes;
 mod disk_usage;
 pub mod dock;
@@ -54,6 +62,7 @@ mod icons;
 mod icon_theme;
 mod keymap_editor;
 mod last_window;
+mod launch_prefetch;
 mod logfile;
 mod layouts;
 pub mod look;
@@ -74,12 +83,15 @@ mod settings_merge;
 mod shellless;
 pub mod shell;
 mod snip;
+mod sftp_ask;
 mod shell_view;
 mod select_box;
+mod seasonal;
 mod settings_nav;
 mod settings_related;
 mod spring_load;
 mod suggest;
+mod notices;
 mod settings_view;
 mod share;
 mod taskbar_preview;
@@ -96,6 +108,7 @@ mod properties_view;
 mod quick_commands;
 mod quick_search;
 mod quicklook;
+mod run_mode;
 mod run_names;
 mod settings_rows;
 mod search_kinds;
@@ -156,6 +169,37 @@ fn on_primary(want: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     }
 }
 
+/// Where a new main window goes while others are open: on the display of the active one (else the last one opened), maximized when
+/// it is, else at its size one step down and right, as Explorer does. Issue 2339: it opened at 1280 x 800 on the main display.
+fn like_open_window(cx: &mut App) -> Option<(WindowBounds, Option<DisplayId>)> {
+    let mains = workspace::main_windows(cx);
+    let from = cx.active_window().filter(|w| mains.iter().any(|m| m.window_id() == w.window_id())).or_else(|| mains.last().copied())?;
+    let (bounds, display) = from.update(cx, |_, window, cx| (window.window_bounds(), window.display(cx))).ok()?;
+    let area = display.as_ref().map(|d| d.visible_bounds());
+    Some((next_window_bounds(bounds, area), display.map(|d| d.id())))
+}
+
+/// The cascade step of [`like_open_window`].
+const CASCADE: f32 = 32.;
+
+fn next_window_bounds(of: WindowBounds, area: Option<Bounds<Pixels>>) -> WindowBounds {
+    let step = |b: Bounds<Pixels>| {
+        let next = Bounds::new(b.origin + point(px(CASCADE), px(CASCADE)), b.size);
+        match area {
+            // past the free area's right or bottom edge: back to its top left corner, as a cascade does
+            Some(a) if next.origin.x + next.size.width > a.origin.x + a.size.width || next.origin.y + next.size.height > a.origin.y + a.size.height => {
+                fit_window_bounds(b.size, Some(a.origin), a)
+            }
+            _ => next,
+        }
+    };
+    match of {
+        // (its restore size steps too, for when it is restored)
+        WindowBounds::Maximized(b) => WindowBounds::Maximized(step(b)),
+        WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => WindowBounds::Windowed(step(b)),
+    }
+}
+
 fn fit_window_bounds(size: Size<Pixels>, origin: Option<Point<Pixels>>, area: Bounds<Pixels>) -> Bounds<Pixels> {
     let size = gpui_kit::size(size.width.min(area.size.width), size.height.min(area.size.height));
     let center = area.center() - point(size.width / 2., size.height / 2.);
@@ -165,8 +209,21 @@ fn fit_window_bounds(size: Size<Pixels>, origin: Option<Point<Pixels>>, area: Bo
 
 #[cfg(test)]
 mod placement_tests {
-    use super::fit_window_bounds;
-    use gpui_kit::{Bounds, point, px, size};
+    use super::{fit_window_bounds, next_window_bounds};
+    use gpui_kit::{Bounds, WindowBounds, point, px, size};
+
+    #[test]
+    fn a_new_window_takes_the_open_ones_state_one_step_down() {
+        let area = Bounds::new(point(px(1920.), px(0.)), size(px(1920.), px(1040.)));
+        let b = Bounds::new(point(px(2000.), px(100.)), size(px(1000.), px(700.)));
+        let stepped = Bounds::new(point(px(2032.), px(132.)), b.size);
+        // maximized stays maximized, on that display
+        assert_eq!(next_window_bounds(WindowBounds::Maximized(b), Some(area)), WindowBounds::Maximized(stepped));
+        assert_eq!(next_window_bounds(WindowBounds::Windowed(b), Some(area)), WindowBounds::Windowed(stepped));
+        // a step past the bottom right starts again at the top left of the free area
+        let low = Bounds::new(point(px(2800.), px(330.)), b.size);
+        assert_eq!(next_window_bounds(WindowBounds::Windowed(low), Some(area)), WindowBounds::Windowed(Bounds::new(area.origin, b.size)));
+    }
 
     #[test]
     fn restores_negative_coordinates_and_centers_on_the_fallback_screen() {
@@ -453,8 +510,8 @@ fn open_main_window_handle(
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
-            let restored = if workspace::any_main_window(cx) { None } else { restored_bounds(cx) };
-            restored.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
+            let placed = if workspace::any_main_window(cx) { like_open_window(cx) } else { restored_bounds(cx) };
+            placed.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
         }
     };
     let options = WindowOptions {
@@ -694,7 +751,14 @@ pub(crate) fn start_mark(step: &str) {
 }
 
 pub fn main() {
+    // `--delete-shared-desktop <path>...`: the elevated copy that deletes items of the Public Desktop after Windows' administrator
+    // prompt, and nothing else: before the wait for an older copy and every other start-up step (see rf_win::desktop::shared_delete)
+    if std::env::args().nth(1).as_deref() == Some(rf_win::desktop::shared_delete::ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(rf_win::desktop::shared_delete::helper_main(&rest));
+    }
     start_mark("main");
+    shell::timing::mark("main");
     wait_for_the_old_one();
     // Not in the installation folder: the updater renames it, and Windows refuses while it is a working directory of this process
     // or of anything this process starts (`rf_win::ownfolder`). Before everything else, so that every child inherits the way out.
@@ -704,10 +768,27 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some(rf_win::neighbours::ARG) {
         std::process::exit(rf_win::neighbours::helper_main());
     }
+    // `--ime-settings <text service> <language> <profile>`: an IME's own settings, asked of the IME in a process that ends with them,
+    // from the dock's menu on the input language (see rf_win::inputlang::settings_helper_main)
+    if std::env::args().nth(1).as_deref() == Some(rf_win::inputlang::SETTINGS_ARG) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(rf_win::inputlang::settings_helper_main(&rest));
+    }
     // `--thumb-helper`: the process that decodes video thumbnails for the file manager, nothing else (see video_thumb): no window, no
     // settings, no logging; it talks on stdin and stdout and ends with them
     if video_thumb_helper::is_arg(std::env::args().nth(1).as_deref()) {
         std::process::exit(video_thumb_helper::run());
+    }
+    // `--audio-helper <file> ...`: one audio file converted in a process of its own, nothing else (see convert_audio)
+    if convert_audio::is_arg(std::env::args().nth(1).as_deref()) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(convert_audio::run(&rest));
+    }
+    // `--convert-video-helper <source> <new file> ...`: the process that converts one video with Windows' Media Foundation, nothing
+    // else (see convert_video): no window, no settings, no logging; it answers on stdout and ends with the file
+    if convert_video_helper::is_arg(std::env::args().nth(1).as_deref()) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(convert_video_helper::run(&rest));
     }
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if std::env::args().nth(1).as_deref() == Some("--state") {
@@ -717,6 +798,11 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some(convert_cli::ARG) {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(convert_cli::run(&rest));
+    }
+    // `--table-helper <file> <format>`: one table file converted in a process of its own, nothing else (see convert_table)
+    if convert_table::is_arg(std::env::args().nth(1).as_deref()) {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(convert_table::run(&rest));
     }
     // `--shell-probe`: what the shell host finds, windowless and read-only, before anything else is done (see shell::probe)
     if std::env::args().nth(1).as_deref() == Some(shell::probe::ARG) {
@@ -731,12 +817,20 @@ pub fn main() {
     // before any shell icon/thumbnail work: see keep_gdiplus_alive (loader-lock deadlock)
     rf_win::thumbs::keep_gdiplus_alive();
     // Logs go to stderr and to rustyfiles.log in the settings folder; override the level with
-    // RUST_LOG. The hybrid renderer (gpui_windows) logs its GPU/CPU switches at info level.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,gpui_windows=info,rustyfiles::start=info"))
+    // RUST_LOG, or with log-filter.txt in the settings folder (`logfile::filter_override`: the shell host the guard starts gets no
+    // RUST_LOG of ours). The hybrid renderer (gpui_windows) logs its GPU/CPU switches at info level.
+    let filter = std::env::var("RUST_LOG").ok().filter(|f| !f.trim().is_empty()).or_else(logfile::filter_override).unwrap_or_else(|| "warn,gpui_windows=info,rustyfiles::start=info".to_string());
+    env_logger::Builder::new()
+        .parse_filters(&filter)
         .target(env_logger::Target::Pipe(Box::new(logfile::Tee::new())))
         .format_timestamp_millis()
         .init();
     start_mark("logging");
+    // `rustyfiles --shell-restart [--log=<filter>|--log=off]`: the running shell host (or dock) ends and starts again, the guard does not
+    // count it as a crash; with `--log` the new one logs with that filter (kept in log-filter.txt until `--log=off`)
+    if std::env::args().nth(1).as_deref() == Some("--shell-restart") {
+        std::process::exit(shell_restart_cli(std::env::args().skip(2).collect()));
+    }
     // a copy of this exe showing the update window while the installed one is replaced
     if std::env::args().nth(1).as_deref() == Some(update_splash::ARG) {
         update_splash::run();
@@ -756,6 +850,13 @@ pub fn main() {
             if started { "started" } else { "not started here (off, running already, or a side process)" },
             rf_win::process_age_ms()
         );
+    }
+
+    // rustyfiles is this session's shell but its guard is gone (an update ends it): started again first (see `shell::lost_guard`).
+    // Only a start the user means (Velopack starts the app with no argument): never the background start, which a guard (or
+    // Explorer) makes, and never a test copy.
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !std::env::args().nth(1).is_some_and(|a| a.starts_with("--")) {
+        std::thread::spawn(shell::lost_guard::restart_if_lost);
     }
 
     // As default file manager we also receive shell namespaces (Control Panel = "::{…}") and
@@ -869,7 +970,7 @@ pub fn main() {
         } else {
             // a network server root (\\nas) isn't a "directory" to Rust, but we browse its shares
             // (an FTP address is browsed here too: it went to Explorer)
-            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some() || rf_win::ftp::is_ftp(std::path::Path::new(&arg));
+            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some() || rf_win::ftp::is_remote(std::path::Path::new(&arg));
             let is_dir = if shell_namespace {
                 Some(false)
             } else if server {
@@ -883,6 +984,15 @@ pub fn main() {
                 // Explorer opens folders through the verb we took over: what we just handed it may
                 // come straight back. Never ping-pong; a path is then shown here (with its error).
                 rf_win::handover::trace("main: not a folder for us (or a namespace we do not list): to Explorer unless it just came from there");
+                // A place of the shell (Control Panel, Fonts) goes through Explorer's own verb, which never comes back here
+                // (issue 2273: handed over as `explorer.exe ::{CLSID}`, it came back through our verb and the guard dropped it)
+                if rf_win::default_fm::is_shell_place(&arg) {
+                    rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
+                    if rf_win::default_fm::open_place_in_explorer(&arg) {
+                        rf_win::handover::trace("main: a place of the shell, opened by Explorer's own verb; this process ends");
+                        return;
+                    }
+                }
                 if !rf_win::default_fm::forwarded_recently(&arg) {
                     rf_win::default_fm::note_forward(&arg);
                     rf_win::handover::trace("main: handed to Explorer, this process ends");
@@ -1031,7 +1141,7 @@ pub fn main() {
     } else {
         // rustyfiles runs as administrator and this launch does not: the two cannot talk, and this one ran on as a second instance
         // with its own DirectLook, left behind on every such launch (issue 1732). It says so when a window was asked for, and ends.
-        if rf_win::single_instance::runs_elevated_elsewhere(&rf_win::single_instance::instance_name()) {
+        let leave_to_elevated = || {
             log::warn!("main: rustyfiles already runs as administrator and cannot be reached from this process; this one ends");
             if !background_start && !no_window {
                 crate::i18n::set(settings::Settings::load().language);
@@ -1040,6 +1150,9 @@ pub fn main() {
                     t!("rustyfiles zaten yönetici olarak çalışıyor ve normal açılan bir rustyfiles ona ulaşamıyor. O pencereyi kullanın ya da onu kapatıp rustyfiles'ı yeniden açın."),
                 );
             }
+        };
+        if rf_win::single_instance::runs_elevated_elsewhere(&rf_win::single_instance::instance_name()) {
+            leave_to_elevated();
             return;
         }
         // (the hand-over waits for the running instance's answer, and shows the folder here when that one is leaving: see rf_win::handover)
@@ -1052,6 +1165,12 @@ pub fn main() {
                 for folder in &more_folders {
                     rf_win::handover::send_followup(folder);
                 }
+                return;
+            }
+            // the hand-over found nobody to talk to: an elevated copy that the mutex did not give away is looked for among the
+            // processes (only here, so a launch that hands over pays nothing for it; issue 1732)
+            rf_win::single_instance::Role::Primary(_) if rf_win::single_instance::elevated_copy_runs() => {
+                leave_to_elevated();
                 return;
             }
             rf_win::single_instance::Role::Primary(guard) => Some(guard),
@@ -1127,6 +1246,10 @@ pub fn main() {
         settings::apply_component_theme(cx);
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
+        // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
+        if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
+            tags::prune_gone(cx);
+        }
         let ops = cx.new(status_center::Ops::new);
         // the Status Center flyout is its own Acrylic window, opened/closed with `open`
         cx.observe(&ops, |ops, cx| {
@@ -1139,6 +1262,7 @@ pub fn main() {
         // (the layout forms of Ctrl+Shift+digit follow the keyboard layout in use)
         cx.on_keyboard_layout_change(actions::rebind).detach();
         keymap_editor::init(cx);
+        theme::follow_system_accent(cx);
         if let Some(page) = &settings_arg {
             settings_view::open_place(settings_nav::place_from_arg(page), cx);
         }
@@ -1279,6 +1403,8 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
+            // an administrator helper older than this build is updated through a notice (admin_helper::OUTDATED)
+            cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.
@@ -1293,4 +1419,41 @@ pub fn main() {
     rf_win::handover::trace("main: event loop ended");
     // (the host's process says why it ended when no earlier line did)
     shell::exits::after_run();
+    if dock::restart_requested() {
+        restart_host_after_run();
+    }
+}
+
+/// The host's exit code that asks the guard to start it again without counting a crash (`rf_shellguard::machine::EXIT_RESTART`).
+const EXIT_RESTART: i32 = 77;
+
+/// A host that ended for a `restart` message starts again. Started by the guard (the Windows shell): exit code [`EXIT_RESTART`], and
+/// the guard starts the installed host again. WHY NOT a new process of our own there: the guard starts one too, and two hosts of one
+/// group meet, the second leaves at once, and the guard counts that as a crash (2026-12-11, the shell went back to Explorer). Beside
+/// Explorer nobody else starts it: a new `--shell` that waits for this process to end.
+fn restart_host_after_run() {
+    if std::env::var_os(rf_win::shellhost::ready::VAR).is_some() {
+        log::warn!("shell host: ending with code {EXIT_RESTART} so that the guard starts it again");
+        std::process::exit(EXIT_RESTART);
+    }
+    let Ok(me) = std::env::current_exe() else { return };
+    let pid = std::process::id().to_string();
+    match std::process::Command::new(&me).arg("--shell").env(AFTER_EXIT_ENV, &pid).current_dir(std::env::temp_dir()).spawn() {
+        Ok(_) => log::warn!("shell host: a new host was started to follow this one"),
+        Err(e) => log::warn!("shell host: the new host did not start: {e}"),
+    }
+}
+
+/// `--shell-restart [--log=<filter>|--log=off]`: writes or removes log-filter.txt, then tells the running host to restart. 0 when a
+/// host took the message, 1 when none answered, 2 when the filter could not be written.
+fn shell_restart_cli(rest: Vec<String>) -> i32 {
+    for a in &rest {
+        if let Some(filter) = a.strip_prefix("--log=") {
+            if let Err(e) = logfile::set_filter_override(filter) {
+                eprintln!("log-filter.txt: {e}");
+                return 2;
+            }
+        }
+    }
+    if rf_win::single_instance::send_to(dock::control::APP, "restart") { 0 } else { 1 }
 }

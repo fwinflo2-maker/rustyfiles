@@ -95,6 +95,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Boyuta göre sırala, en küçük önce", "", L::ArrowUpDown, SortSizeSmallestFirst),
         cmd!("Çift panel aç/kapat", "Ctrl+Shift+D", L::Columns2, ToggleDualPane),
         cmd!("Panel değiştir", crate::commander::key_label("F6", "Ctrl+F6"), L::ArrowLeftRight, SwitchPane),
+        cmd!("Panelleri karşılaştır", "Shift+F2", L::GitCompareArrows, ComparePanes),
+        cmd!("Panellerin içeriklerini de karşılaştır", "", L::FileDiff, CompareContents),
+        cmd!("Farklı olanları seç", "", L::ListChecks, SelectCompareDifferences),
         cmd!("Bölmeyi yan yana böl", "", L::Columns2, SplitPaneSideBySide),
         cmd!("Bölmeyi üst üste böl", "", L::Rows2, SplitPaneStacked),
         cmd!("Etkin bölmeyi kapat", "Ctrl+Shift+W", L::X, CloseActivePane),
@@ -124,6 +127,8 @@ fn commands() -> Vec<Cmd> {
         cmd!("Diğer panele taşı", "Shift+F6", L::MoveRight, MoveToOtherPane),
         cmd!("Geri al", "Ctrl+Z", L::Undo2, Undo),
         cmd!("Yolu kopyala", "Ctrl+Shift+C", L::Link, CopyPath),
+        cmd!("Adı kopyala", "", L::ClipboardCopy, CopyName),
+        cmd!("Adı uzantısız kopyala", "", L::TextCursorInput, CopyNameWithoutExtension),
         cmd!("Birlikte aç…", "", L::AppWindow, OpenWith),
         cmd!("Özellikler", "Alt+Enter", L::Info, Properties),
         cmd!("Sağ tık menüsü", "Shift+F10", L::Menu, ShowContextMenu),
@@ -140,11 +145,6 @@ pub fn shortcut_entries() -> Vec<(&'static str, &'static str, String)> {
             (c.label, c.keys, name)
         })
         .collect()
-}
-
-#[allow(dead_code)]
-pub fn shortcut_list() -> Vec<(&'static str, &'static str)> {
-    commands().into_iter().filter(|c| !c.keys.is_empty()).map(|c| (c.label, c.keys)).collect()
 }
 
 pub enum PaletteEvent {

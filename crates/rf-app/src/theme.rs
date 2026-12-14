@@ -46,20 +46,90 @@ fn hex(c: u32) -> Hsla {
     rgb(c).into()
 }
 
+/// `c` moved `t` (0..=1) of the way to `to`, channel by channel (0xRRGGBB).
+#[cfg(target_os = "linux")]
+fn mix_rgb(c: u32, to: u32, t: f32) -> u32 {
+    let ch = |s: u32| {
+        let (a, b) = (((c >> s) & 255) as f32, ((to >> s) & 255) as f32);
+        ((a + (b - a) * t).round() as u32).min(255) << s
+    };
+    ch(16) | ch(8) | ch(0)
+}
+
 fn hexa(c: u32, a: f32) -> Hsla {
     let mut h: Hsla = rgb(c).into();
     h.a = a;
     h
 }
 
+/// Windows' accent palette as last read (`None`: not read yet). Read again when Windows says it changed ([`follow_system_accent`]).
+static WINDOWS_ACCENT: std::sync::Mutex<Option<Option<rf_win::accent::AccentPalette>>> = std::sync::Mutex::new(None);
+
 /// The accent palette the app wears: the colour the user chose for rustyfiles (Settings > Appearance), else the user's Windows
-/// accent palette, which is read once.
+/// accent palette.
 fn system_accent() -> Option<rf_win::accent::AccentPalette> {
-    static WINDOWS: std::sync::OnceLock<Option<rf_win::accent::AccentPalette>> = std::sync::OnceLock::new();
     match rf_win::accent::override_color() {
         Some(c) => Some(rf_win::accent::from_color(c)),
-        None => *WINDOWS.get_or_init(rf_win::accent::system_palette),
+        None => *WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(rf_win::accent::system_palette),
     }
+}
+
+/// Reads Windows' accent palette again; true when it is not the one the app wore.
+fn reread_system_accent() -> bool {
+    let now = rf_win::accent::system_palette();
+    let mut seen = WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *seen != Some(now);
+    *seen = Some(now);
+    changed
+}
+
+/// Follows Windows' accent colour while the app runs: a new colour chosen in Windows' Settings shows in every window at once.
+///
+/// WHY (the user, 2026-12-10: "the app is not updated live with Windows' colour theme"). The palette was read once at start, so a new
+/// accent needed a restart; and GPUI tells the windows about `ImmersiveColorSet` only when light and dark switch, not when the colour
+/// alone changes. Windows writes the palette to `Explorer\Accent`: one registry notification (no polling) reads it again.
+pub fn follow_system_accent(cx: &mut App) {
+    use futures::StreamExt as _;
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+    #[cfg(target_os = "linux")]
+    let wal_tx = tx.clone();
+    let watch = rf_win::desktop::regnotify::watch_keys_with(
+        &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"],
+        false,
+        std::sync::Arc::new(move |_| {
+            let _ = tx.unbounded_send(());
+        }),
+    );
+    // Linux (issue 2): pywal writes the theme's colours to ~/.cache/wal when the wallpaper changes; the accent follows it at once:
+    // the colour read last is forgotten as soon as pywal is done writing (100 ms without a write), and read again
+    #[cfg(target_os = "linux")]
+    let wal = {
+        let tx = wal_tx;
+        std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join(".cache/wal"))
+            .filter(|d| d.is_dir())
+            .and_then(|d| rf_win::watch::watch_dir(&d, std::time::Duration::from_millis(100), move || {
+                rf_win::accent::forget();
+                let _ = tx.unbounded_send(());
+            }).ok())
+    };
+    cx.spawn(async move |cx| {
+        let _watch = watch;
+        #[cfg(target_os = "linux")]
+        let _wal = wal;
+        while rx.next().await.is_some() {
+            // (Windows writes several values in a row: one look after they settle; on Linux the watch already waited for that)
+            if !cfg!(target_os = "linux") {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            }
+            while rx.try_recv().is_ok() {}
+            if reread_system_accent() {
+                log::info!("theme: Windows' accent colour changed");
+                let _ = cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
 }
 
 impl Palette {
@@ -171,11 +241,39 @@ impl Palette {
         Hsla { a: self.hover.a + self.stripe().a, ..self.hover }
     }
 
+    pub fn dialog_button_hover(&self) -> Hsla {
+        Hsla { a: 0.18, ..self.text }
+    }
+
+    pub fn dialog_button_pressed(&self) -> Hsla {
+        Hsla { a: 0.28, ..self.text }
+    }
+
+    pub fn dialog_colored_border(&self) -> Hsla {
+        Hsla { a: 0.6, ..self.accent_text }
+    }
+
+    pub fn dialog_primary_hover(&self, style: StyleRefinement) -> StyleRefinement {
+        style.bg(self.dialog_colored_button(self.accent, false))
+    }
+
+    pub fn dialog_colored_button(&self, background: Hsla, pressed: bool) -> Hsla {
+        let tint = Hsla { h: 0., s: 0., l: if self.accent_text.l > 0.5 { 0. } else { 1. }, a: if pressed { 0.42 } else { 0.28 } };
+        let base: Rgba = background.into();
+        base.blend(tint.into()).into()
+    }
+
     pub fn for_window(window: &Window) -> Self {
         let mut p = match crate::settings::theme_override() {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
             crate::settings::ThemePref::Black => Self::black(),
+            // Linux: the desktop's own setting (KDE, pywal, GNOME: rf_win::accent), since without a settings portal GPUI says light
+            #[cfg(target_os = "linux")]
+            crate::settings::ThemePref::System => {
+                if rf_win::accent::apps_use_dark() { Self::dark() } else { Self::light() }
+            }
+            #[cfg(not(target_os = "linux"))]
             crate::settings::ThemePref::System => match window.appearance() {
                 WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
                 _ => Self::light(),
@@ -193,6 +291,25 @@ impl Palette {
         if crate::settings::solid_backdrop() {
             // "Solid" material: Windows 11's plain window color instead of Mica
             p.window_bg = if p.dark { hex(0x202020) } else { hex(0xF3F3F3) };
+        }
+        // Linux (issue 2): no Mica or Acrylic is painted behind the window there; the window is see-through and the compositor's blur
+        // (Hyprland, KWin) shows through it instead, so the window's own tint carries the material: nearly opaque for Mica, clearer
+        // for Mica Alt and Acrylic, clearest for Glass
+        #[cfg(target_os = "linux")]
+        if !crate::settings::solid_backdrop() {
+            use crate::settings::BackdropPref;
+            let a = match crate::settings::backdrop_kind() {
+                BackdropPref::Mica => 0.84,
+                BackdropPref::MicaAlt => 0.74,
+                BackdropPref::Acrylic => 0.62,
+                BackdropPref::Glass => 0.45,
+                BackdropPref::Solid => 1.0,
+            };
+            // the grey takes a little of the desktop's accent (the pywal / KDE / GNOME colour), as Windows' Mica takes a little of the
+            // wallpaper: a new theme changes the window's colour too, not only its folders and buttons
+            let (grey, share) = if p.dark { (0x202020, 0.14) } else { (0xF3F3F3, 0.08) };
+            let base = system_accent().map_or(grey, |acc| mix_rgb(grey, acc.base(), share));
+            p.window_bg = Hsla { a, ..hex(base) };
         }
         // the user's theme folder: its colours over these (issues 93 and 94)
         crate::themes::apply(&mut p);
@@ -375,6 +492,14 @@ pub fn kind_color(cat: crate::icons::Category, dark: bool) -> Hsla {
         Text => 0x7D8FB3,
         Other => 0x8E8E93,
     };
+    // Linux (issue 2): folders wear the desktop's accent (KDE, pywal, GNOME, or the one chosen in Settings), so they change with
+    // the theme instead of staying yellow
+    #[cfg(target_os = "linux")]
+    if matches!(cat, Folder) {
+        if let Some(a) = system_accent() {
+            return hex(if dark { a.light2() } else { a.dark1() });
+        }
+    }
     let mut h = hex(c);
     if !dark && matches!(cat, Folder) {
         h.l *= 0.92;
@@ -455,6 +580,66 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes};
+
+    #[test]
+    fn primary_dialog_hover_does_not_cover_the_fill_or_focus_ring() {
+        use gpui_kit::{StyleRefinement, Styled};
+        for p in [Palette::light(), Palette::dark(), Palette::black()] {
+            let hover = p.dialog_primary_hover(StyleRefinement::default());
+            assert!(hover.background.is_some());
+            assert!(hover.border_color.is_none());
+            let focused = p.dialog_primary_hover(StyleRefinement::default().border_color(p.text));
+            assert_eq!(focused.border_color, Some(p.text));
+        }
+    }
+
+    #[test]
+    fn dialog_button_hover_is_visible_on_dialog_surfaces() {
+        use gpui_kit::{Rgba, rgb};
+        let mut custom = Palette::light();
+        custom.card_bg = rgb(0xe7d8c6).into();
+        custom.text = rgb(0x303f70).into();
+        for p in [Palette::light(), Palette::dark(), Palette::black(), custom] {
+            let surface: Rgba = p.card_bg.into();
+            for base in [surface, surface.blend(p.hover.into())] {
+                let normal = base.blend(p.hover.into());
+                let hover = base.blend(p.dialog_button_hover().into());
+                let pressed = base.blend(p.dialog_button_pressed().into());
+                let difference = |a: Rgba, b: Rgba| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
+                assert!(difference(normal, hover) >= 0.06, "{normal:?} -> {hover:?}");
+                assert!(difference(hover, pressed) >= 0.04, "{hover:?} -> {pressed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn colored_dialog_buttons_show_hover_and_keep_text_contrast() {
+        use gpui_kit::Rgba;
+        let luminance = |c: Rgba| {
+            let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        };
+        let contrast = |a: Rgba, b: Rgba| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for p in [Palette::light(), Palette::dark(), Palette::black()] {
+            let text: Rgba = p.accent_text.into();
+            for color in [p.accent, p.danger] {
+                let base: Rgba = color.into();
+                let hover: Rgba = p.dialog_colored_button(color, false).into();
+                let pressed: Rgba = p.dialog_colored_button(color, true).into();
+                let hover_border = hover.blend(p.dialog_colored_border().into());
+                let keyboard_border = hover.blend(p.text.into());
+                let difference = |a: Rgba, b: Rgba| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
+                assert!(difference(base, hover) >= 0.06, "{base:?} -> {hover:?}");
+                assert!(difference(hover, pressed) >= 0.03, "{hover:?} -> {pressed:?}");
+                assert!(difference(hover, hover_border) >= 0.10, "{hover:?} -> {hover_border:?}");
+                assert!(difference(hover_border, keyboard_border) >= 0.10, "{hover_border:?} vs {keyboard_border:?}");
+                assert!(contrast(hover, text) >= contrast(base, text) - 0.01);
+            }
+        }
+    }
 
     #[test]
     fn light_explorer_look_keeps_bars_and_tabs_translucent_over_materials() {

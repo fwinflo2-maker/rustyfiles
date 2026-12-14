@@ -42,6 +42,11 @@ const ROW_H: f32 = 32.0;
 const HEADER_H: f32 = 26.0;
 const SEPARATOR_H: f32 = 9.0;
 const PAD: f32 = 6.0;
+/// The list of input methods (a click on the input language), drawn as Windows 11's own list on its taskbar: wider, a title with
+/// the shortcut that also switches, two lines a row (the language, then the IME or the layout), the one in use marked with the accent.
+const METHODS_W: f32 = 300.0;
+const METHOD_H: f32 = 52.0;
+const METHODS_HEAD_H: f32 = 40.0;
 
 /// How often an open menu looks at the foreground and the mouse (the app menu's rate).
 const WATCH_EVERY: Duration = Duration::from_millis(50);
@@ -58,6 +63,8 @@ pub enum Spot {
     Bell,
     /// The Recycle Bin's icon on the middle island (discussion 1439: empty it from the Dock).
     RecycleBin,
+    /// The Downloads folder's icon on the middle island.
+    Downloads,
 }
 
 /// A page of Windows' Settings (or Windows Security) a row opens.
@@ -111,8 +118,19 @@ pub enum Row {
     OpenBin,
     RestoreLastDeleted,
     EmptyBin,
-    /// The IME mode button's rows with a Japanese IME: put the window's IME in a mode (the one it is in is ticked).
+    /// The Downloads folder's row: open it.
+    OpenDownloads,
+    /// Hide the Recycle Bin or Downloads independently from the middle island.
+    HidePlace(rf_win::dock::Place),
+    /// The IME mode button's rows with a Japanese IME: put the window's IME in a mode (the one it is in is ticked), and open the
+    /// settings of one of the user's IMEs (the index into [`ImeMenu::tools`]).
     ImeMode(rf_win::inputlang::ImeMode),
+    ImeSettings(u8),
+    /// The input language's list: make one of the user's input methods the one in use (the index into [`ImeMenu::tools`]; the one in
+    /// use is marked).
+    ImeSwitch(u8),
+    /// The foot of the input language's list, as Windows' own has it: the language and keyboard settings.
+    MoreKeyboard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +146,8 @@ pub enum Head {
     Dock,
     Magnify,
     Symbols,
+    /// The title of the input language's list, with its shortcut.
+    Methods,
 }
 
 /// The Settings page of one of the island's own symbols (none for safe removal and the volume: the click opens their panel).
@@ -141,8 +161,8 @@ pub fn page_of(s: Status) -> Option<Page> {
     }
 }
 
-/// The symbols this PC can show, in the usual order: the input language (the IME's mode goes with it) only with two keyboard layouts
-/// or more or one that types through an IME, the battery only on a PC that has one. Pure.
+/// The symbols this PC can show, in the usual order: the input language (the IME's mode goes with it) only with two input methods or
+/// more or one that types through an IME, the battery only on a PC that has one. Pure.
 pub fn offered(languages: bool, battery: bool) -> Vec<Status> {
     Status::ALL.into_iter().filter(|s| match s {
         Status::Language => languages,
@@ -171,6 +191,13 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
             v.push(Item::Separator);
             v.push(Item::Row(Row::RestoreLastDeleted));
             v.push(Item::Row(Row::EmptyBin));
+            v.push(Item::Separator);
+            v.push(Item::Row(Row::HidePlace(rf_win::dock::Place::RecycleBin)));
+        }
+        Spot::Downloads => {
+            v.push(Item::Row(Row::OpenDownloads));
+            v.push(Item::Separator);
+            v.push(Item::Row(Row::HidePlace(rf_win::dock::Place::Downloads)));
         }
         Spot::Glass => {
             v.push(Item::Row(Row::TaskManager));
@@ -207,11 +234,18 @@ pub fn height(items: &[Item]) -> f32 {
         + items
             .iter()
             .map(|i| match i {
+                Item::Row(Row::ImeSwitch(_)) => METHOD_H,
                 Item::Row(_) => ROW_H,
+                Item::Header(Head::Methods) => METHODS_HEAD_H,
                 Item::Header(_) => HEADER_H,
                 Item::Separator => SEPARATOR_H,
             })
             .sum::<f32>()
+}
+
+/// The menu's width, logical px: the list of input methods is wider, as Windows' own.
+pub fn width(items: &[Item]) -> f32 {
+    if items.iter().any(|i| matches!(i, Item::Row(Row::ImeSwitch(_)))) { METHODS_W } else { WIDTH }
 }
 
 /// The highlighted row after a step of `by` rows (wrapping), from `now` (`None`: from before the first or after the last). Pure.
@@ -230,22 +264,48 @@ pub fn step(items: &[Item], now: Option<Row>, by: i32) -> Option<Row> {
     Some(rows[next as usize])
 }
 
-/// The IME mode button's own rows (issue 453).
+/// The IME's rows of the IME mode button's menu, and the input language's list of input methods (`switch`).
 ///
 /// WHY THE DOCK'S OWN ROWS (and not the IME's own menu, as on Windows' taskbar): the IME gives that menu to the taskbar from inside
-/// the thread of the window that types, and no call from another program reaches it. The modes are set through the IME's window, as
-/// the click on the symbol is (`rf_win::inputlang::set_ime_mode`).
+/// the thread of the window that types, and no call from another program reaches it (`rf_win::inputlang::ime_tools`). The modes are
+/// set through the IME's window, as the click on the symbol is; a settings row asks that IME to show its own settings, as Windows'
+/// Settings does (`rf_win::inputlang::settings_helper_main`); a row of the input language's list makes that input method the one in use
+/// (`rf_win::inputlang::activate_tool`).
 #[derive(Clone, Debug, Default)]
 pub struct ImeMenu {
     /// The window that types through a Japanese IME (read at the right click, before the menu took the keyboard) and its mode then.
     pub target: Option<(isize, rf_win::inputlang::ImeMode)>,
+    /// The user's IMEs, whose settings can be opened (the IME mode button's menu), or the user's input methods, which can be made the
+    /// one in use (`switch`: `rf_win::inputlang::methods_of`).
+    pub tools: Vec<rf_win::inputlang::ImeTool>,
+    /// The one of `tools` in use, when it can be told (`rf_win::inputlang::active_tool`): ticked.
+    pub active: Option<usize>,
+    /// The input language's list: the rows switch to an input method instead of opening an IME's settings.
+    pub switch: bool,
+    /// Only these rows (a left click on the input language, as Windows' own list of input methods): none of the button's usual rows.
+    pub only: bool,
+    /// Each of `tools`' own icon, as Windows' IME list shows it beside the name (`None`: it has none, or it could not be read).
+    pub icons: Vec<Option<std::sync::Arc<gpui::RenderImage>>>,
+    /// In the input language's list, each of `tools`' language by the name Windows' list gives it (`rf_win::inputlang::language_name`)
+    /// and, for a keyboard layout, the language's short name that stands where an IME has its icon ("ENG").
+    pub langs: Vec<String>,
+    pub codes: Vec<String>,
 }
 
-/// The rows that come first in the IME mode button's menu: the modes, when a window types through a Japanese IME. Pure.
-pub fn ime_items(modes: bool) -> Vec<Item> {
+/// The rows that come first in the IME mode button's menu: the modes when a window types through one, then one row per
+/// IME's settings (`switch`: one row per input method to switch to, the input language's list). Pure.
+pub fn ime_items(modes: bool, tools: usize, switch: bool) -> Vec<Item> {
     let mut v = Vec::new();
     if modes {
         v.extend(rf_win::inputlang::ImeMode::ALL.map(|m| Item::Row(Row::ImeMode(m))));
+    }
+    if tools > 0 {
+        if modes {
+            v.push(Item::Separator);
+        }
+        v.extend((0..tools.min(usize::from(u8::MAX))).map(|i| Item::Row(if switch { Row::ImeSwitch(i as u8) } else { Row::ImeSettings(i as u8) })));
+    }
+    if !v.is_empty() {
         v.push(Item::Separator);
     }
     v
@@ -265,7 +325,7 @@ pub struct MenuRequest {
     pub anchor_x: f32,
     /// The island's glass (its tone is the menu's).
     pub glass: Rc<RefCell<IslandGlass>>,
-    /// The IME's rows, for a right click on the IME's mode.
+    /// The IME's rows, for a right click on the IME's mode, or the input methods for a click on the input language.
     pub ime: Option<ImeMenu>,
 }
 
@@ -387,12 +447,32 @@ fn open_now(req: MenuRequest, cx: &mut App) {
         items.push(Item::Row(Row::Quit));
     }
     if let Some(ime) = &req.ime {
-        items.splice(0..0, ime_items(ime.target.is_some()));
+        let mut rows = ime_items(ime.target.is_some(), ime.tools.len(), ime.switch);
+        if ime.only {
+            // (the input language's list alone, as Windows' own: a title, the input methods, and the settings at its foot)
+            rows.pop_if(|i| *i == Item::Separator);
+            rows.insert(0, Item::Header(Head::Methods));
+            rows.extend([Item::Separator, Item::Row(Row::MoreKeyboard)]);
+            items = rows;
+        } else {
+            items.splice(0..0, rows);
+        }
     }
-    let h = height(&items);
+    let (w, h) = (width(&items), height(&items));
     let ime = req.ime.clone();
     let _ = handle.update(cx, |v, _, cx| v.on_open(items, ime, req.glass.clone(), cx));
-    let rect = if host::vertical(cx) { let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y); place::beside_icon(y, glass_top, (WIDTH, h), scale, host::size_on(req.mon, cx), work) } else { place::above_icon(req.anchor_x.round() as i32, glass_top, (WIDTH, h), scale, host::size_on(req.mon, cx), work) };
+    let k = if req.kind == host::Kind::Middle { host::size_on(req.mon, cx) } else { host::side_size_on(req.mon, cx) };
+    // (a right click on the empty glass of a bottom dock opens the menu at the pointer, as a context menu: placed above the glass as from
+    // an icon, it stood the room an icon grows into and the pointer's height in the glass above the click, issue 2069)
+    let at_pointer = (req.spot == Spot::Glass && !host::vertical(cx)).then(geo::cursor).flatten();
+    let rect = if let Some(c) = at_pointer {
+        place::at_pointer(c, (w, h), scale, work)
+    } else if host::vertical(cx) {
+        let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
+        place::beside_icon(y, glass_top, (w, h), scale, k, work)
+    } else {
+        place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work)
+    };
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
@@ -492,7 +572,7 @@ pub struct MenuView {
     focus: FocusHandle,
     items: Vec<Item>,
     hot: Option<Row>,
-    /// The IME's window and its mode (`ImeMenu`), while the menu is the IME mode button's.
+    /// The IME's rows' window, mode and settings (`ImeMenu`), while the menu is the IME mode button's or the input language's list.
     ime: Option<ImeMenu>,
 }
 
@@ -597,6 +677,7 @@ impl MenuView {
                 super::actions::run_rustyfiles(vec!["--settings=dock".to_string()]);
             }
             Row::Page(p) => super::panel_parts::open_uri(p.uri()),
+            Row::MoreKeyboard => super::panel_parts::open_uri(Page::Language.uri()),
             Row::OpenBin => {
                 rf_win::look::win::allow_any_foreground();
                 super::actions::open_place(rf_win::dock::Place::RecycleBin);
@@ -606,6 +687,19 @@ impl MenuView {
                 // (Windows' question comes to the front)
                 rf_win::look::win::allow_any_foreground();
                 super::actions::empty_bin();
+            }
+            Row::OpenDownloads => {
+                rf_win::look::win::allow_any_foreground();
+                super::actions::open_place(rf_win::dock::Place::Downloads);
+            }
+            Row::HidePlace(p) => {
+                crate::settings::update(cx, move |st| match p {
+                    rf_win::dock::Place::RecycleBin => st.dock_hide_recycle_bin = true,
+                    rf_win::dock::Place::Downloads => st.dock_hide_downloads = true,
+                });
+                if p == rf_win::dock::Place::RecycleBin {
+                    super::bin_feed::on_settings(cx);
+                }
             }
             Row::ImeMode(m) => {
                 if let Some((target, _)) = self.ime.as_ref().and_then(|i| i.target) {
@@ -617,6 +711,23 @@ impl MenuView {
                             }
                         })
                         .detach();
+                }
+            }
+            Row::ImeSwitch(i) => {
+                if let Some(tool) = self.ime.as_ref().and_then(|ime| ime.tools.get(usize::from(i))).cloned() {
+                    // (COM on a thread of its own: on a worker)
+                    cx.background_executor()
+                        .spawn(async move {
+                            rf_win::inputlang::activate_tool(&tool);
+                        })
+                        .detach();
+                }
+            }
+            Row::ImeSettings(i) => {
+                if let Some(tool) = self.ime.as_ref().and_then(|ime| ime.tools.get(usize::from(i))) {
+                    // (in a process of its own: the IME is loaded there, not in the dock; its settings window comes to the front)
+                    rf_win::look::win::allow_any_foreground();
+                    super::actions::run_rustyfiles(rf_win::inputlang::settings_args(tool));
                 }
             }
             Row::Quit => {
@@ -720,7 +831,14 @@ fn label(row: Row) -> (Option<L>, String, Option<&'static str>) {
         Row::OpenBin => (Some(L::SquareArrowOutUpRight), t!("Aç").to_string(), None),
         Row::RestoreLastDeleted => (Some(L::Undo2), t!("Son silineni geri yükle").to_string(), None),
         Row::EmptyBin => (Some(L::Trash), t!("Geri Dönüşüm Kutusunu boşalt").to_string(), None),
+        Row::OpenDownloads => (Some(L::SquareArrowOutUpRight), t!("Aç").to_string(), None),
+        Row::HidePlace(_) => (Some(L::EyeOff), t!("Bu simgeyi gizle").to_string(), None),
         Row::ImeMode(m) => (None, mode_name(m).to_string(), None),
+        // (the IME's name goes in at drawing: `MenuView::ime`)
+        Row::ImeSettings(_) => (Some(L::Settings), t!("{ime} ayarları").to_string(), None),
+        // (drawn as a row of Windows' own list, with the input method's names: `MenuView::render`)
+        Row::ImeSwitch(_) => (None, String::new(), None),
+        Row::MoreKeyboard => (None, t!("Diğer klavye ayarları").to_string(), None),
     }
 }
 
@@ -740,15 +858,76 @@ impl Render for MenuView {
             window.request_animation_frame();
         }
         let (hover, text, secondary, line) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.text_secondary().hsla(), pal.separator().hsla());
+        let accent: Hsla = gpui_kit::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
         let mut column = v_flex().size_full().p(px(PAD)).opacity(frame.opacity).mt(px(frame.drop_px));
         for item in self.items.clone() {
             column = column.child(match item {
+                // (an input method, as a row of Windows' own list: its icon, or the language's short name for a keyboard layout; the
+                // language over the IME's or the layout's name; the one in use filled and marked with the accent at its left)
+                Item::Row(row @ Row::ImeSwitch(i)) => {
+                    let (ix, ime) = (usize::from(i), self.ime.as_ref());
+                    let active = ime.and_then(|m| m.active) == Some(ix);
+                    let name = ime.and_then(|m| m.tools.get(ix)).map_or(String::new(), |t| t.name.clone());
+                    let lang = ime.and_then(|m| m.langs.get(ix)).cloned().unwrap_or_default();
+                    let code = ime.and_then(|m| m.codes.get(ix)).cloned().unwrap_or_default();
+                    let lead: AnyElement = match ime.and_then(|m| m.icons.get(ix).cloned().flatten()) {
+                        Some(icon) => gpui_kit::img(icon).size(px(20.)).into_any_element(),
+                        None if !code.is_empty() => div().text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).child(code).into_any_element(),
+                        None => Icon::new(L::Keyboard).size(px(18.)).text_color(text).into_any_element(),
+                    };
+                    h_flex()
+                        .id(SharedString::from(format!("island-menu-{row:?}")))
+                        .relative()
+                        .h(px(METHOD_H))
+                        .flex_shrink_0()
+                        .px(px(12.))
+                        .gap(px(12.))
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(active || self.hot == Some(row), move |d| d.bg(hover))
+                        .when(active, move |d| d.child(div().absolute().left(px(0.)).top(px((METHOD_H - 18.) / 2.)).w(px(3.)).h(px(18.)).rounded(px(2.)).bg(accent)))
+                        .child(div().w(px(32.)).flex_shrink_0().flex().items_center().justify_center().child(lead))
+                        .child(v_flex().flex_1().min_w_0().child(div().truncate().child(lang)).child(div().truncate().text_size(px(12.)).text_color(secondary).child(name)))
+                        .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
+                        .into_any_element()
+                }
+                // (the foot of the list: the settings, as plain text, as Windows' own)
+                Item::Row(row @ Row::MoreKeyboard) => h_flex()
+                    .id(SharedString::from(format!("island-menu-{row:?}")))
+                    .h(px(ROW_H))
+                    .flex_shrink_0()
+                    .px(px(12.))
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(self.hot == Some(row), move |d| d.bg(hover))
+                    .child(label(row).1)
+                    .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
+                    .into_any_element(),
+                // (the list's title and, beside it, the shortcut that also switches, as Windows' own)
+                Item::Header(Head::Methods) => h_flex()
+                    .h(px(METHODS_HEAD_H))
+                    .flex_shrink_0()
+                    .px(px(12.))
+                    .gap(px(10.))
+                    .items_center()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(t!("Klavye düzeni")))
+                    .child(div().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1().border_color(line).text_size(px(11.)).text_color(secondary).child(t!("Windows + Boşluk")))
+                    .into_any_element(),
                 Item::Row(row) => {
-                    let (glyph, text_of, hint) = label(row);
+                    let (glyph, mut text_of, hint) = label(row);
                     let tick = match row {
                         Row::ImeMode(m) => Some(self.ime.as_ref().and_then(|i| i.target).is_some_and(|(_, now)| now == m)),
                         _ => ticked(row, cx),
                     };
+                    if let Row::ImeSettings(i) = row {
+                        let name = self.ime.as_ref().and_then(|ime| ime.tools.get(usize::from(i))).map_or("IME", |t| t.name.as_str());
+                        text_of = text_of.replace("{ime}", name);
+                    }
                     let lead: AnyElement = match (tick, glyph) {
                         (Some(true), _) => Icon::new(L::Check).size(px(16.)).text_color(text).into_any_element(),
                         (Some(false), _) | (None, None) => div().size(px(16.)).into_any_element(),
@@ -784,6 +963,7 @@ impl Render for MenuView {
                         Head::Dock => t!("Dock"),
                         Head::Magnify => t!("Simge büyütme"),
                         Head::Symbols => t!("Gösterilen simgeler"),
+                        Head::Methods => t!("Klavye düzeni"),
                     })
                     .into_any_element(),
                 Item::Separator => div()
@@ -825,14 +1005,16 @@ mod tests {
     }
 
     #[test]
-    fn the_ime_modes_come_first_only_for_a_window_that_types_through_a_japanese_ime() {
+    fn the_ime_rows_come_first_with_modes_only_for_a_window_that_types() {
         use rf_win::inputlang::ImeMode;
-        let with = super::ime_items(true);
-        assert_eq!(rows(&with), Vec::<Row>::from(ImeMode::ALL.map(Row::ImeMode)));
-        assert_eq!(with.last(), Some(&Item::Separator), "a line between the modes and the button's usual rows");
-        assert!(super::ime_items(false).is_empty(), "no window types through the IME: the menu is as before");
-        let m = items(Spot::Status(Status::ImeMode), true, true, &[], true);
-        assert_eq!(rows(&m), [Row::Page(Page::Language), Row::Hide(Status::Language), Row::DockSettings], "hidden with the input language");
+        let all = super::ime_items(true, 2, false);
+        let modes: Vec<Row> = ImeMode::ALL.map(Row::ImeMode).into();
+        assert_eq!(rows(&all), [modes.clone(), vec![Row::ImeSettings(0), Row::ImeSettings(1)]].concat());
+        assert_eq!(all.iter().filter(|i| **i == Item::Separator).count(), 2, "between the modes and the settings, and after");
+        assert_eq!(rows(&super::ime_items(false, 1, false)), [Row::ImeSettings(0)], "no window types through the IME: no modes to set");
+        assert_eq!(rows(&super::ime_items(true, 0, false)), modes);
+        assert_eq!(rows(&super::ime_items(false, 2, true)), [Row::ImeSwitch(0), Row::ImeSwitch(1)], "the input language's list: the input methods to switch to");
+        assert!(super::ime_items(false, 0, false).is_empty(), "nothing to add: the menu is as before");
     }
 
     #[test]
@@ -842,8 +1024,9 @@ mod tests {
         assert_eq!(rows(&items(Spot::Status(Status::Eject), true, true, &[], true)), [Row::Hide(Status::Eject), Row::DockSettings], "safe removal has no page");
         assert_eq!(rows(&items(Spot::Clock, true, false, &[], false)), [Row::Page(Page::DateTime), Row::DockSettings]);
         assert_eq!(rows(&items(Spot::Bell, true, false, &[], false)), [Row::Page(Page::Notifications), Row::DockSettings]);
-        // discussion 1439: the Recycle Bin's icon can empty it
-        assert_eq!(rows(&items(Spot::RecycleBin, false, true, &[], false)), [Row::OpenBin, Row::RestoreLastDeleted, Row::EmptyBin, Row::DockSettings]);
+        // discussion 1439: the Recycle Bin's icon can empty it, and either place can be hidden on its own
+        assert_eq!(rows(&items(Spot::RecycleBin, false, true, &[], false)), [Row::OpenBin, Row::RestoreLastDeleted, Row::EmptyBin, Row::HidePlace(rf_win::dock::Place::RecycleBin), Row::DockSettings]);
+        assert_eq!(rows(&items(Spot::Downloads, false, true, &[], false)), [Row::OpenDownloads, Row::HidePlace(rf_win::dock::Place::Downloads), Row::DockSettings]);
     }
 
     #[test]

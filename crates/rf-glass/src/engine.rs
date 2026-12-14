@@ -66,8 +66,9 @@ use super::geom::Rc;
 use super::gpu::{self, Geometry, Gpu, LensList, Look, Region, Renderer, glass_pass, region_pad, reuse};
 use super::lens::LensSet;
 use super::rest::{self, Care};
-use super::watch;
 use super::retry::SessionRetry;
+use super::reveal::AffinityReveal;
+use super::watch;
 use super::wgc::{self, Access, Exclusion, Power};
 use super::{CaptureMode, Cmd, GlassOptions, GlassState, Shadow, set_mode};
 
@@ -1038,6 +1039,10 @@ struct Engine {
     input_desktop: Option<(Instant, bool)>,
     /// A wait for the user's desktop has been logged and has not ended yet (the log line is written once per wait, not per turn).
     input_desktop_waiting: bool,
+    /// Cross-process snip reveal watcher active only in `CaptureMode::Affinity`.
+    reveal: Option<AffinityReveal>,
+    /// Safety deadline while capture exclusion is paused for an in-flight snip (`None` when idle).
+    reveal_until: Option<Instant>,
 }
 
 /// The multithreaded WinRT apartment of the engine thread: entered before any WinRT object is touched, left when the thread ends (also
@@ -1115,6 +1120,8 @@ impl Engine {
             session_retry: None,
             input_desktop: None,
             input_desktop_waiting: false,
+            reveal: None,
+            reveal_until: None,
         }
     }
 
@@ -1131,7 +1138,7 @@ impl Engine {
                 watch::start();
                 self.cover_due = true;
                 self.excl.attach(hwnd);
-                if self.mode == CaptureMode::Affinity {
+                if self.mode == CaptureMode::Affinity && self.reveal_until.is_none() {
                     // The caller set the flag already; set again here because a Detach of an earlier attach of the same window may have
                     // been handled since (it lifts the flag) and this command comes after it in the queue.
                     let _ = super::set_affinity(hwnd, true);
@@ -1192,6 +1199,8 @@ impl Engine {
             Cmd::CareChanged => {}
             // (the scan's own clock is set back: the next turn, which comes at once, looks)
             Cmd::ScanNow => self.scan_now = true,
+            Cmd::RevealStart => self.begin_reveal(),
+            Cmd::RevealEnd => self.end_reveal(),
         }
     }
 
@@ -1418,6 +1427,16 @@ impl Engine {
         if self.wins.is_empty() {
             return true;
         }
+        if let Some(deadline) = self.reveal_until {
+            let now = Instant::now();
+            if now >= deadline {
+                log::warn!("glass: reveal request timed out; restoring capture exclusion");
+                self.end_reveal();
+            } else {
+                // Park on the command channel until Cmd::RevealEnd or safety deadline; no sleep or drawing during snip capture.
+                return self.wait_command(deadline.saturating_duration_since(now));
+            }
+        }
         // The look after the wait of the last turn is still good when every window is visible and measured; only windows that are not
         // yet known or are hidden (they may have come back) need a look now.
         let mut lap = Lap::start(self.stats_on);
@@ -1432,6 +1451,16 @@ impl Engine {
         lap.mark(&mut self.turns, 1);
         let waited = self.pump();
         lap.mark(&mut self.turns, 2);
+        // (only the Windows 10 capture can be asked mid-turn to show itself for a snip: the other modes take commands at the turn's
+        // start as before)
+        if self.mode == CaptureMode::Affinity {
+            while let Ok(c) = self.rx.try_recv() {
+                self.command(c);
+            }
+            if self.reveal_until.is_some() {
+                return true;
+            }
+        }
         // The window may have moved while we waited for the frame. A covered window that moved is in view (its owner moved it) and so
         // active now, while its monitor's capture may still be parked: it is resumed before anything is drawn from it, and the turn does
         // not wait (the new frame is asked for by the resume).
@@ -1597,6 +1626,9 @@ impl Engine {
         self.session_worked = true;
         self.reopen = Reopen::default();
         self.session_retry = None;
+        self.reveal_until = None;
+        super::set_revealing(false);
+        self.reveal = None;
         self.mode = CaptureMode::Session;
         set_mode(CaptureMode::Session);
         self.excl.set_extras(super::extras_snapshot());
@@ -1731,6 +1763,51 @@ impl Engine {
         }
         for h in super::extras_snapshot() {
             let _ = super::set_affinity(h, true);
+        }
+        if self.reveal.is_none() {
+            self.reveal = AffinityReveal::start();
+        }
+    }
+
+    /// Freezes glass drawing on the last presented frame and lifts `WDA_EXCLUDEFROMCAPTURE` while Rustyfiles's snip grabs the screen.
+    fn begin_reveal(&mut self) {
+        if self.mode != CaptureMode::Affinity || self.reveal_until.is_some() {
+            return;
+        }
+        super::set_revealing(true);
+        let wins: Vec<isize> = self.wins.keys().copied().collect();
+        let extras = super::extras_snapshot();
+        for h in wins.into_iter().chain(extras) {
+            let _ = super::set_affinity(h, false);
+        }
+        if let Some(r) = &self.reveal {
+            r.set_acknowledged(true);
+        }
+        self.reveal_until = Some(Instant::now() + super::reveal::REVEAL_TIMEOUT);
+    }
+
+    /// Restores `WDA_EXCLUDEFROMCAPTURE`, flushes DWM, and resets monitor duplication once the snip grab finishes.
+    fn end_reveal(&mut self) {
+        if self.reveal_until.take().is_none() {
+            return;
+        }
+        super::set_revealing(false);
+        if let Some(r) = &self.reveal {
+            r.set_acknowledged(false);
+        }
+        if self.mode == CaptureMode::Affinity {
+            let wins: Vec<isize> = self.wins.keys().copied().collect();
+            let extras = super::extras_snapshot();
+            for h in wins.into_iter().chain(extras) {
+                let _ = super::set_affinity(h, true);
+            }
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+            for m in self.mons.values_mut() {
+                m.resume();
+            }
         }
     }
 
@@ -1986,7 +2063,7 @@ impl Engine {
             }
         }
         if self.mode == CaptureMode::Session
-            && let Some(why) = self.access_tick(now)
+            && let Some(why) = self.access_tick(now, wgc::access)
         {
             self.use_affinity(&format!("the permission was withdrawn: {why}"), true, false);
         }
@@ -1996,7 +2073,7 @@ impl Engine {
     /// which would be a stall of the draw loop every `ACCESS_CHECK_EVERY` (15 refreshes at 200 Hz, if a lens happens to be sliding then).
     /// Starts a check when one is due and none is running; returns the reason when a finished check says the permission is withdrawn.
     /// Only a definite "no" counts: a read that failed just now says nothing about the permission.
-    fn access_tick(&mut self, now: Instant) -> Option<String> {
+    fn access_tick(&mut self, now: Instant, check: impl FnOnce() -> Access + Send + 'static) -> Option<String> {
         if let Some(job) = &self.access_job {
             match job.try_recv() {
                 Ok(Access::Not(why)) => {
@@ -2012,7 +2089,7 @@ impl Engine {
             // WinRT needs the thread to be in an apartment; the check ends the thread, nothing is kept
             let spawned = std::thread::Builder::new().name("rf-glass-access".into()).spawn(move || {
                 let _apartment = Apartment::enter();
-                let _ = tx.send(wgc::access());
+                let _ = tx.send(check());
             });
             if spawned.is_ok() {
                 self.access_job = Some(rx);
@@ -2069,6 +2146,9 @@ impl Engine {
         self.reopen = Reopen::default();
         self.session_worked = false;
         self.session_retry = None;
+        self.reveal_until = None;
+        super::set_revealing(false);
+        self.reveal = None;
         self.gfx = None;
         self.access_job = None;
         self.mode = CaptureMode::Off;
@@ -2302,36 +2382,38 @@ mod tests {
     #[test]
     fn the_permission_check_is_not_made_on_the_engine_thread() {
         let mut e = idle_engine(CaptureMode::Session);
-        // not due yet: nothing starts
-        assert!(e.access_tick(Instant::now()).is_none());
+        let now = e.last_access_check;
+        let due = now + ACCESS_CHECK_EVERY;
+        let next_due = due + ACCESS_CHECK_EVERY;
+        let timeout = Duration::from_secs(10);
+        let unexpected = || panic!("a second permission check started");
+        assert!(e.access_tick(now, unexpected).is_none());
         assert!(e.access_job.is_none());
-        // due: a check starts and the call returns without its answer
-        e.last_access_check = Instant::now().checked_sub(ACCESS_CHECK_EVERY * 2).unwrap_or_else(Instant::now);
-        let t = Instant::now();
-        let first = e.access_tick(Instant::now());
-        let started_in = t.elapsed();
-        assert!(first.is_none(), "the answer cannot be there yet");
-        assert!(e.access_job.is_some(), "a check is running on its own thread");
-        // the same call made inline, for comparison
-        let t = Instant::now();
-        let inline = wgc::access();
-        let inline_took = t.elapsed();
-        let t = Instant::now();
-        let _ = wgc::access();
-        println!("starting the check took {started_in:?}; the same check inline took {inline_took:?} (first call of a process), then {:?}", t.elapsed());
-        // no second check is started while one runs; the answer arrives
-        let deadline = Instant::now() + Duration::from_secs(10);
+
+        // The reply must wait until the test has checked which thread is doing the work.
+        let (started, worker) = crossbeam_channel::bounded(1);
+        let (release, wait) = crossbeam_channel::bounded(1);
+        let check = move || {
+            started.send(std::thread::current().id()).unwrap();
+            wait.recv_timeout(timeout).unwrap();
+            Access::Not("withdrawn".into())
+        };
+        assert!(e.access_tick(due, check).is_none());
+        assert_ne!(worker.recv_timeout(timeout).unwrap(), std::thread::current().id());
+        assert!(e.access_job.is_some());
+        // Even a second deadline must not replace the check in flight.
+        assert!(e.access_tick(next_due, unexpected).is_none());
+        release.send(()).unwrap();
+
+        let deadline = Instant::now() + timeout;
+        let mut reason = None;
         while e.access_job.is_some() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
-            // a refusal is reported once, as the reason; anything else is dropped
-            if let Some(why) = e.access_tick(Instant::now()) {
-                assert!(matches!(inline, Access::Not(_)), "a refusal was reported but the inline check said {inline:?}: {why}");
-            }
+            reason = e.access_tick(next_due, unexpected);
         }
-        assert!(e.access_job.is_none(), "the check finished");
-        // and the next one is only due after ACCESS_CHECK_EVERY
-        assert!(e.access_tick(Instant::now()).is_none());
+        assert_eq!(reason.as_deref(), Some("withdrawn"));
         assert!(e.access_job.is_none());
+        assert_eq!(e.last_access_check, due);
     }
 
     // --- glass that is seen -----------------------------------------------------------------------------------------------------------

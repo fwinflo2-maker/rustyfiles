@@ -130,10 +130,13 @@ pub fn is_announced(what: &str) -> bool {
 /// The instance of `app` runs with higher rights than this process (it was started as administrator, this one was not): its mutex
 /// is there but this process may not open it, and its pipe refuses this process as well. Such a launch used to run as a second first
 /// instance and leave its main process and DirectLook behind (issue 1732).
+///
+/// The mutex alone did not tell it on a reporter's PC (issue 1732, 1.2.0): the elevated tree came from the logon task, and a normal
+/// launch beside it still became a second instance, with no "refused" from the mutex. [`elevated_copy_runs`] looks at the processes.
 pub fn runs_elevated_elsewhere(app: &str) -> bool {
     let (mutex_name, _) = names_for(app);
     let w = wide(&mutex_name);
-    unsafe {
+    let refused = unsafe {
         match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())) {
             Ok(h) => {
                 let _ = CloseHandle(h);
@@ -141,6 +144,103 @@ pub fn runs_elevated_elsewhere(app: &str) -> bool {
             }
             Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
         }
+    };
+    refused
+}
+
+/// Another `rustyfiles.exe` of this very program, in this session, runs elevated while this process does not. A scan of the process
+/// list: asked only when the hand-over found nobody to talk to.
+pub fn elevated_copy_runs() -> bool {
+    !elevation_of(None).unwrap_or(false) && same_program_runs_elevated()
+}
+
+/// Whether the window in front belongs to a process the keyboard hook of this one gets no keys from: elevated while this process is
+/// not, or one whose token this process may not read (a protected process). No window in front (the secure desktop) is not counted.
+pub fn front_out_of_reach() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    static ME_ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ME_ELEVATED.get_or_init(|| elevation_of(None).unwrap_or(false)) {
+        return false;
+    }
+    // SAFETY: plain queries of the window in front.
+    let pid = unsafe {
+        let front = GetForegroundWindow();
+        if front.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        pid
+    };
+    pid != 0 && pid != std::process::id() && elevation_of(Some(pid)).unwrap_or(true)
+}
+
+/// Whether the process `pid` (this one for `None`) runs elevated: `None` when its token cannot be read.
+fn elevation_of(pid: Option<u32>) -> Option<bool> {
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain queries; every handle opened here is closed here.
+    unsafe {
+        let process = match pid {
+            None => GetCurrentProcess(),
+            Some(p) => OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p).ok()?,
+        };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        if pid.is_some() {
+            let _ = CloseHandle(process);
+        }
+        if !opened {
+            return None;
+        }
+        let mut e = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+        let _ = CloseHandle(token);
+        ok.ok().map(|_| e.TokenIsElevated != 0)
+    }
+}
+
+/// Another process of this very program file, in this session, that runs elevated (or whose token this process may not read).
+fn same_program_runs_elevated() -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    let Ok(me) = std::env::current_exe() else { return false };
+    let Some(my_name) = me.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    let image_of = |pid: u32| -> Option<std::path::PathBuf> {
+        // SAFETY: the handle is closed before returning
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(h);
+            ok.then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+        }
+    };
+    // SAFETY: a snapshot of the process list, closed at the end
+    unsafe {
+        let mine = GetCurrentProcessId();
+        let mut session = 0u32;
+        let _ = ProcessIdToSessionId(mine, &mut session);
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more && !found {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let pid = e.th32ProcessID;
+            if pid != mine && String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase() == my_name {
+                let mut s = u32::MAX;
+                let same_session = ProcessIdToSessionId(pid, &mut s).is_ok() && s == session;
+                let same_file = image_of(pid).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&me.to_string_lossy()));
+                found = same_session && same_file && elevation_of(Some(pid)).unwrap_or(true);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
     }
 }
 
@@ -162,6 +262,17 @@ pub fn wait_until_gone(what: &str) -> bool {
         if got == WAIT_OBJECT_0 || got == WAIT_ABANDONED {
             let _ = ReleaseMutex(h);
         }
+        let _ = CloseHandle(h);
+        true
+    }
+}
+
+/// Blocks until the process `pid` has ended. `false` at once when it cannot be opened (already gone, or not ours to wait for).
+pub fn wait_for_process(pid: u32) -> bool {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let _ = WaitForSingleObject(h, INFINITE);
         let _ = CloseHandle(h);
         true
     }

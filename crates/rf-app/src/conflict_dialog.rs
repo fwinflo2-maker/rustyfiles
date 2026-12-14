@@ -51,6 +51,7 @@ pub fn show_shared(list: Vec<Conflict>, reply: Rc<RefCell<Option<Reply>>>, windo
     };
     let r2 = reply.clone();
     let shown = target.update(cx, move |_, window, cx| {
+        crate::hover_tip::dismiss(cx);
         // one at a time: an older question still open is answered "cancel"
         if let Some(Some((_, old, _))) = cx.try_global::<Host>().map(|h| h.0.clone()) {
             old.update(cx, |v, _| v.send(None));
@@ -343,8 +344,10 @@ fn button(p: &Palette, id: &'static str, text: &'static str, primary: bool) -> S
         .cursor_pointer()
         .bg(if primary { p.accent } else { p.hover })
         .text_color(if primary { p.accent_text } else { p.text })
+        .when(primary, |d| d.border_2().border_color(transparent_black()))
         .when(!primary, |d| d.border_1().border_color(p.border))
-        .hover(|s| s.opacity(0.9))
+        .when(primary, |d| d.hover(|s| p.dialog_primary_hover(s)).active(|s| s.bg(p.dialog_colored_button(p.accent, true))))
+        .when(!primary, |d| d.hover(|s| s.bg(p.dialog_button_hover())).active(|s| s.bg(p.dialog_button_pressed())))
         .child(text)
 }
 
@@ -427,6 +430,7 @@ impl Render for ConflictView {
             .items_center()
             .justify_center()
             .bg(hsla(0., 0., 0., 0.35))
+            .occlude()
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| v.on_key(ev, window, cx)))

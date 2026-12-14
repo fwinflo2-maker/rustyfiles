@@ -40,6 +40,9 @@ pub struct AddonInfo {
     /// by hand in the browser until it is in the stores; Settings puts the folder ready ([`install_extension`]).
     #[serde(default)]
     pub extension: Option<FileRef>,
+    /// New and still settling (inalterm): the Add-ons page puts the "Experimental" pill next to its name.
+    #[serde(default)]
+    pub experimental: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -80,11 +83,21 @@ pub(crate) fn dir_of(id: &str) -> Option<PathBuf> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| root().map(|r| r.join(id))).flatten()
 }
 
+/// Whether a version from the list may become a folder name: dotted numbers and letters (`1.2.0`, `0.3.0-beta.1`), nothing that
+/// climbs out of the add-on's folder. The id was checked from the start (`dir_of`), the version was joined as it came, so a list
+/// with `..\..` in it could have made the installer empty or replace another folder (reported privately).
+pub(crate) fn valid_version(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 64
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+        && v.split('.').all(|part| !part.is_empty())
+}
+
 /// The version of `id` that is installed, if one is.
 pub fn installed(id: &str) -> Option<Installed> {
     let d = dir_of(id)?;
     let i: Installed = serde_json::from_slice(&std::fs::read(d.join("installed.json")).ok()?).ok()?;
-    d.join(&i.version).join(&i.exe).is_file().then_some(i)
+    (valid_version(&i.version) && !i.exe.contains(['/', '\\', ':']) && d.join(&i.version).join(&i.exe).is_file()).then_some(i)
 }
 
 /// The folder name of an add-on's browser extension, beside its version folders.
@@ -171,13 +184,65 @@ fn agent() -> ureq::Agent {
 }
 
 fn agent_with(body_limit: std::time::Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
         .timeout_recv_body(Some(body_limit))
         .http_status_as_error(false)
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build()
-        .into()
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
+    if let Some(proxy) = proxy() {
+        config = config.proxy(Some(proxy));
+    }
+    config.build().into()
+}
+
+/// The proxy the user's own traffic goes through, if there is one. ureq reads only the environment on its own (issue 1477: with
+/// a global proxy on, the add-on list still ended in "timeout: connect", because that proxy lives in Windows' settings). The
+/// environment still comes first (ALL_PROXY, HTTPS_PROXY, HTTP_PROXY; a SOCKS5 URL passes as it is), as ureq would take it, so
+/// that Windows' system proxy from the registry never overrides it.
+fn proxy() -> Option<ureq::Proxy> {
+    if let Some(from_env) = ureq::Proxy::try_from_env() {
+        return Some(from_env);
+    }
+    #[cfg(windows)]
+    {
+        windows_proxy().and_then(|server| ureq::Proxy::new(&server).ok())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Windows' system proxy as a URL for [`proxy`]: `ProxyEnable` switches it on, `ProxyServer` is either `host:port` for every
+/// protocol or a `;`-separated list of `protocol=host:port`. A proxy entry is reached as plain HTTP (or SOCKS5, for `socks=`),
+/// whatever protocol it serves.
+#[cfg(windows)]
+fn windows_proxy() -> Option<String> {
+    let key = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings").ok()?;
+    if key.get_u32("ProxyEnable").ok()? == 0 {
+        return None;
+    }
+    proxy_url(&key.get_string("ProxyServer").ok()?)
+}
+
+/// The proxy address out of a `ProxyServer` value: the first entry that names a usable protocol, or the bare `host:port`
+/// that counts for every protocol.
+fn proxy_url(server: &str) -> Option<String> {
+    for part in server.split(';') {
+        let (protocol, address) = match part.trim().split_once('=') {
+            Some((p, a)) => (p.trim().to_ascii_lowercase(), a.trim()),
+            None => ("http".to_string(), part.trim()),
+        };
+        let scheme = match protocol.as_str() {
+            "http" | "https" => "http",
+            "socks" | "socks5" => "socks5",
+            _ => continue,
+        };
+        if !address.is_empty() {
+            return Some(format!("{scheme}://{address}"));
+        }
+    }
+    None
 }
 
 /// Reads the list (blocking: call it off the UI thread).
@@ -323,6 +388,9 @@ fn download_within(body_limit: std::time::Duration, url: &str, to: &Path, total:
 /// `installed.json`, remove the older versions. Blocking.
 pub fn install(info: &AddonInfo, progress: &dyn Fn(u64, u64), cancelled: &dyn Fn() -> bool) -> Result<Installed, String> {
     let file = info.file().ok_or_else(|| format!("no {} build of {}", arch(), info.name))?;
+    if !valid_version(&info.version) {
+        return Err(format!("the list names a version that is no plain version: {:?}", info.version));
+    }
     let dir = dir_of(&info.id).ok_or("no folder for add-ons")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let zip = dir.join(".download.zip");
@@ -394,7 +462,29 @@ pub static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_plain_versions_become_folder_names() {
+        for ok in ["1.2.0", "0.3.0-beta.1", "2026_12"] {
+            assert!(super::valid_version(ok), "{ok}");
+        }
+        for bad in ["", "..", "../x", r"..\..\x", "1..2", ".hidden", "1.2.", r"C:\x", "a/b", "1.2.0 "] {
+            assert!(!super::valid_version(bad), "{bad:?}");
+        }
+        assert!(!super::valid_version(&"9".repeat(65)), "a name of any length");
+    }
+
     use super::*;
+
+    #[test]
+    fn experimental_is_read_and_off_by_default() {
+        let m: Manifest = serde_json::from_str(
+            r#"{"addons":[{"id":"a","name":"A","version":"1.0.0","license":"MIT","source":"s"},
+                          {"id":"b","name":"B","version":"0.1.0","license":"MIT","source":"s","experimental":true}]}"#,
+        )
+        .unwrap();
+        assert!(!m.addons[0].experimental, "an add-on that does not say so is not experimental");
+        assert!(m.addons[1].experimental);
+    }
 
     #[test]
     fn versions_compare_as_numbers() {
@@ -550,6 +640,19 @@ mod tests {
     }
 
     #[test]
+    fn the_registry_proxy_value_turns_into_a_proxy_url() {
+        // one proxy for every protocol
+        assert_eq!(proxy_url("127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
+        // per-protocol entries: the proxy itself is still plain HTTP
+        assert_eq!(proxy_url("http=10.0.0.2:8080;https=10.0.0.2:8080").as_deref(), Some("http://10.0.0.2:8080"));
+        // SOCKS5, as WinINET writes it
+        assert_eq!(proxy_url("socks=10.0.0.3:1080").as_deref(), Some("socks5://10.0.0.3:1080"));
+        // entries of protocols we cannot speak are skipped
+        assert_eq!(proxy_url("ftp=10.0.0.4:21;http=10.0.0.4:8080").as_deref(), Some("http://10.0.0.4:8080"));
+        assert!(proxy_url(";=;").is_none());
+    }
+
+    #[test]
     fn a_list_is_read_and_the_machines_file_is_picked() {
         let m: Manifest = serde_json::from_str(
             r#"{"addons":[{"id":"hyperdownload","name":"HyperDownload","version":"0.1.0","license":"MIT","source":"https://github.com/gelenmedya/hyperdownload",
@@ -577,7 +680,7 @@ mod tests {
         let zip = tmp.join("demo.zip");
         rf_archive::compress(&[src.join("demo.exe")], &zip, rf_archive::Format::Zip, 5, &mut |_| {}, &|| false).unwrap();
         let sha: String = Sha256::digest(std::fs::read(&zip).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
-        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default() };
+        let mut info = AddonInfo { id: "demo".into(), name: "Demo".into(), version: "0.1.0".into(), license: "MIT".into(), source: String::new(), extension: None, files: Default::default(), experimental: false };
         info.files.insert(arch().into(), FileRef { url: zip.display().to_string(), sha256: "00".into(), size: 0 });
         let err = install(&info, &|_, _| {}, &|| false).unwrap_err();
         assert!(err.contains("SHA-256"), "{err}");

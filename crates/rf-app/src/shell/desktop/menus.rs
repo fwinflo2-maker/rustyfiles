@@ -30,6 +30,8 @@ type Me = WeakEntity<DesktopView>;
 /// Shell verbs shown as our own commands (or that make no sense here), hidden from "Show more options": `ctx_menu.rs`'s list.
 const HIDDEN_VERBS: &[&str] = &[
     "open",
+    // (ours: "Dosya konumunu aç", so the shell's copy would be a second row of the same name)
+    "opencontaining",
     "opennewwindow",
     "opennewtab",
     "opennewprocess",
@@ -64,13 +66,25 @@ fn icon(l: L) -> MenuIcon {
 }
 
 /// The menu entry of an item command.
-fn item_of(me: &Me, cmd: ItemCmd, cx: &App) -> Item {
+fn item_of(me: &Me, cmd: ItemCmd, paths: &[PathBuf], cx: &App) -> Item {
     match cmd {
         ItemCmd::Open => Item::action(t!("Aç"), icon(L::SquareArrowOutUpRight), act(me, |v, w, cx| v.open_selection(w, cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)),
+        ItemCmd::OpenLocation => Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), act(me, |v, _, _| v.open_file_location())),
         ItemCmd::OpenWith => Item::action(t!("Birlikte aç…"), icon(L::AppWindow), act(me, |v, _, cx| v.open_with_selection(cx))),
         ItemCmd::CreateShortcut => Item::action(t!("Kısayol oluştur"), icon(L::Link), act(me, |v, _, cx| v.create_shortcuts(cx))),
         ItemCmd::EmptyBin => Item::action(t!("Geri Dönüşüm Kutusu'nu boşalt"), icon(L::Trash), act(me, |v, _, cx| v.empty_bin(cx))),
         ItemCmd::CopyPath => Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_paths_as_text(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx)),
+        // the same Compress row a file window has (issue 2094): a click makes the format chosen in Settings and
+        // hovering shows the archive dialog and the other formats
+        ItemCmd::Compress => {
+            let quick = cx.global::<crate::settings::Settings>().quick_compress;
+            let quick_items = paths.to_vec();
+            let sub_items = crate::ctx_menu::compress_menu(paths);
+            match crate::ctx_menu::quick_compress_format(quick) {
+                Some(f) => Item::sub_click(t!("Sıkıştır"), icon(L::Archive), sub_items, move |_, cx| crate::ctx_menu::quick_compress(cx, quick_items.clone(), f)),
+                None => Item::sub(t!("Sıkıştır"), icon(L::Archive), sub_items),
+            }
+        }
         ItemCmd::Properties => Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
     }
 }
@@ -95,13 +109,13 @@ impl DesktopView {
         let single = ids.len() == 1;
         let kinds = self.kinds_of(&ids);
         let bin_full = ids.iter().any(|i| self.item(i).is_some_and(|it| it.recycle_full == Some(true)));
-        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch() };
+        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch(), compress: cx.global::<crate::settings::Settings>().menu.compress };
         let items: Vec<Item> = item_menu(&kinds, ctx)
             .into_iter()
             .map(|row| match row {
                 Row::Sep => Item::Separator,
                 Row::More => Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
-                Row::Cmd(cmd, enabled) => item_of(&me, cmd, cx).enabled(enabled),
+                Row::Cmd(cmd, enabled) => item_of(&me, cmd, &self.paths_of(&ids), cx).enabled(enabled),
             })
             .collect();
         let q = item_quick(&kinds, ctx);

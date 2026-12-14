@@ -658,9 +658,10 @@ struct DownloadsWindow {
 }
 
 impl Render for DownloadsWindow {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         v_flex()
+            .relative()
             .size_full()
             .bg(p.content_bg)
             .child(
@@ -671,6 +672,8 @@ impl Render for DownloadsWindow {
                     .child(h_flex().gap_2().items_center().text_xs().text_color(p.text_secondary).child("HyperDownload")),
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
+            // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
+            .children(crate::prompt::current(window, cx))
     }
 }
 

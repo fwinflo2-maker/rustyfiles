@@ -179,7 +179,8 @@ impl Render for FlyoutView {
             .text_color(p.text)
             .on_key_down(|ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
-                    close(cx);
+                    // Deferred: a window can't be removed while it is being updated.
+                    cx.defer(close);
                 }
             })
             .child(

@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DIBSECTION, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP,
     HGDIOBJ, ReleaseDC,
 };
-use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_MODE_BACKGROUND_BEGIN};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END};
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
@@ -19,6 +19,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::PCWSTR;
 
 use crate::shell::ensure_com;
+use crate::thumb_limit;
 use crate::wide::wide;
 
 /// Straight-alpha BGRA, top-down rows.
@@ -150,7 +151,29 @@ pub fn set_video_thumbnail(f: fn(&Path, u32) -> Option<Bgra>) {
     let _ = VIDEO_THUMBNAIL.set(f);
 }
 
+/// The folder of [`stand_in`]s.
+fn stand_in_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("rustyfiles-icon-types")
+}
+
+/// A local stand-in whose icon is a type's, for an item the shell cannot be asked about: one on an SFTP server, whose
+/// `sftp://` address the shell takes for a web address and draws as a globe (issue 1379). An empty folder, or an empty file with
+/// the item's extension; made by the worker that asks for its icon. Pure.
+pub fn stand_in(is_dir: bool, ext: &str) -> std::path::PathBuf {
+    // (a server's name may hold what a Windows name cannot: such an extension is left out, and the file has the plain file's icon)
+    let fits = !ext.is_empty() && ext.len() <= 32 && !ext.chars().any(|c| c.is_control() || r#"<>:"/\|?*. "#.contains(c));
+    stand_in_dir().join(match (is_dir, fits) {
+        (true, _) => "folder".to_string(),
+        (false, true) => format!("item.{ext}"),
+        (false, false) => "item".to_string(),
+    })
+}
+
 pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+    if path.starts_with(stand_in_dir()) && !path.exists() {
+        let _ = std::fs::create_dir_all(stand_in_dir());
+        let _ = if path.file_name().is_some_and(|n| n == "folder") { std::fs::create_dir(path) } else { std::fs::write(path, b"") };
+    }
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok(b);
@@ -193,7 +216,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     // picture leaves it to the shell, as before. Only a folder the shell itself would read it for: a plain folder's picture fills the
     // one slot every plain folder shares, and a NAS's `#recycle` with the Recycle Bin in its desktop.ini gave all of them that icon
     // (issue 917).
-    if matches!(kind, Kind::Icon)
+    if matches!(kind, Kind::Icon | Kind::Thumbnail)
         && std::fs::metadata(path).is_ok_and(|m| folder_has_own_icon(std::os::windows::fs::MetadataExt::file_attributes(&m)))
         && let Some((file, index)) = crate::folder_custom::folder_icon(path)
     {
@@ -204,6 +227,25 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
         }
     }
     keep_gdiplus_alive();
+    // A provider that never answers must not hold a worker for good (issue 2193): the shell call is made on a thread of its own,
+    // with a time limit, and a root that gave two calls that never came back is left alone (see `thumb_limit`).
+    match kind {
+        Kind::Icon => shell_image(path, size, kind),
+        Kind::Thumbnail | Kind::ThumbnailOnly => {
+            let p = path.to_path_buf();
+            match thumb_limit::run(path, move || shell_image(&p, size, kind)) {
+                Ok(answer) => answer,
+                Err(why) => {
+                    log::warn!("thumbnail: the shell gave no answer for {} ({why:?})", path.display());
+                    Err(anyhow::anyhow!("the shell thumbnail did not answer: {why:?}"))
+                }
+            }
+        }
+    }
+}
+
+/// The shell's picture for `path`: blocking, so only from a worker thread (see [`get_image`]).
+fn shell_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     ensure_com();
     let w = wide(path);
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)? };
@@ -325,6 +367,12 @@ fn fit_to(b: Bgra, size: u32) -> Bgra {
 /// The file's own picture only (a song's cover art, a video's frame), never its type's icon: `None` when it has none. Blocking.
 pub fn picture_only(path: &Path, size: u32) -> Option<Bgra> {
     keep_gdiplus_alive();
+    // (a provider that never answers must not hold the preview's lane for good either: as in `get_image`)
+    let p = path.to_path_buf();
+    thumb_limit::run(path, move || picture_only_shell(&p, size)).ok().flatten()
+}
+
+fn picture_only_shell(path: &Path, size: u32) -> Option<Bgra> {
     ensure_com();
     let w = wide(path);
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None) }.ok()?;
@@ -414,13 +462,15 @@ pub struct Request {
     /// them (`fit_to`). `None` leaves the picture as Windows gave it, which is what every asker that gives its size in the
     /// interface's own pixels counts on (on a scaled display the bigger picture is what keeps it sharp there).
     pub fit: Option<u32>,
+    /// A per-file icon (a shortcut's, a program's, a `.url`'s) that may be kept in our thumbnail files (`make_or_read`).
+    pub keep_icon: bool,
     /// When it was handed to the pool (for `Response::waited`).
     queued: std::time::Instant,
 }
 
 impl Request {
     pub fn new(key: u64, path: PathBuf, size: u32, kind: Kind) -> Self {
-        Self { key, path, size, kind, urgent: false, fit: None, queued: std::time::Instant::now() }
+        Self { key, path, size, kind, urgent: false, fit: None, keep_icon: false, queued: std::time::Instant::now() }
     }
 }
 
@@ -465,26 +515,78 @@ fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
 
 /// The picture of a worker's request: from our own thumbnail files when they have it (`thumb_disk`), else made as always and,
 /// when that cost something, written there for next time. Only thumbnails (not plain icons) and only what the disk cache
-/// accepts (a file, not too big); anything wrong with the cache ends in making the picture the old way.
+/// accepts (a file or a folder, not too big); anything wrong with the cache ends in making the picture the old way. A folder's
+/// own picture is kept too (issue 1342).
+///
+/// A per-file icon (`keep_icon`) is kept too. WHY (the user's PC, 2026-12-11, rustyfiles as the shell): at every sign-in the desktop
+/// asked the shell for all of its 124 shortcuts' icons again, while everything else was starting, and 109 of them still had none
+/// 1.5 s after the shell host had started. Read back from a file, an icon costs well under a millisecond. A shortcut's icon can
+/// change while the shortcut file does not (its program was updated), so an icon served from the file is made again once the
+/// workers have nothing else to do (`REFRESH`), and the file then holds the new one: a changed icon is late by one start at most.
 fn make_or_read(req: &Request) -> Option<Bgra> {
     let make = || get_image(&req.path, req.size, req.kind).ok().map(|b| fit_to(b, kept_px(req.size, req.fit)));
     let kind = match req.kind {
         Kind::Thumbnail => 1,
         Kind::ThumbnailOnly => 2,
+        // (4, not 3: pull request 1828 takes 3 for a folder's own picture)
+        Kind::Icon if req.keep_icon => 4,
         Kind::Icon => return make(),
     };
+    // a folder is not a file: the shell keeps no picture of it, so a tile of a folder of albums was drawn again on every
+    // visit, 43 ms a tile against 1.7 ms read back (issue 1342)
+    let kind = if req.path.is_dir() { 3 } else { kind };
     let Some((store, key)) = crate::thumb_disk::key_for(&req.path, req.size, req.fit.unwrap_or(0), kind) else { return make() };
     if let Some(b) = crate::thumb_disk::get_safe(&store, &key) {
+        if kind == 4 {
+            let mut r = REFRESH.lock();
+            if r.len() < 1024 {
+                r.push(Request::new(0, req.path.clone(), req.size, req.kind));
+                if let Some(last) = r.last_mut() {
+                    last.fit = req.fit;
+                    last.keep_icon = true;
+                }
+            }
+        }
         return Some(b);
     }
     let started = std::time::Instant::now();
     let made = make();
+    // (a kept icon is written however fast it was made now: it is a cold sign-in, not this moment, that it is kept for)
     if let Some(b) = &made
-        && started.elapsed() >= crate::thumb_disk::MIN_COST
+        && (started.elapsed() >= crate::thumb_disk::MIN_COST || kind == 4)
     {
         crate::thumb_disk::put_safe(&store, &key, b);
     }
     made
+}
+
+/// Per-file icons served from our files, to be made again when the workers are idle (see `make_or_read`).
+static REFRESH: Mutex<Vec<Request>> = Mutex::new(Vec::new());
+
+/// Makes the icons of `REFRESH` again and writes them over the kept ones, one at a time, while `stack` has no request waiting.
+/// Always in background mode, also on a worker that is not (the desktop's): right after a sign-in it must not compete with it.
+fn refresh_kept_icons(stack: &Mutex<Vec<Request>>, foreground: bool) {
+    if REFRESH.lock().is_empty() {
+        return;
+    }
+    if foreground {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        }
+    }
+    while stack.lock().is_empty() {
+        let Some(req) = REFRESH.lock().pop() else { break };
+        let Ok(b) = get_image(&req.path, req.size, req.kind) else { continue };
+        let b = fit_to(b, kept_px(req.size, req.fit));
+        if let Some((store, key)) = crate::thumb_disk::key_for(&req.path, req.size, req.fit.unwrap_or(0), 4) {
+            crate::thumb_disk::put_safe(&store, &key, &b);
+        }
+    }
+    if foreground {
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+        }
+    }
 }
 
 /// The lane for the picture the user is looking at (see `ThumbPool`): its own queue and a thread or two.
@@ -522,6 +624,26 @@ impl Lane {
     }
 }
 
+/// Requests made within this long of the newest one belong to the same frame of the same view.
+const ONE_FRAME: std::time::Duration = std::time::Duration::from_millis(12);
+
+/// The request to serve next: the newest frame's first. Newest first across frames keeps what was
+/// scrolled to ahead of what was scrolled past, but a frame asks for its tiles top to bottom, and
+/// taken newest first they filled a freshly opened folder from the bottom row up (#2396).
+fn take_next(stack: &mut Vec<Request>) -> Option<Request> {
+    let i = frame_start(stack, |r| r.queued)?;
+    Some(stack.remove(i))
+}
+
+fn frame_start<T>(stack: &[T], at: impl Fn(&T) -> std::time::Instant) -> Option<usize> {
+    let newest = at(stack.last()?);
+    let mut i = stack.len() - 1;
+    while i > 0 && newest.saturating_duration_since(at(&stack[i - 1])) <= ONE_FRAME {
+        i -= 1;
+    }
+    Some(i)
+}
+
 /// Worker pool for icon/thumbnail extraction. Newest requests are served first (they belong to what the user is
 /// looking at right now). The workers run in background mode (lowest CPU and I/O priority), all alike, so one slow
 /// file (a video, a big PDF) can hold a worker for seconds. A request marked `urgent` goes to a lane of its own
@@ -535,6 +657,13 @@ pub struct ThumbPool {
 
 impl ThumbPool {
     pub fn new(workers: usize, on_done: impl Fn(Response) + Send + Sync + 'static) -> Self {
+        Self::with_priority(workers, false, on_done)
+    }
+
+    /// `new` with workers at normal priority when `foreground`. For the desktop of rustyfiles as the shell: at sign-in everything
+    /// starts at once, and workers in background mode (lowest CPU and I/O priority) left the desktop, which is all the user looks at
+    /// then, without its icons for seconds (the user's PC, 2026-12-11).
+    pub fn with_priority(workers: usize, foreground: bool, on_done: impl Fn(Response) + Send + Sync + 'static) -> Self {
         let stack: Arc<Mutex<Vec<Request>>> = Arc::new(Mutex::new(Vec::new()));
         let (wake, rx): (Sender<()>, Receiver<()>) = crossbeam_channel::unbounded();
         let on_done: Arc<dyn Fn(Response) + Send + Sync> = Arc::new(on_done);
@@ -546,20 +675,23 @@ impl ThumbPool {
             std::thread::Builder::new()
                 .name(format!("rf-thumb-{i}"))
                 .spawn(move || {
-                    unsafe {
-                        // Background mode lowers CPU *and* I/O priority: never compete with the user's work.
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    if !foreground {
+                        unsafe {
+                            // Background mode lowers CPU *and* I/O priority: never compete with the user's work.
+                            let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                        }
                     }
                     ensure_com();
                     while rx.recv().is_ok() {
                         loop {
-                            let req = stack.lock().pop();
+                            let req = take_next(&mut stack.lock());
                             let Some(req) = req else { break };
                             let started = std::time::Instant::now();
                             let image = make_or_read(&req).map(Arc::new);
                             on_done(Response { key: req.key, image, dropped: false, waited: started - req.queued, took: started.elapsed(), urgent: false });
                         }
+                        refresh_kept_icons(&stack, foreground);
                     }
                 })
                 .ok();
@@ -608,6 +740,30 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_newest_frame_is_served_first_and_in_the_order_it_asked() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        // an older frame (0..2 ms), then a newer one (100..103 ms) asked top to bottom
+        let stack = [ms(0), ms(1), ms(2), ms(100), ms(101), ms(103)];
+        assert_eq!(super::frame_start(&stack, |x| *x), Some(3));
+        assert_eq!(super::frame_start(&stack[..3], |x| *x), Some(0));
+        assert_eq!(super::frame_start(&[ms(5)], |x| *x), Some(0));
+        assert_eq!(super::frame_start::<Instant>(&[], |x| *x), None);
+    }
+
+    #[test]
+    fn a_stand_in_has_the_type_and_nothing_a_windows_name_cannot_hold() {
+        use super::stand_in;
+        assert!(stand_in(true, "txt").ends_with("rustyfiles-icon-types/folder"));
+        assert!(stand_in(false, "txt").ends_with("item.txt"));
+        assert!(stand_in(false, "").ends_with("item"));
+        for odd in ["t:x", "a/b", "x?", "..", "a b", "\u{1}"] {
+            assert!(stand_in(false, odd).ends_with("item"), "{odd}");
+        }
+    }
+
     /// Issue 1440: a JPG the shell gave no thumbnail for showed its icon. Our own decoders make one from the file alone, at the asked
     /// size, upright, whatever Windows' codecs do; only picture types every PC reads are tried this way.
     #[test]
@@ -878,11 +1034,13 @@ mod tests {
         let attrs_of = |p: &Path| unsafe { windows::Win32::Storage::FileSystem::GetFileAttributesW(windows::core::PCWSTR(crate::wide::wide(p).as_ptr())) };
         let (a_plain, a_own) = (attrs_of(&plain), attrs_of(&own));
         let (i_plain, i_own) = (get_image(&plain, 32, Kind::Icon).unwrap(), get_image(&own, 32, Kind::Icon).unwrap());
+        let (t_plain, t_own) = (get_image(&plain, 32, Kind::Thumbnail).unwrap(), get_image(&own, 32, Kind::Thumbnail).unwrap());
         // (the folder is read-only now: take the mark off so that the scratch folder can be removed)
         let _ = crate::folder_custom::set_folder_icon(&own, None);
         let _ = std::fs::remove_dir_all(&base);
         assert!(!folder_has_own_icon(a_plain) && folder_has_own_icon(a_own), "plain {a_plain:#x}, customised {a_own:#x}");
         assert!(i_plain.data != i_own.data, "the customised folder's picture is the plain folder's");
+        assert!(t_plain.data != t_own.data, "the customised folder's thumbnail must keep its custom icon");
     }
 
     /// A desktop.ini in a folder that is neither read-only nor a system folder is not read, as the shell does not read it: the

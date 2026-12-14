@@ -60,6 +60,25 @@ const READ_GAP_MS: u64 = 50;
 
 /// The setting is on (read by the task-list callback on another thread: one atomic, nothing else, when it is off).
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Settings > Dock > "Show window titles" in the One bar style on a bottom dock: the middle island is a row of task buttons that stays
+/// as thin as the bar (read by the middle island, which has no `App` when it gives its width, and by the task feed's thread).
+static TITLES: AtomicBool = AtomicBool::new(false);
+
+/// The middle island shows task buttons with window titles in the thin One bar (see `TITLES`).
+pub fn window_titles() -> bool {
+    TITLES.load(Ordering::Relaxed)
+}
+
+/// What `TITLES` is for these settings: the switch, the One bar style, a dock at the bottom.
+pub fn titles_wanted(s: &Settings) -> bool {
+    s.dock_window_titles && s.dock_backdrop_always && s.dock_maximized_backdrop.is_on() && s.dock_position == crate::settings::DockPosition::Bottom
+}
+
+/// Called with the settings before the islands lay themselves out (the dock's start and each reading of the file).
+pub fn set_window_titles(on: bool) {
+    TITLES.store(on, Ordering::Relaxed);
+}
 /// Where the task-list callback leaves its news for the UI thread.
 static KICK: Mutex<Option<UnboundedSender<()>>> = Mutex::new(None);
 
@@ -105,6 +124,11 @@ struct ThinHost {
     /// True after `watch_maximized` turns on until the first `read_maximized` walk completes (`apply_maximized`), so
     /// `band_backdrop` holds its active state while the initial walk runs (issue 1065).
     first_read_pending: bool,
+    /// The Dock's style is one bar (`dock_backdrop_always` with a backdrop chosen): every dock counts as having a window on its band, so
+    /// the middle island is as thin as the bar. Prasad on Discord, 2026-12-12: with the bar always there and no window maximised, the
+    /// middle island stayed at its full height inside the thin bar and its rounded ends stood out of it ("you can see the difference
+    /// in the tool bar and real bar line"); with a window maximised it was thin and there was no step.
+    one_bar: bool,
     t0: Instant,
     watch: Option<ZoomWatch>,
     reading: bool,
@@ -196,6 +220,33 @@ pub fn picture(frame: &Frame, slots: &[Slot], margins: [f32; 4], baseline: f32, 
     DockPicture { glass, items, out_of_glass }
 }
 
+/// The glass and icons contract together around the centre using the same squeeze as the height animation.
+pub fn compact_picture(frame: &Frame, slots: &[Slot], margins: [f32; 4], baseline: f32, sq: &Squeeze) -> DockPicture {
+    if sq.is_full() {
+        return plan::picture(frame, slots, margins, baseline);
+    }
+    let compact = sq.compact_frame(frame, slots);
+    let mut pic = plan::picture(&compact, slots, margins, baseline);
+    let bottom = pic.glass[1] + pic.glass[3];
+    pic.glass[1] = bottom - sq.glass_h;
+    pic.glass[3] = sq.glass_h;
+    let foot = bottom - baseline;
+    pic.out_of_glass = slots.iter().zip(&pic.items).filter(|(s, _)| **s == Slot::Icon).map(|(_, &(x, w))| [x, foot - w, w, w]).filter(|b| b[1] < pic.glass[1]).collect();
+    pic
+}
+
+/// Keep the hover-entry area in step with the compact row. The expanded hover area stays wide to prevent flicker during growth.
+pub fn set_entry_width(mon: MonId, width_px: Option<f32>, cx: &mut App) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(full) = host::visible_glass_rect_on(mon, Kind::Middle, cx) else { return };
+    let full = rf_win::dock::layout::edge_axes(full, host::dock_edge(cx));
+    if let Some(zone) = me(cx).and_then(|h| h.mon_mut(mon)).and_then(|m| m.zone.as_mut()) {
+        zone.set_entry_width(full, width_px.map_or(full.width(), |width| width.round() as i32));
+    }
+}
+
 /// The glass rectangle in device px for a squeeze that is not full: the bottom edge stays (`bottom_px`), the height is the thin one at
 /// the thin end (exactly the side islands' pixels) and the full one (`full_h_px`) at the other.
 pub fn fit_glass(glass_px: &mut [f32; 4], bottom_px: f32, sq: &Squeeze, unit: f32, full_h_px: f32) {
@@ -216,12 +267,14 @@ pub fn start(cx: &mut App) {
     }
     let (tx, mut rx) = unbounded::<()>();
     *KICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
-    let mons = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false)).collect();
+    let mons: Vec<MonThin> = host::dock_monitors(cx).into_iter().map(|(id, _)| MonThin::new(id, false)).collect();
+    log::info!("dock: the thin dock starts with docks {:?}", mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     cx.set_global(ThinHost {
         mons,
         enabled: false,
         watch_maximized: false,
         first_read_pending: false,
+        one_bar: false,
         // (a clock that started long ago: the full dock is settled, not just arrived)
         t0: Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now),
         watch: None,
@@ -263,6 +316,7 @@ pub fn docks_changed(cx: &mut App) {
     for id in rf_win::dock::monitors::new_ids(&have, &ids) {
         h.mons.push(MonThin::new(id, enabled));
     }
+    log::info!("dock: the thin dock follows docks {:?}", h.mons.iter().map(|m| m.mon.0).collect::<Vec<_>>());
     layout_applied(cx);
     if watch_maximized {
         // (the new dock's monitor may have a maximised window already)
@@ -272,14 +326,16 @@ pub fn docks_changed(cx: &mut App) {
 
 /// The settings were read: follow the thin-dock and maximised-backdrop switches.
 pub fn on_settings(cx: &mut App) {
-    let (want_thin, want_backdrop) = cx.try_global::<Settings>().map_or((false, false), |s| {
-        (s.dock_thin_when_maximized, s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always))
+    let (want_thin, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false), |s| {
+        // (task buttons live in the thin bar: the bar is thin with them whatever the thin-dock switch says)
+        (s.dock_thin_when_maximized || titles_wanted(s), s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always), s.dock_backdrop_always && s.dock_maximized_backdrop.is_on())
     });
     let want_watch = want_thin || want_backdrop;
     let Some(h) = me(cx) else { return };
-    if h.enabled == want_thin && h.watch_maximized == want_watch {
+    if h.enabled == want_thin && h.watch_maximized == want_watch && h.one_bar == one_bar {
         return;
     }
+    h.one_bar = one_bar;
     let was_thin = h.enabled;
     let was_watch = h.watch_maximized;
     h.enabled = want_thin;
@@ -429,16 +485,23 @@ fn apply_maximized(seen: Vec<(MonId, bool)>, cx: &mut App) -> bool {
     }
     let was_initial = std::mem::replace(&mut h.first_read_pending, false);
     let thin_on = h.enabled;
+    let one_bar = h.one_bar;
     let mut changed = Vec::new();
     for (id, now) in seen {
-        if let Some(m) = h.mon_mut(id)
-            && m.model.inputs.maximized != now
-        {
+        // (the one-bar style: as if a window stood on every band, see `ThinHost::one_bar`)
+        let now = now || one_bar;
+        // (at info, and a dock the walk asked about but that has no thin state of its own at warn: on a second monitor the thin dock and
+        // the one bar did not follow a maximised window that the walk itself does find, 2026-12-12, and this is where the two part)
+        let Some(m) = h.mon_mut(id) else {
+            log::warn!("dock: the walk asked about dock {} but the thin dock keeps no state for it", id.0);
+            continue;
+        };
+        if m.model.inputs.maximized != now {
             m.model.inputs.maximized = now;
             if !now {
                 m.model.inputs.near = false;
             }
-            log::debug!("dock: a window on the band is {} on the monitor of dock {}", if now { "there" } else { "gone" }, id.0);
+            log::info!("dock: a window on the band is {} on the monitor of dock {}", if now { "there" } else { "gone" }, id.0);
             changed.push(id);
         }
     }
@@ -503,11 +566,13 @@ fn poll(cx: &mut App) -> Option<u64> {
         // (no zone known: neither near nor away; no cursor position, as on a locked desktop: away)
         // (the thin glass to become near, the whole grown dock to stay near: see `Zone`)
         let near = m.model.inputs.near;
-        let inside = m.zone.map(|z| pointer.is_some_and(|(x, y, _)| z.holds(x, y, near)));
+        // (task buttons do not grow: the pointer and an open panel leave the bar thin, see `TITLES`)
+        let titles = window_titles();
+        let inside = if titles { Some(false) } else { m.zone.map(|z| pointer.is_some_and(|(x, y, _)| z.holds(x, y, near))) };
         // (a panel, a menu or a preview keeps the dock it belongs to grown, and no other)
         // (a pointer over the thin glass is near only once it has come to rest there, or pressed: `thin::Intent`)
         let at = pointer.map(|(x, y, _)| (x, y));
-        let (moved, waits) = m.model.observe_pointer(now, at, inside, button, open && active == m.mon, m.zone.map_or(0, |z| z.slack));
+        let (moved, waits) = m.model.observe_pointer(now, at, inside, button, !titles && open && active == m.mon, m.zone.map_or(0, |z| z.slack));
         waiting |= waits;
         if moved {
             changed.push(m.mon);
@@ -549,6 +614,7 @@ fn reevaluate(mon: MonId, cx: &mut App) {
     let Some(m) = h.mon_mut(mon) else { return };
     m.model.inputs.open = open;
     let look = m.model.look(now);
+    log::debug!("dock: thin look of dock {}: {:?} -> thin {} (wake {:?})", mon.0, m.model.inputs, look.thin, look.wake_at);
     let mut motion = false;
     if look.thin == m.grow.is_in() {
         m.grow.set_duration(plan::hover_duration(crate::settings::animations()));
@@ -599,9 +665,20 @@ fn reevaluate(mon: MonId, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring the toolkit's own `test` attribute along and shadow the standard one)
-    use super::{ENABLED, Ordering, Slot, Squeeze, fit_glass, picture, plan, task_changed};
+    use super::{ENABLED, Ordering, Slot, Squeeze, compact_picture, fit_glass, picture, plan, task_changed, titles_wanted};
     use rf_win::dock::layout::{self, ICON_REST};
     use rf_win::dock::magnify::{self, Frame};
+
+    #[test]
+    fn window_titles_count_only_in_the_one_bar_at_the_bottom() {
+        use crate::settings::{DockPosition, Settings};
+        let mut one_bar = Settings { dock_window_titles: true, ..Default::default() };
+        assert!(!titles_wanted(&one_bar), "separate islands: the icons as always");
+        one_bar.set_dock_backdrop_always(true);
+        assert!(titles_wanted(&one_bar));
+        assert!(!titles_wanted(&Settings { dock_position: DockPosition::Right, ..one_bar.clone() }), "a dock on the right has no room for titles");
+        assert!(!titles_wanted(&Settings { dock_window_titles: false, ..one_bar }));
+    }
 
     const BASELINE: f32 = 12.0;
 
@@ -618,6 +695,86 @@ mod tests {
         for frame in [Frame::at_rest(&rest, width), magnify::frame(&slots, &rest, width, 60.0, 1.0, magnify::Strength::Full, width + 80.0)] {
             assert_eq!(picture(&frame, &slots, margins, BASELINE, &Squeeze::FULL), plan::picture(&frame, &slots, margins, BASELINE));
         }
+    }
+
+    #[test]
+    fn the_thin_picture_keeps_the_bottom_edge_and_centre_and_closes_the_gaps() {
+        let (slots, rest, width) = row();
+        let margins = [44.0, 12.0, 44.0, 4.0];
+        let frame = Frame::at_rest(&rest, width);
+        let full = compact_picture(&frame, &slots, margins, BASELINE, &Squeeze::FULL);
+        let thin = compact_picture(&frame, &slots, margins, BASELINE, &Squeeze::at(0.0));
+        let removed = 4.0 * (ICON_REST - rf_win::dock::thin::THIN_ICON);
+        assert!((thin.glass[0] - full.glass[0] - removed / 2.0).abs() < 1e-4);
+        assert!((thin.glass[2] - (full.glass[2] - removed)).abs() < 1e-4);
+        assert_eq!(thin.glass[1] + thin.glass[3], full.glass[1] + full.glass[3]);
+        assert_eq!(thin.glass[3], 48.0);
+        for (slot, &(_, w)) in slots.iter().zip(&thin.items) {
+            let expected = if *slot == Slot::Icon { rf_win::dock::thin::THIN_ICON } else { layout::SEPARATOR_WIDTH };
+            assert!((w - expected).abs() < 1e-4);
+        }
+        for pair in thin.items.windows(2) {
+            assert!((pair[1].0 - (pair[0].0 + pair[0].1) - layout::ICON_GAP).abs() < 1e-4);
+        }
+        assert!((thin.items[0].0 - thin.glass[0] - layout::DOCK_PADDING).abs() < 1e-4);
+        let (last_x, last_w) = *thin.items.last().unwrap();
+        assert!((thin.glass[0] + thin.glass[2] - last_x - last_w - layout::DOCK_PADDING).abs() < 1e-4);
+        assert!(thin.out_of_glass.is_empty());
+    }
+
+    #[test]
+    fn the_compact_row_expands_smoothly_with_the_height_at_every_step() {
+        let (slots, rest, width) = row();
+        let margins = [44.0, 12.0, 44.0, 4.0];
+        let frame = Frame::at_rest(&rest, width);
+        let mut last_width = 0.0;
+        for step in 0..=100 {
+            let sq = Squeeze::at(step as f32 / 100.0);
+            let p = compact_picture(&frame, &slots, margins, BASELINE, &sq);
+            assert!(p.glass[2] >= last_width - 1e-4);
+            assert!((p.glass[0] + p.glass[2] / 2.0 - (margins[0] + width / 2.0)).abs() < 1e-4);
+            assert!((p.glass[1] + p.glass[3] - (margins[1] + layout::MIDDLE_HEIGHT)).abs() < 1e-4);
+            for pair in p.items.windows(2) {
+                assert!((pair[1].0 - pair[0].0 - pair[0].1 - layout::ICON_GAP).abs() < 1e-3);
+            }
+            last_width = p.glass[2];
+        }
+        assert_eq!(last_width, width);
+    }
+
+    #[test]
+    fn compaction_preserves_fitted_gaps_and_padding_with_magnification() {
+        let (slots, _, natural_width) = row();
+        let margins = [44.0, 12.0, 44.0, 4.0];
+        for width in [natural_width, 160.0, 110.0] {
+            let rest = plan::rest_layout(&slots, width);
+            for step in 0..=20 {
+                let sq = Squeeze::at(step as f32 / 20.0);
+                let x = sq.rest_pointer_x(width * 0.7, width, &slots, &rest);
+                let frame = magnify::frame(&slots, &rest, width, x, sq.bell(1.0), magnify::Strength::Full, width + 40.0);
+                let full = plan::picture(&frame, &slots, margins, BASELINE);
+                let actual = compact_picture(&frame, &slots, margins, BASELINE, &sq);
+                assert!((actual.glass[0] + actual.glass[2] / 2.0 - full.glass[0] - full.glass[2] / 2.0).abs() < 1e-3);
+                for (before, after) in full.items.windows(2).zip(actual.items.windows(2)) {
+                    let old_gap = before[1].0 - before[0].0 - before[0].1;
+                    let new_gap = after[1].0 - after[0].0 - after[0].1;
+                    assert!((old_gap - new_gap).abs() < 1e-3);
+                }
+                assert!(actual.glass[2] <= full.glass[2] + 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_zone_enters_only_under_the_visible_row_and_holds_the_full_row() {
+        let full = layout::Rect::new(100, 200, 600, 272);
+        let monitor = layout::Rect::new(0, 0, 800, 276);
+        let mut zone = rf_win::dock::thin::zone(full, layout::Rect::default(), layout::Rect::default(), monitor, 1.0);
+        zone.set_entry_width(full, 338);
+        assert_eq!((zone.enter.left, zone.enter.right), (181, 519));
+        assert!(zone.enters(350, 270));
+        assert!(!zone.enters(110, 270));
+        assert!(zone.contains(110, 270));
     }
 
     #[test]
@@ -759,6 +916,16 @@ mod tests {
         assert!(!back.dock_thin_when_maximized);
         assert!(Settings::parse_lenient_pub("dock_thin_when_maximized = 3
 ").unwrap().dock_thin_when_maximized, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn compact_layout_is_off_by_default_and_round_trips() {
+        use crate::settings::Settings;
+        assert!(!Settings::default().dock_compact_when_thin);
+        assert!(!Settings::parse_lenient_pub("dock_thin_when_maximized = true").unwrap().dock_compact_when_thin);
+        let on = Settings { dock_compact_when_thin: true, ..Default::default() };
+        let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.dock_compact_when_thin);
     }
 
     #[test]

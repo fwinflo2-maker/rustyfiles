@@ -21,6 +21,8 @@
 //! NOT RUN in the increment that wrote it: the registration changes what Windows delivers to this process only, but it only does
 //! anything useful without Explorer, which the test copy never has.
 
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -29,9 +31,21 @@ use super::appcmd::{self, Executor, SystemOutputs};
 /// `HSHELL_APPCOMMAND` (winuser.h).
 pub const HSHELL_APPCOMMAND: usize = 12;
 
+/// Private message posted to the shell-hook window to re-register the task manager window if Windows lost it while no shell ran.
+const WM_ENSURE_TASKMAN: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
+
+/// Handle of the active shell-hook window (`0` while none is running), read by [`ensure_taskman_if_missing`].
+static HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Coalesces `WM_ENSURE_TASKMAN` posts so the hook window never queues duplicates.
+static TASKMAN_RECLAIM_QUEUED: AtomicBool = AtomicBool::new(false);
+
 struct State {
     tx: Sender<u16>,
     message: u32,
+    hinst: windows::Win32::Foundation::HINSTANCE,
+    taskman: Option<windows::Win32::Foundation::HWND>,
+    /// Keeps a refused `SetTaskmanWindow` from logging on every 2 s tick.
+    taskman_warned: bool,
 }
 
 /// `HSHELL_GETMINRECT` (winuser.h): "a window is being minimized or maximized. The system needs the coordinates of the minimized
@@ -164,7 +178,7 @@ fn run(tx: Sender<u16>, ready: Sender<Result<isize, String>>) {
         let class = w!("RustyfilesShellHook");
         let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
         RegisterClassExW(&wc);
-        let state = Box::into_raw(Box::new(State { tx, message: shell_hook_message() }));
+        let state = Box::into_raw(Box::new(State { tx, message: shell_hook_message(), hinst: hinst.into(), taskman: None, taskman_warned: false }));
         let hwnd = match CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), Some(state as *const _)) {
             Ok(h) => h,
             Err(e) => {
@@ -178,10 +192,14 @@ fn run(tx: Sender<u16>, ready: Sender<Result<isize, String>>) {
             let _ = ready.send(Err("RegisterShellHookWindow failed".into()));
             return;
         }
-        let taskman = register_taskman(hinst.into());
+        let ptr = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA) as *mut State;
+        if !ptr.is_null() {
+            ensure_taskman(&mut *ptr, false);
+        }
+        HOOK_HWND.store(hwnd.0 as isize, Ordering::Release);
         if ready.send(Ok(hwnd.0 as isize)).is_err() {
-            // `start` gave up waiting (its 5 s ran out) and nobody owns this window: take it back
-            let _ = windows::Win32::UI::WindowsAndMessaging::DeregisterShellHookWindow(hwnd);
+            // `start` gave up waiting (its 5 s ran out) and nobody owns this window: take it back (`WM_DESTROY` clears `HOOK_HWND`,
+            // destroys `taskman` and frees `State`)
             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
             return;
         }
@@ -190,48 +208,124 @@ fn run(tx: Sender<u16>, ready: Sender<Result<isize, String>>) {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        // (its registration goes with it: Windows forgets a task manager window that is destroyed)
-        if let Some(t) = taskman {
-            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(t);
-        }
     }
 }
 
 type SetTaskman = unsafe extern "system" fn(windows::Win32::Foundation::HWND) -> windows::core::BOOL;
 type GetTaskman = unsafe extern "system" fn() -> windows::Win32::Foundation::HWND;
 
-/// `SetTaskmanWindow` and `GetTaskmanWindow` of user32, found by name: they are exported but not in the import library (the linker
-/// does not know them). `None` on a Windows that has none.
+/// `SetTaskmanWindow` and `GetTaskmanWindow` of user32, found by name once: they are exported but not in the import library (the
+/// linker does not know them). `None` on a Windows that has none.
 fn taskman_calls() -> Option<(SetTaskman, GetTaskman)> {
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    use windows::core::{s, w};
-    // SAFETY: user32 is loaded in every process with a window; the two functions have had these signatures since Windows 2000.
-    unsafe {
-        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-        let set = GetProcAddress(user32, s!("SetTaskmanWindow"))?;
-        let get = GetProcAddress(user32, s!("GetTaskmanWindow"))?;
-        Some((std::mem::transmute::<unsafe extern "system" fn() -> isize, SetTaskman>(set), std::mem::transmute::<unsafe extern "system" fn() -> isize, GetTaskman>(get)))
+    static CALLS: OnceLock<Option<(SetTaskman, GetTaskman)>> = OnceLock::new();
+    *CALLS.get_or_init(|| {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        use windows::core::{s, w};
+        // SAFETY: user32 is loaded in every process with a window; the two functions have had these signatures since Windows 2000.
+        unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let set = GetProcAddress(user32, s!("SetTaskmanWindow"))?;
+            let get = GetProcAddress(user32, s!("GetTaskmanWindow"))?;
+            Some((std::mem::transmute::<unsafe extern "system" fn() -> isize, SetTaskman>(set), std::mem::transmute::<unsafe extern "system" fn() -> isize, GetTaskman>(get)))
+        }
+    })
+}
+
+/// What the shell hook should do when checking the session's task manager window (`GetTaskmanWindow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskmanAction {
+    /// Leave it alone: either a shell owns the shell window, or a task manager window is already registered.
+    Keep,
+    /// Re-register our existing hidden window (e.g. a transient Explorer took and released the slot while we kept running).
+    ReRegisterExisting,
+    /// Create a hidden window and register it (none exists yet, or our previous window is gone).
+    CreateAndRegister,
+}
+
+/// Decides whether the shell hook should register or reclaim `SetTaskmanWindow`, and whether to reuse its existing hidden window.
+pub fn taskman_action(shell_missing: bool, taskman_missing: bool, existing_window_valid: bool) -> TaskmanAction {
+    if !shell_missing || !taskman_missing {
+        return TaskmanAction::Keep;
+    }
+    if existing_window_valid { TaskmanAction::ReRegisterExisting } else { TaskmanAction::CreateAndRegister }
+}
+
+/// Whether the periodic shell watch should wake the shell hook to reclaim `SetTaskmanWindow`.
+pub fn should_reclaim_taskman(hook_active: bool, shell_missing: bool, taskman_missing: bool) -> bool {
+    hook_active && shell_missing && taskman_missing
+}
+
+/// Called from the dock's existing 2 s shell watch (no extra timer or thread): if our shell hook is active with no shell window and
+/// Windows lost its task manager window (`GetTaskmanWindow() == 0`, e.g. after a transient Explorer or shell-guard fallback), posts
+/// a non-blocking request to the hook's own thread to register it again so minimized windows do not fall back to bottom-left title
+/// bars.
+///
+/// COST: beside Explorer (no hook) one atomic load; in shell mode while registered, two cheap user32 handle reads and no allocation.
+pub fn ensure_taskman_if_missing() {
+    let hook = HOOK_HWND.load(Ordering::Acquire);
+    if hook == 0 {
+        return;
+    }
+    let Some((_, get_taskman)) = taskman_calls() else { return };
+    let shell_missing = unsafe { windows::Win32::UI::WindowsAndMessaging::GetShellWindow().0.is_null() };
+    let taskman_missing = unsafe { get_taskman().0.is_null() };
+    if should_reclaim_taskman(true, shell_missing, taskman_missing) && !TASKMAN_RECLAIM_QUEUED.swap(true, Ordering::AcqRel) {
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+        if unsafe { PostMessageW(Some(HWND(hook as *mut _)), WM_ENSURE_TASKMAN, WPARAM(0), LPARAM(0)) }.is_err() {
+            TASKMAN_RECLAIM_QUEUED.store(false, Ordering::Release);
+        }
     }
 }
 
-/// Makes a hidden window on this thread and registers it as the session's task manager window, unless somebody has one (see the
-/// module). `None`: nothing was registered. The window is the caller's to destroy.
-unsafe fn register_taskman(hinst: windows::Win32::Foundation::HINSTANCE) -> Option<windows::Win32::Foundation::HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+/// Ensures this thread's hidden window is registered as the session's task manager window when nobody owns the shell window and
+/// `GetTaskmanWindow()` is null (see the module). When reclaiming a lost registration (`reclaim == true`), also hides any minimized
+/// windows that already fell back to bottom-left title bars on a one-shot background thread.
+unsafe fn ensure_taskman(state: &mut State, reclaim: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GetShellWindow, IsWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
     use windows::core::w;
-    let (set_taskman, get_taskman) = taskman_calls()?;
+    let Some((set_taskman, get_taskman)) = taskman_calls() else { return };
     unsafe {
-        if !get_taskman().0.is_null() {
-            return None;
+        let shell_missing = GetShellWindow().0.is_null();
+        let taskman_missing = get_taskman().0.is_null();
+        let existing_valid = state.taskman.is_some_and(|h| IsWindow(Some(h)).as_bool());
+        if !existing_valid {
+            state.taskman = None;
         }
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst), None).ok()?;
+        let (hwnd, created) = match taskman_action(shell_missing, taskman_missing, existing_valid) {
+            TaskmanAction::Keep => return,
+            TaskmanAction::ReRegisterExisting => (state.taskman.unwrap(), false),
+            TaskmanAction::CreateAndRegister => {
+                let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(state.hinst), None) else {
+                    return;
+                };
+                (h, true)
+            }
+        };
         if set_taskman(hwnd).as_bool() {
-            log::info!("shell host: no task manager window - ours is registered, so that minimized windows are hidden");
-            Some(hwnd)
+            state.taskman = Some(hwnd);
+            state.taskman_warned = false;
+            if reclaim {
+                log::info!("shell host: the task manager window was lost - ours is registered again, so that minimized windows stay hidden");
+                if !super::minimized::left_alone(std::env::var(super::minimized::ENV_KEEP).ok().as_deref()) {
+                    let _ = std::thread::Builder::new().name("rf-taskman-park".into()).spawn(|| {
+                        let moved = super::minimized::park_shown_bars();
+                        if moved > 0 {
+                            log::info!("shell host: {moved} minimized window(s) still shown as title bars were hidden");
+                        }
+                    });
+                }
+            } else {
+                log::info!("shell host: no task manager window - ours is registered, so that minimized windows are hidden");
+            }
         } else {
-            log::warn!("shell host: the task manager window could not be registered; minimized windows stay as title bars");
-            let _ = DestroyWindow(hwnd);
-            None
+            if !state.taskman_warned {
+                state.taskman_warned = true;
+                log::warn!("shell host: the task manager window could not be registered; minimized windows stay as title bars");
+            }
+            if created {
+                let _ = DestroyWindow(hwnd);
+            }
         }
     }
 }
@@ -252,14 +346,26 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         match msg {
+            WM_ENSURE_TASKMAN => {
+                TASKMAN_RECLAIM_QUEUED.store(false, Ordering::Release);
+                ensure_taskman(&mut *ptr, true);
+                LRESULT(0)
+            }
             WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
+                let _ = HOOK_HWND.compare_exchange(hwnd.0 as isize, 0, Ordering::AcqRel, Ordering::Relaxed);
+                TASKMAN_RECLAIM_QUEUED.store(false, Ordering::Release);
                 let _ = DeregisterShellHookWindow(hwnd);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(ptr));
+                let mut state = Box::from_raw(ptr);
+                // (its registration goes with it: Windows forgets a task manager window that is destroyed)
+                if let Some(t) = state.taskman.take() {
+                    let _ = DestroyWindow(t);
+                }
+                drop(state);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -274,6 +380,31 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+#[cfg(test)]
+mod taskman_tests {
+    use super::{TaskmanAction, should_reclaim_taskman, taskman_action};
+
+    #[test]
+    fn taskman_action_reclaims_only_when_no_shell_and_no_taskman() {
+        assert_eq!(taskman_action(false, true, true), TaskmanAction::Keep);
+        assert_eq!(taskman_action(false, true, false), TaskmanAction::Keep);
+        assert_eq!(taskman_action(false, false, true), TaskmanAction::Keep);
+        assert_eq!(taskman_action(true, false, true), TaskmanAction::Keep);
+        assert_eq!(taskman_action(true, false, false), TaskmanAction::Keep);
+        assert_eq!(taskman_action(true, true, true), TaskmanAction::ReRegisterExisting);
+        assert_eq!(taskman_action(true, true, false), TaskmanAction::CreateAndRegister);
+    }
+
+    #[test]
+    fn should_reclaim_taskman_requires_active_hook_no_shell_and_missing_taskman() {
+        assert!(should_reclaim_taskman(true, true, true));
+        assert!(!should_reclaim_taskman(false, true, true));
+        assert!(!should_reclaim_taskman(true, false, true));
+        assert!(!should_reclaim_taskman(true, true, false));
+        assert!(!should_reclaim_taskman(false, false, false));
     }
 }
 
