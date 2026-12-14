@@ -208,6 +208,7 @@ pub(crate) fn apps() -> Arc<Vec<rf_win::apps::App>> {
                 Ok(l) if !l.is_empty() => {
                     let list = Arc::new(l);
                     *APPS.lock().unwrap() = Some((Instant::now(), list.clone()));
+                    watch_start_menu();
                     list
                 }
                 // not cached: the shell may not be ready yet, the next search asks again
@@ -215,6 +216,72 @@ pub(crate) fn apps() -> Arc<Vec<rf_win::apps::App>> {
             }
         }
     }
+}
+
+/// The watches on the Start menu's program folders, made once the first list has been read.
+static START_WATCH: Mutex<Option<Vec<rf_win::tree_watch::TreeWatch>>> = Mutex::new(None);
+/// Who wants to hear that "All apps" was read again after a change (an open Start panel).
+static APPS_LISTENERS: Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>> = Mutex::new(Vec::new());
+/// How long the Start menu's folders must be quiet before the list is read again: an installer writes its shortcuts in a burst.
+const START_MENU_SETTLE: Duration = Duration::from_millis(1000);
+
+/// Told (once per new list) each time "All apps" is read again because a program's shortcut came or went.
+pub(crate) fn apps_changed() -> futures::channel::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    APPS_LISTENERS.lock().unwrap().push(tx);
+    rx
+}
+
+/// Issue 2662: a program installed while rustyfiles ran was missing from Start and the search until a restart, because the list is
+/// cached and read again only when it is older than `APPS_STALE` (and even then the old list is served once). Installers put their
+/// shortcuts in the Start menu's program folders (the all-users one and the user's own), so a change there reads the list again within
+/// seconds (`read_apps_again`). (A Store app does not go through those folders: the stale check still covers it.)
+fn watch_start_menu() {
+    let mut held = START_WATCH.lock().unwrap();
+    if held.is_some() {
+        return;
+    }
+    let mut watches = Vec::new();
+    for dir in rf_win::dock::startdrag::start_menu_dirs() {
+        match rf_win::tree_watch::watch_tree(&dir, START_MENU_SETTLE, |_| read_apps_again()) {
+            Ok(w) => watches.push(w),
+            Err(e) => log::warn!("apps: the Start menu folder {} is not watched: {e}", dir.display()),
+        }
+    }
+    *held = Some(watches);
+}
+
+/// After a change in the Start menu's folders the shell's AppsFolder shows it only some seconds later (measured on Windows 11: about 3 s
+/// for an added and for a removed shortcut), and a read made at once still returns the old list. So the list is read several times,
+/// spaced out, and the listeners are told each time it differs; a read that finds nothing new costs one listing.
+const START_MENU_REREADS: [Duration; 4] = [Duration::ZERO, Duration::from_secs(2), Duration::from_secs(3), Duration::from_secs(9)];
+
+/// Reads "All apps" again after a change in the Start menu's folders (on the watch's own thread: changes during the reads wait, then
+/// start another round).
+fn read_apps_again() {
+    for wait in START_MENU_REREADS {
+        std::thread::sleep(wait);
+        read_apps_once_more();
+    }
+}
+
+/// Reads "All apps" and tells the listeners when it differs from the list held.
+fn read_apps_once_more() {
+    let _one = LISTING.lock().unwrap();
+    let Ok(l) = read_apps() else { return };
+    if l.is_empty() {
+        return;
+    }
+    let mut cached = APPS.lock().unwrap();
+    if cached.as_ref().is_some_and(|(_, old)| **old == l) {
+        // (a shortcut was only rewritten: keep the same list, so nothing is sorted again)
+        *cached = cached.take().map(|(_, old)| (Instant::now(), old));
+        return;
+    }
+    log::info!("apps: the Start menu changed, All apps read again ({} apps)", l.len());
+    *cached = Some((Instant::now(), Arc::new(l)));
+    drop(cached);
+    APPS_LISTENERS.lock().unwrap().retain(|tx| tx.unbounded_send(()).is_ok());
 }
 
 #[derive(Debug, Clone, PartialEq)]
