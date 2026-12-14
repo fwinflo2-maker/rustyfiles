@@ -371,7 +371,6 @@ impl FolderView {
         // extracted copy first (the desktop background, installing a font). Copying out, dragging out, renaming and deleting inside work.
         let in_archive = items.iter().any(|p| crate::archive_view::split(p).is_some() && !p.exists());
         let mut v: Vec<Item> = Vec::new();
-        let _keyed: std::collections::HashMap<&'static str, Item> = std::collections::HashMap::new();
 
         let open_icon = if explorer_theme {
             items

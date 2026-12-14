@@ -53,7 +53,7 @@ pub fn order_keys(mp: &MenuPrefs) -> Vec<&'static str> {
 
 /// The Turkish label of an item ID (for the settings page).
 pub fn label_of(id: &str) -> Option<&'static str> {
-    ITEMS.iter().find(|(k, _)| *k == id).map(|(_, l)| *l)
+    ITEMS.iter().find(|(k, _)| *k == id).map(|(_, l)| crate::i18n::t(l))
 }
 
 /// Reorders the switchable items in `v` according to the user's order (issue 285).
