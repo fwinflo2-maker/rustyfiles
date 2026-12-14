@@ -137,10 +137,11 @@ impl DockApp {
                 chain.push(s);
             }
         };
-        if looks_packaged(&self.key) {
+        let has_user_picture = matches!(&self.icon, IconSource::File(path) if super::iconload::is_picture_file(path));
+        if looks_packaged(&self.key) && !has_user_picture {
             add(IconSource::Packaged(self.key.clone()));
         }
-        if let IconSource::Packaged(id) = &self.icon && looks_packaged(id) {
+        if let IconSource::Packaged(id) = &self.icon && looks_packaged(id) && !has_user_picture {
             add(IconSource::Packaged(id.clone()));
         }
         if matches!(&self.icon, IconSource::Resource { .. })
@@ -241,7 +242,7 @@ fn pin_matches_with_apps_folder(pin: &PinnedApp, group: &str, tasks: &[Task], ap
     // launch command, rather than the executable alone, must identify the app; otherwise one app's pin can take the other's window.
     let has_app_id = tasks.iter().any(|t| t.app_id.is_some());
     let different_app_id = pin.aumid.as_deref().is_some_and(|id| id != group);
-    if has_app_id && different_app_id {
+    if has_app_id && different_app_id && apps_folder.is_registered() {
         let Some((pin_program, pin_args)) = (match &pin.launch {
             Launch::Exe { path, args } => Some((path, args)),
             _ => None,
@@ -252,18 +253,6 @@ fn pin_matches_with_apps_folder(pin: &PinnedApp, group: &str, tasks: &[Task], ap
         return tasks.iter().any(|t| {
             t.relaunch.as_ref().is_some_and(|r| same(&r.program) && r.args == *pin_args)
         });
-    }
-    // Keep browser web apps and packaged apps separate from their host executable.
-    // A browser's installed site (a Chrome, Edge or Brave web app) is an app of its own, run by the browser's program: its windows are
-    // not the browser's, and the browser's windows are not its. Only its own id matches it (issue 150: a web app's window went to the
-    // browser's pin, and a closed web app's pin took the browser's windows).
-    // A packaged app is the same (issue 2391: a Store app hosted by Edge took the Edge pin through the shared program). Its own id
-    // above is the only match. The host program alone never matches it and its pin never takes the host windows by program.
-    if is_web_app(group)
-        || looks_packaged(group)
-        || pin.aumid.as_deref().is_some_and(|id| is_web_app(id) || looks_packaged(id))
-    {
-        return false;
     }
     // A registered AppsFolder entry keeps its identity when it shares an executable with another app.
     if apps_folder.is_registered() && !apps_folder.matches_plain_pin(pin) {
@@ -286,9 +275,6 @@ fn needs_apps_folder_for_pin(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bo
     if pin.aumid.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(group)) {
         return false;
     }
-    if tasks.iter().any(|task| task.app_id.is_some()) && pin.aumid.as_deref().is_some_and(|id| id != group) {
-        return false;
-    }
     let Some(exe) = pin.exe.as_deref() else { return false };
     let same = |path: &std::path::Path| path.to_string_lossy().eq_ignore_ascii_case(exe);
     exe.eq_ignore_ascii_case(group)
@@ -300,11 +286,6 @@ fn needs_apps_folder_for_running_app(tasks: &[Task]) -> bool {
     tasks.first().is_some_and(|task| {
         task.app_id.as_deref().is_some_and(|id| !looks_packaged(id)) && task.relaunch.as_ref().is_none_or(|r| !r.program.is_file())
     })
-}
-
-/// Whether an AppUserModelID is a Chromium browser's installed site, such as a Chrome, Edge, or Brave app.
-pub fn is_web_app(aumid: &str) -> bool {
-    aumid.contains("._crx_")
 }
 
 /// The AppUserModelID of a packaged app looks like `Package.Name_publisherid!AppId`.
@@ -844,9 +825,9 @@ mod tests {
             t
         };
         let pins = vec![pin("Argus", Some(stub), None)];
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"), &|_| AppsFolderEntry::Pending);
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"), &|_| AppsFolderEntry::Ready(None));
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(real)), "a pinned stub yields to the window's program");
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true, &|_| AppsFolderEntry::Pending);
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true, &|_| AppsFolderEntry::Ready(None));
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(stub)), "a launcher with its own icon keeps the pin's");
     }
 
@@ -879,7 +860,7 @@ mod tests {
             for (foreground, minimized, active) in [(0, false, false), (99, false, false), (11, false, true), (10, true, false), (10, false, false)] {
                 let mut second = task(11, exe, None);
                 second.minimized = minimized;
-                let items = merge_with(&pins, vec![group(vec![first.clone(), second])], foreground, |_| true, &|_| false);
+                let items = merge_with(&pins, vec![group(vec![first.clone(), second])], foreground, |_| true, &|_| AppsFolderEntry::Ready(None));
                 let a = apps(&items);
                 assert_eq!(a.len(), 1);
                 assert_eq!(a[0].windows, vec![10, 11]);
@@ -953,7 +934,7 @@ mod tests {
         // Steam: the window is the helper's, it names steam.exe
         let mut w = task(7, "C:/Steam/bin/cef/steamwebhelper.exe", Some("Valve.Steam.Client"));
         w.relaunch = relaunch_of(r#""C:/Steam/steam.exe" -foreground"#, Some("@C:/Steam/steam.exe,-1".into()));
-        let items = merge(&[], vec![group(vec![w.clone()])], 0);
+        let items = merge_with(&[], vec![group(vec![w.clone()])], 0, |_| true, &|_| AppsFolderEntry::Ready(None));
         let DockItem::App(a) = &items[0] else { panic!("an app") };
         assert_eq!(a.launch, Some(Launch::Exe { path: PathBuf::from("C:/Steam/steam.exe"), args: "-foreground".into() }));
         assert_eq!(a.name, "Steam", "named after what is started, not after the helper");
@@ -969,13 +950,15 @@ mod tests {
 
     #[test]
     fn packaged_apps_start_by_their_id_and_others_by_their_program() {
-        let items = merge(
+        let items = merge_with(
             &[],
             vec![
                 group(vec![task(1, r"C:\Windows\System32\ApplicationFrameHost.exe", Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"))]),
                 group(vec![task(2, r"C:\p\chrome.exe", Some("Chrome"))]),
             ],
             0,
+            |_| true,
+            &|_| AppsFolderEntry::Ready(None),
         );
         let a = apps(&items);
         assert_eq!(a[0].launch, Some(Launch::Packaged("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into())));
@@ -998,23 +981,23 @@ mod tests {
     }
 
     #[test]
-    fn a_web_app_and_its_browser_keep_their_own_windows() {
-        const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
-        let browser = pin("Chrome", Some(CHROME), Some("Chrome"));
-        let web = pin("NotebookLM", Some(r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe"), Some("Chrome._crx_abcdefghijklmnop"));
-        let app_window = task(1, CHROME, Some("Chrome._crx_abcdefghijklmnop"));
-        let tab = task(2, CHROME, Some("Chrome"));
-        // the web app's window goes to its own pin, though the browser's pin comes first and runs the same program
-        let apps_folder = |id: &str| if id == "Chrome._crx_abcdefghijklmnop" { AppsFolderEntry::Pending } else { AppsFolderEntry::Ready(None) };
-        let items = merge_with(&[browser.clone(), web.clone()], vec![group(vec![tab.clone()]), group(vec![app_window])], 0, |_| true, &apps_folder);
+    fn a_registered_apps_folder_app_and_its_host_keep_their_own_windows() {
+        const HOST: &str = r"C:\Program Files\Browser\browser.exe";
+        let browser = pin("Browser", Some(HOST), None);
+        let app = pin("Notebook", Some(r"C:\Program Files\Browser\browser_proxy.exe"), Some("vendor.notebook"));
+        let app_window = task(1, HOST, Some("vendor.notebook"));
+        let tab = task(2, HOST, Some("vendor.browser"));
+        // AppsFolder registration keeps an app separate even when its windows use the host executable.
+        let apps_folder = |id: &str| if id == "vendor.notebook" { AppsFolderEntry::Pending } else { AppsFolderEntry::Ready(None) };
+        let items = merge_with(&[browser.clone(), app.clone()], vec![group(vec![tab.clone()]), group(vec![app_window])], 0, |_| true, &apps_folder);
         let windows = |i: usize| match &items[i] {
             DockItem::App(a) => a.windows.clone(),
             _ => panic!("not an app"),
         };
         assert_eq!(windows(0), vec![2], "the browser has its own window only");
-        assert_eq!(windows(1), vec![1], "the web app has its window");
-        // the web app closed: its pin does not take the browser's window
-        let items = merge_with(&[web, browser], vec![group(vec![tab])], 0, |_| true, &apps_folder);
+        assert_eq!(windows(1), vec![1], "the registered app has its window");
+        // The registered app pin does not take the host's window when its own app identity is absent.
+        let items = merge_with(&[app, browser], vec![group(vec![tab])], 0, |_| true, &apps_folder);
         assert!(matches!(&items[0], DockItem::App(a) if a.windows.is_empty()));
         assert!(matches!(&items[1], DockItem::App(a) if a.windows == vec![2]));
     }
@@ -1027,30 +1010,30 @@ mod tests {
         let prime = pin("Prime Video", Some(EDGE), Some(PRIME));
         let prime_window = task(1, EDGE, Some(PRIME));
         let edge_window = task(2, EDGE, Some("msedge"));
-        let items = merge(&[edge.clone(), prime.clone()], vec![group(vec![prime_window.clone()]), group(vec![edge_window.clone()])], 0);
+        let groups = vec![group(vec![prime_window.clone()]), group(vec![edge_window.clone()])];
+        let apps_folder = |id: &str| if id.eq_ignore_ascii_case(PRIME) { AppsFolderEntry::Ready(Some(AppsFolderApp { pin: pin("Prime Video", Some(EDGE), Some(PRIME)), args: None })) } else { AppsFolderEntry::Ready(None) };
+        let items = merge_with(&[edge.clone(), prime.clone()], groups, 0, |_| true, &apps_folder);
         let a = apps(&items);
         assert_eq!(a.len(), 2);
         assert_eq!(a[0].windows, vec![2], "Edge keeps its own window");
         assert_eq!(a[1].windows, vec![1], "the Store app has its window");
-        let items = merge(&[edge], vec![group(vec![prime_window])], 0);
+        let items = merge_with(&[edge], vec![group(vec![prime_window])], 0, |_| true, &apps_folder);
         let a = apps(&items);
         assert_eq!(a.len(), 2, "the Store app stands on its own when only Edge is pinned");
         assert!(a[0].windows.is_empty(), "the Edge pin stays empty");
         assert_eq!(a[1].windows, vec![1]);
-        let items = merge(&[prime], vec![group(vec![edge_window])], 0);
+        let items = merge_with(&[prime], vec![group(vec![edge_window])], 0, |_| true, &apps_folder);
         let a = apps(&items);
-        assert_eq!(a.len(), 2, "Edge stands on its own when only the Store app is pinned");
-        assert!(a[0].windows.is_empty(), "the Store app pin stays empty");
-        assert_eq!(a[1].windows, vec![2]);
+        assert_eq!(a.len(), 1, "an unregistered host app ID has no AppsFolder identity to keep separate");
+        assert_eq!(a[0].windows, vec![2], "a registered app pin does not take a different app ID's window");
     }
 
     #[test]
-    fn an_installed_site_whose_window_names_no_command_is_known_by_its_id() {
-        // Measured: Chrome's "Orbit" app window sets its AppUserModelID only (no relaunch command, name or icon). By its program it
-        // was "Chrome" with Chrome's icon; the shell's apps folder knows the id from the app's Start menu shortcut.
-        const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
-        const ID: &str = "Chrome._crx_nmdapfmgcgajkdlodpddjgclnn";
-        let window = task(7, CHROME, Some(ID));
+    fn a_registered_apps_folder_app_without_a_relaunch_command_is_known_by_its_id() {
+        // The window has only its AppsFolder ID; the asynchronous lookup supplies its launch and icon identity.
+        const HOST: &str = r"C:\Program Files\Browser\browser.exe";
+        const ID: &str = "vendor.notes";
+        let window = task(7, HOST, Some(ID));
         let items = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| AppsFolderEntry::Pending);
         let a = apps(&items)[0].clone();
         assert_eq!(a.icon, IconSource::Packaged(ID.into()));
@@ -1058,10 +1041,10 @@ mod tests {
         // pinned from the dock, it is that app, not the browser
         let pinned = crate::dock::ownpins::pin_from_app(&a).unwrap().to_pinned();
         assert!(pin_matches(&pinned, &window.group(), std::slice::from_ref(&window)));
-        let tab = task(8, CHROME, Some("Chrome"));
-        // the site's shortcut removed: the shell knows no such id, and the window is the browser's as before
+        let tab = task(8, HOST, Some("vendor.browser"));
+        // Without a matching AppsFolder entry, a different app ID does not take the host's window.
         let gone = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| AppsFolderEntry::Ready(None));
-        assert_eq!(apps(&gone)[0].icon, IconSource::File(CHROME.into()));
+        assert_eq!(apps(&gone)[0].icon, IconSource::File(HOST.into()));
         assert!(!pin_matches(&pinned, &tab.group(), std::slice::from_ref(&tab)));
     }
 
@@ -1138,25 +1121,34 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_chain_tries_the_app_then_its_windows_then_its_package() {
+    fn the_icon_chain_tries_window_file_and_shell_sources_in_priority_order() {
         let t = |h: isize| task(h, r"C:\x\a.exe", None);
         let app = |a: Vec<DockItem>| match a.into_iter().next() {
             Some(DockItem::App(a)) => a,
             _ => panic!("an app"),
         };
-        // a plain program: its icon, then up to three of its windows
+        // a plain program: up to three window icons, then its file and Shell fallbacks
         let plain = app(merge(&[], vec![group(vec![t(1), t(2), t(3), t(4)])], 0));
-        assert_eq!(plain.icon_chain(), vec![IconSource::File(PathBuf::from(r"C:\x\a.exe")), IconSource::Window(1), IconSource::Window(2), IconSource::Window(3)]);
-        // a packaged app: its logo is the app's own icon, so it is not asked for twice
+        assert_eq!(plain.icon_chain(), vec![IconSource::Window(1), IconSource::Window(2), IconSource::Window(3), IconSource::File(PathBuf::from(r"C:\x\a.exe")), IconSource::Shell(r"C:\x\a.exe".into())]);
+        // a packaged app: its package identity is tried before the window and Shell fallbacks
         let pk = app(merge(&[], vec![group(vec![task(9, r"C:\p\telegram.exe", Some(TELEGRAM))])], 0));
-        assert_eq!(pk.icon_chain(), vec![IconSource::Packaged(TELEGRAM.into()), IconSource::Window(9)]);
-        // a pinned program that is not running: only its own icon
+        assert_eq!(pk.icon_chain(), vec![
+            IconSource::Packaged(TELEGRAM.to_lowercase()),
+            IconSource::Window(9),
+            IconSource::File(PathBuf::from(r"C:\p\telegram.exe")),
+            IconSource::Shell(format!("shell:AppsFolder\\{TELEGRAM}")),
+            IconSource::Shell(r"C:\p\telegram.exe".into()),
+            IconSource::Shell(format!("shell:AppsFolder\\{}", TELEGRAM.to_lowercase())),
+        ]);
+        // an idle pin: its own icon stays first and its program remains available as a fallback
         let idle = app(merge(&[pin("Idle", Some(r"C:\i\i.exe"), None)], vec![], 0));
-        assert_eq!(idle.icon_chain().len(), 1);
-        // a pin with a program path whose windows can supply what the shell cannot: its package logo comes last
+        let idle_chain = idle.icon_chain();
+        assert_eq!(idle_chain.first(), Some(&idle.icon), "the pinned icon stays first");
+        assert!(idle_chain.contains(&IconSource::File(PathBuf::from(r"C:\i\i.exe"))), "the program remains an icon candidate");
+        // a pin with a package identity tries that package's icon before its windows
         let mut packaged_pin_running = app(merge(&[pin("P", Some(r"C:\i\i.exe"), Some("Pkg.Name_abcdefghijklm!App"))], vec![group(vec![t(5)])], 0));
         packaged_pin_running.windows = vec![5];
-        assert_eq!(packaged_pin_running.icon_chain().last(), Some(&IconSource::Packaged("pkg.name_abcdefghijklm!app".into())));
+        assert_eq!(packaged_pin_running.icon_chain().first(), Some(&IconSource::Packaged("pkg.name_abcdefghijklm!app".into())));
         // ... but a picture the user gave the pin is never replaced by the package logo (issue 785)
         packaged_pin_running.icon = IconSource::File(PathBuf::from(r"C:\icons\mine.ico"));
         assert!(!packaged_pin_running.icon_chain().iter().any(|s| matches!(s, IconSource::Packaged(_))));
