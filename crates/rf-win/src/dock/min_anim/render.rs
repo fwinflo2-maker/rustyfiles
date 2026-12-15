@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -22,15 +22,17 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::{HMONITOR, MONITORINFO, GetMonitorInfoW};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, PeekMessageW, PM_REMOVE, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, TranslateMessage, DispatchMessageW, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, MSG,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_TOPMOST, MSG, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
+    ShowWindow, TranslateMessage, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::{Interface, PCSTR, w};
+use windows::core::{Interface, PCSTR, PCWSTR, w};
 
 use crate::dock::layout::DockEdge;
 
@@ -80,8 +82,62 @@ float4 ps_main(VSOut i) : SV_TARGET {
 const INSTANT_FLUSH: Duration = Duration::from_micros(500);
 const INSTANT_FLUSHES_BEFORE_WAIT: u32 = 3;
 
+pub struct WakeEvent(HANDLE);
+
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    pub fn new() -> anyhow::Result<Arc<Self>> {
+        let h = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }?;
+        Ok(Arc::new(Self(h)))
+    }
+
+    pub fn signal(&self) {
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+
+    pub fn handle(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct RenderSender {
+    tx: Sender<RenderCmd>,
+    wake: Arc<WakeEvent>,
+}
+
+impl RenderSender {
+    pub fn new(tx: Sender<RenderCmd>, wake: Arc<WakeEvent>) -> Self {
+        Self { tx, wake }
+    }
+
+    pub fn send(&self, cmd: RenderCmd) -> bool {
+        let ok = self.tx.send(cmd).is_ok();
+        if ok {
+            self.wake.signal();
+        }
+        ok
+    }
+}
+
 pub enum RenderCmd {
     Start(FlightRequest),
+    Preload(isize, Arc<Snapshot>),
+    DropPreload(isize),
     Shutdown,
 }
 
@@ -112,7 +168,7 @@ struct ActiveFlight {
     corner_radius: f32,
     monitor_hmon: isize,
     monitor_rect: RectF,
-    started: Instant,
+    started: Option<Instant>,
     duration_ms: f32,
     srv: ID3D11ShaderResourceView,
     restore_ready: Option<Sender<()>>,
@@ -143,6 +199,7 @@ struct GpuState {
     blend: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     overlays: HashMap<isize, MonitorOverlay>,
+    preloaded: Option<(isize, u64, ID3D11ShaderResourceView)>,
 }
 
 impl Drop for GpuState {
@@ -367,6 +424,7 @@ impl GpuState {
             blend: blend.ok_or("blend")?,
             raster: raster.ok_or("raster")?,
             overlays: HashMap::new(),
+            preloaded: None,
         })
     }
 
@@ -395,11 +453,10 @@ impl GpuState {
         srv.ok_or_else(|| "CreateSRV returned None".into())
     }
 
-    unsafe fn ensure_overlay(&mut self, hmon: isize, rect: [i32; 4]) -> Result<&mut MonitorOverlay, String> {
+    unsafe fn ensure_overlay_hidden(&mut self, hmon: isize, rect: [i32; 4]) -> Result<(), String> {
         let w = (rect[2] - rect[0]).max(1) as u32;
         let h = (rect[3] - rect[1]).max(1) as u32;
-        if self.overlays.contains_key(&hmon) {
-            let ov = self.overlays.get_mut(&hmon).unwrap();
+        if let Some(ov) = self.overlays.get_mut(&hmon) {
             if ov.rect != rect {
                 unsafe {
                     self.ctx.ClearState();
@@ -410,14 +467,7 @@ impl GpuState {
                 }
                 ov.rect = rect;
             }
-            if !ov.visible {
-                unsafe {
-                    let _ = SetWindowPos(ov.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    let _ = ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE);
-                }
-                ov.visible = true;
-            }
-            return Ok(self.overlays.get_mut(&hmon).unwrap());
+            return Ok(());
         }
 
         if !ensure_overlay_class() {
@@ -464,14 +514,27 @@ impl GpuState {
 
         let ov = MonitorOverlay { hwnd, rect, sc, _visual: visual, target, visible: false };
         unsafe { clear_overlay(&self.dev, &self.ctx, &ov) }?;
-        unsafe {
-            let _ = SetWindowPos(ov.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            let _ = ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE);
-        }
         self.overlays.insert(hmon, ov);
-        let ov = self.overlays.get_mut(&hmon).unwrap();
-        ov.visible = true;
-        Ok(ov)
+        Ok(())
+    }
+
+    unsafe fn show_overlay(&mut self, hmon: isize) {
+        if let Some(ov) = self.overlays.get_mut(&hmon)
+            && !ov.visible
+        {
+            unsafe {
+                let _ = SetWindowPos(
+                    ov.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            ov.visible = true;
+        }
     }
 }
 
@@ -498,29 +561,123 @@ fn pump_overlay_messages() {
     }
 }
 
-pub fn run_renderer(rx: Receiver<RenderCmd>) {
+fn enumerate_monitors() -> Vec<(isize, [i32; 4])> {
+    unsafe extern "system" fn each(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, lp: LPARAM) -> windows::core::BOOL {
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+            let out = unsafe { &mut *(lp.0 as *mut Vec<(isize, [i32; 4])>) };
+            out.push((hmon.0 as isize, [mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom]));
+        }
+        TRUE
+    }
+    let mut list = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut list as *mut Vec<(isize, [i32; 4])> as isize));
+    }
+    list
+}
+
+fn prewarm_gpu(gpu: &mut Option<GpuState>) {
+    if gpu.is_none() {
+        match unsafe { GpuState::new() } {
+            Ok(g) => *gpu = Some(g),
+            Err(e) => {
+                log::warn!("min_anim: D3D11 prewarm failed: {e}");
+                return;
+            }
+        }
+    }
+    if let Some(g) = gpu.as_mut() {
+        for (hmon, rect) in enumerate_monitors() {
+            if let Err(e) = unsafe { g.ensure_overlay_hidden(hmon, rect) } {
+                log::warn!("min_anim: overlay prewarm failed for monitor {hmon:#x}: {e}");
+            }
+        }
+    }
+}
+
+pub fn run_renderer(rx: Receiver<RenderCmd>, wake: Arc<WakeEvent>) {
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let mut gpu: Option<GpuState> = None;
+    prewarm_gpu(&mut gpu);
     let mut flights: Vec<ActiveFlight> = Vec::new();
     let mut verts: Vec<Vertex> = Vec::with_capacity(GENIE_MAX_VERTICES);
     let mut instant_flushes = 0u32;
+    let mut pending_preload: Option<(isize, Arc<Snapshot>)> = None;
+
+    let apply_cmd = |cmd: RenderCmd, gpu: &mut Option<GpuState>, flights: &mut Vec<ActiveFlight>, pending_preload: &mut Option<(isize, Arc<Snapshot>)>| -> bool {
+        match cmd {
+            RenderCmd::Start(req) => {
+                if pending_preload.as_ref().is_some_and(|(h, _)| *h == req.hwnd) {
+                    *pending_preload = None;
+                }
+                start_flight(req, gpu, flights);
+                true
+            }
+            RenderCmd::Preload(hwnd, snap) => {
+                *pending_preload = Some((hwnd, snap));
+                true
+            }
+            RenderCmd::DropPreload(hwnd) => {
+                if pending_preload.as_ref().is_some_and(|(h, _)| *h == hwnd) {
+                    *pending_preload = None;
+                }
+                if let Some(g) = gpu.as_mut()
+                    && g.preloaded.as_ref().is_some_and(|(h, _, _)| *h == hwnd)
+                {
+                    g.preloaded = None;
+                }
+                true
+            }
+            RenderCmd::Shutdown => false,
+        }
+    };
 
     loop {
-        if flights.is_empty() {
-            match rx.recv() {
-                Ok(RenderCmd::Start(req)) => start_flight(req, &mut gpu, &mut flights),
-                Ok(RenderCmd::Shutdown) | Err(_) => break,
+        loop {
+            match rx.try_recv() {
+                Ok(cmd) => {
+                    if !apply_cmd(cmd, &mut gpu, &mut flights, &mut pending_preload) {
+                        return;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
             }
         }
-        while let Ok(cmd) = rx.try_recv() {
-            match cmd {
-                RenderCmd::Start(req) => start_flight(req, &mut gpu, &mut flights),
-                RenderCmd::Shutdown => return,
-            }
-        }
+
         if flights.is_empty() {
+            if let Some((hwnd, snap)) = pending_preload.take() {
+                if gpu.is_none() {
+                    prewarm_gpu(&mut gpu);
+                }
+                if let Some(g) = gpu.as_mut()
+                    && g.preloaded.as_ref().is_none_or(|(h, id, _)| *h != hwnd || *id != snap.id)
+                {
+                    match unsafe { g.upload_snapshot(&snap) } {
+                        Ok(srv) => g.preloaded = Some((hwnd, snap.id, srv)),
+                        Err(e) => log::warn!("min_anim: preload failed: {e}"),
+                    }
+                }
+            }
+            pump_overlay_messages();
+            match rx.try_recv() {
+                Ok(cmd) => {
+                    if !apply_cmd(cmd, &mut gpu, &mut flights, &mut pending_preload) {
+                        return;
+                    }
+                    continue;
+                }
+                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Empty) => {}
+            }
+            let handles = [wake.handle()];
+            unsafe {
+                let _ = MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, QS_ALLINPUT);
+            }
+            pump_overlay_messages();
             continue;
         }
         pump_overlay_messages();
@@ -545,7 +702,7 @@ pub fn run_renderer(rx: Receiver<RenderCmd>) {
             mon_idx += 1;
             let mon_rect = flights.iter().find(|f| f.monitor_hmon == hmon).map(|f| f.monitor_rect).unwrap();
             let mon_i32 = [mon_rect.left as i32, mon_rect.top as i32, mon_rect.right as i32, mon_rect.bottom as i32];
-            let res = unsafe { render_monitor(g, hmon, mon_i32, &flights, now, &mut verts) };
+            let res = unsafe { render_monitor(g, hmon, mon_i32, &mut flights, now, &mut verts) };
             if let Err(e) = res {
                 log::warn!("min_anim: render failed ({e}); resetting D3D device");
                 device_lost = true;
@@ -561,7 +718,8 @@ pub fn run_renderer(rx: Receiver<RenderCmd>) {
         // Handle Restore hand-off synchronously once its final full-size frame has been presented.
         let mut i = 0;
         while i < flights.len() {
-            let elapsed = now.saturating_duration_since(flights[i].started).as_secs_f32() * 1000.0;
+            let started = flights[i].started.unwrap_or(now);
+            let elapsed = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
             let t = (elapsed / flights[i].duration_ms).clamp(0.0, 1.0);
             if flights[i].direction == Direction::Restore && t >= 1.0 {
                 if !flights[i].held_for_restore {
@@ -630,15 +788,21 @@ fn start_flight(req: FlightRequest, gpu: &mut Option<GpuState>, flights: &mut Ve
             }
         }
     }
-    let g = gpu.as_ref().unwrap();
-    let srv = match unsafe { g.upload_snapshot(&req.snapshot) } {
-        Ok(s) => s,
-        Err(e) => {
-            log::warn!("min_anim: texture upload failed: {e}");
-            if let Some(tx) = req.restore_ready {
-                let _ = tx.send(());
+    let g = gpu.as_mut().unwrap();
+    let srv = match g.preloaded.take() {
+        Some((h, id, s)) if h == req.hwnd && id == req.snapshot.id => s,
+        other => {
+            g.preloaded = other;
+            match unsafe { g.upload_snapshot(&req.snapshot) } {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!("min_anim: texture upload failed: {e}");
+                    if let Some(tx) = req.restore_ready {
+                        let _ = tx.send(());
+                    }
+                    return;
+                }
             }
-            return;
         }
     };
 
@@ -664,7 +828,7 @@ fn start_flight(req: FlightRequest, gpu: &mut Option<GpuState>, flights: &mut Ve
         corner_radius: req.snapshot.corner_radius,
         monitor_hmon: req.monitor_hmon,
         monitor_rect: mon_rect,
-        started: Instant::now(),
+        started: None,
         duration_ms: duration_ms(req.style, req.direction).max(1.0),
         srv,
         restore_ready: req.restore_ready,
@@ -677,17 +841,15 @@ unsafe fn render_monitor(
     g: &mut GpuState,
     hmon: isize,
     mon_i32: [i32; 4],
-    flights: &[ActiveFlight],
+    flights: &mut [ActiveFlight],
     now: Instant,
     verts: &mut Vec<Vertex>,
 ) -> Result<(), String> {
     let w = (mon_i32[2] - mon_i32[0]).max(1) as f32;
     let h = (mon_i32[3] - mon_i32[1]).max(1) as f32;
+    unsafe { g.ensure_overlay_hidden(hmon, mon_i32)? };
     let (sc, back_rtv) = {
-        let sc = {
-            let ov = unsafe { g.ensure_overlay(hmon, mon_i32)? };
-            ov.sc.clone()
-        };
+        let sc = g.overlays.get(&hmon).ok_or("overlay")?.sc.clone();
         let back: ID3D11Texture2D = unsafe { sc.GetBuffer(0) }.map_err(|e| format!("GetBuffer: {e}"))?;
         let mut rtv = None;
         unsafe { g.dev.CreateRenderTargetView(&back, None, Some(&mut rtv)) }.map_err(|e| format!("CreateRTV: {e}"))?;
@@ -711,8 +873,9 @@ unsafe fn render_monitor(
         ctx.PSSetSamplers(0, Some(&smps));
     }
 
-    for f in flights.iter().filter(|f| f.monitor_hmon == hmon) {
-        let elapsed = now.saturating_duration_since(f.started).as_secs_f32() * 1000.0;
+    for f in flights.iter_mut().filter(|f| f.monitor_hmon == hmon) {
+        let started = *f.started.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
         let t = (elapsed / f.duration_ms).clamp(0.0, 1.0);
         let progress = match f.direction {
             Direction::Minimize => t,
@@ -742,5 +905,6 @@ unsafe fn render_monitor(
     }
 
     unsafe { sc.Present(0, DXGI_PRESENT(0)) }.ok().map_err(|e| format!("Present: {e}"))?;
+    unsafe { g.show_overlay(hmon) };
     Ok(())
 }

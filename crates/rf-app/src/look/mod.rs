@@ -162,6 +162,7 @@ impl LookManager {
         let show_in_taskbar = s.look_show_in_taskbar;
         match cx.open_window(options, move |window, cx| {
             let hwnd = window::hwnd_of(window);
+            rf_win::caption::install(hwnd, f32::from(crate::theme::TITLEBAR_H));
             rf_win::look::win::set_show_in_taskbar(hwnd, show_in_taskbar);
             if topmost {
                 rf_win::look::win::set_topmost(hwnd, true);

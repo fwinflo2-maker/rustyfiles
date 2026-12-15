@@ -700,6 +700,11 @@ struct DownloadsWindow {
 impl Render for DownloadsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let prompt = crate::prompt::current(window, cx);
+        rf_win::caption::set_bar_height(
+            crate::look::window::hwnd_of(window),
+            if prompt.is_some() { 0.0 } else { f32::from(theme::TITLEBAR_H) },
+        );
         v_flex()
             .relative()
             .size_full()
@@ -713,7 +718,7 @@ impl Render for DownloadsWindow {
             )
             .child(div().flex_1().min_h_0().child(self.view.clone()))
             // (issue 2371: Add link asks through the prompt dialog and this window must paint it or the click shows nothing)
-            .children(crate::prompt::current(window, cx))
+            .children(prompt)
     }
 }
 
@@ -732,6 +737,7 @@ pub fn open_window(cx: &mut App) {
         ..gpui_kit::component::TitleBar::window_options()
     };
     match cx.open_window(options, |window, cx| {
+        rf_win::caption::install(crate::look::window::hwnd_of(window), f32::from(theme::TITLEBAR_H));
         window.set_window_title("HyperDownload");
         let view = cx.new(|cx| DownloadsView::new(true, cx));
         cx.new(|_| DownloadsWindow { view })

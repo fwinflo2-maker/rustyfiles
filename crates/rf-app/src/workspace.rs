@@ -1794,6 +1794,7 @@ impl Workspace {
     ) -> Self {
         // a press on a file leaves the window behind until it is not a drag, as in Explorer (issue 169)
         rf_win::press_activate::install(crate::look::window::hwnd_of(window));
+        rf_win::caption::install(crate::look::window::hwnd_of(window), f32::from(theme::titlebar_h()));
         // the portable copy: a taskbar pin of this window starts its launcher, which updates keep (issue 184)
         rf_win::portable::mark_window(crate::look::window::hwnd_of(window), crate::installer::window_app_id());
         if let Some(mut rx) = ipc {
@@ -10158,6 +10159,19 @@ impl Render for Workspace {
         // the hosted preview handler is a separate window: hide it whenever something of ours
         // could be under it (pane closed, a dialog or the Status Center open, palette, bulk rename)
         let overlay_open = crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() || self.ops.read(cx).open || self.palette.is_some() || self.quick_jump.is_some() || self.bulk.is_some() || crate::organizer::is_open(window, cx) || crate::prop_chooser::is_open(window, cx) || crate::torrent_choice::is_open(window, cx);
+        let titlebar_covered = crate::prompt::current(window, cx).is_some()
+            || crate::conflict_dialog::current(window, cx).is_some()
+            || self.palette.is_some()
+            || self.quick_jump.is_some()
+            || self.bulk.is_some()
+            || crate::organizer::is_open(window, cx)
+            || crate::prop_chooser::is_open(window, cx)
+            || crate::torrent_choice::is_open(window, cx)
+            || self.quick_look.is_some();
+        rf_win::caption::set_bar_height(
+            crate::look::window::hwnd_of(window),
+            if titlebar_covered { 0.0 } else { f32::from(theme::titlebar_h()) },
+        );
         let covered = !pane_shown || overlay_open || self.quick_look.is_some();
         self.preview.update(cx, |pv, _| pv.set_occluded(covered));
         // the window the shell engine's questions belong to (issue 187: they opened behind it)

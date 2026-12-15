@@ -24,10 +24,10 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ANIMATIONINFO, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_DESTROY, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GetCursorPos, GetForegroundWindow, GetMessageW,
-    HWND_MESSAGE, KillTimer, MSG, PostThreadMessageW, RegisterClassExW, RI_MOUSE_LEFT_BUTTON_DOWN, SPI_GETANIMATION, SPI_SETANIMATION,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SystemParametersInfoW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_QUIT,
-    WM_TIMER, WNDCLASSEXW,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GA_ROOT, GetAncestor, GetCursorPos,
+    GetForegroundWindow, GetMessageW, HWND_MESSAGE, KillTimer, MSG, PostThreadMessageW, RegisterClassExW, RI_MOUSE_LEFT_BUTTON_DOWN,
+    SPI_GETANIMATION, SPI_SETANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetTimer, SystemParametersInfoW, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WM_INPUT, WM_QUIT, WM_TIMER, WNDCLASSEXW, WindowFromPoint,
 };
 use windows::core::w;
 
@@ -138,7 +138,7 @@ struct Runtime {
     watcher_thread: Option<JoinHandle<()>>,
     cap_tx: Sender<CapReq>,
     cap_thread: Option<JoinHandle<()>>,
-    render_tx: Sender<render::RenderCmd>,
+    render_tx: render::RenderSender,
     render_thread: Option<JoinHandle<()>>,
     guard: MinAnimateGuard,
 }
@@ -222,14 +222,13 @@ pub fn prepare_minimize(hwnd: isize) {
     let snap = {
         let mut s = shared().lock().unwrap_or_else(|p| p.into_inner());
         s.prepared.insert(hwnd, Instant::now());
-        if let Some(ref fresh) = snap {
-            s.cache.insert(hwnd, clone_snapshot(fresh));
+        if let Some(fresh) = snap {
+            s.cache.insert(hwnd, fresh.clone());
             s.cache.mark_minimized(hwnd, true);
-            fresh.clone()
+            fresh
         } else if let Some(cached) = s.cache.get(hwnd) {
-            let arc = Arc::new(clone_snapshot(cached));
             s.cache.mark_minimized(hwnd, true);
-            arc
+            cached
         } else {
             return;
         }
@@ -246,7 +245,7 @@ pub fn animate_restore_and_show(hwnd: isize, show_real: impl FnOnce()) -> bool {
     }
     let snap = {
         let s = shared().lock().unwrap_or_else(|p| p.into_inner());
-        s.cache.get(hwnd).map(|sn| Arc::new(clone_snapshot(sn)))
+        s.cache.get(hwnd)
     };
     let Some(snap) = snap else {
         return false;
@@ -263,18 +262,6 @@ pub fn animate_restore_and_show(hwnd: isize, show_real: impl FnOnce()) -> bool {
     let mut s = shared().lock().unwrap_or_else(|p| p.into_inner());
     s.cache.mark_minimized(hwnd, false);
     true
-}
-
-fn clone_snapshot(s: &capture::Snapshot) -> capture::Snapshot {
-    capture::Snapshot {
-        width: s.width,
-        height: s.height,
-        rect: s.rect,
-        corner_radius: s.corner_radius,
-        bgra: s.bgra.clone(),
-        captured_at: s.captured_at,
-        minimized: s.minimized,
-    }
 }
 
 fn monitor_for_window(hwnd: isize, fallback_rect: [i32; 4]) -> (isize, [i32; 4]) {
@@ -321,19 +308,21 @@ fn dispatch_flight(
         restore_ready,
         restore_shown,
     }))
-    .is_ok()
 }
 
 fn start_runtime() -> anyhow::Result<Runtime> {
-    let (render_tx, render_rx) = std::sync::mpsc::channel();
+    let wake = render::WakeEvent::new()?;
+    let (tx, render_rx) = std::sync::mpsc::channel();
+    let render_tx = render::RenderSender::new(tx, wake.clone());
     let render_thread = std::thread::Builder::new()
         .name("rf-min-anim-d3d".into())
-        .spawn(move || render::run_renderer(render_rx))?;
+        .spawn(move || render::run_renderer(render_rx, wake))?;
 
+    let cap_render_tx = render_tx.clone();
     let (cap_tx, cap_rx) = std::sync::mpsc::channel();
     let cap_thread = std::thread::Builder::new()
         .name("rf-min-anim-cap".into())
-        .spawn(move || run_capture_worker(cap_rx))?;
+        .spawn(move || run_capture_worker(cap_rx, cap_render_tx))?;
 
     let (tid_tx, tid_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
     let cap_tx_watch = cap_tx.clone();
@@ -357,7 +346,7 @@ fn start_runtime() -> anyhow::Result<Runtime> {
     })
 }
 
-fn run_capture_worker(rx: Receiver<CapReq>) {
+fn run_capture_worker(rx: Receiver<CapReq>, render_tx: render::RenderSender) {
     unsafe {
         let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -373,8 +362,12 @@ fn run_capture_worker(rx: Receiver<CapReq>) {
             }
         }
         if let Some(snap) = capture::capture_screen_window(HWND(latest as *mut _)) {
-            let mut s = shared().lock().unwrap_or_else(|p| p.into_inner());
-            s.cache.insert(latest, snap);
+            let arc = Arc::new(snap);
+            {
+                let mut s = shared().lock().unwrap_or_else(|p| p.into_inner());
+                s.cache.insert(latest, arc.clone());
+            }
+            render_tx.send(render::RenderCmd::Preload(latest, arc));
         }
     }
 }
@@ -442,7 +435,7 @@ unsafe extern "system" fn win_event_proc(
                     s.prepared.remove(&raw);
                     None
                 } else {
-                    let out = s.cache.get(raw).map(|sn| Arc::new(clone_snapshot(sn)));
+                    let out = s.cache.get(raw);
                     s.cache.mark_minimized(raw, true);
                     out
                 }
@@ -460,9 +453,15 @@ unsafe extern "system" fn win_event_proc(
             }
         }
         EVENT_OBJECT_DESTROY => {
-            let mut s = shared().lock().unwrap_or_else(|p| p.into_inner());
-            s.cache.remove(raw);
-            s.prepared.remove(&raw);
+            let tx = {
+                let mut s = shared().lock().unwrap_or_else(|p| p.into_inner());
+                s.cache.remove(raw);
+                s.prepared.remove(&raw);
+                s.runtime.as_ref().map(|r| r.render_tx.clone())
+            };
+            if let Some(tx) = tx {
+                tx.send(render::RenderCmd::DropPreload(raw));
+            }
         }
         _ => {}
     }
@@ -485,12 +484,14 @@ unsafe extern "system" fn watcher_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                         if (btn & RI_MOUSE_LEFT_BUTTON_DOWN as u16) != 0 {
                             let mut pt = POINT::default();
                             if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                                let fg = unsafe { GetForegroundWindow() };
-                                if let Some(ext) = capture::window_ext_rect(fg) {
-                                    let dpi = unsafe { GetDpiForWindow(fg) };
+                                let under = unsafe { WindowFromPoint(pt) };
+                                let root = if !under.0.is_null() { unsafe { GetAncestor(under, GA_ROOT) } } else { HWND::default() };
+                                let target = if !root.0.is_null() { root } else { unsafe { GetForegroundWindow() } };
+                                if let Some(ext) = capture::window_ext_rect(target) {
+                                    let dpi = unsafe { GetDpiForWindow(target) };
                                     let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
-                                    if is_titlebar_hit((pt.x, pt.y), RectF::from_i32(ext), scale) && capture::is_eligible_window(fg) {
-                                        send_capture(fg);
+                                    if is_titlebar_hit((pt.x, pt.y), RectF::from_i32(ext), scale) && capture::is_eligible_window(target) {
+                                        send_capture(target);
                                     }
                                 }
                             }

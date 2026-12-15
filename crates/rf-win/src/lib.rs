@@ -51,6 +51,7 @@ pub mod foldersize;
 pub mod everything;
 pub mod sysparams;
 pub mod overlays;
+pub mod caption;
 pub mod press_activate;
 pub mod syncroots;
 pub mod git;

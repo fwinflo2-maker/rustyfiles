@@ -417,7 +417,7 @@ pub fn our_drag_running() -> bool {
 /// the front. Issue 80: switching windows with Alt+Tab in the middle of a drag (into a browser) could leave the picture after every
 /// clean-up at the drag's end, until rustyfiles was restarted; now the next click or the next time rustyfiles is in front puts it away.
 pub fn sweep_drag_images() {
-    if !DRAGGING.load(Ordering::SeqCst) {
+    if DRAGS.load(Ordering::SeqCst) > 0 && !DRAGGING.load(Ordering::SeqCst) {
         let n = hide_drag_images();
         if n > 0 {
             log::info!("dnd: hid {n} drag picture(s) left on the screen after a drag");

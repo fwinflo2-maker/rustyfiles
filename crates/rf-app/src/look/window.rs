@@ -844,6 +844,10 @@ impl Render for LookWindow {
         // window whose frame the window manager already draws
         let controls = !cfg!(target_os = "macos")
             && (!cfg!(target_os = "linux") || matches!(window.window_decorations(), Decorations::Client { .. }));
+        rf_win::caption::set_bar_height(
+            hwnd_of(window),
+            if show_bar && controls { f32::from(theme::TITLEBAR_H) } else { 0.0 },
+        );
         let bar = show_bar.then(|| self.render_bar(&p, width, maximized, controls, cx));
         let more = self.more_open.then(|| self.render_more(&p, cx).into_any_element());
         div()

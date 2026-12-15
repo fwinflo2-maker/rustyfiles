@@ -793,6 +793,11 @@ pub mod pkgverbs {
     pub fn load_icon(_spec: &IconSpec, _size: u32) -> Option<crate::thumbs::Bgra> { None }
 }
 
+pub mod caption {
+    pub fn install(_hwnd: isize, _bar_h_logical: f32) {}
+    pub fn set_bar_height(_hwnd: isize, _bar_h_logical: f32) {}
+}
+
 pub mod press_activate {
     pub fn install(_hwnd: isize) {}
     pub fn press_on_item() {}
