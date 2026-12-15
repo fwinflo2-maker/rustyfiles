@@ -9,4 +9,11 @@
 /macos/Sources/RustyFiles/Generated/
 /macos/Sources/rf_macFFI/include/
 /crates/rf-mac/target/
+/crates/rf-android/target/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/android/app/src/main/java/uniffi/
 /.agent-screenshots/
