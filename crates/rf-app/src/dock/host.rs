@@ -2959,6 +2959,12 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     cx.update(|cx| super::start::on_files_reply(&line, cx));
                     continue;
                 }
+                if let Some(id) = line.strip_prefix("pin-start ") {
+                    if cx.update(|cx| cx.global::<crate::settings::Settings>().dock_own_start) {
+                        super::start::pin_from_files(id.to_owned(), cx).await;
+                    }
+                    continue;
+                }
                 match control::parse_command(&line) {
                     Command::Restart => {
                         // The guard counts a host that ends within its first 3 s as a crash, even for a restart (`FAST_CRASH_MS`):

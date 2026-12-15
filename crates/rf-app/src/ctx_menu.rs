@@ -401,6 +401,7 @@ impl FolderView {
         let has_files = !self.selected_is_single_dir() || items.len() > 1;
         let target_dir = if single_dir { items[0].clone() } else { dir.to_path_buf() };
         let prefs = cx.global::<crate::settings::Settings>();
+        let own_start = prefs.dock_enabled && prefs.dock_own_start;
         let (mp, show_flatten, explorer_theme) = (prefs.menu.clone(), prefs.show_flatten, prefs.windows_file_explorer_theme);
         // Members of an archive (ZIP, 7z, RAR... opened like a folder) have no file of their own: the rows that need one are left out
         // (a shortcut, running as administrator, compressing, tags, the Shelf, the terminal...), and the few that make sense take an
@@ -546,6 +547,19 @@ impl FolderView {
             let d = target_dir.clone();
             v.push(Item::action(t!("Disk kullanımını göster"), icon(L::ChartPie), act(me, move |_, _, cx| {
                 cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(d.clone())))
+            })));
+        }
+        if own_start && mp.pin && !in_archive && !single_dir && start_exe(items) {
+            let exe = items[0].clone();
+            v.push(Item::action(t!("Başlat'a sabitle"), icon(L::Pin), act(me, move |_, _, cx| {
+                let exe = exe.clone();
+                cx.spawn(async move |this, cx| {
+                    let sent = cx.background_executor().spawn(async move { crate::dock::control::pin_program(&exe) }).await;
+                    if !sent {
+                        let _ = this.update(cx, |v, cx| v.show_error(t!("Uygulama Başlat'a sabitlenemedi.").to_string(), cx));
+                    }
+                })
+                .detach();
             })));
         }
         match pin_kind(items, single_dir).filter(|_| mp.pin) {
@@ -2499,6 +2513,10 @@ fn plain_title(s: &str) -> String {
     strip_bracket_key(&s.replace('&', "")).trim().trim_end_matches("...").trim_end_matches('…').trim().to_lowercase()
 }
 
+fn start_exe(items: &[PathBuf]) -> bool {
+    matches!(items, [p] if p.is_absolute() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")))
+}
+
 /// Whether "Pin to sidebar" is offered for `items`, and how: `Some(false)` for one folder, `Some(true)` for one `.lnk` shortcut (its
 /// folder is read when the row is pressed: issue 1325, a desktop shortcut to a folder could not be pinned), else `None`. Pure.
 fn pin_kind(items: &[PathBuf], single_dir: bool) -> Option<bool> {
@@ -3256,7 +3274,17 @@ mod pair_tests {
 
 #[cfg(test)]
 mod pin_tests {
-    use super::pin_kind;
+    use super::{pin_kind, start_exe};
+
+    #[test]
+    fn start_takes_one_program() {
+        let exe = PathBuf::from(r"C:\Program Files\Example\Demo.EXE");
+        assert!(start_exe(std::slice::from_ref(&exe)));
+        assert!(!start_exe(&[exe.clone(), exe]));
+        assert!(!start_exe(&[PathBuf::from(r"C:\example.exe.txt")]));
+        assert!(!start_exe(&[]));
+    }
+
     use std::path::PathBuf;
 
     /// Issue 1325: a shortcut on the desktop to a folder could not be pinned to the sidebar (the row was only there for folders). A

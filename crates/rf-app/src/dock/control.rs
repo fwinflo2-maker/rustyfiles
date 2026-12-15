@@ -52,6 +52,48 @@ pub fn parse_command(line: &str) -> Command {
     }
 }
 
+fn new_start_shortcut(link: &std::path::Path, exe: &std::path::Path) -> bool {
+    // shortcut::create overwrites its destination. Reserve the name before asking the shell.
+    let Ok(file) = std::fs::File::create_new(link) else { return false };
+    drop(file);
+    if let Err(e) = rf_win::shortcut::create(link, exe) {
+        log::warn!("Start shortcut: {e}");
+        let _ = std::fs::remove_file(link);
+        return false;
+    }
+    true
+}
+
+/// The file list and Start live in different processes (#1252). Only the dock edits its pins.
+/// A standalone program needs a Programs shortcut for All apps to keep resolving it after a restart.
+pub(crate) fn pin_program(exe: &std::path::Path) -> bool {
+    use rf_win::dock::startpins::app_for_program;
+    if !is_running() || !exe.is_file() {
+        return false;
+    }
+    let Some(mut apps) = crate::quick_search::fresh_apps() else { return false };
+    if app_for_program(exe, &apps).is_none() {
+        let (Some(base), Some(stem)) = (dirs::data_dir(), exe.file_stem()) else { return false };
+        let mut name = stem.to_owned();
+        name.push(".lnk");
+        let link = base.join(r"Microsoft\Windows\Start Menu\Programs").join(name);
+        if !new_start_shortcut(&link, exe) {
+            return false;
+        }
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(200));
+            if let Some(list) = crate::quick_search::fresh_apps() {
+                apps = list;
+                if app_for_program(exe, &apps).is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let Some(i) = app_for_program(exe, &apps) else { return false };
+    rf_win::single_instance::send_to(APP, &format!("pin-start {}", apps[i].id))
+}
+
 /// What the main rustyfiles does about the dock for a given setting and a given state of the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -553,6 +595,18 @@ pub fn start_if_wanted(s: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_shortcut_never_replaces_an_existing_one() {
+        let exe = std::env::current_exe().unwrap();
+        let link = std::env::temp_dir().join(format!("rf-start-{}.lnk", std::process::id()));
+        assert!(new_start_shortcut(&link, &exe));
+        let before = std::fs::read(&link).unwrap();
+        assert!(!before.is_empty());
+        assert!(!new_start_shortcut(&link, &exe.with_file_name("other.exe")));
+        assert_eq!(std::fs::read(&link).unwrap(), before);
+        std::fs::remove_file(link).unwrap();
+    }
 
     /// Issue 1150: in a session whose shell is rustyfiles the sign-in start leaves the dock to the guard.
     #[test]

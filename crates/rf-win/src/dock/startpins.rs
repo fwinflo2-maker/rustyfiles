@@ -297,6 +297,11 @@ pub fn app_for_dock(dock: &super::model::DockApp, apps: &[App]) -> Option<usize>
     })
 }
 
+/// Match only the program itself, including a known-folder path in All apps.
+pub fn app_for_program(path: &std::path::Path, apps: &[App]) -> Option<usize> {
+    dock_app_in(path.to_str()?, None, apps, known_folder_id)
+}
+
 fn dock_app_in(key: &str, launch: Option<&super::model::Launch>, apps: &[App], expand: impl Fn(&str) -> Option<String>) -> Option<usize> {
     use super::model::Launch;
     let mut names: Vec<String> = vec![key.to_string()];
@@ -338,6 +343,18 @@ mod tests {
 
     fn app(name: &str, id: &str) -> App {
         App { name: name.into(), id: id.into() }
+    }
+
+    #[test]
+    fn file_menu_pins_the_selected_program_not_a_namesake() {
+        let apps = [app("Demo", r"C:\Other\Demo.exe"), app("Demo", r"C:\My Apps\Demo.exe")];
+        let i = app_for_program(&PathBuf::from(r"c:\my apps\DEMO.EXE"), &apps).unwrap();
+        assert_eq!(i, 1);
+        assert_eq!(app_for_program(&PathBuf::from(r"C:\Third\Demo.exe"), &apps), None);
+        let mut pins = PinFile::default();
+        assert!(pins.pin(&apps[i]));
+        assert!(!pins.pin(&apps[i]));
+        assert_eq!(pins.resolve(&apps)[0].0, 1);
     }
 
     fn taskbar(name: &str, aumid: Option<&str>, exe: Option<&str>) -> PinnedApp {
