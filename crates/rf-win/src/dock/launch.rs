@@ -189,15 +189,41 @@ fn disable_transitions(h: HWND, disabled: bool) -> bool {
 /// without waiting (a window that hangs must not hang the dock).
 pub fn activate(hwnd: isize) {
     let h = HWND(hwnd as *mut _);
-    let (minimized, taken, disabled) = unsafe {
+    let (minimized, restored, disabled) = unsafe {
         if !IsWindow(Some(h)).as_bool() {
             return;
         }
         let minimized = IsIconic(h).as_bool();
+        if minimized && crate::dock::min_anim::is_active() {
+            let mut restored = false;
+            if crate::dock::min_anim::animate_restore_and_show(hwnd, || {
+                let disabled = crate::shellhost::mode::detect() == crate::shellhost::ShellMode::Shell && disable_transitions(h, true);
+                let taken = ShowWindowAsync(h, SW_RESTORE).as_bool();
+                if taken {
+                    wait_restored(h, std::time::Duration::from_millis(400));
+                }
+                if disabled {
+                    disable_transitions(h, false);
+                }
+                restored = taken;
+                if crate::desktop::cover::is_raised() {
+                    crate::desktop::cover::set_raised(false);
+                    crate::desktop::cover::reinsert_all();
+                }
+                match way(true, taken) {
+                    Way::AltTab => windows::Win32::UI::WindowsAndMessaging::SwitchToThisWindow(h, true),
+                    Way::Front => crate::window::bring_to_front(hwnd),
+                }
+            }) {
+                return;
+            }
+            let _ = restored;
+        }
         // Issue 2086: no animation for the restore, and only with no Explorer (beside it the animation works)
         let disabled = minimized && crate::shellhost::mode::detect() == crate::shellhost::ShellMode::Shell && disable_transitions(h, true);
         (minimized, minimized && ShowWindowAsync(h, SW_RESTORE).as_bool(), disabled)
     };
+    let taken = restored;
     if taken {
         // Issue 2086: the restore is carried out by the window's own thread, later. Asked for the foreground while it is still
         // minimised, Windows gave it nothing, and the window came up behind the others until the next key or click. A short wait,
@@ -231,6 +257,9 @@ fn wait_restored(h: HWND, limit: std::time::Duration) {
 
 /// Minimises a task window, without waiting for it.
 pub fn minimize(hwnd: isize) {
+    if crate::dock::min_anim::is_active() {
+        crate::dock::min_anim::prepare_minimize(hwnd);
+    }
     unsafe {
         let _ = ShowWindowAsync(HWND(hwnd as *mut _), SW_MINIMIZE);
     }

@@ -254,6 +254,28 @@ pub enum DockMagnify {
     Full,
 }
 
+/// macOS-style animation when minimizing and restoring windows to the Dock (off / genie / scale). Off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockMinimizeAnim {
+    #[default]
+    Off,
+    /// Curved S-funnel warp into the window's Dock icon (macOS Genie Effect).
+    Genie,
+    /// Uniform rectangular shrink into the window's Dock icon (macOS Scale Effect).
+    Scale,
+}
+
+impl DockMinimizeAnim {
+    pub fn to_win(self) -> rf_win::dock::min_anim::Style {
+        match self {
+            DockMinimizeAnim::Off => rf_win::dock::min_anim::Style::Off,
+            DockMinimizeAnim::Genie => rf_win::dock::min_anim::Style::Genie,
+            DockMinimizeAnim::Scale => rf_win::dock::min_anim::Style::Scale,
+        }
+    }
+}
+
 /// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor (or always when `dock_backdrop_always` is on; issue 984).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1822,6 +1844,8 @@ pub struct Settings {
     /// (off: the dock's shell hook drops that flight, as since 1.1.6; Discord, 2026-12-10: "app windows lose their transitions").
     /// See `shell/taskbar_hide.rs`.
     pub dock_minimize_flight: bool,
+    /// macOS-style Genie or Scale animation when windows minimize to and restore from the Dock (off by default).
+    pub dock_minimize_animation: DockMinimizeAnim,
     /// Every screen snip is also saved to Pictures\Screenshots without asking (off: it is only copied to the clipboard, and the
     /// notice's Kaydet button saves it by hand). See `snip/`.
     pub snip_autosave: bool,
@@ -2316,6 +2340,7 @@ impl Default for Settings {
             shell_taskbar_fully_hidden: false,
             shell_volume_keys: true,
             dock_minimize_flight: false,
+            dock_minimize_animation: DockMinimizeAnim::Off,
             snip_autosave: false,
             snip_sound: true,
             dock_one_switch: false,
@@ -3848,7 +3873,7 @@ fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[S
 
 #[cfg(test)]
 mod dock_tests {
-    use super::Settings;
+    use super::{DockMinimizeAnim, Settings};
 
     #[test]
     fn the_dock_is_off_keeps_windows_out_from_under_it_and_has_no_city() {
@@ -4141,5 +4166,22 @@ dock_own_notifications = 3
         let custom = Settings { hide_shortcut_extensions: true, ..Default::default() };
         let text = toml::to_string_pretty(&custom).unwrap();
         assert!(Settings::parse_lenient(&text).unwrap().hide_shortcut_extensions);
+    }
+
+    #[test]
+    fn dock_minimize_animation_defaults_off_and_round_trips() {
+        assert_eq!(Settings::default().dock_minimize_animation, DockMinimizeAnim::Off);
+        assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_minimize_animation, DockMinimizeAnim::Off);
+        for (mode, name) in [
+            (DockMinimizeAnim::Off, "off"),
+            (DockMinimizeAnim::Genie, "genie"),
+            (DockMinimizeAnim::Scale, "scale"),
+        ] {
+            let text = toml::to_string_pretty(&Settings { dock_minimize_animation: mode, ..Default::default() }).unwrap();
+            assert!(text.contains(&format!("dock_minimize_animation = \"{name}\"")), "{text}");
+            assert_eq!(Settings::parse_lenient(&text).unwrap().dock_minimize_animation, mode);
+        }
+        let bad = Settings::parse_lenient("dock_minimize_animation = \"warp\"\nshow_hidden = true\n").unwrap();
+        assert_eq!(bad.dock_minimize_animation, DockMinimizeAnim::Off);
     }
 }

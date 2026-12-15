@@ -545,6 +545,14 @@ pub fn dock_edge(cx: &App) -> DockEdge {
     cx.try_global::<Host>().map_or_else(|| cx.try_global::<Settings>().map_or(DockEdge::Bottom, |s| s.dock_position.edge()), |h| h.prefs.position)
 }
 
+fn sync_min_anim(cx: &App) {
+    let (style, edge) = cx
+        .try_global::<Settings>()
+        .filter(|_| crate::settings::animations())
+        .map_or((rf_win::dock::min_anim::Style::Off, DockEdge::Bottom), |s| (s.dock_minimize_animation.to_win(), dock_edge(cx)));
+    rf_win::dock::min_anim::set_config(style, edge);
+}
+
 pub fn vertical(cx: &App) -> bool {
     dock_edge(cx) == DockEdge::Right
 }
@@ -2558,6 +2566,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     // the thin dock follows its switch (see thin.rs)
     super::thin::on_settings(cx);
+    sync_min_anim(cx);
     // the language at the caret follows its switch (see lang_hint.rs)
     super::lang_hint::on_settings(cx);
     crate::shell::cover::refresh_dock_windows(cx);
@@ -2668,6 +2677,7 @@ pub fn shutdown(cx: &mut App) {
     crate::shell::keylayer::stop(cx);
     // Explorer's taskbar comes back before anything else is torn down
     crate::shell::taskbar_hide::stop(cx);
+    rf_win::dock::min_anim::shutdown();
     // the media-key window goes, and a work area the host set itself is put back
     crate::shell::live::stop(cx);
     // the tray host's window goes next: Explorer's tray window is the first again and programs are asked to add their icons again
@@ -2907,6 +2917,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     crate::shell::keylayer::watch(cx, crate::shell::keylayer::Role::Dock);
     crate::shell::trayhost::on_settings(cx);
     crate::shell::taskbar_hide::on_settings(cx);
+    sync_min_anim(cx);
     // what a part that could not start tells the Settings page
     super::parts_status::start(cx);
     // the parts that depend on who owns the shell window (see shell::live)

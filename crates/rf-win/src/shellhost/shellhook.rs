@@ -116,6 +116,21 @@ pub fn min_target(all: &[(u32, Vec<(isize, [i32; 4])>)], hwnd: isize, on_windows
     Some(found.find(|r| on_windows_monitor(r)).unwrap_or(first))
 }
 
+/// The Dock icon rectangle `[left, top, right, bottom]` (device px) that `hwnd` minimizes to, preferring the island on `hwnd`'s monitor.
+pub fn min_target_for(hwnd: isize) -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
+    if hwnd == 0 {
+        return None;
+    }
+    let mon = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
+    let same = |r: &[i32; 4]| {
+        unsafe { MonitorFromPoint(POINT { x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2 }, MONITOR_DEFAULTTONEAREST) == mon }
+    };
+    let all = MIN_TARGETS.lock().unwrap_or_else(|p| p.into_inner());
+    min_target(&all, hwnd, &same)
+}
+
 /// Answers `HSHELL_GETMINRECT`: fills the 16-bit rectangle in and says so. `false`: not a window of ours to place (Windows does
 /// as it would alone).
 unsafe fn answer_min_rect(lp: isize) -> bool {
