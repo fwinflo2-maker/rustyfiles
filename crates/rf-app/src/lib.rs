@@ -1291,6 +1291,7 @@ pub fn main() {
         if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
             tags::prune_gone(cx);
         }
+        cx.set_global(layouts::load_hidden_extensions());
         let ops = cx.new(status_center::Ops::new);
         // the Status Center flyout is its own Acrylic window, opened/closed with `open`
         cx.observe(&ops, |ops, cx| {

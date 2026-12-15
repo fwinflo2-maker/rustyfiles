@@ -3339,5 +3339,6 @@ pub const EN: &[(&str, &str)] = &[
     // Hide system tray icon (issue 2504): English in both places (Turkish left for the maintainer)
     ("Hide system tray icon", "Hide system tray icon"),
     ("Keep running in the background without showing an icon in the notification area", "Keep running in the background without showing an icon in the notification area"),
+    ("Bu klasörde uzantıları gizle", "Hide extensions in this folder"),
 ];
 

@@ -1151,8 +1151,7 @@ impl FolderView {
 
     /// The extension (with its dot) that the list hides for this entry, if any.
     pub(crate) fn hidden_extension(&self, ei: u32, cx: &App) -> Option<String> {
-        let ext = crate::folder_view::ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
-        hidden_ext_for(self.entry(ei), ext)
+        hidden_ext_for(self.entry(ei), self.ext_display(cx))
     }
 
     pub fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
