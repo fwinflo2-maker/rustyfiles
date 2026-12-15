@@ -1201,7 +1201,7 @@ fn follows_property_sort(spec: SortSpec, current: SortSpec) -> bool {
 }
 
 /// The open folder is one whose files the property system can read without a network round trip.
-pub(super) fn plain_local_path(p: &Path) -> bool {
+pub(crate) fn plain_local_path(p: &Path) -> bool {
     !crate::archive_view::is_browsable_path(p) && !rf_win::ftp::is_ftp(p) && !rf_win::localized::is_network(p)
 }
 

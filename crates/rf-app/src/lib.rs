@@ -65,6 +65,7 @@ mod last_window;
 mod launch_prefetch;
 mod logfile;
 mod layouts;
+mod named_views;
 pub mod look;
 mod image_cache;
 pub mod video_thumb;
@@ -1342,6 +1343,7 @@ pub fn main() {
             s
         });
         start_mark("settings loaded");
+        named_views::init(cx);
         // (an update may have written the shortcuts again: the chosen icon goes back on them)
         if !dock {
             app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());

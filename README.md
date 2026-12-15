@@ -273,7 +273,13 @@ column by column, as Explorer's does), a Photos view that lays pictures out at t
 a preview pane, search, colour tags, the Shelf, libraries, network shares, FTP and SFTP (a server's
 folders open in a tab). Details can be sorted by several columns: <kbd>Shift</kbd>+click a second
 heading. Thumbnails are kept on disk, so a folder opens faster the second time (Settings › Files).
-A Git status column. Folder sizes on demand: click "Calculate size"; they are remembered across restarts and can
+The Saved views
+menu beside Layout saves the current layout, sorting, grouping and Details columns under a name.
+Apply one to the current folder or its existing subfolders; directory links and junctions are not
+followed. Right-click a saved view to save over it, rename it or delete it. Applying one turns off shared layouts
+after a confirmation. Named presets are kept in
+`named-views.json` in the configuration folder; deleting it removes the presets, not the layouts
+already applied to folders. A Git status column. Folder sizes on demand: click "Calculate size"; they are remembered across restarts and can
 show size on disk. "Show disk usage" on a folder or drive lists what takes the space, biggest first,
 next to a treemap you can click through, and finds files with the same content so the extra copies
 can go to the Recycle Bin, keeping one of each. Virtual folders such as Libraries and Gallery open in

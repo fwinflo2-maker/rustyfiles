@@ -4197,7 +4197,7 @@ impl FolderView {
         cx.notify();
     }
 
-    fn layout_now(&self) -> crate::layouts::FolderLayout {
+    pub(crate) fn layout_now(&self) -> crate::layouts::FolderLayout {
         let property_sort = self.props.stored_sort();
         crate::layouts::FolderLayout {
             view: match self.view_mode {
@@ -4224,6 +4224,25 @@ impl FolderView {
             sort_property: property_sort.map(|(name, _)| name).or_else(|| self.pending_layout_properties.as_ref().and_then(|(sort, _)| sort.clone())),
             group_property: self.props.stored_group().or_else(|| self.pending_layout_properties.as_ref().and_then(|(_, group)| group.clone())),
         }
+    }
+
+    pub(crate) fn apply_named_layout(&mut self, layout: crate::layouts::FolderLayout, columns: crate::settings::ColumnPrefs, cx: &mut Context<Self>) {
+        self.props_drop_sort();
+        self.props_drop_group();
+        self.own_cols = Some(columns);
+        self.apply_layout_values(layout, false, cx);
+        if self.git.is_some() && self.git_commits.is_none() && self.commit_cols_on(cx) {
+            self.refresh_git(cx);
+        }
+        self.measure_all_for_size_sort(cx);
+        self.sortx_ensure(cx);
+        self.read_windows_tags(cx);
+        self.rebuild_visible();
+        if !self.loading {
+            self.restore_layout_properties(cx);
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
     }
 
     /// "Make this the default for all folders": the folder's view, sort and grouping become the

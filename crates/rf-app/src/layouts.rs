@@ -116,7 +116,7 @@ struct Layouts {
 }
 impl Global for Layouts {}
 
-const MAX: usize = 4000;
+pub(crate) const MAX: usize = 4000;
 
 enum WriteJob {
     Layouts(std::path::PathBuf, HashMap<String, FolderLayout>),
@@ -167,6 +167,41 @@ fn key(p: &Path) -> String {
     p.to_string_lossy().trim_end_matches('\\').to_lowercase()
 }
 
+fn put_many<T: Clone + PartialEq>(map: &mut HashMap<String, T>, paths: &[std::path::PathBuf], value: &T) -> bool {
+    let mut changed = false;
+    for path in paths {
+        let k = key(path);
+        if map.get(&k) != Some(value) {
+            map.insert(k, value.clone());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn fits<T>(map: &HashMap<String, T>, paths: &[std::path::PathBuf]) -> bool {
+    let new: std::collections::HashSet<_> = paths.iter().map(|p| key(p)).filter(|k| !map.contains_key(k)).collect();
+    map.len().saturating_add(new.len()) <= MAX
+}
+
+fn make_room<T>(map: &mut HashMap<String, T>) {
+    while map.len() >= MAX {
+        let drop: Vec<_> = map.keys().take(MAX / 2).cloned().collect();
+        for key in drop {
+            map.remove(&key);
+        }
+    }
+}
+
+pub fn set_view_many(paths: &[std::path::PathBuf], layout: &FolderLayout, cols: &crate::settings::ColumnPrefs, cx: &mut App) -> bool {
+    if !fits(&store(cx).map, paths) || !fits(&columns_store(cx).map, paths) {
+        return false;
+    }
+    set_inner(paths, layout, false, cx);
+    set_columns_inner(paths, cols, false, cx);
+    true
+}
+
 fn store(cx: &mut App) -> &mut Layouts {
     if !cx.has_global::<Layouts>() {
         cx.set_global(Layouts::default());
@@ -186,20 +221,27 @@ pub fn get(path: &Path, cx: &mut App) -> Option<FolderLayout> {
 }
 
 pub fn set(path: &Path, layout: FolderLayout, cx: &mut App) {
+    set_inner(std::slice::from_ref(&path.to_path_buf()), &layout, true, cx);
+}
+
+fn set_inner(paths: &[std::path::PathBuf], layout: &FolderLayout, debounce: bool, cx: &mut App) {
     let s = store(cx);
-    if s.map.get(&key(path)) == Some(&layout) {
+    if debounce && paths.first().is_some_and(|p| s.map.get(&key(p)) != Some(layout)) {
+        make_room(&mut s.map);
+    }
+    if !put_many(&mut s.map, paths, layout) {
         return;
     }
-    if s.map.len() >= MAX {
-        // forget an arbitrary half; layouts are a convenience, not data
-        let drop: Vec<String> = s.map.keys().take(MAX / 2).cloned().collect();
-        for k in drop {
-            s.map.remove(&k);
-        }
-    }
-    s.map.insert(key(path), layout);
     s.dirty_gen += 1;
     let gen_ = s.dirty_gen;
+    if !debounce {
+        if let Some(f) = file() {
+            write_later(WriteJob::Layouts(f, s.map.clone()));
+        } else {
+            log::error!("layout: no configuration directory");
+        }
+        return;
+    }
     // coalesce bursts (sort clicks) into one write
     cx.spawn(async move |cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
@@ -257,19 +299,27 @@ pub fn columns(path: &Path, cx: &mut App) -> Option<crate::settings::ColumnPrefs
 
 /// Keeps `cols` as `path`'s own columns (written in the background, a burst of changes once).
 pub fn set_columns(path: &Path, cols: crate::settings::ColumnPrefs, cx: &mut App) {
+    set_columns_inner(std::slice::from_ref(&path.to_path_buf()), &cols, true, cx);
+}
+
+fn set_columns_inner(paths: &[std::path::PathBuf], cols: &crate::settings::ColumnPrefs, debounce: bool, cx: &mut App) {
     let s = columns_store(cx);
-    if s.map.get(&key(path)) == Some(&cols) {
+    if debounce && paths.first().is_some_and(|p| s.map.get(&key(p)) != Some(cols)) {
+        make_room(&mut s.map);
+    }
+    if !put_many(&mut s.map, paths, cols) {
         return;
     }
-    if s.map.len() >= MAX {
-        let drop: Vec<String> = s.map.keys().take(MAX / 2).cloned().collect();
-        for k in drop {
-            s.map.remove(&k);
-        }
-    }
-    s.map.insert(key(path), cols);
     s.dirty_gen += 1;
     let gen_ = s.dirty_gen;
+    if !debounce {
+        if let Some(f) = columns_file() {
+            write_later(WriteJob::Columns(f, s.map.clone()));
+        } else {
+            log::error!("folder columns: no configuration directory");
+        }
+        return;
+    }
     cx.spawn(async move |cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
         let _ = cx.update(|cx| {
@@ -295,7 +345,7 @@ mod tests {
     use serde::Deserialize;
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
-    use super::{FolderLayout, WriteJob, default_grid, default_row, write_job, write_jobs};
+    use super::{FolderLayout, MAX, WriteJob, default_grid, default_row, fits, make_room, put_many, write_job, write_jobs};
 
     fn layout(sort: SortKey) -> FolderLayout {
         FolderLayout { view: 0, sort, desc: true, dirs_first: true, files_first: false, row_size: 1, grid_size: 2, group: 0, then: rf_core::SortThen::NONE, sort_property: None, group_property: None }
@@ -421,5 +471,22 @@ mod tests {
         let old: FolderLayout = serde_json::from_str(old_file).unwrap();
         assert_eq!(old.sort_property, None);
         assert_eq!(old.group_property, None);
+    }
+    #[test]
+    fn applying_to_many_folders_respects_the_existing_limit() {
+        let mut map = HashMap::new();
+        let original = layout(SortKey::Size);
+        map.insert("c:\\other".to_string(), original.clone());
+        let paths: Vec<_> = (0..MAX - 1).map(|i| std::path::PathBuf::from(format!("C:\\Root\\{i}"))).collect();
+        let new_layout = layout(SortKey::Tag);
+        assert!(fits(&map, &paths));
+        assert!(put_many(&mut map, &paths, &new_layout));
+        assert_eq!(map.len(), MAX);
+        assert_eq!(map["c:\\other"], original);
+        assert!(fits(&map, &paths));
+        assert!(!fits(&map, &[std::path::PathBuf::from("C:\\new")]));
+        assert!(!put_many(&mut map, &paths, &new_layout));
+        make_room(&mut map);
+        assert_eq!(map.len(), MAX / 2);
     }
 }
