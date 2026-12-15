@@ -721,7 +721,7 @@ mod fork_tests {
         }
         assert_eq!(sources.len(), 1, "exactly one gpui-pre-windows in Cargo.lock: {sources:?}");
         assert!(!sources[0].contains("registry+"), "gpui-pre-windows comes from the registry, the fork's patch is not applied: {}", sources[0]);
-        assert!(sources[0].contains("gelenmedya/gpui-pre-windows") || sources[0].contains("a local path"), "{}", sources[0]);
+        assert!(sources[0].contains("gelenmedya/gpui-pre-windows") || sources[0].contains("josegadiercastro/gpui-pre-windows") || sources[0].contains("a local path"), "{}", sources[0]);
     }
 }
 
