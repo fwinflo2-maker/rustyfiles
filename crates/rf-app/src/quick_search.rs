@@ -255,6 +255,11 @@ fn tell_apps_changed() {
     APPS_LISTENERS.lock().unwrap().retain(|tx| tx.unbounded_send(()).is_ok());
 }
 
+pub(crate) fn fresh_apps() -> Option<Arc<Vec<rf_win::apps::App>>> {
+    APPS_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+    refresh_apps_now()
+}
+
 fn refresh_apps_now() -> Option<Arc<Vec<rf_win::apps::App>>> {
     let _one = LISTING.lock().unwrap();
     if !APPS_DIRTY.load(std::sync::atomic::Ordering::Acquire)

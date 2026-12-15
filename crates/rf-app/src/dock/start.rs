@@ -398,6 +398,40 @@ pub fn pin_dock_app(app: rf_win::dock::DockApp, pin: bool, cx: &mut App) {
     });
 }
 
+/// Resolve the id against our own list, including a shortcut just added by the file manager.
+/// Keep the live view authoritative when it already has pins (#1252).
+pub(super) async fn pin_from_files(id: String, cx: &mut AsyncApp) {
+    let work = cx.background_executor().spawn(async move {
+        let apps = quick_search::fresh_apps()?;
+        let app = apps.iter().find(|a| startpins::same_id(&a.id, &id))?.clone();
+        Some((app, apps))
+    });
+    let Some((app, apps)) = work.await else { return };
+    let applied = cx.update(|cx| {
+        let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) else { return false };
+        view.update(cx, |s, cx| {
+            if set_pin(&mut s.pins, &app, true) {
+                save_pins(s.pins.clone());
+                s.rebuild_pin_cells();
+                cx.notify();
+            }
+            if !s.apps.iter().any(|a| startpins::same_id(&a.id, &app.id)) {
+                s.load_data(cx);
+            }
+        });
+        true
+    });
+    if !applied {
+        cx.background_executor().spawn(async move {
+            if let Some(mut pins) = load_or_seed_pins(&apps)
+                && set_pin(&mut pins, &app, true)
+            {
+                save_pins(pins);
+            }
+        }).await;
+    }
+}
+
 /// True when the list changed.
 fn set_pin(pins: &mut PinFile, app: &AppEntry, pin: bool) -> bool {
     if pin {

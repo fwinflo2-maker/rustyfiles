@@ -1868,6 +1868,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ana uygulama başlatılıyor: dosyalar birazdan gelir", "Starting the main app: files will appear in a moment"),
     ("Esc: temizle", "Esc: clear"),
     ("Sabitlemeyi kaldır", "Unpin"),
+    ("Uygulama Başlat'a sabitlenemedi.", "Could not pin the app to Start."),
     ("Başlat'a sabitle", "Pin to Start"),
     ("Emin misiniz?", "Are you sure?"),
     ("Hayır", "No"),
