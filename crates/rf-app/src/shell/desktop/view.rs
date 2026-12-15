@@ -203,6 +203,8 @@ pub struct DesktopView {
     live_active: bool,
     // misc
     wrap: HashMap<WrapKey, Lines>,
+    wrap_full_cache: HashMap<WrapKey, Vec<String>>,
+    hovered_id: Option<ItemId>,
     /// How many lines each item's label has in the last frame (its click area follows).
     line_counts: HashMap<ItemId, usize>,
     /// The user arranged something here (see `touch_layout`).
@@ -376,6 +378,8 @@ impl DesktopView {
             wall_gen: 0,
             live_active: false,
             wrap: HashMap::new(),
+            wrap_full_cache: HashMap::new(),
+            hovered_id: None,
             line_counts: HashMap::new(),
             touched: false,
             ops_line: None,
@@ -854,6 +858,28 @@ impl DesktopView {
         lines
     }
 
+    fn wrap_label_full(&mut self, name: &str, width: f32, font: f32, window: &Window) -> Vec<String> {
+        let key = WrapKey { name: name.to_string(), width: (width * 4.0) as u32, font: (font * 4.0) as u32 };
+        if let Some(l) = self.wrap_full_cache.get(&key) {
+            return l.clone();
+        }
+        if self.wrap_full_cache.len() > 2000 {
+            self.wrap_full_cache.clear();
+        }
+        let ts = window.text_system().clone();
+        let style_font = window.text_style().font();
+        let measure = move |s: &str| -> f32 {
+            if s.is_empty() {
+                return 0.0;
+            }
+            let run = TextRun { len: s.len(), font: style_font.clone(), color: black(1.0), background_color: None, underline: None, strikethrough: None };
+            f32::from(ts.layout_line(s, px(font), &[run], None).width)
+        };
+        let lines = label::wrap_full(name, width, 6, &measure);
+        self.wrap_full_cache.insert(key, lines.clone());
+        lines
+    }
+
     // ---------- drawing ----------
 
     /// One line of a label with the soft shadow that keeps it readable on any wallpaper: the text, and under it a few faint copies
@@ -935,13 +961,21 @@ impl DesktopView {
         let p = &frame.p;
         let u = self.map.unit();
         let selected = self.sel.is_selected(&it.id) && !ghost;
+        let hovered = self.hovered_id.as_ref() == Some(&it.id) && !ghost;
         let renaming = self.renaming.as_ref().filter(|r| r.id == it.id).map(|r| r.input.clone());
         let name = self.shown_name(it, frame.show_ext);
         let text_w = self.map.len(tl.text_w() as f32);
         let lines = if renaming.is_some() { None } else { Some(self.wrap_label(&name, text_w, frame.font, window)) };
         let nlines = if renaming.is_some() { 2 } else { lines.as_ref().map_or(1, Lines::count) };
         self.line_counts.insert(it.id.clone(), nlines);
-        let r = tl.rect(cell.left + shift.0, cell.top + shift.1, nlines);
+        let was_truncated = lines
+            .as_ref()
+            .is_some_and(|l| l.first.contains('…') || l.second.as_deref().is_some_and(|s| s.contains('…')));
+        let exp_w = text_w.max(self.map.len(tl.tile_w as f32 + 12.0));
+        let exp_lines = ((selected || hovered) && !ghost && renaming.is_none() && was_truncated)
+            .then(|| self.wrap_label_full(&name, exp_w, frame.font, window));
+        let visual_lines = exp_lines.as_ref().map_or(nlines, |l| l.len().max(nlines));
+        let r = tl.rect(cell.left + shift.0, cell.top + shift.1, visual_lines);
         let (x, y, w, h) = self.map.rect(r);
         let (icon_x, icon_y) = tl.icon_at();
         let icon_l = self.map.len(tl.icon as f32);
@@ -955,8 +989,8 @@ impl DesktopView {
             }
         };
         let label_top = self.map.len(tl.label_top() as f32);
-        let label: AnyElement = match (&renaming, &lines) {
-            (Some(inp), _) => div()
+        let label: AnyElement = match (&renaming, &exp_lines, &lines) {
+            (Some(inp), _, _) => div()
                 .absolute()
                 .left(px(self.map.len(tl.text_pad as f32 / 2.0)))
                 .top(px(label_top - 2.0))
@@ -970,7 +1004,24 @@ impl DesktopView {
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(crate::text_menu::input(inp).appearance(false).small().px_1().text_xs().text_center())
                 .into_any_element(),
-            (None, Some(l)) => {
+            (None, Some(full), _) => {
+                let lh = self.map.len(tl.line_h as f32);
+                let mut col = div()
+                    .absolute()
+                    .left(px((w - exp_w) / 2.0))
+                    .top(px(label_top - 1.0))
+                    .w(px(exp_w))
+                    .py(px(1.0))
+                    .rounded(px(4.))
+                    .bg(black(0.72))
+                    .flex()
+                    .flex_col();
+                for line in full {
+                    col = col.child(Self::label_line(line, exp_w, lh, frame.font, frame.shadow, u));
+                }
+                col.into_any_element()
+            }
+            (None, None, Some(l)) => {
                 let lh = self.map.len(tl.line_h as f32);
                 let mut col = div().absolute().left(px(self.map.len(tl.text_pad as f32))).top(px(label_top)).w(px(text_w)).flex().flex_col();
                 col = col.child(Self::label_line(&l.first, text_w, lh, frame.font, frame.shadow, u));
@@ -1026,8 +1077,26 @@ impl DesktopView {
         if !ghost {
             let accepts = self.accepts_of_item(it);
             let takes = self.takes_files(it, accepts);
-            let (id1, id2) = (id.clone(), id.clone());
+            let (id1, id2, id_hover) = (id.clone(), id.clone(), id.clone());
             el = el
+                .on_hover(cx.listener(move |this, on: &bool, _, cx| {
+                    let changed = if *on {
+                        if this.hovered_id.as_ref() != Some(&id_hover) {
+                            this.hovered_id = Some(id_hover.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    } else if this.hovered_id.as_ref() == Some(&id_hover) {
+                        this.hovered_id = None;
+                        true
+                    } else {
+                        false
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_tile_down(&id1, ev, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.on_tile_right(&id2, window, cx)));
             // (a folder that would refuse the files is not lit as a target: the drop falls through to the desktop's own decision, which
@@ -1204,6 +1273,7 @@ impl Render for DesktopView {
         let behind = (!live_wallpaper && radius > 0.0).then(|| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(gpui_kit::black()));
 
         let mut tiles: Vec<AnyElement> = Vec::new();
+        let mut expanded_tiles: Vec<AnyElement> = Vec::new();
         let mut ghosts: Vec<AnyElement> = Vec::new();
         let mut outline: Option<AnyElement> = None;
         let align = self.store.get().align_to_grid;
@@ -1219,12 +1289,18 @@ impl Render for DesktopView {
                 let Some(cell) = self.cell_rect_of(&it.id) else { continue };
                 let at_rest = !dragging.contains(&it.id);
                 let look = if at_rest { Look::Normal } else { Look::Faded };
-                tiles.push(self.tile(*ix, it, cell, (0, 0), look, hot.as_ref() == Some(&it.id), frame, window, cx));
+                let tile_el = self.tile(*ix, it, cell, (0, 0), look, hot.as_ref() == Some(&it.id), frame, window, cx);
+                if self.sel.is_selected(&it.id) || self.hovered_id.as_ref() == Some(&it.id) {
+                    expanded_tiles.push(tile_el);
+                } else {
+                    tiles.push(tile_el);
+                }
                 if let (false, Some(d)) = (at_rest, self.drag.as_ref()) {
                     let delta = (d.cur.0 - d.start.0, d.cur.1 - d.start.1);
                     ghosts.push(self.tile(*ix, it, cell, delta, Look::Ghost, false, frame, window, cx));
                 }
             }
+            tiles.extend(expanded_tiles);
             crate::shell::timing::frame_done(order.len());
             // where the grabbed icon would land, outlined, unless the pointer is over something that takes the files
             if let (Some(d), Some(g)) = (self.drag.as_ref(), self.grid.as_ref())

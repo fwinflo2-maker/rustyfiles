@@ -45,7 +45,7 @@ impl TileLayout {
     pub fn new(m: GridMetrics, scale_percent: u32) -> TileLayout {
         let s = |v: u32| scaled(v, scale_percent.max(50));
         let margin = s(1);
-        let font = s(12);
+        let font = if m.icon_px <= s(32) { s(11) } else { s(12) };
         TileLayout {
             margin,
             tile_w: m.pitch_x.saturating_sub(2 * margin),
