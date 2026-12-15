@@ -72,6 +72,8 @@ mod image_cache;
 pub mod video_thumb;
 mod video_thumb_helper;
 mod installer;
+mod notch;
+mod notch_page;
 mod open_rules_page;
 mod ops;
 mod multi_rename;
@@ -573,6 +575,7 @@ pub(crate) fn activate_main_services(cx: &mut App) {
         state_api::apply(s.state_api, cx);
     }
     dock::control::start_if_wanted(&s);
+    notch::start_if_wanted(&s);
     // Win+E for the default file manager while no dock takes it (issue 44: Windows' newer Win+E skips the registry)
     shell::keylayer::watch_main(cx);
     // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
@@ -723,6 +726,7 @@ pub(crate) fn restart(cx: &mut App) {
     std::thread::spawn(move || {
         rf_win::single_instance::send_to(&look::ipc::app_name(), &look::ipc::Msg::Quit.encode());
         dock::control::stop_for_update();
+        notch::stop_for_update();
         // (no folder: the new process opens the last session; its working directory is never the installation folder)
         let dir = std::env::temp_dir();
         if let Err(e) = std::process::Command::new(&me).env(AFTER_EXIT_ENV, &pid).current_dir(dir).spawn() {
@@ -1085,6 +1089,11 @@ pub fn main() {
     // that clicks fall through; it reads its settings on stdin and ends with it
     if cursor_blur::is_arg(std::env::args().nth(1).as_deref()) {
         std::process::exit(cursor_blur::run());
+    }
+    // `--notch`: the notch at the top of the screen, a process of its own with its own drawing (see notch)
+    #[cfg(windows)]
+    if let Some(code) = notch::run_if_asked() {
+        std::process::exit(code);
     }
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if std::env::args().nth(1).as_deref() == Some("--state") {

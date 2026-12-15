@@ -1776,6 +1776,8 @@ pub struct Settings {
     // ---- Dock (dock/: `rustyfiles --dock`, a separate process; experimental)
     /// The dock runs: started with rustyfiles and when this is switched on, stopped when it is switched off.
     pub dock_enabled: bool,
+    /// The notch at the top of the screen (`notch.rs`): music, calendar, notes, a file shelf and more. Off by default.
+    pub notch_enabled: bool,
     /// The dock keeps other windows from going under it (it registers as an application desktop toolbar).
     pub dock_reserve: bool,
     /// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor.
@@ -2455,6 +2457,7 @@ impl Default for Settings {
             usb_stop_hotkey: false,
             usb_stop_hotkey_keys: String::new(),
             dock_enabled: false,
+            notch_enabled: false,
             dock_reserve: true,
             dock_maximized_backdrop: DockMaximizedBackdrop::Off,
             dock_backdrop_always: false,
@@ -3388,6 +3391,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         }
         // after the save: the dock process reads the file when it is told to reload
         crate::dock::control::sync_process(&s);
+        crate::notch::sync(&s);
     });
     // (Ferry follows its settings: started, stopped, started anew, or shown to others differently)
     crate::ferry::apply(cx);
@@ -3428,6 +3432,7 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
                     snapshot.save();
                     // the running dock takes the look from the file: tell it, or it hears of a slider only at its next look at the file
                     crate::dock::control::sync_process(&snapshot);
+                    crate::notch::sync(&snapshot);
                 });
             });
         }
@@ -4288,6 +4293,14 @@ mod dock_tests {
         let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.dock_volume_mixer, "on survives a save and a load");
         assert!(!Settings::parse_lenient("dock_volume_mixer = \"yes\"\n").unwrap().dock_volume_mixer, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn the_notch_is_off_unless_turned_on() {
+        assert!(!Settings::default().notch_enabled);
+        let on = Settings { notch_enabled: true, ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.notch_enabled, "on survives a save and a load");
     }
 
     #[test]

@@ -309,10 +309,21 @@ impl Geometry {
         }
     }
 
+    /// The rectangle whose outline is drawn: [`glass_rect`](Self::glass_rect), but a shape that reaches over the window's TOP keeps the
+    /// part up there. Its upper corners and rim are then out of sight and its sides run straight into the edge: the notch, which hangs
+    /// from the top of the screen. (Cut, it would be a shorter shape with round corners of its own at the edge.)
+    pub(super) fn outline_rect(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.glass_rect();
+        match self.shape {
+            Some(s) if s[1] < 0.0 && h > 0.0 => [x, s[1], w, h - s[1]],
+            _ => [x, y, w, h],
+        }
+    }
+
     /// From the window's centre to the glass's centre, device px: what the shader takes as the sub pixel placement of the glass. A
     /// glass that is the whole window has none (exactly zero), so the numbers of a window do not change.
     pub(super) fn centre_shift(&self) -> [f32; 2] {
-        let [x, y, w, h] = self.glass_rect();
+        let [x, y, w, h] = self.outline_rect();
         [x + w / 2.0 - self.w as f32 / 2.0, y + h / 2.0 - self.h as f32 / 2.0]
     }
 }
@@ -335,7 +346,7 @@ pub(super) fn region_pad(scale: f32) -> u32 {
 fn make_cb(g: &Geometry, look: &Look, src: (u32, u32), region: &Region, check: bool) -> Cb {
     let s = g.scale;
     let pad = region.pad;
-    let [_, _, gw, gh] = g.glass_rect();
+    let [_, _, gw, gh] = g.outline_rect();
     let sub = g.centre_shift();
     let sh = g.shadow.map_or([0.0; 3], |sh| [sh.opacity, sh.dy, sh.blur]);
     Cb {
