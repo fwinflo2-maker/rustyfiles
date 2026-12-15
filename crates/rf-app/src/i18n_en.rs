@@ -2676,6 +2676,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Açıkken, büyütülmüş bir pencere varken fare orta adaya gelse bile dock tam yüksekliğe dönmez. Simge büyütme ayarı etkilenmez.", "When on, the dock does not return to full height when the pointer reaches the middle island while a window is maximized. Icon magnification remains controlled by its own setting."),
     ("Ekran alıntısı", "Screen snip"),
     ("Her alıntıyı Resimler içindeki Ekran Görüntüleri klasörüne kaydet", "Save every snip to Pictures > Screenshots"),
+    ("Alıntı alınınca ses çal", "Play a sound when a snip is taken"),
+    ("Bir alan seçip bırakınca kısa, yumuşak bir ses duyulur.", "A short, soft sound plays when you let go of the area you chose."),
     ("Kapalıyken alıntı yalnızca panoya kopyalanır; bildirimdeki Kaydet düğmesi onu elle kaydeder. Açıkken her alıntı ayrıca Ekran alıntısı YYYY-AA-GG SSddss.png adıyla kaydedilir. Ekran alıntısı Explorer çalışmıyorken Win+Shift+S ile (Windows tuşu anahtarı açıkken), Dock'un denetim merkezindeki düğmeyle ya da rustyfiles.exe --snip ile başlar.", "When off, a snip is only copied to the clipboard; the Save button in the notice saves it by hand. When on, every snip is also saved as Screen snip YYYY-MM-DD HHmmss.png. The snip starts with Win+Shift+S while Explorer is not running (with the Windows key switch on), with the button in the dock's control centre, or with rustyfiles.exe --snip."),
     ("Panoya kopyalandı", "Copied to the clipboard"),
     ("Panoya kopyalandı ve kaydedildi", "Copied to the clipboard and saved"),
@@ -2694,6 +2696,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Windows tuşu", "Windows key"),
     ("Alt+Tab", "Alt+Tab"),
     ("tepsi simgeleri", "tray icons"),
+    ("ses ve medya tuşları", "volume and media keys"),
     ("Ayar dosyası şunları kapalı tutuyor, bu yüzden çalışmıyor:", "The settings file holds these off, so they are not running:"),
     ("rustyfiles Dock'unu kullan", "Use the rustyfiles Dock"),
     ("Başlat, arama ve denetim merkeziyle ekranın altında üç yüzen ada.\nKendi masaüstümüz (duvar kâğıdı ve simgeler), Explorer'ınkinin üstünde.\nProgramların tepsi simgeleri Dock'ta.\nDock çalıştığı sürece Windows görev çubuğu gizlenir; Dock durunca geri gelir.\nWindows tuşu ve Alt+Tab, Windows'unkini değil rustyfiles'ınkini açar.", "Three floating islands at the bottom of the screen, with Start, search and the control centre.\nOur own desktop (wallpaper and icons), over Explorer's.\nThe programs' tray icons are in the Dock.\nWhile the Dock runs, Windows' taskbar is hidden; it comes back when the Dock stops.\nThe Windows key and Alt+Tab open rustyfiles' Start and switcher, not Windows'."),
@@ -2708,6 +2711,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Görev çubuğunu gizleme başlatılamadı.", "Hiding the taskbar could not be started."),
     ("Windows tuşu ve Alt+Tab başlatılamadı.", "The Windows key and Alt+Tab could not be started."),
     ("Tepsi simgeleri toplanamıyor: tepsi penceresi kurulamadı.", "Tray icons cannot be collected: the tray window could not be set up."),
+    ("Ses ve medya tuşları başlatılamadı.", "The volume and media keys could not be started."),
     ("Diğer parçalar çalışmaya devam ediyor.", "The other parts keep running."),
     ("Dock, ekranın altındaki üç yüzen adadır: Başlat ve arama, uygulamalar, sistem simgeleri ve saat. Tek anahtarla açılır ve gereken her şeyi birlikte getirir. Varsayılan olarak kapalıdır.", "The dock is three floating islands at the bottom of the screen: Start and search, apps, system icons and the clock. One switch turns it on and brings everything it needs. It is off by default."),
     ("Windows tuşu ve Alt+Tab için klavye, sistem genelinde bir kancayla dinlenir; yalnızca Windows tuşuna tek başına basmaya (ve Windows tuşuyla E ya da D'ye) ve Alt+Tab'a (açıkken Sekme, oklar, Enter, Esc ve Alt'ı bırakmaya da) bakılır, başka hiçbir tuşu saklamaz, kaydetmez ya da başka yere göndermez. Windows'un kendi Başlat menüsü ve öndeki programın menü çubuğu açılmasın diye tek bir görünmez, hiçbir şey yapmayan tuş gönderilir. Explorer kabuk değilken Win+E bir rustyfiles penceresi açar, Win+D masaüstünü gösterir; Windows tuşlu diğer kısayollara dokunulmaz. rustyfiles durursa ya da takılırsa Windows eski davranışına döner.", "For the Windows key and Alt+Tab the keyboard is listened to with a system-wide hook; it only looks at the Windows key pressed alone (and the Windows key with E or D) and at Alt+Tab (and, while the switcher is open, Tab, the arrows, Enter, Esc and releasing Alt), and does not keep, record or forward any other key. So that Windows' own Start menu and the foreground program's menu bar do not open, one invisible key that does nothing is sent. While Explorer is not the shell, Win+E opens a rustyfiles window and Win+D shows the desktop; other shortcuts with the Windows key are left alone. If rustyfiles stops or hangs, Windows goes back to its old behaviour."),
@@ -3331,5 +3335,10 @@ pub const EN: &[(&str, &str)] = &[
     // Hide system tray icon (issue 2504): English in both places (Turkish left for the maintainer)
     ("Hide system tray icon", "Hide system tray icon"),
     ("Keep running in the background without showing an icon in the notification area", "Keep running in the background without showing an icon in the notification area"),
+    // The snip's toolbar tooltips (the redesign of the screen snip)
+    ("Sürükleyerek bir bölge seç", "Drag to choose a region"),
+    ("Bir pencere seç", "Choose a window"),
+    ("Tüm ekranı al", "Capture the whole screen"),
+    ("Esc ile vazgeç", "Press Esc to cancel"),
 ];
 
