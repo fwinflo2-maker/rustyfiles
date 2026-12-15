@@ -4883,6 +4883,10 @@ pub mod single_instance {
     }
 
     pub struct InstanceGuard;
+    impl InstanceGuard {
+        /// Whether this process holds the single-instance slot (rf-win's fallback beside a copy that does not answer is not made here).
+        pub fn is_owner(&self) -> bool { true }
+    }
     pub struct Presence;
 
     pub fn session_id() -> u32 { 0 }

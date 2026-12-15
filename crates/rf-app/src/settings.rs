@@ -4276,9 +4276,9 @@ theme = \"dark\"
 /// so it never competes with opening the window.
 fn sync_name_index(on: bool, excluded: &[String], hard_drives: bool, drives: &[String], clouds: &[String]) {
     use std::sync::atomic::{AtomicU8, Ordering};
-    // DirectLook reads these settings too: the index is rustyfiles' (a second indexer would walk
-    // every drive again and write the same index files)
-    if crate::background::side_process() {
+    // DirectLook reads these settings too, and so does a one-shot window beside another copy: the index is rustyfiles' (a second
+    // indexer would walk every drive again and write the same index files)
+    if crate::background::side_process() || crate::background::one_shot() {
         return;
     }
     // 0 = not decided yet, 1 = off, 2 = on

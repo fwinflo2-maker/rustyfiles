@@ -1576,12 +1576,19 @@ pub fn main() {
             }
         }
     };
-    if elevated_one_shot {
+    // (the hand-over reached no one although another copy holds the mutex: this process is not the main one either)
+    let one_shot = elevated_one_shot || _instance.as_ref().is_some_and(|g| !g.is_owner());
+    if one_shot && (background_start || no_window) {
+        // nothing to show, and the services are the other copy's: staying would leave a process with no window and no tray icon
+        log::warn!("main: the running rustyfiles does not answer; this background start ends");
+        return;
+    }
+    if one_shot {
         background::ONE_SHOT_PROCESS.store(true, std::sync::atomic::Ordering::Relaxed);
         quick_search::disable_hotkey();
     }
-    let promotable_primary = _instance.is_some() && !multi && !bar_preview && !dock && !snip_only;
-    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !bar_preview && !dock;
+    let promotable_primary = _instance.is_some() && !one_shot && !multi && !bar_preview && !dock && !snip_only;
+    let primary_instance = _instance.is_some() && !one_shot && pick.is_none() && !quick_search && !bar_preview && !dock;
     // the pointer motion blur's helper belongs to this process while the Dock is off (see cursor_blur); before the settings load,
     // which starts it. (A test copy beside the real app counts too, so the effect can be tried there.)
     cursor_blur::MAIN_OWNER.store((primary_instance || multi) && pick.is_none() && !quick_search && !bar_preview && !dock && !snip_only, std::sync::atomic::Ordering::Relaxed);
@@ -1612,7 +1619,7 @@ pub fn main() {
             }
         });
     }
-    if !multi && !elevated_one_shot {
+    if !multi && !one_shot {
         // the dock's file search has a pipe of its own (an older main app never sees its requests as launch arguments)
         search_pipe::serve(ipc_tx.clone());
         rf_win::handover::serve(move |m, ack| {
@@ -1787,7 +1794,7 @@ pub fn main() {
             });
         }
         // DirectLook ayrı süreç: önceden başlatılır ki ilk Boşluk beklemesin (testlerde değil)
-        if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview && !elevated_one_shot {
+        if cx.global::<settings::Settings>().directlook_enabled && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !bar_preview && !one_shot {
             look::ipc::send(look::ipc::Msg::Wake, true);
         }
         // "Safely remove" / eject: let go of a drive when Windows asks (see rf_win::removal)
@@ -1834,7 +1841,7 @@ pub fn main() {
         // The last window closing ends the app (GPUI does not on its own: the process would
         // linger invisibly and swallow every later launch through the single-instance pipe).
         // With "run in the background" on, the app stays in the notification area instead.
-        if !elevated_one_shot {
+        if !one_shot {
             background::init(cx);
         }
         last_window::start_gpu_log();
