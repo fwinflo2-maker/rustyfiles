@@ -64,7 +64,8 @@ pub fn rename_preview(items: Vec<RenameInput>, mode: RenameMode, include_ext: bo
         }),
         RenameMode::PrefixSuffix { prefix, suffix } => Mode::PrefixSuffix { prefix, suffix },
     };
-    let spec = RenameSpec { mode, include_ext, existing };
+    // (the Mac app numbers clashing names the way it always has: it refuses them, so the numbering of the Windows dialog stays off)
+    let spec = RenameSpec { number_conflicts: false, number_start: 1, number_step: 1, number_digits: 1, mode, include_ext, existing };
     rename::compute(&items, &spec)
         .into_iter()
         .zip(&items)

@@ -43,6 +43,11 @@ pub enum Mode {
     FindReplace { find: String, replace: String, case_insensitive: bool, regex: bool },
     /// `{n}` / `{n:03}` counter, `{name}` stem, `{ext}` (no dot), `{date}` modified, `{created}` created, `{today}` (YYYY-MM-DD).
     Pattern { pattern: String, start: i64, step: i64 },
+    /// Directory Opus' standard wildcard rename: `old` picks parts of the name with `*` (any run of characters, the empty one
+    /// too) and `?` (one character), and the same places in `new` take what they picked, so "IMG_*" to "* holiday" turns
+    /// "IMG_0042" into "0042 holiday". `start`, `step`, `{name}`, `{ext}` and the dates work in `new` as in [`Mode::Pattern`].
+    /// A name `old` does not match keeps its name: a mask only some files fit is then harmless.
+    Wildcard { old: String, new: String, start: i64, step: i64 },
     Case(CaseKind),
     PrefixSuffix { prefix: String, suffix: String },
 }
@@ -54,11 +59,36 @@ pub struct RenameSpec {
     pub include_ext: bool,
     /// Names of sibling entries that are NOT part of the batch (collision check, case-insensitive).
     pub existing: Vec<String>,
+    /// Directory Opus' "names that clash are numbered" (its 名称冲突时自动对文件进行编号): two items that would get one name
+    /// take a number each instead of the second one being refused. Off, a clash is [`RenameError::Duplicate`] as before.
+    pub number_conflicts: bool,
+    /// The first number of such a clashing name (`001` in Directory Opus' "file numbering starts at").
+    pub number_start: i64,
+    pub number_step: i64,
+    /// How many digits the number is written with: "001" typed as the start means three.
+    pub number_digits: usize,
 }
 
 impl RenameSpec {
     pub fn new(mode: Mode) -> Self {
-        Self { mode, include_ext: false, existing: Vec::new() }
+        Self { mode, include_ext: false, existing: Vec::new(), number_conflicts: false, number_start: 1, number_step: 1, number_digits: 1 }
+    }
+
+    /// The same spec with clashing names numbered from `start`, steps of `step`, in `digits` digits.
+    pub fn numbering(mut self, start: i64, step: i64, digits: usize) -> Self {
+        self.number_conflicts = true;
+        self.number_start = start;
+        self.number_step = step;
+        self.number_digits = digits;
+        self
+    }
+
+    /// The dialog shows the same sequence that each group of clashing names starts with.
+    pub fn clash_numbers(&self) -> impl Iterator<Item = String> {
+        let digits = self.number_digits.clamp(1, 32);
+        let step = if self.number_step == 0 { 1 } else { self.number_step };
+        std::iter::successors(Some(self.number_start), move |n| n.checked_add(step))
+            .map(move |n| if n >= 0 { format!("{n:0digits$}") } else { n.to_string() })
     }
 }
 
@@ -285,7 +315,103 @@ fn numbered_groups(replace: &str, groups: usize) -> String {
     out
 }
 
-fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Result<regex::Regex, RenameError>>) -> Result<String, RenameError> {
+/// One `*` or `?` place of a mask, in the order it appears in the mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// `*`: any run of characters, the empty one too.
+    Star,
+    /// `?`: one character.
+    One,
+}
+
+/// [`Mode::Wildcard`]'s old-name mask, read once for all the items: the mask as a regular expression that has to match the
+/// whole name, and the capture group of each `*` and `?` in it.
+struct Wild {
+    re: regex::Regex,
+    slots: Vec<Slot>,
+}
+
+/// Everything but `*` and `?` is literal and escaped: a plain `(`, `[` or `+` in a file's name is a character here, not a pattern. The mask is compared without
+/// case, as Windows' own wildcards are.
+fn mask_regex(old: &str) -> Result<Wild, RenameError> {
+    let mut pat = String::with_capacity(old.len() * 2 + 8);
+    // (?is): without case, and with `.` crossing a line break too (a name may hold any character)
+    pat.push_str("(?is)^");
+    let mut slots = Vec::new();
+    let mut literal = String::new();
+    for c in old.chars() {
+        match c {
+            '*' | '?' => {
+                if !literal.is_empty() {
+                    pat.push_str(&regex::escape(&literal));
+                    literal.clear();
+                }
+                if c == '*' {
+                    pat.push_str("(.*)");
+                    slots.push(Slot::Star);
+                } else {
+                    pat.push_str("(.)");
+                    slots.push(Slot::One);
+                }
+            }
+            c => literal.push(c),
+        }
+    }
+    if !literal.is_empty() {
+        pat.push_str(&regex::escape(&literal));
+    }
+    pat.push('$');
+    let re = regex::Regex::new(&pat).map_err(|e| RenameError::BadRegex(e.to_string()))?;
+    Ok(Wild { re, slots })
+}
+
+/// The old-name mask of [`Mode::Wildcard`]; an empty mask is `*` (every name).
+fn wildcard(spec: &RenameSpec) -> Option<Result<Wild, RenameError>> {
+    let Mode::Wildcard { old, .. } = &spec.mode else { return None };
+    Some(mask_regex(if old.is_empty() { "*" } else { old }))
+}
+
+/// The capture group of the `i`-th `*` (or `?`) of the mask. A new name with more of them than the mask has takes the last of
+/// its kind again, so a typed `*` never goes back to meaning itself (a name Windows refuses).
+fn slot_group(slots: &[Slot], kind: Slot, i: usize) -> Option<usize> {
+    let of_kind = || slots.iter().enumerate().filter(|(_, s)| **s == kind).map(|(group, _)| group + 1);
+    of_kind().nth(i).or_else(|| of_kind().last())
+}
+
+/// `new` with its `*` and `?` filled in from `caps`: the n-th `*` of the new name takes the text the n-th `*` of the old name
+/// matched, the n-th `?` takes its one character. A mask without a single `*` gives a new name's `*` the whole matched name (the
+/// "and the rest" reading), and one without a `?` leaves it out rather than putting a character there.
+fn fill_mask(new: &str, slots: &[Slot], target: &str, caps: &regex::Captures<'_>) -> String {
+    let mut out = String::with_capacity(new.len() + 8);
+    let (mut stars, mut ones) = (0usize, 0usize);
+    for c in new.chars() {
+        match c {
+            '*' => {
+                match slot_group(slots, Slot::Star, stars) {
+                    Some(g) => out.push_str(caps.get(g).map_or("", |m| m.as_str())),
+                    None => out.push_str(target),
+                }
+                stars += 1;
+            }
+            '?' => {
+                if let Some(g) = slot_group(slots, Slot::One, ones) {
+                    out.push_str(caps.get(g).map_or("", |m| m.as_str()));
+                }
+                ones += 1;
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn transform(
+    item: &RenameItem,
+    idx: usize,
+    spec: &RenameSpec,
+    re: Option<&Result<regex::Regex, RenameError>>,
+    wild: Option<&Result<Wild, RenameError>>,
+) -> Result<String, RenameError> {
     let (stem, ext) = split_ext(&item.name, item.is_dir);
     let (target, tail): (&str, &str) = if spec.include_ext { (&item.name, "") } else { (stem, ext) };
     let body = match &spec.mode {
@@ -304,14 +430,18 @@ fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Resul
         Mode::Pattern { pattern, start, step } => {
             let n = start.saturating_add(step.saturating_mul(idx as i64));
             let name_tok = if spec.include_ext { item.name.as_str() } else { stem };
-            // (a date is formatted only when the pattern uses it)
-            let when = |tok: &str, ms: i64| if pattern.contains(tok) { format_date(ms) } else { String::new() };
-            let dates = Dates {
-                modified: when("{date", item.modified_ms),
-                created: when("{created", item.created_ms),
-                today: when("{today", chrono::Local::now().timestamp_millis()),
-            };
-            expand_pattern(pattern, n, name_tok, ext, &dates)
+            expand_pattern(pattern, n, name_tok, ext, &dates_for(pattern, item))
+        }
+        // `wild` holds the old-name mask, built once for all the items; the name here is not read again
+        Mode::Wildcard { new, start, step, .. } => {
+            let Some(w) = wild else { return Ok(item.name.clone()) };
+            let w = w.as_ref().map_err(Clone::clone)?;
+            let Some(caps) = w.re.captures(target) else { return Ok(item.name.clone()) };
+            let n = start.saturating_add(step.saturating_mul(idx as i64));
+            let name_tok = if spec.include_ext { item.name.as_str() } else { stem };
+            // the tokens are filled in first: text a file's own name matched is never read as a token after it
+            let filled = expand_pattern(new, n, name_tok, ext, &dates_for(new, item));
+            fill_mask(&filled, &w.slots, target, &caps)
         }
         Mode::Case(k) => {
             // The extension (when included) is never cased with locale rules: ".AVI" must
@@ -333,18 +463,33 @@ fn transform(item: &RenameItem, idx: usize, spec: &RenameSpec, re: Option<&Resul
     Ok(format!("{body}{tail}"))
 }
 
+/// The dates `pattern` asks for (YYYY-MM-DD), formatted only for the ones it uses.
+fn dates_for(pattern: &str, item: &RenameItem) -> Dates {
+    let when = |tok: &str, ms: i64| if pattern.contains(tok) { format_date(ms) } else { String::new() };
+    Dates {
+        modified: when("{date", item.modified_ms),
+        created: when("{created", item.created_ms),
+        today: when("{today", chrono::Local::now().timestamp_millis()),
+    }
+}
+
 /// Computes new names. The result has the same length/order as `items`; an unchanged name is `Ok(old)`.
 pub fn compute(items: &[RenameItem], spec: &RenameSpec) -> Vec<Result<String, RenameError>> {
     let re = find_regex(spec);
+    let wild = wildcard(spec);
     let mut out: Vec<Result<String, RenameError>> = items
         .iter()
         .enumerate()
         .map(|(i, it)| {
-            let n = transform(it, i, spec, re.as_ref())?;
+            let n = transform(it, i, spec, re.as_ref(), wild.as_ref())?;
             validate(&n)?;
             Ok(n)
         })
         .collect();
+
+    if spec.number_conflicts {
+        number_clashes(&mut out, items, spec);
+    }
 
     let mut count: HashMap<String, usize> = HashMap::new();
     for n in out.iter().flatten() {
@@ -362,6 +507,56 @@ pub fn compute(items: &[RenameItem], spec: &RenameSpec) -> Vec<Result<String, Re
         }
     }
     out
+}
+
+/// Names two items would share (or a single item sharing a sibling's name) are numbered instead of refused, the way Directory
+/// Opus does it ("names that clash are numbered"): each clash group is numbered consecutively from `start` in steps of `step`,
+/// written with the digits the user typed ("001" gives three), put before the extension, so five pictures renamed to "壁纸" become
+/// 壁纸001.jpg … 壁纸005.jpg. A number a sibling file already has, or one an earlier item of the batch took, is passed over, so
+/// nothing is overwritten.
+fn number_clashes(out: &mut [Result<String, RenameError>], items: &[RenameItem], spec: &RenameSpec) {
+    let existing_lower: HashSet<String> = spec.existing.iter().map(|s| s.to_lowercase()).collect();
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, r) in out.iter().enumerate() {
+        if let Ok(n) = r {
+            groups.entry(n.to_lowercase()).or_default().push(i);
+        }
+    }
+    let is_clash = |key: &str, g: &[usize]| g.len() > 1 || existing_lower.contains(key);
+    if groups.iter().all(|(k, g)| !is_clash(k, g)) {
+        return;
+    }
+    // (a numbered name must not land on a name of the folder or on one an item keeps)
+    let mut taken = existing_lower.clone();
+    for r in out.iter() {
+        if let Ok(n) = r {
+            let key = n.to_lowercase();
+            if groups.get(&key).is_none_or(|g| !is_clash(&key, g)) {
+                taken.insert(key);
+            }
+        }
+    }
+    let mut clashing: Vec<Vec<usize>> = groups.into_iter().filter(|(k, g)| is_clash(k, g)).map(|(_, g)| g).collect();
+    clashing.sort_by_key(|g| g[0]);
+    for group in clashing {
+        let mut numbers = spec.clash_numbers();
+        for i in group {
+            let Ok(name) = out[i].as_ref().map(Clone::clone) else { continue };
+            let (stem, ext) = split_ext(&name, items[i].is_dir);
+            let mut made = None;
+            for counter in numbers.by_ref().take(10_000) {
+                let candidate = format!("{stem}{counter}{ext}");
+                if validate(&candidate).is_ok() && !taken.contains(&candidate.to_lowercase()) {
+                    made = Some(candidate);
+                    break;
+                }
+            }
+            if let Some(c) = made {
+                taken.insert(c.to_lowercase());
+                out[i] = Ok(c);
+            }
+        }
+    }
 }
 
 /// One rename inside a single folder (names only).
@@ -681,6 +876,73 @@ mod tests {
     fn prefix_suffix() {
         let s = RenameSpec::new(Mode::PrefixSuffix { prefix: "yeni_".into(), suffix: "_v2".into() });
         assert_eq!(ok(compute(&items(&["a.txt", ".env"]), &s)), ["yeni_a_v2.txt", "yeni_.env_v2"]);
+    }
+
+    /// Directory Opus' standard wildcard rename: the old name picks with `*` and `?`, and the same places in the new name take
+    /// what they picked (the shapes the bulk rename dialog's Wildcard tab offers).
+    #[test]
+    fn wildcard_mask_picks_and_puts_back() {
+        let w = |old: &str, new: &str| RenameSpec::new(Mode::Wildcard { old: old.into(), new: new.into(), start: 1, step: 1 });
+        // the case a user came with (a screenshot of Directory Opus): every file becomes 壁纸001.jpg, 壁纸002.jpg, ...
+        assert_eq!(ok(compute(&items(&["a.jpg", "b.jpg"]), &w("*", "壁纸{n:03}"))), ["壁纸001.jpg", "壁纸002.jpg"]);
+        // two stars, each taking its own pick, and the text between them literal
+        assert_eq!(ok(compute(&items(&["trip_rome.jpg"]), &w("*_*", "* in *"))), ["trip in rome.jpg"]);
+        // ? takes one character each, also in its own order
+        assert_eq!(ok(compute(&items(&["IMG_42.png"]), &w("IMG_??", "foto-??"))), ["foto-42.png"]);
+        // a name the mask does not fit keeps its name, so one mask can cover a selection that only some of it fits
+        assert_eq!(ok(compute(&items(&["IMG_1.jpg", "khod.jpg"]), &w("IMG_*", "foto_*"))), ["foto_1.jpg", "khod.jpg"]);
+        // more places in the new name than in the mask: the last of its kind is taken again
+        assert_eq!(ok(compute(&items(&["ab"]), &w("*", "*-*-*"))), ["ab-ab-ab"]);
+        // a mask with no * gives the new name's * the whole name; a ? the mask never had leaves nothing there
+        assert_eq!(ok(compute(&items(&["ax"]), &w("?x", "*!"))), ["ax!"]);
+        // nothing typed as a mask is every name
+        assert_eq!(ok(compute(&items(&["a.txt", "b.txt"]), &w("", "{n}"))), ["1.txt", "2.txt"]);
+        // without case, as Windows' own wildcards match
+        assert_eq!(ok(compute(&items(&["img_1.jpg"]), &w("IMG_*", "foto_*"))), ["foto_1.jpg"]);
+        // with the extension renamed too the mask sees it
+        let mut s = w("*.jpg", "*.png");
+        s.include_ext = true;
+        assert_eq!(ok(compute(&items(&["a.jpg"]), &s)), ["a.png"]);
+        // text a file's own name matched is never read as a token afterwards
+        assert_eq!(ok(compute(&items(&["{n}.txt"]), &w("*", "*-x"))), ["{n}-x.txt"]);
+    }
+
+    /// Directory Opus numbers names that would clash (its "名称冲突时自动对文件进行编号"), the way a user typing one new name for
+    /// several pictures expects: "壁纸" plus the start `001` gives 壁纸001.jpg, 壁纸002.jpg, ...
+    #[test]
+    fn clashing_names_are_numbered() {
+        let w = |new: &str| RenameSpec::new(Mode::Wildcard { old: "*".into(), new: new.into(), start: 1, step: 1 }).numbering(1, 1, 3);
+        let pics = items(&["240b11e9bb.jpg", "8d191dc361.jpg", "9ea55df9f2.jpg"]);
+        assert_eq!(ok(compute(&pics, &w("壁纸"))), ["壁纸001.jpg", "壁纸002.jpg", "壁纸003.jpg"]);
+        // a number the folder already has is passed over
+        let mut s = w("壁纸");
+        s.existing = vec!["壁纸001.jpg".into()];
+        assert_eq!(ok(compute(&pics, &s)), ["壁纸002.jpg", "壁纸003.jpg", "壁纸004.jpg"]);
+        // names that do not clash are left alone, numbering or not
+        assert_eq!(ok(compute(&pics, &w("{n:03}_*"))), ["001_240b11e9bb.jpg", "002_8d191dc361.jpg", "003_9ea55df9f2.jpg"]);
+        // the counter follows the start, the step and the digits the user typed
+        let s = RenameSpec::new(Mode::Wildcard { old: "*".into(), new: "R".into(), start: 1, step: 1 }).numbering(1, 2, 2);
+        assert_eq!(ok(compute(&items(&["a.jpg", "b.jpg"]), &s)), ["R01.jpg", "R03.jpg"]);
+        // off, a clash is refused as it always was
+        let off = RenameSpec::new(Mode::Wildcard { old: "*".into(), new: "壁纸".into(), start: 1, step: 1 });
+        assert_eq!(compute(&items(&["a.jpg", "b.jpg"]), &off), vec![Err(RenameError::Duplicate), Err(RenameError::Duplicate)]);
+        // a folder (no extension) is numbered too
+        let dirs: Vec<RenameItem> = ["one", "two"].iter().map(|n| RenameItem::new(*n, true, 0)).collect();
+        let s = RenameSpec::new(Mode::Wildcard { old: "*".into(), new: "Belge".into(), start: 1, step: 1 }).numbering(1, 1, 2);
+        assert_eq!(ok(compute(&dirs, &s)), ["Belge01", "Belge02"]);
+        // a non-matching item before the clashing group does not shift the group's starting number
+        let mixed = items(&["readme.txt", "a.jpg", "b.jpg"]);
+        let s = RenameSpec::new(Mode::Wildcard { old: "*.jpg".into(), new: "壁纸".into(), start: 1, step: 1 }).numbering(1, 1, 3);
+        let mut s_ext = s;
+        s_ext.include_ext = true;
+        assert_eq!(ok(compute(&mixed, &s_ext)), ["readme.txt", "壁纸001", "壁纸002"]);
+        // a single item colliding with an existing sibling is numbered too
+        let mut single = w("壁纸");
+        single.existing = vec!["壁纸.jpg".into()];
+        assert_eq!(ok(compute(&items(&["a.jpg"]), &single)), ["壁纸001.jpg"]);
+        // step 0 still advances without stalling or duplicating
+        let zero_step = RenameSpec::new(Mode::Wildcard { old: "*".into(), new: "R".into(), start: 1, step: 1 }).numbering(1, 0, 2);
+        assert_eq!(ok(compute(&items(&["a.jpg", "b.jpg"]), &zero_step)), ["R01.jpg", "R02.jpg"]);
     }
 
     #[test]
