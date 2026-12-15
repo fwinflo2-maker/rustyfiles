@@ -13,13 +13,17 @@
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcessId, INFINITE, OpenEventW, ReleaseMutex, ResetEvent, SetEvent,
-    SYNCHRONIZATION_SYNCHRONIZE, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentProcessId, INFINITE, OpenEventW, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex, ResetEvent, SetEvent, SYNCHRONIZATION_SYNCHRONIZE,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::core::PCWSTR;
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+};
+use windows::core::{PCWSTR, PWSTR, w};
 
 const REVEAL_EVENT: &str = "Local\\rustyfiles.glass.reveal.v1";
 const REVEAL_DONE_EVENT: &str = "Local\\rustyfiles.glass.reveal.done.v1";
@@ -28,6 +32,122 @@ const MAXIMUM_WAIT_OBJECTS: usize = 64;
 
 /// Safety cap for how long an engine stays revealed if the snip process crashes before dropping [`RevealGuard`].
 pub(super) const REVEAL_TIMEOUT: Duration = Duration::from_millis(500);
+/// Hold grace after an external screenshot tool closes or loses focus before restoring `WDA_EXCLUDEFROMCAPTURE`.
+pub(super) const EXTERNAL_REVEAL_HOLD: Duration = Duration::from_millis(750);
+/// Hold duration after an immediate pre-capture hotkey pulse (`Win+Shift+S` beside Explorer or `PrintScreen`).
+pub(super) const EXTERNAL_PULSE_HOLD: Duration = Duration::from_millis(1500);
+
+/// Whether the process executable basename belongs to a screenshot or snipping tool that we should temporarily reveal to.
+pub(super) fn is_snip_process_name(exe_name: &str) -> bool {
+    matches!(
+        exe_name.to_ascii_lowercase().as_str(),
+        "snippingtool.exe"
+            | "screensketch.exe"
+            | "screenclippinghost.exe"
+            | "sharex.exe"
+            | "greenshot.exe"
+            | "lightshot.exe"
+            | "snipaste.exe"
+            | "flameshot.exe"
+            | "picpick.exe"
+            | "gyazo.exe"
+    )
+}
+
+/// Whether the window class belongs to Windows Snipping Tool or Screen Clipping overlays.
+pub(super) fn is_snip_window_class(class: &str) -> bool {
+    matches!(
+        class.to_ascii_lowercase().as_str(),
+        "microsoft-windows-snippertoolbar"
+            | "microsoft-windows-tablet-snippertoolbar"
+            | "microsoft-windows-snippercaptureform"
+            | "microsoft-windows-tablet-snippercaptureform"
+            | "microsoft-windows-snippereditor"
+            | "microsoft-windows-tablet-snippereditor"
+            | "screenclippinghost"
+    )
+}
+
+/// Pure state transition for external-snip capture reveal with a brief hold grace window after the tool closes or loses focus.
+pub(super) fn external_reveal_step(
+    currently_revealed: bool,
+    hold_until: Option<Instant>,
+    snip_active: bool,
+    now: Instant,
+    hold: Duration,
+) -> (bool, Option<Instant>) {
+    if snip_active {
+        let target = now + hold;
+        let next_until = hold_until.map_or(target, |prev| prev.max(target));
+        (true, Some(next_until))
+    } else if currently_revealed && hold_until.is_some_and(|t| now < t) {
+        (true, hold_until)
+    } else {
+        (false, None)
+    }
+}
+
+fn window_class_name(hwnd: HWND) -> Option<String> {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+}
+
+fn process_basename(hwnd: HWND) -> Option<String> {
+    let mut pid = 0u32;
+    unsafe {
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
+            return None;
+        }
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(proc);
+        if !ok || len == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        Some(path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string())
+    }
+}
+
+fn is_visible_non_iconic_class(class: PCWSTR) -> bool {
+    let Ok(h) = (unsafe { FindWindowW(class, PCWSTR::null()) }) else {
+        return false;
+    };
+    !h.is_invalid() && unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+/// Whether Windows Snipping Tool, Snip & Sketch (`ScreenClippingHost` / `ScreenSketch`), or another recognized screenshot tool is
+/// actively taking or focusing a capture right now.
+pub(super) fn is_external_snip_active() -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_invalid() {
+        if window_class_name(fg).is_some_and(|c| is_snip_window_class(&c)) {
+            return true;
+        }
+        if let Some(exe) = process_basename(fg) {
+            if is_snip_process_name(&exe) {
+                return true;
+            }
+            if exe.eq_ignore_ascii_case("ApplicationFrameHost.exe")
+                && let Ok(child) = unsafe { FindWindowExW(Some(fg), None, w!("Windows.UI.Core.CoreWindow"), PCWSTR::null()) }
+                && !child.is_invalid()
+                && process_basename(child).is_some_and(|c| is_snip_process_name(&c))
+            {
+                return true;
+            }
+        }
+    }
+    // Also detect Windows 10 Snipping Tool's capture/toolbar and ScreenClippingHost overlays directly when active alongside another
+    // foreground window (never the background SnipperEditor window, so leaving the editor open lets live glass resume).
+    is_visible_non_iconic_class(w!("Microsoft-Windows-SnipperToolbar"))
+        || is_visible_non_iconic_class(w!("Microsoft-Windows-Tablet-SnipperToolbar"))
+        || is_visible_non_iconic_class(w!("Microsoft-Windows-SnipperCaptureForm"))
+        || is_visible_non_iconic_class(w!("Microsoft-Windows-Tablet-SnipperCaptureForm"))
+        || is_visible_non_iconic_class(w!("ScreenClippingHost"))
+}
 
 fn wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -35,6 +155,17 @@ fn wide_z(s: &str) -> Vec<u16> {
 
 fn ack_event_name(pid: u32) -> Vec<u16> {
     wide_z(&format!("Local\\rustyfiles.glass.revealed.v1.{pid}"))
+}
+
+fn ext_pulse_event_name(pid: u32) -> Vec<u16> {
+    wide_z(&format!("Local\\rustyfiles.glass.extpulse.v1.{pid}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevealMsg {
+    Start,
+    End,
+    ExternalPulse,
 }
 
 #[derive(Clone, Copy)]
@@ -70,17 +201,24 @@ pub(super) struct AffinityReveal {
     reveal: RawHandle,
     done: RawHandle,
     ack: RawHandle,
+    ext_pulse: RawHandle,
     stop: RawHandle,
     watcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl AffinityReveal {
     pub(super) fn start() -> Option<Self> {
+        let pid = unsafe { GetCurrentProcessId() };
         let reveal_name = wide_z(REVEAL_EVENT);
         let done_name = wide_z(REVEAL_DONE_EVENT);
-        let ack_name = ack_event_name(unsafe { GetCurrentProcessId() });
-        Self::start_with_names(&reveal_name, &done_name, &ack_name, REVEAL_TIMEOUT, |start| {
-            let cmd = if start { super::Cmd::RevealStart } else { super::Cmd::RevealEnd };
+        let ack_name = ack_event_name(pid);
+        let ext_pulse_name = ext_pulse_event_name(pid);
+        Self::start_with_names(&reveal_name, &done_name, &ack_name, &ext_pulse_name, REVEAL_TIMEOUT, |msg| {
+            let cmd = match msg {
+                RevealMsg::Start => super::Cmd::RevealStart,
+                RevealMsg::End => super::Cmd::RevealEnd,
+                RevealMsg::ExternalPulse => super::Cmd::ExternalRevealPulse,
+            };
             super::send_if_running(cmd);
         })
     }
@@ -89,8 +227,9 @@ impl AffinityReveal {
         reveal_name: &[u16],
         done_name: &[u16],
         ack_name: &[u16],
+        ext_pulse_name: &[u16],
         timeout: Duration,
-        on_event: impl Fn(bool) + Send + 'static,
+        on_event: impl Fn(RevealMsg) + Send + 'static,
     ) -> Option<Self> {
         let reveal = match unsafe { CreateEventW(None, true, false, PCWSTR(reveal_name.as_ptr())) } {
             Ok(h) => RawHandle::from_handle(h),
@@ -116,10 +255,21 @@ impl AffinityReveal {
                 return None;
             }
         };
+        let ext_pulse = match unsafe { CreateEventW(None, false, false, PCWSTR(ext_pulse_name.as_ptr())) } {
+            Ok(h) => RawHandle::from_handle(h),
+            Err(e) => {
+                log::warn!("glass: cannot create external reveal pulse event: {e}");
+                ack.close();
+                done.close();
+                reveal.close();
+                return None;
+            }
+        };
         let stop = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
             Ok(h) => RawHandle::from_handle(h),
             Err(e) => {
                 log::warn!("glass: cannot create reveal stop event: {e}");
+                ext_pulse.close();
                 ack.close();
                 done.close();
                 reveal.close();
@@ -131,17 +281,24 @@ impl AffinityReveal {
         let watcher = std::thread::Builder::new()
             .name("rf-glass-reveal-watch".into())
             .spawn(move || {
-                let wait_req = [stop.as_handle(), reveal.as_handle()];
+                let wait_req = [stop.as_handle(), reveal.as_handle(), ext_pulse.as_handle()];
                 let wait_done = [stop.as_handle(), done.as_handle()];
                 loop {
                     let r = unsafe { WaitForMultipleObjects(&wait_req, false, INFINITE) };
-                    if r == WAIT_OBJECT_0 || r.0 != WAIT_OBJECT_0.0 + 1 {
+                    if r == WAIT_OBJECT_0 {
                         break;
                     }
-                    on_event(true);
+                    if r.0 == WAIT_OBJECT_0.0 + 2 {
+                        on_event(RevealMsg::ExternalPulse);
+                        continue;
+                    }
+                    if r.0 != WAIT_OBJECT_0.0 + 1 {
+                        break;
+                    }
+                    on_event(RevealMsg::Start);
                     let fin = unsafe { WaitForMultipleObjects(&wait_done, false, timeout_ms) };
                     if fin == WAIT_OBJECT_0 {
-                        on_event(false);
+                        on_event(RevealMsg::End);
                         break;
                     }
                     if fin.0 != WAIT_OBJECT_0.0 + 1 {
@@ -150,12 +307,12 @@ impl AffinityReveal {
                             let _ = ResetEvent(reveal.as_handle());
                         }
                     }
-                    on_event(false);
+                    on_event(RevealMsg::End);
                 }
             })
             .ok()?;
 
-        Some(Self { reveal, done, ack, stop, watcher: Some(watcher) })
+        Some(Self { reveal, done, ack, ext_pulse, stop, watcher: Some(watcher) })
     }
 
     pub(super) fn set_acknowledged(&self, on: bool) {
@@ -177,6 +334,7 @@ impl Drop for AffinityReveal {
             let _ = ResetEvent(self.ack.as_handle());
         }
         self.stop.close();
+        self.ext_pulse.close();
         self.ack.close();
         self.done.close();
         self.reveal.close();
@@ -337,27 +495,69 @@ pub fn reveal_for_capture() -> RevealGuard {
     RevealGuard { reveal: Some(reveal), done: Some(done), mutex: Some(mutex) }
 }
 
+/// Immediately wakes every active `CaptureMode::Affinity` HyperGlass process to lift `WDA_EXCLUDEFROMCAPTURE` briefly so an incoming
+/// external screenshot hotkey (`Win+Shift+S` beside Explorer, `PrintScreen`) captures Rustyfiles windows instead of black rectangles.
+pub fn pulse_external_reveal() {
+    super::send_if_running(super::Cmd::ExternalRevealPulse);
+    for pid in super::crossproc::marked_pids() {
+        let name = ext_pulse_event_name(pid);
+        if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
+            unsafe {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn unique_names(tag: &str) -> (Vec<u16>, Vec<u16>, Vec<u16>) {
+    fn unique_names(tag: &str) -> (Vec<u16>, Vec<u16>, Vec<u16>, Vec<u16>) {
         let pid = unsafe { GetCurrentProcessId() };
         let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1);
         (
             wide_z(&format!("Local\\rustyfiles.glass.test.{tag}.reveal.{pid}.{suffix}")),
             wide_z(&format!("Local\\rustyfiles.glass.test.{tag}.done.{pid}.{suffix}")),
             wide_z(&format!("Local\\rustyfiles.glass.test.{tag}.ack.{pid}.{suffix}")),
+            wide_z(&format!("Local\\rustyfiles.glass.test.{tag}.extpulse.{pid}.{suffix}")),
         )
     }
 
     #[test]
+    fn recognizes_snipping_processes_and_window_classes() {
+        assert!(is_snip_process_name("SnippingTool.exe"));
+        assert!(is_snip_process_name("ScreenClippingHost.exe"));
+        assert!(is_snip_process_name("ScreenSketch.exe"));
+        assert!(is_snip_process_name("ShareX.exe"));
+        assert!(!is_snip_process_name("explorer.exe"));
+        assert!(is_snip_window_class("Microsoft-Windows-SnipperToolbar"));
+        assert!(is_snip_window_class("ScreenClippingHost"));
+        assert!(!is_snip_window_class("CabinetWClass"));
+    }
+
+    #[test]
+    fn external_reveal_holds_through_grace_window_then_restores() {
+        let t0 = Instant::now();
+        let hold = Duration::from_millis(750);
+        let (on, until) = external_reveal_step(false, None, true, t0, hold);
+        assert!(on);
+        assert_eq!(until, Some(t0 + hold));
+        let (on, _) = external_reveal_step(on, until, false, t0 + Duration::from_millis(500), hold);
+        assert!(on);
+        let (on, until) = external_reveal_step(on, until, false, t0 + Duration::from_millis(800), hold);
+        assert!(!on);
+        assert!(until.is_none());
+    }
+
+    #[test]
     fn watcher_wakes_on_reveal_and_ends_immediately_on_done() {
-        let (reveal_name, done_name, ack_name) = unique_names("ok");
+        let (reveal_name, done_name, ack_name, ext_name) = unique_names("ok");
         let (tx, rx) = mpsc::channel();
-        let state = AffinityReveal::start_with_names(&reveal_name, &done_name, &ack_name, Duration::from_secs(2), move |start| {
-            let _ = tx.send(start);
+        let state = AffinityReveal::start_with_names(&reveal_name, &done_name, &ack_name, &ext_name, Duration::from_secs(2), move |msg| {
+            let _ = tx.send(msg);
         })
         .expect("start affinity reveal");
 
@@ -372,7 +572,7 @@ mod tests {
             let _ = ResetEvent(done.as_handle());
             SetEvent(req.as_handle()).expect("signal reveal");
         }
-        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(true));
+        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(RevealMsg::Start));
 
         state.set_acknowledged(true);
         assert_eq!(unsafe { WaitForSingleObject(ack.as_handle(), 100) }, WAIT_OBJECT_0);
@@ -382,7 +582,7 @@ mod tests {
             ResetEvent(req.as_handle()).expect("reset reveal");
             SetEvent(done.as_handle()).expect("signal done");
         }
-        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(false));
+        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(RevealMsg::End));
         assert!(t0.elapsed() < Duration::from_millis(150), "end notification must wake immediately, not wait for timeout");
 
         state.set_acknowledged(false);
@@ -394,11 +594,29 @@ mod tests {
     }
 
     #[test]
-    fn watcher_times_out_and_clears_stuck_request() {
-        let (reveal_name, done_name, ack_name) = unique_names("timeout");
+    fn watcher_wakes_on_external_pulse() {
+        let (reveal_name, done_name, ack_name, ext_name) = unique_names("ext");
         let (tx, rx) = mpsc::channel();
-        let _state = AffinityReveal::start_with_names(&reveal_name, &done_name, &ack_name, Duration::from_millis(80), move |start| {
-            let _ = tx.send(start);
+        let _state = AffinityReveal::start_with_names(&reveal_name, &done_name, &ack_name, &ext_name, Duration::from_secs(2), move |msg| {
+            let _ = tx.send(msg);
+        })
+        .expect("start affinity reveal");
+
+        let pulse = RawHandle::from_handle(unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ext_name.as_ptr())) }.expect("ext"));
+        unsafe {
+            SetEvent(pulse.as_handle()).expect("signal ext pulse");
+        }
+        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(RevealMsg::ExternalPulse));
+        assert!(rx.recv_timeout(Duration::from_millis(40)).is_err(), "auto-reset pulse fires once");
+        pulse.close();
+    }
+
+    #[test]
+    fn watcher_times_out_and_clears_stuck_request() {
+        let (reveal_name, done_name, ack_name, ext_name) = unique_names("timeout");
+        let (tx, rx) = mpsc::channel();
+        let _state = AffinityReveal::start_with_names(&reveal_name, &done_name, &ack_name, &ext_name, Duration::from_millis(80), move |msg| {
+            let _ = tx.send(msg);
         })
         .expect("start affinity reveal");
 
@@ -406,8 +624,8 @@ mod tests {
         unsafe {
             SetEvent(req.as_handle()).expect("signal reveal");
         }
-        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(true));
-        assert_eq!(rx.recv_timeout(Duration::from_millis(300)), Ok(false));
+        assert_eq!(rx.recv_timeout(Duration::from_millis(200)), Ok(RevealMsg::Start));
+        assert_eq!(rx.recv_timeout(Duration::from_millis(300)), Ok(RevealMsg::End));
         assert_ne!(unsafe { WaitForSingleObject(req.as_handle(), 0) }, WAIT_OBJECT_0, "timed-out reveal event must be cleared");
         // No second spurious start after timeout cleared the request.
         assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());

@@ -104,7 +104,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
 
-pub use reveal::{RevealGuard, reveal_for_capture};
+pub use reveal::{RevealGuard, pulse_external_reveal, reveal_for_capture};
 
 /// What a window's glass is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -374,6 +374,8 @@ pub(crate) enum Cmd {
     RevealStart,
     /// Cross-process snip reveal ended: restore `WDA_EXCLUDEFROMCAPTURE`, flush DWM, and resume capture.
     RevealEnd,
+    /// Immediate pre-capture pulse for an external screenshot hotkey (`Win+Shift+S` beside Explorer or `PrintScreen`).
+    ExternalRevealPulse,
 }
 
 impl Cmd {
@@ -394,6 +396,7 @@ impl Cmd {
             Cmd::ScanNow => "scan",
             Cmd::RevealStart => "reveal_start",
             Cmd::RevealEnd => "reveal_end",
+            Cmd::ExternalRevealPulse => "external_reveal_pulse",
         }
     }
 }
@@ -417,9 +420,15 @@ static LENSES_SENT: Mutex<BTreeMap<(isize, u8), LensSpec>> = Mutex::new(BTreeMap
 static LOOK: Mutex<LookParams> = Mutex::new(LookParams::DEFAULT);
 /// True while `CaptureMode::Affinity` has temporarily lifted `WDA_EXCLUDEFROMCAPTURE` for Rustyfiles's own snip capture.
 static REVEALING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True while `CaptureMode::Affinity` has temporarily lifted `WDA_EXCLUDEFROMCAPTURE` for an external screenshot tool.
+static EXTERNAL_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn is_revealing() -> bool {
-    REVEALING.load(Ordering::Acquire)
+    REVEALING.load(Ordering::Acquire) || EXTERNAL_REVEALED.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_external_revealed(on: bool) {
+    EXTERNAL_REVEALED.store(on, Ordering::Release);
 }
 
 pub(crate) fn set_revealing(on: bool) {

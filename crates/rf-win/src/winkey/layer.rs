@@ -47,6 +47,7 @@ use crate::switcher::hook::{LLKHF_ALTDOWN, RawKey, VK_LMENU, VK_MENU, VK_RMENU, 
 
 /// The Esc key.
 const VK_ESCAPE: u32 = 0x1B;
+const VK_SNAPSHOT: u32 = 0x2C;
 
 /// Which tracked keys reached the system, one flag each.
 #[derive(Clone, Copy, Debug, Default)]
@@ -268,7 +269,15 @@ impl KeyLayer {
                     self.shared.post(Posted::WinCombo(c));
                     taken = true;
                 }
+                WinOutcome::Combo(super::machine::Combo::Snip) if win_key => {
+                    // Beside Explorer, Win+Shift+S passes untouched to Windows' ScreenClippingHost.
+                    // Signal a passive reveal pulse so affinity HyperGlass windows lift exclusion before it captures.
+                    self.shared.post(Posted::ExternalSnip);
+                }
                 _ => {}
+            }
+            if k.down && !k.injected() && k.vk == VK_SNAPSHOT && win_key {
+                self.shared.post(Posted::ExternalSnip);
             }
             if !self.win.any_down() {
                 self.combo_masked = false;
@@ -1503,7 +1512,7 @@ mod tests {
 
     #[test]
     fn beside_explorer_win_shift_s_is_explorers_and_passes() {
-        // the chords are not ours (an Explorer shell answers them itself): no swallow, no mask, no post
+        // the chords are not ours (an Explorer shell answers them itself): no swallow, no mask; only a passive glass reveal pulse
         let mut r = rig_with(true, false, false);
         r.win_down(VK_LWIN);
         r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
@@ -1512,7 +1521,7 @@ mod tests {
         r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
         r.win_up(VK_LWIN);
         assert_eq!(r.mask.sent(), 0);
-        assert_eq!(r.posted(), vec![]);
+        assert_eq!(r.posted(), vec![Posted::ExternalSnip]);
         // and with the Windows-key setting off altogether it is not looked at either
         let mut off = rig_with(false, false, false);
         off.shared.set_combos(true);
