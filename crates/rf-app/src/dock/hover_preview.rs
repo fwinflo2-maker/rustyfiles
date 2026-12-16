@@ -22,6 +22,10 @@
 //! runs from there. Closed, nothing runs. There is no easing: DWM draws the pictures at full strength, so a fading card would show its
 //! picture first.
 //!
+//! PEEK (issue 1957): resting on a card shows its window on the screen and the others as glass, as the taskbar does
+//! (`rf_win::dock::peek`, its timing a machine of its own). The screen comes back when the pointer leaves the cards, a card is clicked,
+//! the cards change or the preview closes.
+//!
 //! THE WINDOWS OF THE APP are held as `winops::WinRef` (handle and process), taken when the pointer comes onto the icon: a card is
 //! drawn, activated or closed only while its handle still belongs to the process it was seen in.
 
@@ -37,6 +41,7 @@ use gpui_kit::*;
 use rf_win::dock::island;
 use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
+use rf_win::dock::peek;
 use rf_win::dock::preview::{self, Input, Layout, Machine, Output};
 use rf_win::dock::winops::{self, WinRef};
 use rf_win::dock::DockApp;
@@ -424,6 +429,11 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
             return false;
         }
     }
+    // (the same for the cards: a peek ends when the pointer is off them, whatever the toolkit reported)
+    if let (Some(handle), Some((scale, _, _))) = (cx.try_global::<PreviewHost>().and_then(|h| h.made.as_ref().map(|m| m.handle)), popup_win::anchor_basis(cx)) {
+        let pointer = geo::cursor().filter(|&(x, y)| rect.contains(x, y)).map(|(x, y)| ((x - rect.left) as f32 / scale, (y - rect.top) as f32 / scale));
+        let _ = handle.update(cx, |v, _, cx| v.peek_pointer(pointer, cx));
+    }
     // the windows that are gone: the list shrinks and the preview is made again from it
     let host = host_g(cx);
     let before = host.refs.len();
@@ -458,6 +468,11 @@ fn activate_window(win: WinRef, cx: &mut App) {
         }
     });
     feed(Input::Click, cx);
+}
+
+/// Read at each card's hover, so the switch works on a preview that is already open.
+fn peek_on(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_none_or(|s| s.dock_preview_peek)
 }
 
 /// Read at the click, so the switch works on a preview that is already open.
@@ -496,6 +511,10 @@ pub struct PreviewView {
     thumbs: Option<ThumbSet<Dwm>>,
     pictures: Vec<Picture>,
     hover: Option<usize>,
+    /// When a card's window is shown on the screen (issue 1957), on the clock `peek_t0`; `peek_timer` sleeps until its next deadline.
+    peek: peek::Machine,
+    peek_t0: Instant,
+    peek_timer: Option<Task<()>>,
 }
 
 impl PreviewView {
@@ -514,12 +533,16 @@ impl PreviewView {
             thumbs: None,
             pictures: Vec::new(),
             hover: None,
+            peek: peek::Machine::new(),
+            peek_t0: Instant::now(),
+            peek_timer: None,
         }
     }
 
     /// New cards: whatever pictures the last ones had are let go first (DWM thumbnails are unregistered before the window moves or
     /// changes size, and registered again once it has).
     fn set_cards(&mut self, cards: Vec<Card>, layout: Layout, icon: Option<Arc<RenderImage>>, icon_small: Option<Arc<RenderImage>>, scale: f32, cx: &mut Context<Self>) {
+        self.peek_stop();
         self.thumbs = None;
         self.pictures.clear();
         self.cards = cards;
@@ -573,6 +596,7 @@ impl PreviewView {
 
     /// Hidden: the pictures are unregistered and the glass comes off.
     fn on_hidden(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.peek_stop();
         self.thumbs = None;
         self.pictures.clear();
         self.popup = None;
@@ -586,6 +610,18 @@ impl PreviewView {
     }
 
     fn hover_card(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {
+        if let Some(win) = self.cards.get(i).map(|c| c.win.hwnd) {
+            let now = self.peek_t0.elapsed().as_millis() as u64;
+            let act = if !on {
+                self.peek.leave(now, win)
+            } else if peek_on(cx) {
+                self.peek.enter(now, win)
+            } else {
+                self.peek.stop()
+            };
+            peek::apply(act, self.hwnd);
+            self.peek_rearm(cx);
+        }
         if on {
             if self.hover != Some(i) {
                 self.hover = Some(i);
@@ -595,6 +631,44 @@ impl PreviewView {
             self.hover = None;
             cx.notify();
         }
+    }
+
+    /// Sleeps until the peek machine's next deadline, if it has one. A new hover replaces the sleep.
+    fn peek_rearm(&mut self, cx: &mut Context<Self>) {
+        let now = self.peek_t0.elapsed().as_millis() as u64;
+        self.peek_timer = self.peek.deadline().map(|due| {
+            let wait = due.saturating_sub(now);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                let _ = this.update(cx, |v, cx| {
+                    let now = v.peek_t0.elapsed().as_millis() as u64;
+                    // (only a window that still belongs to the program its card was made for: a handle reused by another is not shown)
+                    let act = match v.peek.tick(now) {
+                        peek::Act::Show(h) if !v.cards.iter().any(|c| c.win.hwnd == h && c.win.is_still()) => v.peek.stop(),
+                        a => a,
+                    };
+                    peek::apply(act, v.hwnd);
+                    v.peek_rearm(cx);
+                });
+            })
+        });
+    }
+
+    /// The open preview's look read the pointer (logical px inside the window, `None` outside it): off the cards, the peek ends as at a
+    /// card's leave.
+    fn peek_pointer(&mut self, pointer: Option<(f32, f32)>, cx: &mut Context<Self>) {
+        if pointer.and_then(|p| self.layout.card_at(p)).is_some_and(|i| i < self.cards.len()) {
+            return;
+        }
+        let now = self.peek_t0.elapsed().as_millis() as u64;
+        peek::apply(self.peek.off_cards(now), self.hwnd);
+        self.peek_rearm(cx);
+    }
+
+    /// The screen comes back now (a click, new cards, the preview closing).
+    fn peek_stop(&mut self) {
+        self.peek_timer = None;
+        peek::apply(self.peek.stop(), self.hwnd);
     }
 }
 
@@ -693,8 +767,9 @@ impl Render for PreviewView {
                         .child(Icon::new(L::X).size(px(12.)).text_color(if hot { text } else { secondary }))
                         // the press is the x's: the card under it took the click as its own, brought the window forward and closed
                         // the preview, and the x never got it; the window closed only at a second try (issue 132)
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
+                            this.peek_stop();
                             close_window(win);
                         })),
                 );
@@ -710,10 +785,14 @@ impl Render for PreviewView {
                     .when(hot, |d| d.bg(card_hot))
                     .cursor_pointer()
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_card(i, *on, cx)))
-                    .on_click(cx.listener(move |_, _, _, cx| activate_window(win, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.peek_stop();
+                        activate_window(win, cx)
+                    }))
                     // on the release, as the taskbar does
-                    .on_mouse_up(MouseButton::Middle, cx.listener(move |_, _, _, cx| {
+                    .on_mouse_up(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
                         if middle_closes(cx) {
+                            this.peek_stop();
                             close_window(win);
                         }
                     }))
