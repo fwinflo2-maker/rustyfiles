@@ -969,6 +969,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Denetleniyor…", "Checking…"),
     ("rustyfiles güncel.", "rustyfiles is up to date."),
     ("İndiriliyor:", "Downloading:"),
+    ("Güncelleme hazırlanıyor: {v}", "Preparing update: {v}"),
+    ("Paket hazırlanıyor…", "Preparing the package…"),
     ("Yeni sürüm hazır:", "New version ready:"),
     ("Yeniden başlatınca uygulanır.", "It is applied when you restart."),
     ("Denetlenemedi:", "Could not check:"),

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use velopack::sources::GithubSource;
-use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
+use velopack::{UpdateCheck, UpdateInfo, UpdateManager, UpdateProgress, VelopackApp};
 
 pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
@@ -147,6 +147,8 @@ pub enum State {
     Available(String),
     /// Version and percent downloaded.
     Downloading(String, u8),
+    /// Delta packages are being assembled by the updater.
+    Preparing(String),
     /// Downloaded: applied on restart (or at the next start anyway).
     Ready(String),
     Failed(String),
@@ -231,7 +233,19 @@ pub fn ready_since() -> Option<std::time::Instant> {
 
 /// A check or download is running (the About page redraws while this is true).
 pub fn busy() -> bool {
-    matches!(state(), State::Checking | State::Downloading(..))
+    matches!(
+        state(),
+        State::Checking | State::Downloading(..) | State::Preparing(..)
+    )
+}
+
+fn progress_state(version: &str, progress: UpdateProgress) -> State {
+    match progress {
+        UpdateProgress::Downloading(pct) => {
+            State::Downloading(version.to_string(), pct.clamp(0, 100) as u8)
+        }
+        UpdateProgress::Preparing => State::Preparing(version.to_string()),
+    }
 }
 
 /// `RUSTYFILES_FAKE_UPDATE=1` (test copies): check, download 0→100 % and "ready" without a network,
@@ -479,12 +493,11 @@ pub fn download_available() {
 fn fetch(um: &UpdateManager, info: UpdateInfo) {
     let v = info.TargetFullRelease.Version.clone();
     set(State::Downloading(v.clone(), 0));
-    // Velopack reports 0–100 on a channel; mirror it into the state while it downloads
-    let (tx, rx) = std::sync::mpsc::channel::<i16>();
+    let (tx, rx) = std::sync::mpsc::channel::<UpdateProgress>();
     let pv = v.clone();
     let progress = std::thread::spawn(move || {
-        for pct in rx {
-            set(State::Downloading(pv.clone(), pct.clamp(0, 100) as u8));
+        for event in rx {
+            set(progress_state(&pv, event));
         }
     });
     let result = um.download_updates(&info, Some(tx));
@@ -674,7 +687,23 @@ fn first_start_defaults(cx: &mut gpui_kit::App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{DAY_MS, build_stamp, donate_answered, donate_due, is_beta, star_due, takes_betas, takes_over_at_first_start, within};
+    use super::{
+        DAY_MS, State, build_stamp, donate_answered, donate_due, is_beta, progress_state, star_due,
+        takes_betas, takes_over_at_first_start, within,
+    };
+    use velopack::UpdateProgress;
+
+    #[test]
+    fn delta_patch_progress_is_reported_as_preparing_not_downloading() {
+        assert_eq!(
+            progress_state("1.3.0-beta.1", UpdateProgress::Preparing),
+            State::Preparing("1.3.0-beta.1".into())
+        );
+        assert_eq!(
+            progress_state("1.3.0-beta.1", UpdateProgress::Downloading(70)),
+            State::Downloading("1.3.0-beta.1".into(), 70)
+        );
+    }
 
     #[test]
     fn the_build_stamp_reads_year_first() {

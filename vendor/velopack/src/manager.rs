@@ -14,6 +14,15 @@ use crate::{
     Error,
 };
 
+/// Progress reported while downloading or preparing an update package.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UpdateProgress {
+    /// Download percentage, from 0 to 100.
+    Downloading(i16),
+    /// A downloaded delta package is being assembled.
+    Preparing,
+}
+
 /// Configure how the update process should wait before applying updates.
 pub enum ApplyWaitMode {
     /// NOT RECOMMENDED: Will not wait for any process before continuing. This could result in the update process being
@@ -402,7 +411,11 @@ impl UpdateManager {
     ///   this method will attempt to unpack and prepare them.
     /// - If there is no delta update available, or there is an error preparing delta
     ///   packages, this method will fall back to downloading the full version of the update.
-    pub fn download_updates(&self, update: &UpdateInfo, progress: Option<Sender<i16>>) -> Result<(), Error> {
+    pub fn download_updates(
+        &self,
+        update: &UpdateInfo,
+        progress: Option<Sender<UpdateProgress>>,
+    ) -> Result<(), Error> {
         let _mutex = &self.inner.locator.try_get_exclusive_lock()?;
         let name = &update.TargetFullRelease.FileName;
         let packages_dir = &self.inner.locator.get_packages_dir();
@@ -441,16 +454,12 @@ impl UpdateManager {
             info!("Beginning delta update process.");
             if self.download_and_apply_delta_updates(update, &partial_file, progress.clone()).is_err() {
                 info!("Falling back to full update...");
-                self.inner
-                    .source
-                    .download_release_entry(&update.TargetFullRelease, &partial_file, progress)?;
+                self.download_release_entry(&update.TargetFullRelease, &partial_file, progress.clone())?;
                 self.verify_package_checksum(&partial_file, &update.TargetFullRelease)?;
                 info!("Successfully downloaded file: '{:?}'", partial_file);
             }
         } else {
-            self.inner
-                .source
-                .download_release_entry(&update.TargetFullRelease, &partial_file, progress)?;
+            self.download_release_entry(&update.TargetFullRelease, &partial_file, progress)?;
             self.verify_package_checksum(&partial_file, &update.TargetFullRelease)?;
             info!("Successfully downloaded file: '{:?}'", partial_file);
         }
@@ -483,7 +492,32 @@ impl UpdateManager {
         Ok(())
     }
 
-    fn download_and_apply_delta_updates(&self, update: &UpdateInfo, output_file: &PathBuf, progress: Option<Sender<i16>>) -> Result<(), Error> {
+    fn download_release_entry(
+        &self,
+        asset: &VelopackAsset,
+        path: &Path,
+        progress: Option<Sender<UpdateProgress>>,
+    ) -> Result<(), Error> {
+        let Some(progress) = progress else {
+            return self.inner.source.download_release_entry(asset, path, None);
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<i16>();
+        let forward = std::thread::spawn(move || {
+            for percent in rx {
+                let _ = progress.send(UpdateProgress::Downloading(percent));
+            }
+        });
+        let result = self.inner.source.download_release_entry(asset, path, Some(tx));
+        let _ = forward.join();
+        result
+    }
+
+    fn download_and_apply_delta_updates(
+        &self,
+        update: &UpdateInfo,
+        output_file: &PathBuf,
+        progress: Option<Sender<UpdateProgress>>,
+    ) -> Result<(), Error> {
         let packages_dir = self.inner.locator.get_packages_dir();
         let base_release_path = packages_dir.join(&update.BaseRelease.as_ref().unwrap().FileName);
 
@@ -508,7 +542,7 @@ impl UpdateManager {
                 let step = i as f64;
                 let t = std::thread::spawn(move || {
                     for p in rx {
-                        let _ = overall.send(((step + p.clamp(0, 100) as f64 / 100.0) / count * 70.0) as i16);
+                        let _ = overall.send(UpdateProgress::Downloading(((step + p.clamp(0, 100) as f64 / 100.0) / count * 70.0) as i16));
                     }
                 });
                 (tx, t)
@@ -525,7 +559,7 @@ impl UpdateManager {
             fs::rename(&partial_file, &delta_file)?;
             debug!("Successfully downloaded file: '{}'", delta.FileName);
             if let Some(progress) = &progress {
-                let _ = progress.send(((i as f64 / update.DeltasToTarget.len() as f64) * 70.0) as i16);
+                let _ = progress.send(UpdateProgress::Downloading(((i as f64 / update.DeltasToTarget.len() as f64) * 70.0) as i16));
             }
 
             args.push("--delta".into());
@@ -535,7 +569,7 @@ impl UpdateManager {
         info!("Applying {} patches to {:?}.", update.DeltasToTarget.len(), output_file);
 
         if let Some(progress) = &progress {
-            let _ = progress.send(70);
+            let _ = progress.send(UpdateProgress::Preparing);
         }
 
         let output = std::process::Command::new(self.inner.locator.get_update_path()).args(args).output()?;
@@ -548,7 +582,7 @@ impl UpdateManager {
         }
 
         if let Some(progress) = &progress {
-            let _ = progress.send(100);
+            let _ = progress.send(UpdateProgress::Downloading(100));
         }
         Ok(())
     }
