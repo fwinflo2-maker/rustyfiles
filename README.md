@@ -515,6 +515,11 @@ cd rustyfiles
 `cargo run --release -p rf-app --bin rustyfiles` starts it without installing. The macOS app lives in `macos/` and
 `crates/rf-mac`, outside the Windows workspace.
 
+For macOS release packaging, [DMGOptimizer](https://github.com/RightFS/DMGOptimizer) is an optional tool
+for making smaller installer images. In a test on the rustyfiles v1.2.2 DMG, its `--quick` mode reduced
+the download size by 35.45% (20,597,033 to 13,296,192 bytes). Results vary by image. If used for a release,
+recompress before signing and notarizing the DMG: rewriting the image doesn't preserve its container signature.
+
 </details>
 
 **Questions or ideas?** Come say hi on [Discord](https://discord.gg/rustyfiles), or visit
