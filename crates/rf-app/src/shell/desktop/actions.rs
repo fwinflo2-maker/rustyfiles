@@ -169,16 +169,20 @@ impl DesktopView {
             return self.refuse(why, cx);
         }
         let Some(b) = self.backend.clone() else { return };
-        crate::recycle_view::confirm_empty(window, cx, move |_| {
+        crate::recycle_view::confirm_empty(window, cx, move |cx| {
             let b = b.clone();
-            let spawned = std::thread::Builder::new().name("rf-op-empty-bin".into()).spawn(move || {
-                if let Err(e) = empty_bin_job(&SystemBin, &|| b.items.refresh_virtuals()) {
-                    log::info!("desktop: the Recycle Bin was not emptied: {e}");
-                }
-            });
-            if let Err(e) = spawned {
-                log::warn!("desktop: could not start emptying the Recycle Bin: {e}");
-            }
+            cx.spawn(async move |cx| {
+                cx.background_spawn(async move {
+                    if let Err(e) = empty_bin_job(&SystemBin, &|| b.items.refresh_virtuals()) {
+                        log::info!("desktop: the Recycle Bin was not emptied: {e}");
+                    }
+                })
+                .await;
+                // an open Recycle Bin page shows it empty too (issue 3193: only the icon was read again here. The sidebar menu
+                // already tells every open page through `reload_bins`)
+                let _ = cx.update(|cx| crate::workspace::reload_bins(cx));
+            })
+            .detach();
         });
     }
 
