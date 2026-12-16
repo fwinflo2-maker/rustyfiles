@@ -4613,6 +4613,9 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("hide-shortcut-ext", p, s.hide_shortcut_extensions, |s, v| s.hide_shortcut_extensions = v),
         ));
     }
+    v.push(card(p, L::Image, t!("Görüntü dizilerini grupla"),
+        Some(t!("Dosya işlemleri yalnızca ilk kareye uygulanır. Tüm kareler için gruplamayı kapatın.")),
+        sw("group-sequences", p, s.group_sequences, |s, v| s.group_sequences = v)));
     v.push(card(p, L::Image, t!("Küçük resimleri göster"), None, sw("thumbs", p, s.show_thumbnails, |s, v| s.show_thumbnails = v)));
     if s.show_thumbnails {
         v.push(card(p, L::List, t!("Liste düzeninde de küçük resim göster"), None, sw("thumbs-list", p, s.list_thumbnails, |s, v| s.list_thumbnails = v)));

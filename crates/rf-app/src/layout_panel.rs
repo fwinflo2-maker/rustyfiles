@@ -211,6 +211,13 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 window.refresh();
             }),
         ))
+        .child(row(
+            t!("Görüntü dizilerini grupla"),
+            crate::settings_view::switch("lt-sequences", p, s.group_sequences, move |window, cx| {
+                crate::settings::update(cx, |s| s.group_sequences = !s.group_sequences);
+                window.refresh();
+            }),
+        ))
         .when(list_shown, |d| {
             d.child(row(
                 t!("Listeyi sütun sütun doldur"),

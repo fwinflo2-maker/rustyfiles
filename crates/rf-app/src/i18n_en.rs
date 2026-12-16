@@ -1,6 +1,12 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Eksik kareler", "Missing frames"),
+    ("Döngü", "Loop"),
+    ("İleri geri", "Ping-pong"),
+    ("Bir kez", "Once"),
+    ("Görüntü dizilerini grupla", "Group image sequences"),
+    ("Dosya işlemleri yalnızca ilk kareye uygulanır. Tüm kareler için gruplamayı kapatın.", "File actions affect only the first frame. Turn grouping off to access every frame."),
     ("Yapıştırılan resmin biçimi", "Format of the pasted picture"),
     ("Panodaki resim dosya olarak yapıştırıldığında kaydedileceği biçim. PNG kayıpsız; JPG ve WebP daha küçük dosya verir.", "The format a picture from the clipboard is saved in when it is pasted as a file. PNG is lossless; JPG and WebP give smaller files."),
     ("Sistem özniteliği", "System attribute"),

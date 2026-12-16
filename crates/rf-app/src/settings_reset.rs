@@ -195,7 +195,7 @@ const FIELD_NAMES: &[&str] = &[
     "hg_refraction", "hg_saturation", "hg_surface", "hg_freeze_behind", "font", "text_percent", 
     "seasonal_decor", "seasonal_notice", "seasonal_strip_seen", "show_toolbar", "show_statusbar", 
     "statusbar_media_duration", "sync_layout", "default_sort", "default_sort_desc", "default_sort_then", 
-    "default_group", "folders_first", "files_first", "columns", "show_system_files", 
+    "default_group", "folders_first", "files_first", "columns", "group_sequences", "show_system_files",
     "show_dot_files", "show_thumbnails", "list_thumbnails", "windows_placeholder_icons", 
     "windows_preview_icons", "bookmarks_bar", "bookmarks_live_drag", "bookmarks_bar_tab_height", 
     "show_overlays", "show_checkboxes", "state_api", "single_click", "open_folders_in_new_tab", 
@@ -262,7 +262,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::AppearanceHome, &["home_hidden", "home_split_drives", "recent_arrivals"]),
     (Sub::Tabs, &["ctrl_9_last_tab", "ctrl_number_tabs", "focus_new_tab", "last_tab_close", "launch_in_new_window", "new_tab_address", "new_tab_folder", "new_tab_opens", "pages_in_new_tab", "sessions_in_this_window", "tab_close_buttons", "tab_shows_path", "tab_terminal_button", "tabs_fit_names", "tabs_reach_top"]),
     (Sub::TwinPane, &["dual_pane_close", "dual_pane_new_tabs", "dual_pane_paths", "dual_pane_split", "dual_pane_tab_titles", "dual_pane_vertical", "reveal_single_pane"]),
-    (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "heatmap", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
+    (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "group_sequences", "heatmap", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
     (Sub::FilesLayout, &["columns", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "default_grid_size", "default_group", "default_row_size", "default_sort", "default_sort_desc", "default_sort_then", "default_view", "files_first", "folders_first", "list_columns_first", "list_item_width", "sync_layout"]),
     (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "type_to_filter", "type_to_search"]),
     (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_several_in_place", "warn_extension_change"]),
@@ -325,6 +325,16 @@ mod tests {
     }
 
     /// A reset puts a page's fields back and leaves the rest: a field of another page, and the language, stay.
+    #[test]
+    fn only_the_files_display_page_resets_sequence_grouping() {
+        let mut s = Settings::default();
+        s.group_sequences = true;
+        reset_fields(&mut s, Sub::FilesLayout);
+        assert!(s.group_sequences);
+        reset_fields(&mut s, Sub::FilesView);
+        assert!(!s.group_sequences);
+    }
+
     #[test]
     fn a_pages_reset_puts_its_fields_back_and_keeps_the_rest() {
         let mut s = Settings::default();

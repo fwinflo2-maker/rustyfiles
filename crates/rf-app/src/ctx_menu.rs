@@ -1074,6 +1074,9 @@ fn layout_items(me: &Me, mode: ViewMode, style: crate::folder_view::GridStyle, c
         // (Photos after the grid and Columns last, the order Ctrl+wheel goes through them, issue 1710)
         layout(t!("Fotoğraflar"), L::Images, ViewMode::Grid, GridStyle::Photos, "Ctrl+Shift+6"),
         layout(t!("Sütunlar"), L::Columns3, ViewMode::Columns, GridStyle::Tiles, "Ctrl+Shift+3"),
+        Item::action(t!("Görüntü dizilerini grupla"), icon(L::Images), |_, cx| {
+            crate::settings::update(cx, |s| s.group_sequences = !s.group_sequences);
+        }).checked(cx.global::<crate::settings::Settings>().group_sequences),
     ]
 }
 

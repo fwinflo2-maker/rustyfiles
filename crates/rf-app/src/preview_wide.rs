@@ -20,7 +20,7 @@ impl Preview {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         // (the same decisions as the pane at the right: a Windows handler, our player, else the thumbnail or the icon)
         let real = self.real_of(&path);
-        let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
+        let handler = self.sequence.is_none() && !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
         let video_on = playable && video && !self.occluded && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
@@ -30,7 +30,7 @@ impl Preview {
         let has_block = text.is_some() || has_extra;
         let kind = if has_block {
             VisualKind::Compact
-        } else if handler || (playable && video) {
+        } else if self.sequence.is_some() || handler || (playable && video) {
             VisualKind::Wide
         } else if playable {
             // audio: the player bar stands under the picture and needs a box wide enough for it
@@ -53,7 +53,11 @@ impl Preview {
         // ---- the picture, and under it the player bar
         let bar_h = if playable { 36. + 8. } else { 0. };
         let (vw, vh) = (inner.visual_w, (inner.visual_h - bar_h).max(40.));
-        let visual: AnyElement = if video_on {
+        let visual: AnyElement = if let Some((_, view)) = &self.sequence {
+            let view = view.clone();
+            self.hide_host();
+            div().w(px(vw)).h(px(vh)).flex_shrink_0().rounded(theme::RADIUS).overflow_hidden().child(view).into_any_element()
+        } else if video_on {
             let me = cx.entity().downgrade();
             let hp = path.clone();
             div()
@@ -134,8 +138,9 @@ impl Preview {
                 .children(rows[r.clone()].iter().map(|(k, v)| prop_row(&p, k, v.clone())))
         });
         // a name too long for its line is cut with an ellipsis; its whole is in a tooltip
-        let full_name = SharedString::from(crate::rtl::display_text(&e.name));
-        let cut = pp::name_may_be_cut(e.name.chars().count(), if has_block { info_w } else { inner.props_w });
+        let name = self.sequence.as_ref().map_or(&*e.name, |(name, _)| name.as_str());
+        let full_name = SharedString::from(crate::rtl::display_text(name));
+        let cut = pp::name_may_be_cut(name.chars().count(), if has_block { info_w } else { inner.props_w });
         let info = v_flex()
             .id("pv-wide-info")
             .min_w_0()

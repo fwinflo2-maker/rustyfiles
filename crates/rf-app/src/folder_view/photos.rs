@@ -87,8 +87,8 @@ pub(super) enum LineKind {
     Header(SharedString, usize),
     /// `(visible index, x, width)` of each picture, drawn `height` high.
     Pics { items: Vec<(usize, f32, f32)>, height: f32 },
-    /// `(visible index, x)` of each small tile of what is not a picture.
-    Others { items: Vec<(usize, f32)> },
+    /// `(visible index, x, width)` of each named tile, including grouped sequences.
+    Others { items: Vec<(usize, f32, f32)> },
 }
 
 pub(super) struct Line {
@@ -129,7 +129,7 @@ pub(super) fn sections(rows: &[super::Row], count: usize) -> Vec<Section> {
 
 /// The layout of `sections` for a view `width` wide: `is_pic` says which items are pictures, `aspect` gives a picture's shape
 /// (a square until its thumbnail's is known) and `target_h` is the height a row aims for. Pure.
-pub(super) fn layout(sections: &[Section], count: usize, is_pic: impl Fn(usize) -> bool, aspect: impl Fn(usize) -> f32, width: f32, target_h: f32) -> Layout {
+pub(super) fn layout(sections: &[Section], count: usize, is_pic: impl Fn(usize) -> bool, aspect: impl Fn(usize) -> f32, width: f32, target_h: f32, tile_width: impl Fn(usize) -> f32) -> Layout {
     let mut lines: Vec<Line> = Vec::new();
     let mut total = 0;
     let mut order = Vec::with_capacity(count);
@@ -160,10 +160,19 @@ pub(super) fn layout(sections: &[Section], count: usize, is_pic: impl Fn(usize) 
             order.extend(pics[row.start..row.end].iter().copied());
             push(LineKind::Pics { items, height }, units, &mut lines);
         }
-        let per_row = (((width + GAP) / (OTHER_W + GAP)).floor() as usize).max(1);
-        for chunk in others.chunks(per_row) {
-            let items = chunk.iter().enumerate().map(|(k, &vi)| (vi, k as f32 * (OTHER_W + GAP))).collect();
-            order.extend(chunk.iter().copied());
+        let mut items = Vec::new();
+        let mut x = 0.;
+        for vi in others {
+            let w = tile_width(vi).max(OTHER_W).min(width.max(OTHER_W));
+            if !items.is_empty() && x + w > width {
+                push(LineKind::Others { items: std::mem::take(&mut items) }, (OTHER_PITCH / UNIT) as usize, &mut lines);
+                x = 0.;
+            }
+            items.push((vi, x, w));
+            order.push(vi);
+            x += w + GAP;
+        }
+        if !items.is_empty() {
             push(LineKind::Others { items }, (OTHER_PITCH / UNIT) as usize, &mut lines);
         }
     }
@@ -209,7 +218,7 @@ impl Layout {
         match kind {
             LineKind::Header(..) => None,
             LineKind::Pics { items, .. } => items.iter().find(|i| i.0 == vi).map(|i| (i.1, i.2)),
-            LineKind::Others { items } => items.iter().find(|i| i.0 == vi).map(|i| (i.1, OTHER_W)),
+            LineKind::Others { items } => items.iter().find(|i| i.0 == vi).map(|i| (i.1, i.2)),
         }
     }
 
@@ -226,7 +235,7 @@ impl Layout {
             let cands: Vec<(usize, f32, f32)> = match &line.kind {
                 LineKind::Header(..) => continue,
                 LineKind::Pics { items, .. } => items.clone(),
-                LineKind::Others { items } => items.iter().map(|&(v, x)| (v, x, OTHER_W)).collect(),
+                LineKind::Others { items } => items.clone(),
             };
             return cands
                 .iter()
@@ -246,7 +255,7 @@ impl Layout {
             let spans: Vec<(usize, f32, f32)> = match &line.kind {
                 LineKind::Header(..) => continue,
                 LineKind::Pics { items, .. } => items.clone(),
-                LineKind::Others { items } => items.iter().map(|&(v, x)| (v, x, OTHER_W)).collect(),
+                LineKind::Others { items } => items.clone(),
             };
             out.extend(spans.into_iter().filter(|&(_, sx, sw)| sx <= x.end && sx + sw >= x.start).map(|s| s.0));
         }
@@ -316,8 +325,17 @@ mod tests {
             Section { header: Some(("A".into(), 3)), items: vec![0, 1, 2] },
             Section { header: Some(("B".into(), 3)), items: vec![3, 4, 5] },
         ];
-        let l = layout(&secs, 6, |vi| vi != 2 && vi != 5, |_| 1.5, 1000., 200.);
+        let l = layout(&secs, 6, |vi| vi != 2 && vi != 5, |_| 1.5, 1000., 200., |_| OTHER_W);
         (secs, l)
+    }
+
+    #[test]
+    fn sequence_tiles_wrap_and_keep_their_whole_hit_area() {
+        let secs = [Section { header: None, items: vec![0, 1, 2] }];
+        let l = layout(&secs, 3, |_| false, |_| 1., 350., 120., |i| if i == 1 { 240. } else { OTHER_W });
+        assert_eq!(l.hit(2.0..4.0, 295.0..310.0), [1]);
+        assert_eq!(l.hit(110.0..120.0, 5.0..15.0), [2]);
+        assert_eq!(l.vertical(1, true), 2);
     }
 
     #[test]
@@ -325,7 +343,7 @@ mod tests {
         let (_, l) = sample();
         assert_eq!(l.order, vec![0, 1, 2, 3, 4, 5]);
         let (secs, _) = sample();
-        let l = layout(&secs, 6, |vi| vi != 0 && vi != 3, |_| 1.5, 1000., 200.);
+        let l = layout(&secs, 6, |vi| vi != 0 && vi != 3, |_| 1.5, 1000., 200., |_| OTHER_W);
         assert_eq!(l.order, vec![1, 2, 0, 4, 5, 3]);
         assert_eq!(l.pos_of[0], 2);
     }
