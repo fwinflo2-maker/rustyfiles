@@ -9,10 +9,12 @@
 
 use std::path::{Path, PathBuf};
 
+use windows::Win32::Foundation::ERROR_CANCELLED;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
-    FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
+    FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation,
+    IShellItem, SHCreateItemFromParsingName,
 };
 use windows::core::PCWSTR;
 
@@ -145,6 +147,13 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
     }
 }
 
+/// The user said "No" (or closed the window, or pressed Esc) to a question of the engine's own (issue 2832: a file too large for
+/// the Recycle Bin gets "permanently delete?"): `ERROR_CANCELLED` comes from the cancelled call, `COPYENGINE_E_USER_CANCELLED`
+/// from the item's own result.
+fn declined(hr: HRESULT) -> bool {
+    hr == ERROR_CANCELLED.to_hresult() || hr == COPYENGINE_E_USER_CANCELLED
+}
+
 /// A delete or a move with the shell's error windows off (`FOF_NOERRORUI`). When items another program holds were left, the app is
 /// asked (`Tracker::in_use`, its own "in use" window, which may close those programs) and the items still there are tried again;
 /// when other items failed (one that needs administrator rights), the ones still there go once more through the engine with its own
@@ -162,6 +171,12 @@ fn quietly(
         let r = run(&items, FOF_NOERRORUI.0 as u32, tracker.clone());
         let failures = std::mem::take(&mut *tracker.failures.lock().unwrap());
         if failures.is_empty() || tracker.cancel.load(Ordering::Relaxed) {
+            return r;
+        }
+        // The user said "No" to the engine's own question (issue 2832: a file too large for the Recycle Bin is asked "permanently
+        // delete?", and "No" or a closed window came back here to be retried with "yes to all" below: the file was deleted for
+        // good). A decline is final: what is left stays where it is. (`Ok(false)` is the engine's "operations were aborted".)
+        if matches!(&r, Ok(false)) || failures.iter().any(|(h, _)| declined(*h)) {
             return r;
         }
         let left: Vec<PathBuf> = items.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned().collect();
@@ -197,6 +212,24 @@ pub fn delete(paths: &[PathBuf], permanent: bool) -> anyhow::Result<bool> {
 /// The engine part of every delete. With no shell: a permanent delete is our own parallel delete alone (what it cannot remove is an
 /// error that says so), the Recycle Bin is refused.
 fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
+    // An item named like a device (`nul`) is removed here by its `\\?\` name: neither the engine nor a plain file call reaches it
+    // ([`device_named`]). Only for a permanent delete: the Recycle Bin cannot take such an item.
+    let rest: Vec<PathBuf>;
+    let paths = if permanent && paths.iter().any(|p| device_named(p)) {
+        for p in paths.iter().filter(|p| device_named(p)) {
+            remove_device_named(p)?;
+            if let Some(dir) = p.parent() {
+                crate::shell::notify_updated(dir);
+            }
+        }
+        rest = paths.iter().filter(|p| !device_named(p)).cloned().collect();
+        if rest.is_empty() {
+            return Ok(true);
+        }
+        &rest[..]
+    } else {
+        paths
+    };
     let op_kind = if permanent { Op::PermanentDelete } else { Op::RecycleDelete };
     if guard::plan(op_kind, guard::shell_present()) == Plan::Own {
         let threads = crate::fastdelete::threads_for(paths);
@@ -221,9 +254,40 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
     };
     // The pass with the engine's own windows, for what needs administrator rights, asks no second "Are you sure?": the first pass
     // asked it already (issue 1498: a permanent delete in C:\ asked it twice before Windows' admin window and UAC). The elevation
-    // prompt stays (FOFX_SHOWELEVATIONPROMPT), only the confirmation is answered.
-    let retry = FOF_NOCONFIRMATION.0 as u32 | FOFX_SHOWELEVATIONPROMPT.0;
+    // prompt stays (FOFX_SHOWELEVATIONPROMPT), only the confirmation is answered. That "no second question" is for a permanent
+    // delete only (issue 2832): a delete to the Recycle Bin that failed — the bin will not take an item, and Windows asks
+    // "permanently delete?" — must keep the question, because "yes to all" here was deleting for good what the user only wanted
+    // recycled, also after they had answered "No" (or closed the window) once already.
+    let confirm = if permanent { FOF_NOCONFIRMATION.0 as u32 } else { 0 };
+    let retry = confirm | FOFX_SHOWELEVATIONPROMPT.0;
     if tracker.in_use.is_some() { quietly(paths.to_vec(), Held::Delete, retry, tracker, run) } else { run(paths, 0, tracker) }
+}
+
+/// Whether Windows reads the full path `p` as a device instead of the file of that name: `C:\x\nul` means `\\.\nul` (on Windows 10
+/// also `con`, `aux`, `com1`…, with or without an extension). Such a file can exist all the same (made by its `\\?\` name: a
+/// script's `> nul` run in Git Bash leaves one), and then no plain file call and no shell item reaches it: it was listed and could
+/// not be deleted. Asked of Windows itself, as the names differ between its versions. Reads no disk.
+pub fn device_named(p: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::GetFullPathNameW;
+    let w = wide(p);
+    let (dev, verbatim): (Vec<u16>, Vec<u16>) = (r"\\.\".encode_utf16().collect(), r"\\?\".encode_utf16().collect());
+    // (a path that is a device's or a `\\?\` one already says what it means; a shell name or an FTP address is no path)
+    if !p.is_absolute() || w.starts_with(&dev) || w.starts_with(&verbatim) {
+        return false;
+    }
+    // a device's name is short (`\\.\CONIN$`): a longer answer does not fit and is not one
+    let mut full = [0u16; 16];
+    let n = unsafe { GetFullPathNameW(PCWSTR(w.as_ptr()), Some(&mut full), None) } as usize;
+    n > 0 && n < full.len() && full.starts_with(&dev)
+}
+
+/// Removes an item [`device_named`] for good, by its `\\?\` name, which Windows takes as written.
+fn remove_device_named(p: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut w = crate::wide::long_path(p);
+    w.pop(); // NUL
+    let p = PathBuf::from(std::ffi::OsString::from_wide(&w));
+    if std::fs::symlink_metadata(&p)?.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }
 }
 
 pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
@@ -425,6 +489,9 @@ pub struct Tracker {
     /// shows its own "in use" window (it may close the programs) and answers whether to try them again. Without it, the shell's own
     /// "File In Use" window comes up as before.
     pub in_use: Option<Box<dyn Fn(&[PathBuf], Held) -> bool + Send + Sync>>,
+    /// Asked (on the worker thread, blocking) before a copy that does not fit: the destination, the bytes needed and the bytes free.
+    /// Without it the copy starts anyway.
+    pub no_room: Option<Box<dyn Fn(&Path, u64, u64) -> NoRoom + Send + Sync>>,
     /// Gives the operation's card a new title (from any thread), when the work turns out to be other than it said: a recycle
     /// that Windows does as a permanent delete (issue 1442).
     pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
@@ -454,6 +521,15 @@ pub enum Held {
     Move,
 }
 
+/// The answer to [`Tracker::no_room`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoRoom {
+    /// Look at the free space again.
+    Retry,
+    Anyway,
+    Cancel,
+}
+
 impl Tracker {
     pub fn set_verify(&self, v: crate::fastcopy::Verify) {
         self.verify.store(v as u8, Ordering::Relaxed);
@@ -479,6 +555,7 @@ impl Tracker {
             ask: None,
             failures: Default::default(),
             in_use: None,
+            no_room: None,
             retitle: None,
         }
     }
@@ -673,6 +750,17 @@ pub(crate) mod probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_core::HRESULT;
+
+    /// Issue 2832: the engine's "permanently delete?" answered "No" must be known from a failure worth retrying (an item another
+    /// program holds, one that needs administrator rights), or the retry deleted the file for good.
+    #[test]
+    fn a_decline_is_known_from_other_failures() {
+        assert!(declined(ERROR_CANCELLED.to_hresult()));
+        assert!(declined(COPYENGINE_E_USER_CANCELLED));
+        assert!(!declined(HRESULT(0x80070020_u32 as i32))); // a sharing violation: another program has the item
+        assert!(!declined(HRESULT(0x80070005_u32 as i32))); // access denied: the elevation prompt is for it
+    }
 
     #[test]
     fn unique() {
@@ -716,6 +804,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// A file called `nul` (made by its `\\?\` name) was listed and could not be deleted: its plain path means the NUL device.
+    #[test]
+    fn a_file_named_like_a_device_is_deleted_for_good() {
+        let d = scratch("device-name");
+        let nul = d.join("nul");
+        let verbatim = PathBuf::from(format!(r"\\?\{}", nul.display()));
+        std::fs::write(&verbatim, b"x").unwrap();
+        std::fs::write(d.join("nulx.txt"), b"x").unwrap();
+        assert!(device_named(&nul));
+        assert!(!device_named(&d.join("nulx.txt")) && !device_named(&d) && !device_named(&verbatim));
+        assert!(!device_named(Path::new(r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\nul")));
+        assert!(std::fs::remove_file(&nul).is_err() && verbatim.exists(), "a plain delete does not reach it");
+        assert!(delete_tracked(std::slice::from_ref(&nul), true, quiet_tracker()).unwrap());
+        assert!(!verbatim.exists());
+        assert!(d.join("nulx.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

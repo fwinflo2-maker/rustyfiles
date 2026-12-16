@@ -33,8 +33,11 @@ pub const LAUNCH_ARG: &str = "--quick-search";
 const WIDTH: f32 = 680.;
 const ROW_H: f32 = 46.;
 /// How tall the list grows at most before it scrolls, in rows: what the default numbers of results need (4 apps, 7 files,
-/// 3 bookmarks and the web row: 15 rows, and about two more for the section titles), so only a raised number of files scrolls.
+/// 3 bookmarks and the web row: 15 rows), so only a raised number of files scrolls. The section titles have their own room
+/// ([`TITLE_H`]): counting them as result rows would hide entries when the number of files is raised (issue 2287).
 const LIST_ROWS: f32 = 17.;
+/// The height of a section title over its rows (`render`: text_xs, 8 above and 4 below).
+const TITLE_H: f32 = 28.;
 /// What a match on an app's program file name is worth less than the same match on its display name.
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
@@ -66,7 +69,7 @@ pub fn disable_hotkey() {
 /// This process registers the hotkey: the one rustyfiles (not DirectLook, not a test copy). `RUSTYFILES_QUICK_HOTKEY=1` lets a test
 /// copy hold it like the real one (a copy the user tries the next version with, while the installed app is not running); without it a
 /// test copy never takes the user's hotkey.
-fn hotkey_owner() -> bool {
+pub(crate) fn hotkey_owner() -> bool {
     let test_copy = std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some() || std::env::var_os("RUSTYFILES_INSTANCE").is_some();
     !crate::background::DIRECTLOOK_PROCESS.load(std::sync::atomic::Ordering::Relaxed)
         && !NO_HOTKEY.load(std::sync::atomic::Ordering::Relaxed)
@@ -166,6 +169,113 @@ pub fn init(cx: &mut App) {
 static APPS: Mutex<Option<(Instant, Arc<Vec<rf_win::apps::App>>)>> = Mutex::new(None);
 /// One enumeration at a time (each keystroke's search would start its own).
 static LISTING: Mutex<()> = Mutex::new(());
+/// Flipped when a Start Menu `Programs` folder changes so the next Start/HyperSearch read gets the new app (issue 2662).
+static APPS_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static APPS_WATCHES: std::sync::OnceLock<Vec<rf_win::watch::DirWatch>> = std::sync::OnceLock::new();
+
+fn start_menu_program_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(d) = dirs::data_dir() {
+        dirs.push(d.join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Some(d) = std::env::var_os("ProgramData") {
+        dirs.push(PathBuf::from(d).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    dirs
+}
+
+fn ensure_apps_watches() {
+    APPS_WATCHES.get_or_init(|| {
+        let mut out = Vec::new();
+        for dir in start_menu_program_dirs() {
+            if !dir.is_dir() {
+                continue;
+            }
+            match rf_win::watch::watch_dir_tree(&dir, Duration::from_millis(500), invalidate_apps) {
+                Ok(w) => out.push(w),
+                Err(e) => log::warn!("quick search: Start menu folder {} not watched: {e}", dir.display()),
+            }
+        }
+        out
+    });
+}
+
+fn invalidate_apps() {
+    if APPS_DIRTY.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("quick-search-refresh-apps".into())
+        .spawn(|| {
+            let before = apps_if_read();
+            if let Some(now) = refresh_apps_now()
+                && before.is_none_or(|b| *b != *now)
+            {
+                tell_apps_changed();
+            }
+            for wait in START_MENU_REREADS {
+                std::thread::sleep(wait);
+                read_apps_once_more();
+            }
+        })
+        .ok();
+}
+
+/// Issue 2662: the shell's AppsFolder shows a change in the Start menu's folders only some seconds later (measured on Windows 11: about
+/// 3.4 s for an added shortcut, 3.9 s for a removed one), so the read made right after the change usually returns the old list, and
+/// a removed app stayed listed until `APPS_STALE`. The list is read again after these pauses (about 2.5, 5.5 and 14.5 s after the
+/// change); a read that finds the same list changes nothing.
+const START_MENU_REREADS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(3), Duration::from_secs(9)];
+
+/// Reads "All apps" and, when it differs from the list held, keeps it and tells the listeners.
+fn read_apps_once_more() {
+    let _one = LISTING.lock().unwrap();
+    let Ok(l) = read_apps() else { return };
+    if l.is_empty() {
+        return;
+    }
+    let mut cached = APPS.lock().unwrap();
+    if cached.as_ref().is_some_and(|(_, old)| **old == l) {
+        return;
+    }
+    *cached = Some((Instant::now(), Arc::new(l)));
+    drop(cached);
+    tell_apps_changed();
+}
+
+/// Who wants to hear that "All apps" changed after a change in the Start menu's folders (an open Start panel).
+static APPS_LISTENERS: Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>> = Mutex::new(Vec::new());
+
+/// Told each time "All apps" was read again and differs, because a program's shortcut came or went.
+pub(crate) fn apps_changed() -> futures::channel::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    APPS_LISTENERS.lock().unwrap().push(tx);
+    rx
+}
+
+fn tell_apps_changed() {
+    log::info!("quick search: the Start menu changed, All apps read again ({} apps)", apps_if_read().map_or(0, |l| l.len()));
+    APPS_LISTENERS.lock().unwrap().retain(|tx| tx.unbounded_send(()).is_ok());
+}
+
+fn refresh_apps_now() -> Option<Arc<Vec<rf_win::apps::App>>> {
+    let _one = LISTING.lock().unwrap();
+    if !APPS_DIRTY.load(std::sync::atomic::Ordering::Acquire)
+        && let Some((at, list)) = APPS.lock().unwrap().clone()
+        && at.elapsed() <= APPS_STALE
+    {
+        return Some(list);
+    }
+    match read_apps() {
+        Ok(l) if !l.is_empty() => {
+            let list = Arc::new(l);
+            *APPS.lock().unwrap() = Some((Instant::now(), list.clone()));
+            APPS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+            Some(list)
+        }
+        _ => None,
+    }
+}
 
 /// Reads "All apps" from the shell. In the dock process this runs on the one shell thread that pumps messages: a worker thread that
 /// asks the shell becomes an apartment that never pumps, and several of those asking at once hang the shell (see `rf_win::sta::call`).
@@ -186,9 +296,11 @@ pub(crate) fn apps_if_read() -> Option<Arc<Vec<rf_win::apps::App>>> {
 /// "All apps": cached; a stale list is served while a fresh one is read. Blocks while the very first list is read (a second to
 /// start with): not on the UI thread.
 pub(crate) fn apps() -> Arc<Vec<rf_win::apps::App>> {
+    ensure_apps_watches();
+    let dirty = APPS_DIRTY.load(std::sync::atomic::Ordering::Acquire);
     let cached = APPS.lock().unwrap().clone();
     match cached {
-        Some((at, list)) => {
+        Some((at, list)) if !dirty => {
             if at.elapsed() > APPS_STALE {
                 *APPS.lock().unwrap() = Some((Instant::now(), list.clone()));
                 std::thread::spawn(|| {
@@ -199,21 +311,8 @@ pub(crate) fn apps() -> Arc<Vec<rf_win::apps::App>> {
             }
             list
         }
-        None => {
-            let _one = LISTING.lock().unwrap();
-            if let Some((_, list)) = APPS.lock().unwrap().clone() {
-                return list;
-            }
-            match read_apps() {
-                Ok(l) if !l.is_empty() => {
-                    let list = Arc::new(l);
-                    *APPS.lock().unwrap() = Some((Instant::now(), list.clone()));
-                    list
-                }
-                // not cached: the shell may not be ready yet, the next search asks again
-                _ => Arc::new(Vec::new()),
-            }
-        }
+        Some((_, fallback)) => refresh_apps_now().unwrap_or(fallback),
+        None => refresh_apps_now().unwrap_or_else(|| Arc::new(Vec::new())),
     }
 }
 
@@ -669,14 +768,36 @@ pub(crate) fn score_folded(n: &str, q: &str, initials: bool) -> Option<i32> {
     if let Some(i) = n.find(q) {
         return Some(400 - (i as i32).min(100) + short / 2);
     }
-    if !initials {
-        return None;
+    if initials {
+        // initials: each query letter starts a word, in order
+        let starts: Vec<char> = n.char_indices().filter(|(i, _)| is_start(*i)).map(|(_, c)| c).collect();
+        let mut it = starts.iter();
+        if q.chars().all(|qc| it.any(|&c| c == qc)) && q.chars().count() >= 2 {
+            return Some(300 + short / 2);
+        }
     }
-    // initials: each query letter starts a word, in order
-    let starts: Vec<char> = n.char_indices().filter(|(i, _)| is_start(*i)).map(|(_, c)| c).collect();
-    let mut it = starts.iter();
-    if q.chars().all(|qc| it.any(|&c| c == qc)) && q.chars().count() >= 2 {
-        return Some(300 + short / 2);
+    // A query typed with spaces still finds a name written as one word. Issue 2395.
+    // The spaces go out of the query and the name loses its separators. The match
+    // must start where a word of the name starts so it stays below every older match.
+    if q.chars().any(char::is_whitespace) {
+        let want: Vec<char> = q.chars().filter(|c| !c.is_whitespace()).collect();
+        if want.len() >= 2 {
+            let mut flat: Vec<char> = Vec::new();
+            let mut word_start: Vec<bool> = Vec::new();
+            let mut after_separator = true;
+            for c in n.chars() {
+                if c.is_alphanumeric() {
+                    flat.push(c);
+                    word_start.push(after_separator);
+                    after_separator = false;
+                } else {
+                    after_separator = true;
+                }
+            }
+            if flat.windows(want.len()).enumerate().any(|(i, w)| word_start[i] && w == want.as_slice()) {
+                return Some(200 + short / 2);
+            }
+        }
     }
     None
 }
@@ -755,6 +876,7 @@ pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
         WebSearch::Google => format!("https://www.google.com/search?q={enc}"),
         WebSearch::Bing => format!("https://www.bing.com/search?q={enc}"),
         WebSearch::DuckDuckGo => format!("https://duckduckgo.com/?q={enc}"),
+        WebSearch::Brave => format!("https://search.brave.com/search?q={enc}"),
         WebSearch::Yandex => format!("https://yandex.com/search/?text={enc}"),
     }
 }
@@ -764,6 +886,7 @@ pub(crate) fn engine_name(engine: WebSearch) -> &'static str {
         WebSearch::Google => "Google",
         WebSearch::Bing => "Bing",
         WebSearch::DuckDuckGo => "DuckDuckGo",
+        WebSearch::Brave => "Brave Search",
         WebSearch::Yandex => "Yandex",
     }
 }
@@ -1494,7 +1617,7 @@ impl QuickSearch {
                 let name = file_name(path);
                 let e = rf_core::Entry::new(&name, if *dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File }, 0, 0, 0, 0);
                 let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                self.images.update(cx, |c, cx| c.icon(&parent, &e, cx))
+                self.images.update(cx, |c, cx| c.icon_sized(&parent, &e, crate::image_cache::ICON_PX, cx))
             }
             _ => None,
         };
@@ -1522,6 +1645,13 @@ impl QuickSearch {
 
 fn img_el(i: Arc<RenderImage>) -> impl IntoElement {
     gpui_kit::img(i).size(px(28.)).object_fit(ObjectFit::Contain)
+}
+
+/// How tall the result list may grow: the screen sets one limit and [`LIST_ROWS`] the other, and the
+/// section titles get room on top of the rows, so a raised entry count still shows [`LIST_ROWS`]
+/// results instead of fewer (issue 2287).
+fn list_height(max_h: f32, notes: f32, titles: usize) -> f32 {
+    (max_h - 61. - 31. - notes).min(ROW_H * LIST_ROWS + TITLE_H * titles as f32).max(ROW_H * 2.)
 }
 
 impl Render for QuickSearch {
@@ -1654,6 +1784,8 @@ impl Render for QuickSearch {
                     })),
             );
         }
+        // the section titles are list children too: the height they take is not a result row's
+        let titles = child - n;
         let on_answer = matches!(self.items.get(self.selected), Some(Item { target: Target::Calc { .. }, .. }));
         let width = WIDTH;
         let vh = window.viewport_size().height;
@@ -1662,7 +1794,7 @@ impl Render for QuickSearch {
         let notes = if self.index_building || self.index_off { 26. } else { 0. };
         // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
         // screen's height, issue 2287)
-        let list_max = (max_h - 61. - 31. - notes).min(ROW_H * LIST_ROWS).max(ROW_H * 2.);
+        let list_max = list_height(max_h, notes, titles);
         if std::mem::take(&mut self.reveal) {
             self.scroll.scroll_to_item(selected_child);
         }
@@ -1676,7 +1808,7 @@ impl Render for QuickSearch {
             .size_full()
             .bg(fill)
             .text_color(p.text)
-            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if this.dragging {
                     cx.stop_propagation();
                     return;
@@ -1686,11 +1818,21 @@ impl Render for QuickSearch {
                     "down" if n > 0 => {
                         this.selected = (this.selected + 1) % n;
                         this.reveal = true;
+                        // the keyboard stays in the search box while it walks the list, so typing keeps working (issue 2287)
+                        this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
                     }
                     "up" if n > 0 => {
                         this.selected = (this.selected + n - 1) % n;
+                        this.reveal = true;
+                        this.input.update(cx, |s, cx| s.focus(window, cx));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    // Tab and Shift+Tab walk the results as the arrows do (#2743)
+                    "tab" if n > 0 && !m.control && !m.alt && !m.platform => {
+                        this.selected = (this.selected + if m.shift { n - 1 } else { 1 }) % n;
                         this.reveal = true;
                         cx.stop_propagation();
                         cx.notify();
@@ -1722,8 +1864,11 @@ impl Render for QuickSearch {
                                 .gap_3()
                                 .items_center()
                                 .relative()
-                                // the New Year's frost (seasonal.rs)
-                                .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(12., p.dark)))
+                                // the New Year's frost (seasonal.rs), rounded like the window's top (8 px on Windows 11, none on 10)
+                                .when(crate::seasonal::on(cx), |d| {
+                                    let corner = if rf_win::osver::build() >= 22000 { f32::from(theme::RADIUS) } else { 0. };
+                                    d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
+                                })
                                 .child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary))
                                 .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false))),
                         )
@@ -1734,7 +1879,9 @@ impl Render for QuickSearch {
                         .when(self.index_off && n > 0, |d| {
                             d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Dosya araması kapalı: Ayarlar'da ad dizinini açın")))
                         })
-                        .child(div().id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll).child(list))
+                        // (the list itself is the scrolled element: the scroll handle indexes its children, the section
+                        // titles and the rows, so bringing the selected row into view works past the first one, issue 2287)
+                        .child(list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll))
                         .when(n > 0, |d| {
                             d.child(
                                 h_flex()
@@ -1793,6 +1940,18 @@ impl Render for QuickSearch {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_section_titles_do_not_take_result_rows_away() {
+        use super::{LIST_ROWS, ROW_H, TITLE_H, list_height};
+        // a full list: best match, apps, settings, files, bookmarks, web
+        let titles = 6;
+        let entries = |h: f32| ((h - TITLE_H * titles as f32) / ROW_H).floor();
+        assert_eq!(entries(list_height(1600., 0., titles)), LIST_ROWS, "a raised entry count shows every visible row");
+        // a short screen still sets the height, and two rows stay
+        assert!(list_height(400., 0., titles) <= 400. - 61. - 31.);
+        assert_eq!(list_height(150., 26., titles), ROW_H * 2.);
+    }
+
+    #[test]
     fn the_search_uses_the_file_managers_backdrop() {
         use super::{BackdropPref, search_background};
         use super::WindowBackgroundAppearance::*;
@@ -1841,6 +2000,14 @@ mod tests {
         assert!(whole > start && start > word && word > inside && inside > initials, "{whole} {start} {word} {inside} {initials}");
         assert_eq!(score("Notepad", "xyz"), None);
         assert!(score("Şarkı listesi", "sarki").is_some());
+        // spaces in the query still find a name written as one word
+        let spaced = score_with("OneNote", "one note", true).unwrap();
+        assert!(spaced < initials);
+        assert!(score("OneNote", "one note").is_some());
+        assert!(score_with("Windows PowerShell", "power shell", true).is_some());
+        assert!(score("Notepad", "note pad").is_some());
+        // the match must start at a word of the name
+        assert_eq!(score("PhoneNotes", "one note"), None);
     }
 
     #[test]
@@ -1858,6 +2025,24 @@ mod tests {
     fn web_search_urls() {
         assert_eq!(web_url(WebSearch::Google, "rust gpui"), "https://www.google.com/search?q=rust+gpui");
         assert_eq!(web_url(WebSearch::DuckDuckGo, "ç&="), "https://duckduckgo.com/?q=%C3%A7%26%3D");
+        assert_eq!(web_url(WebSearch::Brave, "rust gpui ç"), "https://search.brave.com/search?q=rust+gpui+%C3%A7");
+    }
+
+    #[test]
+    fn start_menu_program_dirs_include_user_and_system_programs() {
+        let dirs = super::start_menu_program_dirs();
+        assert!(!dirs.is_empty());
+        assert!(dirs.iter().all(|d| d.ends_with(r"Microsoft\Windows\Start Menu\Programs")));
+    }
+
+    #[test]
+    fn brave_is_kept_in_the_settings_file_by_its_name() {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct File {
+            web_search: WebSearch,
+        }
+        assert_eq!(toml::to_string(&File { web_search: WebSearch::Brave }).unwrap().trim(), "web_search = \"brave\"");
+        assert_eq!(toml::from_str::<File>("web_search = \"brave\"").unwrap().web_search, WebSearch::Brave);
     }
 }
 

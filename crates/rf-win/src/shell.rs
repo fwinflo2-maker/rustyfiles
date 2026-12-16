@@ -50,10 +50,13 @@ fn exec_here(path: &Path, verb: Option<&str>, args: Option<&str>) -> anyhow::Res
     let file = wide(path);
     let verb_w = verb.map(wide);
     let args_w = args.map(wide);
-    let dir = path.parent().map(wide);
+    // An address (https://…, ms-windows-store://…) goes to its protocol handler, not to a shell item: it has no ID list to ask
+    // for, and its "folder" (`Path::parent`) is no folder to run in (issue 2203: the links in Settings did nothing).
+    let launch = rf_core::addrcmd::launch(path);
+    let dir = launch.dir.map(wide);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: if launch.address { SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI } else { SEE_MASK_INVOKEIDLIST | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI },
         lpVerb: verb_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: args_w.as_ref().map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
@@ -132,6 +135,16 @@ fn is_run_dialog_path(path: &Path) -> bool {
 /// which other programs rewrite: 360 Total Security points it at its own program and renames its `DelegateExecute`, after which the
 /// chooser never appeared from rustyfiles while it still did from Explorer (issue 1147, found by the reporter).
 pub fn open(path: &Path) -> anyhow::Result<()> {
+    // A file straight under `\\server` can only be a shared printer (disk shares are folders): connect it as File Explorer's double
+    // click does (issue 2488).
+    if path.parent().is_some_and(|p| crate::network::server_root(p).is_some()) && path.to_str().is_some_and(|s| s.starts_with(r"\\")) {
+        std::process::Command::new("rundll32.exe")
+            .arg("printui.dll,PrintUIEntry")
+            .arg("/in")
+            .arg(format!("/n{}", path.display()))
+            .spawn()?;
+        return Ok(());
+    }
     // Windows Settings is kept suspended until the shell resumes it, which no Explorer does (issue 2279)
     if let Some(family) = path.to_str().and_then(crate::plm::family_of_link) {
         crate::plm::after_launch(family);
@@ -240,12 +253,15 @@ fn has_class(ext: &str) -> bool {
 /// Through `SHOpenWithDialog`, not the `openas` verb: types such as `.cmd`, `.bat` and `.exe` have no `openas` verb, and asking for
 /// it failed without a word (issue 207: "When I do a right click on a .cmd file and select open with, nothing appear"). The verb is
 /// still tried when the chooser cannot be shown at all. Cancelling the chooser is not an error.
+///
+/// OAIF_REGISTER_EXT matches the Properties chooser. Without it the right click chooser hid the Always choice on Windows 10
+/// (issue 2528).
 pub fn open_with(path: &Path) -> anyhow::Result<()> {
     use windows::Win32::Foundation::ERROR_CANCELLED;
-    use windows::Win32::UI::Shell::{OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SHOpenWithDialog};
+    use windows::Win32::UI::Shell::{OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHOpenWithDialog};
     ensure_com();
     let file = wide(path);
-    let info = OPENASINFO { pcszFile: PCWSTR(file.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC };
+    let info = OPENASINFO { pcszFile: PCWSTR(file.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_EXEC };
     // SAFETY: info and the path buffer outlive the modal call
     match unsafe { SHOpenWithDialog(None, &info) } {
         Ok(()) => Ok(()),
@@ -279,6 +295,18 @@ pub fn is_windows_terminal(program: &str) -> bool {
     matches!(name.as_str(), "wt" | "wt.exe" | "windowsterminal" | "windowsterminal.exe")
 }
 
+/// Whether a terminal program (its path or name) is the inalterm add-on.
+pub fn is_inalterm(program: &str) -> bool {
+    let name = Path::new(program.trim().trim_matches('"')).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    matches!(name.as_str(), "inalterm" | "inalterm.exe")
+}
+
+/// Whether the currently configured terminal in Settings is inalterm.
+pub fn is_inalterm_selected() -> bool {
+    let chosen = &TERMINAL.lock().unwrap_or_else(|e| e.into_inner()).0;
+    is_inalterm(chosen)
+}
+
 /// `-p <profile>` for Windows Terminal, before its other arguments; nothing for the default profile. (`;` is escaped as in a folder:
 /// Windows Terminal splits its command line there.)
 fn wt_profile_args(profile: &str) -> Vec<String> {
@@ -295,7 +323,10 @@ fn terminal_dir_args(program: &str, dir: &str, wt_ps: bool) -> Vec<String> {
         "conemu.exe" | "conemu64.exe" => vec!["-Dir".into(), dir.into()],
         "wt.exe" | "windowsterminal.exe" => wt_start_args(dir, wt_ps),
         "wezterm.exe" | "wezterm-gui.exe" => vec!["start".into(), "--cwd".into(), dir.into()],
+        "inalterm.exe" => vec!["--cwd".into(), dir.into()],
         "alacritty.exe" => vec!["--working-directory".into(), dir.into()],
+        // Rex ignores the folder it is started in and takes it as its argument (issue 2056)
+        "rexapp.exe" => vec![dir.into()],
         "powershell.exe" => ps_start_args(dir),
         "pwsh.exe" => vec!["-NoExit".into()],
         _ => Vec::new(),
@@ -900,6 +931,7 @@ mod terminal_tests {
         assert_eq!(terminal_dir_args("cmder.exe", r"C:\work", false), ["/START", r"C:\work"]);
         assert_eq!(terminal_dir_args("conemu64.exe", r"C:\work", false), ["-Dir", r"C:\work"]);
         assert_eq!(terminal_dir_args("wt.exe", r"C:\work", false), ["-d", r"C:\work"]);
+        assert_eq!(terminal_dir_args("rexapp.exe", r"C:\work", false), [r"C:\work"]);
         assert!(terminal_dir_args("cmd.exe", r"C:\work", false).is_empty());
     }
 

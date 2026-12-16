@@ -153,11 +153,13 @@ impl Workspace {
         // guard answers for unsaved edits, issue 2205)
         let renaming = self.active_tab().read(cx).renaming.is_some();
         let target = self.active_tab().read(cx).preview_target();
+        let pair = self.preview_pair(cx);
         self.preview_dock.told_wide = true;
         self.preview.update(cx, |pv, cx| {
             if !renaming {
                 pv.set_target(target, window, cx);
             }
+            pv.set_pair(pair, cx);
             // (the top border takes one pixel of the frame)
             pv.set_wide(Some((area_w, h - 1.)), cx);
         });

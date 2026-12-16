@@ -9,7 +9,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetCompressedFileSizeW, GetDiskFreeSpaceW, GetVolumeInformationW, GetVolumePathNameW,
     INVALID_FILE_SIZE, OPEN_EXISTING, SetFileAttributesW,
 };
-use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR, ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_FRIENDLYDOCNAME, AssocQueryStringW};
 use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::wide::{from_wide, wide};
@@ -26,6 +26,8 @@ pub struct Info {
     pub attrs: u32,
     /// Friendly name of the app that opens this type ("Fotoğraflar"). Files only.
     pub opens_with: Option<String>,
+    /// The name Windows gives this file type. Files only. It is the name Explorer shows in Properties.
+    pub type_name: Option<String>,
 }
 
 fn ms(t: std::io::Result<std::time::SystemTime>) -> i64 {
@@ -36,6 +38,16 @@ fn ms(t: std::io::Result<std::time::SystemTime>) -> i64 {
 }
 
 pub fn info(path: &Path) -> std::io::Result<Info> {
+    let mut info = info_for_totals(path)?;
+    if !info.is_dir {
+        info.opens_with = opens_with(path);
+        info.type_name = type_name(path);
+    }
+    Ok(info)
+}
+
+/// [`info`] without the default app's and the type's names: about 2 ms each, and totals show neither.
+pub fn info_for_totals(path: &Path) -> std::io::Result<Info> {
     let m = std::fs::metadata(path)?;
     let is_dir = m.is_dir();
     Ok(Info {
@@ -46,21 +58,28 @@ pub fn info(path: &Path) -> std::io::Result<Info> {
         modified_ms: ms(m.modified()),
         accessed_ms: ms(m.accessed()),
         attrs: m.file_attributes(),
-        opens_with: if is_dir { None } else { opens_with(path) },
+        opens_with: None,
+        type_name: None,
     })
 }
 
 /// Bytes the file occupies: compressed size rounded up to whole clusters.
 pub fn size_on_disk(path: &Path) -> Option<u64> {
+    let raw = held_bytes(path)?;
+    let cluster = cluster_size(path).unwrap_or(4096).max(1);
+    Some(raw.div_ceil(cluster) * cluster)
+}
+
+/// What the file system holds of the file's data: less than its size for an NTFS-compressed or
+/// sparse file, its size for any other.
+pub fn held_bytes(path: &Path) -> Option<u64> {
     let w = wide(path);
     let mut high = 0u32;
     let low = unsafe { GetCompressedFileSizeW(PCWSTR(w.as_ptr()), Some(&mut high)) };
     if low == INVALID_FILE_SIZE && unsafe { windows::Win32::Foundation::GetLastError() }.0 != 0 {
         return None;
     }
-    let raw = ((high as u64) << 32) | low as u64;
-    let cluster = cluster_size(path).unwrap_or(4096).max(1);
-    Some(raw.div_ceil(cluster) * cluster)
+    Some(((high as u64) << 32) | low as u64)
 }
 
 fn cluster_size(path: &Path) -> Option<u64> {
@@ -77,16 +96,25 @@ fn cluster_size(path: &Path) -> Option<u64> {
 
 /// Friendly name of the default app for the file's type.
 pub fn opens_with(path: &Path) -> Option<String> {
+    assoc_string(path, ASSOCSTR_FRIENDLYAPPNAME, w!("open"))
+}
+
+/// The name Windows gives the file type. Explorer shows this name in Properties.
+/// An archive therefore carries the full name its program registered for the type.
+/// The name follows the Windows display language. It is `None` when Windows knows no name for the type.
+pub fn type_name(path: &Path) -> Option<String> {
+    assoc_string(path, ASSOCSTR_FRIENDLYDOCNAME, PCWSTR::null())
+}
+
+fn assoc_string(path: &Path, what: ASSOCSTR, verb: PCWSTR) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_string();
     let ext = wide(format!(".{ext}"));
-    let mut buf = [0u16; 260];
+    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     unsafe {
-        AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, PCWSTR(ext.as_ptr()), w!("open"), Some(PWSTR(buf.as_mut_ptr())), &mut len)
-            .ok()
-            .ok()?;
+        AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, what, PCWSTR(ext.as_ptr()), verb, Some(PWSTR(buf.as_mut_ptr())), &mut len).ok().ok()?;
     }
-    Some(from_wide(&buf)).filter(|s| !s.is_empty())
+    Some(from_wide(&buf)).filter(|s| !s.trim().is_empty())
 }
 
 fn zone_stream(path: &Path) -> std::ffi::OsString {
@@ -431,6 +459,26 @@ mod tests {
         set_flags(&f, Some(false), Some(false)).unwrap();
         let a = info(&f).unwrap().attrs;
         assert!(a & FILE_ATTRIBUTE_READONLY.0 == 0 && a & FILE_ATTRIBUTE_HIDDEN.0 == 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The totals get what [`info`] gives a file or a folder, without the two names.
+    #[test]
+    fn totals_info_is_info_without_the_names() {
+        let dir = std::env::temp_dir().join(format!("rf-totals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, vec![b'x'; 5000]).unwrap();
+        for p in [&f, &dir] {
+            let (full, light) = (info(p).unwrap(), info_for_totals(p).unwrap());
+            assert_eq!(
+                (light.is_dir, light.size, light.size_on_disk, light.attrs, light.created_ms, light.modified_ms),
+                (full.is_dir, full.size, full.size_on_disk, full.attrs, full.created_ms, full.modified_ms)
+            );
+            assert_eq!((light.opens_with, light.type_name), (None, None));
+        }
+        let full = info(&f).unwrap();
+        assert_eq!((full.opens_with, full.type_name), (opens_with(&f), type_name(&f)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
