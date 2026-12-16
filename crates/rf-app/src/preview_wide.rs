@@ -13,10 +13,12 @@ use super::*;
 use rf_core::previewpane::{self as pp, VisualKind};
 
 impl Preview {
-    /// The editor session for `path` while it is being edited, if the file may be edited (issue 2205).
-    pub(super) fn edit_session(&self, path: &Path, e: &Entry, cx: &App) -> Option<&EditSession> {
+    /// The editor session for `path` while it is being edited (issue 2205): once open it stays
+    /// until closed, even if the setting is switched off meanwhile (the setting gates opening, not
+    /// the box that already holds someone's edits).
+    pub(super) fn edit_session(&self, path: &Path) -> Option<&EditSession> {
         let s = self.editing.as_ref()?;
-        (s.path == path && editable_file(path, e, cx.global::<crate::settings::Settings>().preview_edit_text)).then_some(s)
+        (s.path == path).then_some(s)
     }
 
     /// Opens the editor on the shown file (issue 2205): the whole file is read on a background thread
@@ -216,7 +218,9 @@ impl Preview {
     /// A target change while editing (issue 2205): the pane asks before the edit is thrown away, and
     /// until it answers the current file stays put. `true` = the change may go ahead. The question
     /// is asked once: further switches meanwhile just wait, and a "yes" applies the last target
-    /// asked about (the workspace asks again each frame until then, so nothing is lost).
+    /// asked about (the workspace asks again each frame until then, so nothing is lost). A "no" is
+    /// remembered by path: the same selection keeps the old file without asking again, and the
+    /// question comes back once the pane is back on the edited file or another file is picked.
     pub(super) fn edit_allows_switch(&mut self, target: &Option<(PathBuf, Entry)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(s) = self.editing.as_ref() else { return true };
         let same = target.as_ref().is_some_and(|(p, _)| *p == s.path);
@@ -225,6 +229,11 @@ impl Preview {
         }
         if self.edit_dirty(cx) {
             let pending = self.editing.as_mut().expect("checked above");
+            let pending_path = target.as_ref().map(|(p, _)| p);
+            let declined_here = matches!(&pending.asking, Some(EditAsk::Declined(d)) if d.as_ref().map(|(p, _)| p) == pending_path);
+            if declined_here {
+                return false;
+            }
             if pending.asking.is_some() {
                 pending.asking = Some(EditAsk::Switch(target.clone()));
                 return false;
@@ -235,10 +244,12 @@ impl Preview {
                 let yes = rx.await.unwrap_or(false);
                 let _ = this.update(cx, |pv, cx| {
                     let pending = pv.editing.as_mut().and_then(|s| s.asking.take());
-                    let EditAsk::Switch(t) = match pending { Some(p) => p, None => return };
+                    let t = match pending { Some(EditAsk::Switch(t)) => t, _ => return };
                     if yes {
                         pv.editing = None;
                         pv.apply_target(t, cx);
+                    } else if let Some(s) = pv.editing.as_mut() {
+                        s.asking = Some(EditAsk::Declined(t));
                     }
                     cx.notify();
                 });
@@ -398,7 +409,7 @@ impl Preview {
             .children(self.render_edit_button(&p, path.clone(), e.clone(), cx));
 
         // ---- a text / archive / shortcut block after the properties
-        let editing_this = self.edit_session(&path, &e, cx).is_some();
+        let editing_this = self.edit_session(&path).is_some();
         let block: Option<AnyElement> = if editing_this {
             Some(self.render_edit(&path, true, &p, cx))
         } else if let Some(text) = text {

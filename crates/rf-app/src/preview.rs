@@ -178,10 +178,12 @@ struct EditSession {
     _sub: gpui::Subscription,
 }
 
-/// An `edit_allows_switch` question still waiting for its answer (issue 2205): the box asks once,
-/// answers never stack, and a "yes" applies the target the question was about.
+/// An `edit_allows_switch` question and its answer (issue 2205): the box asks once, answers never
+/// stack, a "yes" applies the target the question was about, and a "no" is remembered so the same
+/// selection (the workspace sends it every frame) is not asked about again and again.
 enum EditAsk {
     Switch(Option<(PathBuf, Entry)>),
+    Declined(Option<(PathBuf, Entry)>),
 }
 
 /// Types whose properties hold more than the file system knows (a length, a resolution, an author).
@@ -1003,12 +1005,26 @@ impl Preview {
             _ => false,
         };
         if same {
+            // (the same listing again: nothing changes. Back on the edited file — `same` while an
+            // edit is open means the pane is on that file — an earlier "no" is forgotten, so
+            // picking the other file again asks again.)
+            if let Some(s) = self.editing.as_mut() {
+                if matches!(s.asking, Some(EditAsk::Declined(_))) {
+                    s.asking = None;
+                }
+            }
             return;
         }
         // (the same file with a changed copy — changed on disk, or saved by the editor just now —
         // while it is being edited: the box keeps the pane, and its disk mark still catches a
-        // change under the editor at the save)
+        // change under the editor at the save. Back on the edited file, an earlier "no" is
+        // forgotten, so picking the other file again asks again.)
         if self.editing.as_ref().is_some_and(|s| target.as_ref().is_some_and(|(p, _)| *p == s.path)) {
+            if let Some(s) = self.editing.as_mut() {
+                if matches!(s.asking, Some(EditAsk::Declined(_))) {
+                    s.asking = None;
+                }
+            }
             return;
         }
         // (a switch to another file: clean edits just close; dirty ones are asked about)
@@ -1529,7 +1545,7 @@ impl Preview {
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
         let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
-        let editing_this = self.edit_session(&path, &e, cx).is_some();
+        let editing_this = self.edit_session(&path).is_some();
         col = col
             .when(!text_only || editing_this, |c| c.child(visual_box))
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
