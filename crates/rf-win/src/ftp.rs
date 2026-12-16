@@ -8,7 +8,7 @@ use std::path::Path;
 use rf_core::Entry;
 use windows::Win32::Networking::WinInet::{
     FTP_TRANSFER_TYPE_BINARY, FtpCreateDirectoryW, FtpDeleteFileW, FtpFindFirstFileW, FtpGetFileW, FtpPutFileW, FtpRemoveDirectoryW,
-    FtpRenameFileW, INTERNET_DEFAULT_FTP_PORT,
+    FtpRenameFileW, FtpSetCurrentDirectoryW, INTERNET_DEFAULT_FTP_PORT,
     INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_PASSIVE, INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_PRECONFIG,
     INTERNET_SERVICE_FTP, InternetCloseHandle, InternetConnectW, InternetFindNextFileW, InternetOpenW,
 };
@@ -272,7 +272,14 @@ pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> {
 }
 
 fn list_on(conn: &Handle, path: &str) -> std::io::Result<Vec<Entry>> {
-    let pattern = wide(if path == "/" { "/*".to_string() } else { format!("{path}/*") });
+    // WinINet answers ERROR_NO_MORE_FILES (18) for a full path with a space, which would look like an
+    // empty folder; entering the folder and listing `*` works (issue 3243).
+    let dir = wide(path);
+    if unsafe { FtpSetCurrentDirectoryW(conn.0, PCWSTR(dir.as_ptr())) }.is_err() {
+        let e = std::io::Error::last_os_error();
+        return Err(std::io::Error::new(e.kind(), crate::tr::tr("FTP listeleme: {error}").replace("{error}", &describe(e))));
+    }
+    let pattern = wide("*");
     let mut data = WIN32_FIND_DATAW::default();
     let find = Handle(unsafe {
         FtpFindFirstFileW(conn.0, PCWSTR(pattern.as_ptr()), Some(&mut data), INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, None)
