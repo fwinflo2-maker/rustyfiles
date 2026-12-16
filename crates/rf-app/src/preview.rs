@@ -213,8 +213,8 @@ fn read_editable(path: &Path) -> Option<(String, bool, bool)> {
     let bytes = std::fs::read(path).ok()?;
     let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
     let raw = if bom { &bytes[3..] } else { &bytes[..] };
-    if raw.iter().take(4096).filter(|&&b| b == 0).count() > 2 {
-        return None; // binary
+    if raw.contains(&0) {
+        return None; // binary: a text file has no NUL byte, not even one
     }
     let text = std::str::from_utf8(raw).ok()?;
     let crlf = text.contains("\r\n");
@@ -1677,7 +1677,7 @@ mod tests {
 mod edit_tests {
     use super::{EDIT_LIMIT, editable_file, encode_editable, read_editable};
     use rf_core::{Entry, EntryKind};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     // The save must give back the file's own shape (issue 2205): BOM and CRLF where they were, no
     // other byte moved, so a file edited in the pane is the file the user opened, not a rewrite.

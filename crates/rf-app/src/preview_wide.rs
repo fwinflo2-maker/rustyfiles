@@ -55,12 +55,12 @@ impl Preview {
     /// Saves the box to its file (issue 2205): the write runs on a background thread, and the disk
     /// mark is checked on it (`confirm` is taken from the UI thread before the write starts, so a
     /// prompt is shown from the UI, never from the worker).
-    fn edit_save(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn edit_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.editing.as_ref() else { return };
         let path = s.path.clone();
         let text = s.input.read(cx).value().to_string();
         let (mark, bom, crlf) = (s.mark, s.bom, s.crlf);
-        let confirm = !force && std::fs::metadata(&path).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64))).is_ok_and(|now| now != mark);
+        let confirm = std::fs::metadata(&path).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64))).is_ok_and(|now| now != mark);
         if confirm {
             let rx = crate::prompt::ask(t!("Dosya değişti"), t!("Bu dosya siz düzenlerken diskte değişti. Kaydederseniz diskteki hâliyle üzerine yazılmış olur. Yine de kaydedilsin mi?").to_string(), window, cx);
             cx.spawn(async move |this, cx| {
@@ -149,7 +149,7 @@ impl Preview {
             .child(Textarea::new(&input).h_full())
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.modifiers.control && ev.keystroke.key == "s" {
-                    this.edit_save(false, window, cx);
+                    this.edit_save(window, cx);
                 } else if ev.keystroke.key == "escape" {
                     this.edit_close(window, cx);
                 }
@@ -175,7 +175,7 @@ impl Preview {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
                     .child(t!("Kaydet"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.edit_save(false, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit_save(window, cx))),
             )
             .child(
                 div()
