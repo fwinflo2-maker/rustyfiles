@@ -219,5 +219,9 @@ incremental = true
 [patch.crates-io]
 # Velopack with one change: its downloads trust the Windows certificate store (issue 121), see vendor/velopack/VENDORED.md
 velopack = { path = "vendor/velopack" }
+# The installer binaries (Setup.exe / Update.exe) Velopack ships are built from vendor/velopack-bins
+# (with vendor/velopack-l18n), changed in one place (issue 2383), see vendor/velopack-bins/VENDORED-BINS.md
+velopack_bins = { path = "vendor/velopack-bins" }
+velopack_l18n = { path = "vendor/velopack-l18n" }
 # our fork of GPUI's Windows layer (GPU/CPU hot-swap renderer), see its FORK.md
 gpui-pre-windows = { git = "https://github.com/gelenmedya/gpui-pre-windows", rev = "6b0249034d0258d2485fef610ac188eb83737ffd" }
