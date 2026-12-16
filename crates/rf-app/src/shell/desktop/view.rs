@@ -39,7 +39,7 @@ use super::tile::TileLayout;
 use super::typeahead::TypeSelect;
 use super::wall;
 use crate::icons;
-use crate::image_cache::{ImageCache, to_render_image};
+use crate::image_cache::{ImageCache, LinkArrow, to_render_image};
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -984,8 +984,22 @@ impl DesktopView {
         };
 
         // A shortcut looks like what it points at, so a copy of a file and a shortcut to it cannot be told apart: its picture gets
-        // the small arrow badge Windows draws (our own drawing, over the icon's lower left corner).
-        let badge: Option<AnyElement> = (!it.is_virtual() && !it.is_dir && names::extension_never_shown(&it.name)).then(|| {
+        // the arrow Windows draws, the one the user set for Explorer, over the icon's lower left corner (as large as a file list's
+        // overlay at most). Our own drawing when Windows gives none.
+        let arrow_l = icon_l.min(48.0);
+        let arrow = (!it.is_virtual() && !it.is_dir && names::extension_never_shown(&it.name))
+            .then(|| self.images.update(cx, |c, cx| c.link_arrow((arrow_l * window.scale_factor()).ceil().max(1.0) as u32, cx)));
+        let badge: Option<AnyElement> = arrow.and_then(|arrow| match arrow {
+            LinkArrow::Ready(im) => Some(
+                img(im)
+                    .absolute()
+                    .left(px(self.map.len(icon_x as f32)))
+                    .top(px(self.map.len(icon_y as f32) + icon_l - arrow_l))
+                    .size(px(arrow_l))
+                    .into_any_element(),
+            ),
+            LinkArrow::Pending => None,
+            LinkArrow::Missing => Some({
             let side = (icon_l * 0.34).max(10.0);
             div()
                 .absolute()
@@ -1001,6 +1015,7 @@ impl DesktopView {
                 .justify_center()
                 .child(Icon::new(L::ArrowUpRight).size(px(side * 0.78)).text_color(hsla(0.58, 0.85, 0.40, 1.0)))
                 .into_any_element()
+            }),
         });
         let id = it.id.clone();
         let radius = px(self.map.len(6.0 * self.scale_percent() as f32 / 100.0).max(3.0));
