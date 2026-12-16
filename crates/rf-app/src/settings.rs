@@ -626,6 +626,25 @@ pub enum ArchiveOpen {
     NewWindow,
 }
 
+/// What double-clicking or pressing Enter on an archive file does (issue 3055).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveDoubleClick {
+    /// Open it like a folder (read-only).
+    #[default]
+    Browse,
+    /// Extract it using the `quick_extract` mode.
+    Extract,
+    /// Hand it to the system's default program.
+    System,
+}
+
+impl ArchiveDoubleClick {
+    pub(crate) fn is_browse(&self) -> bool {
+        *self == Self::Browse
+    }
+}
+
 /// What a drag without Ctrl or Shift does to files (issue 466).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1638,8 +1657,12 @@ pub struct Settings {
     /// The path in the address bar shows the folders' names on the disk (`C:\Users\me\Documents`) instead of the names Windows
     /// translates them to (`C:\Kullanıcılar\me\Belgeler`), as typed or used by programs (issue 442). Off: Explorer's look.
     pub address_real_names: bool,
-    /// Double-clicking a ZIP/7z/tar opens it like a folder (read-only).
+    /// Legacy switch migrated into `archive_double_click` on load; kept so older files still read cleanly.
+    #[serde(skip_serializing_if = "is_true")]
     pub browse_archives: bool,
+    /// What double-clicking a ZIP/7z/tar/RAR archive does (issue 3055).
+    #[serde(skip_serializing_if = "ArchiveDoubleClick::is_browse")]
+    pub archive_double_click: ArchiveDoubleClick,
     /// Where an archive opened like a folder goes (Discord, 2026-11-20: "an option/toggle to make zips open separately from the
     /// normal window").
     pub archives_open_in: ArchiveOpen,
@@ -1663,6 +1686,8 @@ pub struct Settings {
     pub own_thumbnails: bool,
     /// After extracting an archive into a new folder, that folder opens in a tab.
     pub open_after_extract: bool,
+    /// Move the archive file to the Recycle Bin after a successful extraction (issue 3055).
+    pub recycle_after_extract: bool,
     /// Search through the Windows Search index (contents, AQS) where the folder is indexed.
     pub search_index: bool,
     /// Our own name index of the local drives: searching in subfolders takes milliseconds.
@@ -2371,6 +2396,7 @@ impl Default for Settings {
             address_commands: true,
             address_real_names: false,
             browse_archives: true,
+            archive_double_click: ArchiveDoubleClick::Browse,
             quick_compress: QuickCompress::Zip,
             archive_choices: ArchiveChoices::default(),
             quick_extract: QuickExtract::Named,
@@ -2380,6 +2406,7 @@ impl Default for Settings {
             own_thumbnails: true,
             archives_open_in: ArchiveOpen::Here,
             open_after_extract: false,
+            recycle_after_extract: false,
             search_index: true,
             name_index: true,
             index_excluded: Vec::new(),
@@ -2950,6 +2977,13 @@ impl Settings {
                 self.sidebar_recycle_place = SidebarRecyclePlace::List;
             }
             self.sidebar_bin_in_list = false;
+        }
+        // older files: "browse_archives = false" moves into the single double-click choice (issue 3055)
+        if !self.browse_archives {
+            if self.archive_double_click == ArchiveDoubleClick::Browse {
+                self.archive_double_click = ArchiveDoubleClick::System;
+            }
+            self.browse_archives = true;
         }
         // "details" was the default before 0.3.3, so it says nothing about a choice: move it
         // once to "adaptive" (plain folders still open as details). Grid and columns stay.
@@ -3581,6 +3615,37 @@ mod tests {
         assert_eq!(back.sidebar_recycle_place, SidebarRecyclePlace::Pinned);
         assert_eq!(back.recycle_pin_position, Some(2));
         assert_eq!(back.sidebar_hidden, vec!["recycle"]);
+    }
+
+    #[test]
+    fn archive_double_click_defaults_migrates_and_roundtrips() {
+        use super::ArchiveDoubleClick;
+        let def = Settings::parse_migrated("").unwrap();
+        assert_eq!(def.archive_double_click, ArchiveDoubleClick::Browse);
+        assert!(def.browse_archives);
+        assert!(!def.recycle_after_extract);
+        let text = toml::to_string(&def).unwrap();
+        assert!(!text.contains("archive_double_click"));
+        assert!(!text.contains("browse_archives"));
+
+        // Older settings with `browse_archives = false` migrate into System.
+        let migrated = Settings::parse_migrated("browse_archives = false\n").unwrap();
+        assert_eq!(migrated.archive_double_click, ArchiveDoubleClick::System);
+        assert!(migrated.browse_archives);
+
+        // An explicit choice wins over a stale boolean left in the file.
+        let explicit = Settings::parse_migrated("browse_archives = false\narchive_double_click = \"extract\"\n").unwrap();
+        assert_eq!(explicit.archive_double_click, ArchiveDoubleClick::Extract);
+        assert!(explicit.browse_archives);
+
+        let chosen = Settings {
+            archive_double_click: ArchiveDoubleClick::Extract,
+            recycle_after_extract: true,
+            ..def
+        };
+        let back = Settings::parse_migrated(&toml::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.archive_double_click, ArchiveDoubleClick::Extract);
+        assert!(back.recycle_after_extract);
     }
 
     #[test]

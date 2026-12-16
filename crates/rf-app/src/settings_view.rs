@@ -4820,14 +4820,27 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("addr-real", p, s.address_real_names, |s, v| s.address_real_names = v),
     ));
     part_at(v.len(), Sub::FilesArchives);
-    v.push(card(
-        p,
-        L::FileArchive,
-        t!("Arşivleri klasör gibi aç"),
-        Some(t!("ZIP, 7z ve tar dosyalarının içine çift tıklayarak girilir; içindeki dosyalar açılınca geçici bir klasöre çıkarılır")),
-        sw("browse-arc", p, s.browse_archives, |s, v| s.browse_archives = v),
-    ));
-    if s.browse_archives {
+    {
+        use crate::settings::ArchiveDoubleClick as D;
+        v.push(card(
+            p,
+            L::FileArchive,
+            t!("Double-clicking an archive"),
+            Some(t!("What happens when you double-click or press Enter on a ZIP, 7z, tar or RAR archive")),
+            dropdown(
+                "archive-double-click",
+                p,
+                s.archive_double_click,
+                vec![
+                    (D::Browse, t!("Open as folder").to_string()),
+                    (D::Extract, t!("Extract").to_string()),
+                    (D::System, t!("Open with default app").to_string()),
+                ],
+                |s, v| s.archive_double_click = v,
+            ),
+        ));
+    }
+    if s.archive_double_click == crate::settings::ArchiveDoubleClick::Browse {
         use crate::settings::ArchiveOpen as A;
         v.push(card(
             p,
@@ -4902,6 +4915,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("Çıkardıktan sonra klasörü aç"),
         Some(t!("Bir arşiv yeni bir klasöre çıkarılınca o klasör yeni sekmede açılır")),
         sw("open-extracted", p, s.open_after_extract, |s, v| s.open_after_extract = v),
+    ));
+    v.push(card(
+        p,
+        L::Trash,
+        t!("Move archive to Recycle Bin after extraction"),
+        Some(t!("After an archive is extracted without errors, send the archive file to the Recycle Bin")),
+        sw("recycle-after-extract", p, s.recycle_after_extract, |s, v| s.recycle_after_extract = v),
     ));
     use crate::settings::ExtractTaken as T;
     v.push(card(
@@ -7822,7 +7842,7 @@ mod placement_tests {
         assert_eq!(on("general", "Benzer komutlar satırın yanında düğme olarak").as_deref(), Some("ContextMenu"));
         assert_eq!(on("general", "Sekmelerde kapatma düğmesi").as_deref(), Some("Tabs"));
         assert_eq!(on("general", "Dil"), None, "the language stays on the page's own sub-page");
-        assert_eq!(on("files", "Arşivleri klasör gibi aç").as_deref(), Some("FilesArchives"));
+        assert_eq!(on("files", "Double-clicking an archive").as_deref(), Some("FilesArchives"));
         assert_eq!(on("files", "Hızlı arama dizini").as_deref(), Some("FileSearch"));
         assert_eq!(on("files", "Boyut biçimi").as_deref(), Some("GeneralLanguage"));
         assert_eq!(on("files", "Silmeden önce onay iste").as_deref(), Some("FilesDelete"));

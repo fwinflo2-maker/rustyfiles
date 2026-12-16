@@ -8432,13 +8432,21 @@ impl FolderView {
         // a later part of a split archive opens the whole archive, from its first part when that is listed here too
         let first = crate::archive_view::first_part(&path)
             .filter(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.entries.iter().any(|x| *x.name == *n)));
-        // (in an Open dialog an archive is a file to hand to the program, as in Explorer's: issue 283, a zip picked to upload
-        // somewhere opened as a folder instead)
-        let browse = !e.is_dir()
+        let s = cx.global::<crate::settings::Settings>();
+        let arch_action = s.archive_double_click;
+        let arch_extract_to = extract_to_for_double_click(s.quick_extract);
+        let is_archive = !e.is_dir()
             && !self.picking
-            && cx.global::<crate::settings::Settings>().browse_archives
             && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path))
             && !crate::archive_view::runs_as_program(&path);
+        // Double-click / Enter on an archive either extracts it or opens it as a folder (issue 3055).
+        if is_archive && arch_action == crate::settings::ArchiveDoubleClick::Extract {
+            crate::status_center::extract_to(cx, vec![first.unwrap_or(path)], arch_extract_to);
+            return;
+        }
+        // (in an Open dialog an archive is a file to hand to the program, as in Explorer's: issue 283, a zip picked to upload
+        // somewhere opened as a folder instead)
+        let browse = is_archive && arch_action == crate::settings::ArchiveDoubleClick::Browse;
         let path = if browse { first.unwrap_or(path) } else { path };
         // an archive goes where the setting says (its own tab or window, or here as a folder)
         let archive_to = if e.is_dir() { crate::settings::ArchiveOpen::Here } else { cx.global::<crate::settings::Settings>().archives_open_in };
@@ -11282,6 +11290,15 @@ fn recent_time_width(widest: f32) -> f32 {
     (widest.ceil() + 4.).clamp(130., 260.)
 }
 
+/// Maps the user's preferred extraction target to what double-clicking an archive runs (issue 3055).
+fn extract_to_for_double_click(quick: crate::settings::QuickExtract) -> crate::status_center::ExtractTo {
+    match quick {
+        crate::settings::QuickExtract::Here => crate::status_center::ExtractTo::Here,
+        crate::settings::QuickExtract::Smart => crate::status_center::ExtractTo::Smart,
+        crate::settings::QuickExtract::Named | crate::settings::QuickExtract::Menu => crate::status_center::ExtractTo::Named,
+    }
+}
+
 thread_local! {
     /// The width of the list or page last measured in any folder view: where a new one starts (`content_width`).
     static LAST_CONTENT_WIDTH: std::cell::Cell<Pixels> = const { std::cell::Cell::new(px(900.)) };
@@ -11376,6 +11393,16 @@ mod tile_tests {
         assert_eq!(split(".gitignore", false), (".gitignore", ""));
         assert_eq!(split("backup.2024", true), ("backup.2024", ""), "a folder");
         assert_eq!(split("Notes. And more words here", false), ("Notes. And more words here", ""), "a dot in a sentence");
+    }
+
+    #[test]
+    fn double_click_extract_maps_quick_extract_mode() {
+        use crate::settings::QuickExtract as Q;
+        use crate::status_center::ExtractTo as E;
+        assert!(matches!(super::extract_to_for_double_click(Q::Here), E::Here));
+        assert!(matches!(super::extract_to_for_double_click(Q::Smart), E::Smart));
+        assert!(matches!(super::extract_to_for_double_click(Q::Named), E::Named));
+        assert!(matches!(super::extract_to_for_double_click(Q::Menu), E::Named));
     }
 
     /// A tile's picture is asked for at the pixels its box has on the screen when that is more than the size step's own, and at

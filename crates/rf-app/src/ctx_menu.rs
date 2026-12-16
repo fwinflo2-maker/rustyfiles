@@ -417,7 +417,7 @@ impl FolderView {
         // An archive inside another archive counts too (issue 2973): it opens from its copy.
         let single_archive = items.len() == 1
             && !single_dir
-            && cx.global::<crate::settings::Settings>().browse_archives
+            && cx.global::<crate::settings::Settings>().archive_double_click == crate::settings::ArchiveDoubleClick::Browse
             && ((items[0].exists() && crate::archive_view::is_browsable(&items[0]))
                 || (in_archive && crate::archive_view::is_browsable_by_name(&items[0])));
         let has_files = !self.selected_is_single_dir() || items.len() > 1;

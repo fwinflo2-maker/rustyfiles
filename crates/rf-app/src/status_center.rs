@@ -1563,7 +1563,12 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
     // the folder holding the result, when it is a new one: opened afterwards if the user wants
     let made = Arc::new(parking_lot::Mutex::new(None::<std::path::PathBuf>));
     let made2 = made.clone();
-    let taken = cx.global::<crate::settings::Settings>().extract_taken;
+    let recycled = Arc::new(parking_lot::Mutex::new(Vec::<(std::path::PathBuf, std::path::PathBuf)>::new()));
+    let recycled2 = recycled.clone();
+    let (taken, recycle_after, fast_bin) = {
+        let s = cx.global::<crate::settings::Settings>();
+        (s.extract_taken, s.recycle_after_extract, s.fast_recycle)
+    };
     let (reread, noted) = reread_after();
     let work = move |t: Arc<Tracker>| {
         // an archive inside another archive (issue 2973) is extracted from its copy and what
@@ -1571,7 +1576,8 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         use rf_archive::Place;
         let mut archive = archive;
         let mut parent = archive.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        if !archive.exists() {
+        let from_inside = !archive.exists();
+        if from_inside {
             if let Some((outer, _)) = crate::archive_view::split_inside(&archive) {
                 if let Some(real) = crate::archive_view::member_file(&archive) {
                     parent = outer.parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -1596,6 +1602,26 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         match rf_archive::extract_asking(&archive, &into, place, &opts, &mut ask, &mut prog, &stop) {
             Ok((_, result)) => {
                 *made2.lock() = (result != parent).then_some(result);
+                // Issue 3055: only recycle real on-disk archives after a clean extraction.
+                if recycle_after && !from_inside {
+                    noted.note_made(std::slice::from_ref(&parent));
+                    let list = std::slice::from_ref(&archive);
+                    rf_win::preview_host::release_paths(list, std::time::Duration::from_secs(2));
+                    let bin_t = Arc::new(Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false))));
+                    let del_res = if fast_bin {
+                        let rest = rf_win::fastrecycle::recycle(list, &bin_t);
+                        if rest.is_empty() { Ok(true) } else { fileops::delete_tracked(&rest, false, bin_t.clone()) }
+                    } else {
+                        fileops::delete_tracked(list, false, bin_t.clone())
+                    };
+                    if let Err(e) = del_res {
+                        log::warn!("recycle after extract failed for {}: {e:#}", archive.display());
+                    }
+                    let pairs = bin_t.results.lock().unwrap().clone();
+                    if !pairs.is_empty() {
+                        *recycled2.lock() = pairs;
+                    }
+                }
                 Ok(true)
             }
             Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
@@ -1609,6 +1635,10 @@ fn extract_now(cx: &mut App, archive: std::path::PathBuf, to: ExtractTo) {
         }
     };
     let done: OnDone = Box::new(move |ok, cx| {
+        let pairs = std::mem::take(&mut *recycled.lock());
+        if !pairs.is_empty() {
+            crate::undo::push(crate::undo::UndoOp::Recycled { pairs });
+        }
         reread(cx);
         let dir = made.lock().take();
         if let (true, Some(dir), true) = (ok, dir, cx.global::<crate::settings::Settings>().open_after_extract) {

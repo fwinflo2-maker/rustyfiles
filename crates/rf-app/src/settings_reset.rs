@@ -66,7 +66,7 @@ const KEEP_PRIVATE: &[&str] = &[
 /// Newer fields whose page is not mapped above yet: until a page lists them, only the reset-all puts them back.
 const ONLY_RESET_ALL: &[&str] = &[
 
-    "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width", 
+    "browse_archives", "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width", 
     "hd_pinned_top", "own_thumbnails", "restore_session", "sidebar_bin_in_list", 
     "accent_active_tab", "accent_address_bar", "accent_commandbar", "archive_choices", "cursor_blur", "cursor_blur_hide", "cursor_blur_length", "cursor_blur_opacity", "cursor_blur_speed", "cursor_shake", "details_name_only", "dialog_placement", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "dock_hyperisland", "dock_icon_shadow", "dock_keep_thin_on_hover", "dock_language_hint", "dock_left_centre", "dock_left_centre_space", "dock_reveal_delay", "dock_show_task_manager", "dock_start_app_overview", "dock_start_icon", "dock_tray_all_icons", "dock_volume_mixer", "dock_win_search", "dock_window_titles", "double_click_closes_tab", "folder_animations", "folder_size_on_hover", "heatmap_style", "hg_flat_maximized", "home_drives_list", "new_tabs_beside", "paste_image_format", "preview_autoplay_video", "preview_compare", "preview_narrow_mode", "quicklook_path", "seasonal_decor_no_dock", "shell_volume_keys", "sidebar_groups_on", "sidebar_recent", "snip_sound", "space_seer", "usb_stop_hotkey", "usb_stop_hotkey_keys", "vertical_tabs", "vertical_tabs_collapsed", "vertical_tabs_width",
 ];
@@ -212,9 +212,9 @@ const FIELD_NAMES: &[&str] = &[
     "sidebar_user_folders", "hd_pinned_top", "hd_own_window", "sidebar_bin_in_list", 
     "sidebar_recycle_place", "recycle_pin_position", "addons_auto_update", "sidebar_drive_space", 
     "sidebar_drive_bars", "sidebar_drive_free", "sidebar_network_drives_apart", "sidebar_tree", 
-    "sidebar_tree_follow", "address_commands", "address_real_names", "browse_archives", 
-    "archives_open_in", "quick_compress", "quick_extract", "plain_drag", "spring_folders", 
-    "own_thumbnails", "open_after_extract", "extract_taken", "search_index", "name_index", "index_excluded", 
+    "sidebar_tree_follow", "address_commands", "address_real_names", "browse_archives", "archive_double_click",
+    "archives_open_in", "quick_compress", "quick_extract", "plain_drag", "spring_folders",
+    "own_thumbnails", "open_after_extract", "recycle_after_extract", "extract_taken", "search_index", "name_index", "index_excluded", 
     "index_hard_drives", "index_drives", "index_clouds", "ide_button", "ide_path", "terminal_path", 
     "terminal_profile", "text_editor_path", "git_path", "git_integration", "show_flatten", 
     "directlook_enabled", "space_quicklook", "look_pictures_open", "quick_search", 
@@ -267,7 +267,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "type_to_filter", "type_to_search"]),
     (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_several_in_place", "warn_extension_change"]),
     (Sub::FilesCopy, &["copy_disk_kinds", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
-    (Sub::FilesArchives, &["archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),
+    (Sub::FilesArchives, &["archive_double_click", "archives_open_in", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract", "recycle_after_extract"]),
     (Sub::FilesSizes, &["calculate_folder_sizes", "duplicates_min_mb", "folder_size_on_disk", "folder_sizes_everything", "folder_sizes_on_network"]),
     (Sub::FilesPreview, &["preview_details", "preview_folder_size_on_request", "preview_height", "preview_open", "preview_position", "preview_width"]),
     (Sub::Tags, &[]),

@@ -3449,5 +3449,13 @@ pub const EN: &[(&str, &str)] = &[
     ("USB sürücüsünü zorla durdur / yeniden bağla", "Force-stop the USB drive / reconnect it"),
     ("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister", "The shortcut force-stops the first removable USB drive; if a drive is stopped it reconnects it instead. Force-stopping needs the administrator helper"),
     ("Kısayol seçin", "Choose a shortcut"),
+    // Archive double-click behavior and recycle after extract (issue 3055): English in both places (Turkish left for the maintainer)
+    ("Double-clicking an archive", "Double-clicking an archive"),
+    ("What happens when you double-click or press Enter on a ZIP, 7z, tar or RAR archive", "What happens when you double-click or press Enter on a ZIP, 7z, tar or RAR archive"),
+    ("Open as folder", "Open as folder"),
+    ("Extract", "Extract"),
+    ("Open with default app", "Open with default app"),
+    ("Move archive to Recycle Bin after extraction", "Move archive to Recycle Bin after extraction"),
+    ("After an archive is extracted without errors, send the archive file to the Recycle Bin", "After an archive is extracted without errors, send the archive file to the Recycle Bin"),
 ];
 
