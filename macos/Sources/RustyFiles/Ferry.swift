@@ -55,6 +55,11 @@ enum FerrySettings {
         set { d.set(newValue, forKey: "ferryAutoAccept"); FerryService.shared.restart() }
     }
 
+    static var tailscale: Bool {
+        get { d.bool(forKey: "ferryTailscale") }
+        set { d.set(newValue, forKey: "ferryTailscale"); FerryService.shared.restart() }
+    }
+
     /// "Everyone" lasts this long, then falls back to trusted devices only.
     static let everyoneMinutes: UInt32 = 10
 }
@@ -84,6 +89,7 @@ final class FerryService {
     private(set) var trusted: [FerryPeer] = []
     /// Why devices can't be found, if they can't (shown on the Settings page).
     private(set) var problem: String?
+    private(set) var tailscaleStatus: FerryTailscaleStatus = .disabled
     private var localNetworkDenied = false
     private var browser: NWBrowser?
     /// Transfers and their Status Center cards.
@@ -103,7 +109,7 @@ final class FerryService {
         let config = FerryConfig(
             name: FerrySettings.effectiveName, os: "macos", stateDir: support.path, inbox: FerrySettings.effectiveInbox.path,
             autoAcceptTrusted: FerrySettings.autoAcceptTrusted, port: 0, discovery: true,
-            everyoneMinutes: FerrySettings.everyoneMinutes, localOnly: false)
+            everyoneMinutes: FerrySettings.everyoneMinutes, localOnly: false, tailscale: FerrySettings.tailscale)
         do {
             let f = try Ferry.start(config: config, listener: FerryEvents())
             ferry = f
@@ -130,6 +136,7 @@ final class FerryService {
         peers = []
         trusted = []
         problem = nil
+        tailscaleStatus = .disabled
         changed()
     }
 
@@ -354,6 +361,11 @@ final class FerryService {
         changed()
     }
 
+    fileprivate func tailscaleStatusChanged(_ s: FerryTailscaleStatus) {
+        tailscaleStatus = s
+        changed()
+    }
+
     /// The crate's error, as the Windows app words it (ferry.rs `failure_text`).
     static func failureText(_ error: String?) -> String {
         guard let e = error, !e.isEmpty else { return String(localized: "The transfer stopped partway.") }
@@ -423,5 +435,6 @@ final class FerryEvents: FerryListener, @unchecked Sendable {
     func paired(peer: String, ok: Bool) { main { $0.paired(peer, ok) } }
     func visibilityChanged(visibility: FerryVisibility) { main { $0.visibilityChanged(visibility) } }
     func status(status: FerryStatus) { main { $0.status(status) } }
+    func tailscaleStatus(status: FerryTailscaleStatus) { main { $0.tailscaleStatusChanged(status) } }
     func speedMeasured(peer: String, result: FerrySpeed) { main { $0.speedMeasured(peer, result) } }
 }

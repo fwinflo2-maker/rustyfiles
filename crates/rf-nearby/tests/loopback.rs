@@ -69,6 +69,7 @@ fn device(name: &str, auto_accept_trusted: bool) -> Device {
         discovery: false,
         everyone_minutes: 0,
         local_only: true,
+        tailscale: false,
     };
     let nearby = Nearby::start(config, Arc::new(Listener(Mutex::new(tx)))).unwrap();
     Device { nearby, events: rx, inbox, _state: state }
@@ -344,4 +345,76 @@ fn pairing_started_on_both_devices_at_once_asks_once_and_pairs() {
     assert!(b.events.recv_timeout(Duration::from_millis(800)).is_err(), "B heard more");
     assert_eq!(a.nearby.trusted().len(), 1);
     assert_eq!(b.nearby.trusted().len(), 1);
+}
+
+#[test]
+fn tailscale_probe_respects_visibility_pairs_and_sends_by_id() {
+    let a = device("A", true);
+    let b = device("B", true);
+
+    // B starts with visibility Trusted and does not trust A: probe must not expose B.
+    a.nearby.probe_address(addr(&b)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(a.nearby.peers().is_empty(), "untrusted peer should not be discovered while B is Trusted");
+
+    // B turns visibility Off: probe is refused at the endpoint.
+    b.nearby.set_visibility(Visibility::Off);
+    a.nearby.probe_address(addr(&b)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(a.nearby.peers().is_empty(), "Off peer should not be discovered");
+
+    // B becomes visible to Everyone: probe discovers B with `tailscale: true`.
+    b.nearby.set_visibility(Visibility::Everyone);
+    a.nearby.probe_address(addr(&b)).unwrap();
+    let mut found = None;
+    for _ in 0..40 {
+        if let Some(p) = a.nearby.peers().into_iter().find(|p| p.id == b.nearby.id()) {
+            found = Some(p);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let peer = found.expect("B was not discovered via probe");
+    assert_eq!(peer.name, "B");
+    assert!(peer.tailscale, "probe-discovered peer should be marked tailscale");
+    assert!(!peer.trusted);
+
+    // Pair with B by discovered peer_id (without passing an explicit address).
+    a.nearby.pair(peer.id.clone()).unwrap();
+    let Ev::Code(_, code_b) = next(&b.events) else { panic!("B shows no code") };
+    let Ev::Code(_, code_a) = next(&a.events) else { panic!("A shows no code") };
+    assert_eq!(code_a, code_b);
+    a.nearby.confirm_pairing(b.nearby.id(), true);
+    b.nearby.confirm_pairing(a.nearby.id(), true);
+    assert!(matches!(next(&a.events), Ev::Paired(_, true)));
+    assert!(matches!(next(&b.events), Ev::Paired(_, true)));
+
+    // Switch B back to Trusted, clear A's peer list via refresh, and re-probe: A is now trusted so B answers!
+    b.nearby.set_visibility(Visibility::Trusted);
+    a.nearby.refresh();
+    assert!(a.nearby.peers().is_empty());
+    a.nearby.probe_address(addr(&b)).unwrap();
+    let mut rediscovered = None;
+    for _ in 0..40 {
+        if let Some(p) = a.nearby.peers().into_iter().find(|p| p.id == b.nearby.id()) {
+            rediscovered = Some(p);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let peer = rediscovered.expect("trusted peer was not rediscovered via probe");
+    assert!(peer.trusted && peer.tailscale);
+
+    // Send a file to B by peer_id alone (routed via the probed address).
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("ts.txt");
+    std::fs::write(&file, b"over tailscale").unwrap();
+    a.nearby.send(peer.id, vec![file.to_string_lossy().into()]).unwrap();
+    let Ev::Receiving(offer) = next(&b.events) else { panic!("B did not auto-receive from trusted peer") };
+    assert!(offer.trusted && offer.names == ["ts.txt"]);
+    let Ev::Finished(_, br) = next(&b.events) else { panic!("B did not finish") };
+    assert!(br.ok, "{br:?}");
+    let Ev::Finished(_, ar) = next(&a.events) else { panic!("A did not finish") };
+    assert!(ar.ok, "{ar:?}");
+    assert_eq!(std::fs::read(b.inbox.path().join("ts.txt")).unwrap(), b"over tailscale");
 }

@@ -27,6 +27,8 @@ pub enum Purpose {
     Pair,
     /// A speed test: no file, no question; see `transfer::speed_serve`.
     Speed,
+    /// Discovery over networks without multicast (Tailscale): returns the peer's public info without touching disk or asking the user.
+    Probe,
 }
 
 /// One entry of an offer: a file, a folder that must exist even when empty, or a symbolic link. `path` is relative, with `/` between
@@ -94,6 +96,19 @@ pub struct SpeedReport {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairConfirm {
     pub ok: bool,
+}
+
+/// The answer to a `Probe` hello: the device's own metadata, matching what mDNS TXT records carry.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProbeReply {
+    pub proto: u32,
+    pub id: String,
+    pub name: String,
+    pub os: String,
+    /// "trusted" or "everyone".
+    pub vis: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 pub async fn write_frame<T: Serialize>(send: &mut quinn::SendStream, value: &T) -> anyhow::Result<()> {
@@ -183,5 +198,14 @@ mod tests {
         let json = serde_json::to_string(&h).unwrap();
         assert!(json.contains("\"kind\":\"send\""), "{json}");
         assert_eq!(serde_json::from_str::<Hello>(&json).unwrap(), h);
+
+        let probe = Hello { proto: 1, id: "x".into(), name: "n".into(), os: "windows".into(), purpose: Purpose::Probe };
+        let probe_json = serde_json::to_string(&probe).unwrap();
+        assert!(probe_json.contains("\"kind\":\"probe\""), "{probe_json}");
+        assert_eq!(serde_json::from_str::<Hello>(&probe_json).unwrap(), probe);
+
+        let reply = ProbeReply { proto: 1, id: "y".into(), name: "Mac".into(), os: "macos".into(), vis: "everyone".into(), link: Some("wifi:866".into()) };
+        let reply_json = serde_json::to_string(&reply).unwrap();
+        assert_eq!(serde_json::from_str::<ProbeReply>(&reply_json).unwrap(), reply);
     }
 }

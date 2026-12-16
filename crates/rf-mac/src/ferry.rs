@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rf_nearby::{Config, EstimateSource, LinkKind, NearbyListener, NetStatus, Offer, Peer, SpeedResult, TransferResult, Visibility};
+use rf_nearby::{Config, EstimateSource, LinkKind, NearbyListener, NetStatus, Offer, Peer, SpeedResult, TAILSCALE_PORT, TailscaleStatus, TransferResult, Visibility};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FerryVisibility {
@@ -47,6 +47,7 @@ pub struct FerryConfig {
     pub discovery: bool,
     pub everyone_minutes: u32,
     pub local_only: bool,
+    pub tailscale: bool,
 }
 
 /// A device's network link, as its app said.
@@ -111,6 +112,7 @@ pub struct FerryPeer {
     pub estimate_bps: u64,
     pub estimate_source: FerryEstimate,
     pub rtt_ms: u32,
+    pub tailscale: bool,
 }
 
 impl From<Peer> for FerryPeer {
@@ -125,6 +127,7 @@ impl From<Peer> for FerryPeer {
             estimate_bps: p.estimate_bps,
             estimate_source: p.estimate_source.into(),
             rtt_ms: p.rtt_ms,
+            tailscale: p.tailscale,
         }
     }
 }
@@ -203,6 +206,25 @@ impl From<NetStatus> for FerryStatus {
     }
 }
 
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum FerryTailscaleStatus {
+    Disabled,
+    Running { online_peers: u64 },
+    NotInstalled,
+    NotRunning { state: String },
+}
+
+impl From<TailscaleStatus> for FerryTailscaleStatus {
+    fn from(s: TailscaleStatus) -> Self {
+        match s {
+            TailscaleStatus::Disabled => FerryTailscaleStatus::Disabled,
+            TailscaleStatus::Running { online_peers } => FerryTailscaleStatus::Running { online_peers: online_peers as u64 },
+            TailscaleStatus::NotInstalled => FerryTailscaleStatus::NotInstalled,
+            TailscaleStatus::NotRunning { state } => FerryTailscaleStatus::NotRunning { state },
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FerryError {
     #[error("{message}")]
@@ -236,6 +258,7 @@ pub trait FerryListener: Send + Sync {
     fn paired(&self, peer: String, ok: bool);
     fn visibility_changed(&self, visibility: FerryVisibility);
     fn status(&self, status: FerryStatus);
+    fn tailscale_status(&self, status: FerryTailscaleStatus);
     fn speed_measured(&self, peer: String, result: FerrySpeed);
 }
 
@@ -270,6 +293,9 @@ impl NearbyListener for Bridge {
     fn status(&self, status: NetStatus) {
         self.0.status(status.into())
     }
+    fn tailscale_status(&self, status: TailscaleStatus) {
+        self.0.tailscale_status(status.into())
+    }
     fn speed_measured(&self, peer: String, result: SpeedResult) {
         self.0.speed_measured(peer, result.into())
     }
@@ -295,6 +321,7 @@ impl Ferry {
             discovery: config.discovery,
             everyone_minutes: config.everyone_minutes,
             local_only: config.local_only,
+            tailscale: config.tailscale,
         };
         let inner = rf_nearby::Nearby::start(config, Arc::new(Bridge(listener)))?;
         Ok(Arc::new(Ferry { inner }))
@@ -308,6 +335,12 @@ impl Ferry {
     }
     pub fn port(&self) -> u16 {
         self.inner.port()
+    }
+    pub fn tailscale_port(&self) -> u16 {
+        TAILSCALE_PORT
+    }
+    pub fn tailscale_status(&self) -> FerryTailscaleStatus {
+        self.inner.tailscale_status().into()
     }
     pub fn visibility(&self) -> FerryVisibility {
         self.inner.visibility().into()

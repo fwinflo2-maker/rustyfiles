@@ -2150,6 +2150,8 @@ pub struct Settings {
     pub hd_downloads: String,
     /// Files from a trusted device are taken without asking, into the folder above (on).
     pub ferry_auto_accept_trusted: bool,
+    /// Also discover and connect to Ferry devices on the same Tailscale network (off by default).
+    pub ferry_tailscale: bool,
 }
 
 /// Settings -> General: closing the window's only tab.
@@ -2649,6 +2651,7 @@ impl Default for Settings {
             ferry_inbox: String::new(),
             hd_downloads: String::new(),
             ferry_auto_accept_trusted: true,
+            ferry_tailscale: false,
         }
     }
 }

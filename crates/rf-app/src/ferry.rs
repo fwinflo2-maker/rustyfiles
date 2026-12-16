@@ -17,7 +17,7 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rf_nearby::{Config, EstimateSource, LinkKind, NearbyListener, NetStatus, Nearby, Offer, Peer, SpeedResult, TransferResult, Visibility};
+use rf_nearby::{Config, EstimateSource, LinkKind, NearbyListener, NetStatus, Nearby, Offer, Peer, SpeedResult, TAILSCALE_PORT, TailscaleStatus, TransferResult, Visibility};
 
 use crate::fluent_menu::{Item, MenuIcon};
 use crate::settings::{self, FerryVisibility, Settings};
@@ -42,6 +42,7 @@ enum Ev {
     Paired(String),
     Visibility(Visibility),
     Status(NetStatus),
+    TailscaleStatus(TailscaleStatus),
     /// A click on one of our toasts: its argument (`ferry:yes:<key>`, `ferry:no:<key>`, `ferry:show:<key>`, `ferry:open:<path>`).
     Toast(String),
     Speed(String, SpeedResult),
@@ -80,6 +81,9 @@ impl NearbyListener for Listener {
     fn status(&self, status: NetStatus) {
         let _ = self.0.unbounded_send(Ev::Status(status));
     }
+    fn tailscale_status(&self, status: TailscaleStatus) {
+        let _ = self.0.unbounded_send(Ev::TailscaleStatus(status));
+    }
 }
 
 /// A transfer's news for its Status Center card's worker thread.
@@ -110,6 +114,7 @@ struct Started {
     name: String,
     inbox: String,
     auto_accept_trusted: bool,
+    tailscale: bool,
 }
 
 #[derive(Default)]
@@ -119,6 +124,8 @@ pub struct Ferry {
     peers: Vec<Peer>,
     /// Why discovery or the whole service could not start, for the Settings page.
     problem: Option<String>,
+    /// Current Tailscale discovery state, for the Settings page.
+    tailscale_status: TailscaleStatus,
     transfers: HashMap<u64, std::sync::mpsc::Sender<Step>>,
     /// The transfers coming in, with the name of the device they come from (for the toast when they arrive).
     incoming: HashMap<u64, String>,
@@ -176,7 +183,12 @@ pub fn apply(cx: &mut App) {
         return;
     }
     let s = cx.global::<Settings>();
-    let want = s.ferry_enabled.then(|| Started { name: name_of(s), inbox: inbox_of(s).to_string_lossy().into_owned(), auto_accept_trusted: s.ferry_auto_accept_trusted });
+    let want = s.ferry_enabled.then(|| Started {
+        name: name_of(s),
+        inbox: inbox_of(s).to_string_lossy().into_owned(),
+        auto_accept_trusted: s.ferry_auto_accept_trusted,
+        tailscale: s.ferry_tailscale,
+    });
     let vis = match s.ferry_visibility {
         FerryVisibility::Off => Visibility::Off,
         FerryVisibility::Trusted => Visibility::Trusted,
@@ -209,6 +221,7 @@ fn start(w: Started, cx: &mut App) {
         discovery: true,
         everyone_minutes: EVERYONE_MINUTES,
         local_only: false,
+        tailscale: w.tailscale,
     };
     let f = cx.global_mut::<Ferry>();
     f.started = Some(w);
@@ -230,6 +243,7 @@ fn stop(cx: &mut App) {
     f.started = None;
     f.peers.clear();
     f.problem = None;
+    f.tailscale_status = TailscaleStatus::Disabled;
     f.questions.clear();
     for key in f.in_toast.drain() {
         rf_win::toast_post::remove(crate::installer::APP_ID, &key);
@@ -337,6 +351,10 @@ fn on_event(ev: Ev, cx: &mut App) {
                 NetStatus::Ready => None,
                 NetStatus::DiscoveryUnavailable { reason } => Some(reason),
             };
+            cx.refresh_windows();
+        }
+        Ev::TailscaleStatus(status) => {
+            cx.global_mut::<Ferry>().tailscale_status = status;
             cx.refresh_windows();
         }
     }
@@ -879,7 +897,10 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     if !on {
         return v;
     }
-    let (nearby, peers, problem) = cx.try_global::<Ferry>().map(|f| (f.nearby.clone(), f.peers.clone(), f.problem.clone())).unwrap_or_default();
+    let (nearby, peers, problem, ts_status) = cx
+        .try_global::<Ferry>()
+        .map(|f| (f.nearby.clone(), f.peers.clone(), f.problem.clone(), f.tailscale_status.clone()))
+        .unwrap_or_default();
     if let Some(problem) = problem {
         v.push(card(p, L::TriangleAlert, t!("Yakındaki cihazlar aranamıyor"), Some(problem.as_str()), div().into_any_element()));
     }
@@ -959,6 +980,43 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Eşleştirdiğiniz cihazların gönderdikleri doğrudan Gelen dosyalar klasörüne iner; diğer cihazlar her seferinde sorulur.")),
         switch("ferry-auto", p, auto, move |_, cx| settings::update(cx, |s| s.ferry_auto_accept_trusted = !auto)),
     ));
+    let ts = s.ferry_tailscale;
+    v.push(card(
+        p,
+        L::Globe,
+        t!("Discover over Tailscale"),
+        Some(t!("Also find rustyfiles devices on your Tailscale network using UDP port 45873. Both devices need this turned on.")),
+        switch("ferry-tailscale", p, ts, move |_, cx| settings::update(cx, |s| s.ferry_tailscale = !ts)),
+    ));
+    if ts {
+        match &ts_status {
+            TailscaleStatus::NotInstalled => {
+                v.push(card(
+                    p,
+                    L::TriangleAlert,
+                    t!("Tailscale was not found"),
+                    Some(t!("Install and sign in to Tailscale to discover devices over your tailnet.")),
+                    div().into_any_element(),
+                ));
+            }
+            TailscaleStatus::NotRunning { state } => {
+                let msg = format!("{} ({state})", t!("Connect Tailscale to discover devices over your tailnet."));
+                v.push(card(p, L::TriangleAlert, t!("Tailscale is not connected"), Some(msg.as_str()), div().into_any_element()));
+            }
+            TailscaleStatus::Running { .. } | TailscaleStatus::Disabled => {}
+        }
+        if let Some(n) = nearby.as_ref()
+            && n.port() != TAILSCALE_PORT
+        {
+            v.push(card(
+                p,
+                L::TriangleAlert,
+                t!("Tailscale port 45873 is in use"),
+                Some(t!("Other Tailscale devices may not discover this PC automatically until port 45873 is free.")),
+                div().into_any_element(),
+            ));
+        }
+    }
 
     v.push(section(p, t!("Yakındaki cihazlar")));
     let everyone = s.ferry_visibility == FerryVisibility::Everyone;
@@ -991,6 +1049,9 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         let mut desc = os_name(&peer.os).to_string();
         if peer.trusted {
             desc = format!("{desc} · {}", t!("Güvenilir"));
+        }
+        if peer.tailscale {
+            desc = format!("{desc} · Tailscale");
         }
         if let Some(speed) = speed_text(peer, measuring, last.as_ref()) {
             desc = format!("{desc} · {speed}");

@@ -13,6 +13,7 @@
 mod discovery;
 mod identity;
 mod proto;
+mod tailscale;
 mod tls;
 mod transfer;
 mod trust;
@@ -28,6 +29,7 @@ const MAX_BEFORE_HELLO: usize = 16;
 
 use tokio::sync::oneshot;
 
+pub use tailscale::DEFAULT_PORT as TAILSCALE_PORT;
 pub use transfer::PART;
 
 /// A speed estimated from the two devices' links is shown this much of what the links' rates give (15% less).
@@ -58,6 +60,8 @@ pub struct Config {
     pub everyone_minutes: u32,
     /// Listen on 127.0.0.1 only: for tests (nothing from the network can reach it, and Windows' firewall does not ask about it).
     pub local_only: bool,
+    /// Also discover and connect to rustyfiles peers on the same Tailscale network (tailnet). Off by default.
+    pub tailscale: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +88,8 @@ pub struct Peer {
     pub estimate_source: EstimateSource,
     /// The round trip seen on the last connection with it, ms (0: none yet).
     pub rtt_ms: u32,
+    /// Reached over Tailscale rather than local-network mDNS.
+    pub tailscale: bool,
 }
 
 /// A device's network link, as its app tells the crate ([`Nearby::set_link`]).
@@ -149,6 +155,20 @@ pub enum NetStatus {
     DiscoveryUnavailable { reason: String },
 }
 
+/// Status of optional Tailscale discovery ([`Config::tailscale`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TailscaleStatus {
+    /// Tailscale discovery is turned off.
+    #[default]
+    Disabled,
+    /// Tailscale is connected and online tailnet peers are being checked.
+    Running { online_peers: usize },
+    /// The `tailscale` CLI was not found on this device.
+    NotInstalled,
+    /// Tailscale is installed, but not connected (`Stopped`, `NeedsLogin`, …).
+    NotRunning { state: String },
+}
+
 /// Everything the crate tells the app. Called from the crate's own threads.
 pub trait NearbyListener: Send + Sync {
     fn peers_changed(&self, peers: Vec<Peer>);
@@ -167,6 +187,8 @@ pub trait NearbyListener: Send + Sync {
     /// A speed test with `peer` ended ([`Nearby::measure_speed`]); `peers_changed` follows with the new estimate.
     fn speed_measured(&self, peer: String, result: SpeedResult);
     fn status(&self, status: NetStatus);
+    /// Status of Tailscale discovery changed (only called when [`Config::tailscale`] is enabled).
+    fn tailscale_status(&self, _status: TailscaleStatus) {}
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -195,13 +217,17 @@ impl Nearby {
         let client = tls::client_config(&me).map_err(net)?;
         let endpoint = {
             let _guard = rt.enter();
-            quinn::Endpoint::server(server, SocketAddr::from((if config.local_only { [127, 0, 0, 1] } else { [0, 0, 0, 0] }, config.port))).map_err(|e| NearbyError::Network(e.to_string()))?
+            bind_endpoint(server, config.local_only, config.port, config.tailscale)?
         };
+        let tailscale_wake = Arc::new(tokio::sync::Notify::new());
         let inner = Arc::new(Inner {
             trust: Mutex::new(trust::TrustStore::load(&dir)),
             vis: AtomicU8::new(Visibility::Trusted as u8),
             vis_epoch: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
+            tailscale_peers: Mutex::new(HashMap::new()),
+            tailscale_status: Mutex::new(TailscaleStatus::Disabled),
+            tailscale_wake: tailscale_wake.clone(),
             offers: Mutex::new(HashMap::new()),
             pairings: Mutex::new(HashMap::new()),
             asking: Mutex::new(HashSet::new()),
@@ -254,6 +280,9 @@ impl Nearby {
         } else {
             inner.listener.status(NetStatus::Ready);
         }
+        if inner.cfg.tailscale {
+            tailscale::start_loop(&rt, Arc::downgrade(&inner), tailscale_wake, TAILSCALE_PORT);
+        }
         Ok(Arc::new(Nearby { inner, rt: Mutex::new(Some(rt)) }))
     }
 
@@ -280,6 +309,9 @@ impl Nearby {
         let epoch = self.inner.vis_epoch.fetch_add(1, Ordering::Relaxed) + 1;
         self.inner.vis.store(v as u8, Ordering::Relaxed);
         self.inner.advertise();
+        if self.inner.cfg.tailscale && v == Visibility::Everyone {
+            self.inner.tailscale_wake.notify_one();
+        }
         let minutes = self.inner.cfg.everyone_minutes;
         if v == Visibility::Everyone && minutes > 0 {
             let inner = self.inner.clone();
@@ -299,6 +331,7 @@ impl Nearby {
     /// that came up and was missed). Discovery otherwise runs all the time; nothing to do without it.
     pub fn refresh(&self) {
         self.inner.peers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.inner.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.inner.notify_peers();
         if let Some(d) = self.inner.discovery.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
             && let Err(e) = d.browse_again(Arc::downgrade(&self.inner))
@@ -306,6 +339,27 @@ impl Nearby {
             log::warn!("nearby: cannot look again: {e:#}");
         }
         self.inner.advertise();
+        if self.inner.cfg.tailscale {
+            self.inner.tailscale_wake.notify_one();
+        }
+    }
+
+    /// Current status of Tailscale discovery ([`TailscaleStatus::Disabled`] when off).
+    pub fn tailscale_status(&self) -> TailscaleStatus {
+        self.inner.tailscale_status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Probes a single `host:port` over QUIC (`Purpose::Probe`) and, if a visible Ferry peer answers, adds it to the discovered
+    /// peer list (the same path Tailscale discovery uses, also useful for tests).
+    pub fn probe_address(&self, address: String) -> Result<(), NearbyError> {
+        let addr: SocketAddr = address.parse().map_err(|_| NearbyError::UnknownPeer(address.clone()))?;
+        let inner = self.inner.clone();
+        self.spawn(async move {
+            if let Ok(seen) = transfer::probe(&inner, &[addr]).await {
+                inner.tailscale_peer_seen(seen);
+            }
+        });
+        Ok(())
     }
 
     /// The devices seen on the network now, the trusted ones first.
@@ -369,7 +423,7 @@ impl Nearby {
     /// Starts pairing with a device seen on the network: both devices then show the same code ([`NearbyListener::pairing_code`]).
     pub fn pair(&self, peer_id: String) -> Result<(), NearbyError> {
         let addrs = self.inner.addrs_of(&peer_id).ok_or_else(|| NearbyError::UnknownPeer(peer_id.clone()))?;
-        let name = self.inner.peers.lock().unwrap_or_else(|e| e.into_inner()).get(&peer_id).map(|s| s.name.clone()).unwrap_or_default();
+        let name = self.inner.peer_name(&peer_id).unwrap_or_default();
         let inner = self.inner.clone();
         self.spawn(transfer::pair_with(inner, addrs, peer_id, name));
         Ok(())
@@ -515,6 +569,10 @@ pub(crate) struct Inner {
     /// Bumped by every visibility change, so a pending fall-back knows when it is out of date.
     vis_epoch: AtomicU64,
     peers: Mutex<HashMap<String, discovery::Seen>>,
+    /// Peers found via Tailscale (`tailscale status --json` + QUIC probe), kept separate from mDNS so neither source wipes the other.
+    tailscale_peers: Mutex<HashMap<String, discovery::Seen>>,
+    tailscale_status: Mutex<TailscaleStatus>,
+    tailscale_wake: Arc<tokio::sync::Notify>,
     offers: Mutex<HashMap<u64, oneshot::Sender<Option<PathBuf>>>>,
     pairings: Mutex<HashMap<String, PairingWait>>,
     /// The devices with an offer waiting for the user: one at a time each, and a few in all, so a device that floods offers is
@@ -563,17 +621,28 @@ impl Inner {
         }
     }
 
+    pub(crate) fn own_link(&self) -> (LinkKind, u32) {
+        *self.link.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) fn trusts(&self, fingerprint: &str) -> bool {
         self.trust.lock().unwrap_or_else(|e| e.into_inner()).trusts(fingerprint)
     }
 
     pub(crate) fn trust_device(&self, id: &str, name: &str, fingerprint: &str) {
-        let name = if name.is_empty() { self.peers.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|s| s.name.clone()).unwrap_or_else(|| id.to_string()) } else { name.to_string() };
+        let name = if name.is_empty() { self.peer_name(id).unwrap_or_else(|| id.to_string()) } else { name.to_string() };
         let device = trust::TrustedDevice { id: id.to_string(), name, fingerprint: fingerprint.to_string(), ..Default::default() };
         if let Err(e) = self.trust.lock().unwrap_or_else(|e| e.into_inner()).add(device) {
             log::warn!("nearby: cannot keep the trusted device: {e}");
         }
         self.notify_peers();
+    }
+
+    fn peer_name(&self, id: &str) -> Option<String> {
+        if let Some(s) = self.peers.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+            return Some(s.name.clone());
+        }
+        self.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|s| s.name.clone())
     }
 
     /// Registers an offer and tells the listener; the receiver gets the user's answer (a folder, or None for no).
@@ -644,10 +713,27 @@ impl Inner {
     }
 
     pub(crate) fn addrs_of(&self, peer_id: &str) -> Option<Vec<SocketAddr>> {
-        let peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-        let s = peers.get(peer_id)?;
         let v6 = self.endpoint.local_addr().is_ok_and(|a| a.is_ipv6());
-        Some(usable_addrs(&s.addrs, s.port, v6))
+        let peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        let ts_peers = self.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner());
+        let lan = peers.get(peer_id);
+        let ts = ts_peers.get(peer_id);
+        if lan.is_none() && ts.is_none() {
+            return None;
+        }
+        // Prefer local-network addresses from mDNS first for full LAN speed, with Tailscale addresses as fallback.
+        let mut out = Vec::new();
+        if let Some(s) = lan {
+            out.extend(usable_addrs(&s.addrs, s.port, v6));
+        }
+        if let Some(s) = ts {
+            for a in usable_addrs(&s.addrs, s.port, v6) {
+                if !out.contains(&a) {
+                    out.push(a);
+                }
+            }
+        }
+        Some(out)
     }
 
     pub(crate) fn peer_seen(&self, seen: discovery::Seen) {
@@ -664,35 +750,130 @@ impl Inner {
         }
     }
 
+    pub(crate) fn tailscale_peer_seen(&self, seen: discovery::Seen) {
+        if seen.id == self.me.id || seen.proto != proto::PROTOCOL {
+            return;
+        }
+        self.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner()).insert(seen.id.clone(), seen);
+        self.notify_peers();
+    }
+
+    pub(crate) fn set_tailscale_status(&self, status: TailscaleStatus) {
+        let changed = {
+            let mut cur = self.tailscale_status.lock().unwrap_or_else(|e| e.into_inner());
+            if *cur == status {
+                false
+            } else {
+                *cur = status.clone();
+                true
+            }
+        };
+        if changed {
+            self.listener.tailscale_status(status);
+        }
+    }
+
+    pub(crate) fn clear_tailscale_peers(&self) {
+        let had = {
+            let mut map = self.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner());
+            let had = !map.is_empty();
+            map.clear();
+            had
+        };
+        if had {
+            self.notify_peers();
+        }
+    }
+
+    pub(crate) fn reconcile_tailscale_peers(
+        &self,
+        found: HashMap<String, discovery::Seen>,
+        online_ips: &HashSet<IpAddr>,
+        misses: &mut HashMap<String, u8>,
+        max_misses: u8,
+    ) {
+        let changed = {
+            let mut map = self.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner());
+            let before = map.clone();
+            let mut seen_ids = HashSet::new();
+            for (id, seen) in found {
+                if id == self.me.id || seen.proto != proto::PROTOCOL {
+                    continue;
+                }
+                seen_ids.insert(id.clone());
+                misses.remove(&id);
+                map.insert(id, seen);
+            }
+            let stale: Vec<String> = map
+                .iter()
+                .filter(|(id, _)| !seen_ids.contains(*id))
+                .filter_map(|(id, seen)| {
+                    let still_online = seen.addrs.iter().any(|ip| online_ips.contains(ip));
+                    if !still_online {
+                        misses.remove(id);
+                        return Some(id.clone());
+                    }
+                    let count = misses.entry(id.clone()).or_insert(0);
+                    *count = count.saturating_add(1);
+                    if *count >= max_misses {
+                        misses.remove(id);
+                        Some(id.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for id in stale {
+                map.remove(&id);
+            }
+            *map != before
+        };
+        if changed {
+            self.notify_peers();
+        }
+    }
+
     fn peer_list(&self) -> Vec<Peer> {
         let trust = self.trust.lock().unwrap_or_else(|e| e.into_inner());
         let peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-        let mut list: Vec<Peer> = peers
-            .values()
-            .map(|s| {
-                let (estimate_bps, estimate_source, rtt_ms) = self.estimate(&s.id, (s.link_kind, s.link_mbps), &trust);
-                Peer {
+        let ts_peers = self.tailscale_peers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut combined: Vec<(&discovery::Seen, bool)> = peers.values().map(|s| (s, false)).collect();
+        for (id, s) in ts_peers.iter() {
+            if !peers.contains_key(id) {
+                combined.push((s, true));
+            }
+        }
+        let mut list: Vec<Peer> = combined
+            .into_iter()
+            .filter_map(|(s, via_tailscale)| {
+                let trusted = trust.is_trusted_id(&s.id);
+                // (a device that shows itself to its trusted devices only is listed by those alone)
+                if !trusted && s.vis == "trusted" {
+                    return None;
+                }
+                let (estimate_bps, estimate_source, rtt_ms) = self.estimate(&s.id, (s.link_kind, s.link_mbps), &trust, via_tailscale);
+                Some(Peer {
                     id: s.id.clone(),
                     name: s.name.clone(),
                     os: s.os.clone(),
-                    trusted: trust.is_trusted_id(&s.id),
+                    trusted,
                     link_kind: s.link_kind,
                     link_mbps: s.link_mbps,
                     estimate_bps,
                     estimate_source,
                     rtt_ms,
-                }
+                    tailscale: via_tailscale,
+                })
             })
-            // (a device that shows itself to its trusted devices only is listed by those alone)
-            .filter(|p| p.trusted || peers.get(&p.id).is_some_and(|s| s.vis != "trusted"))
             .collect();
         list.sort_by(|a, b| b.trusted.cmp(&a.trusted).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         list
     }
 
     /// A device's speed estimate: this run's speed test or transfer, else the one kept for a trusted device, else the slower of the
-    /// two links at what such a link gives in practice (Wi-Fi about half its rate, Ethernet nine tenths).
-    fn estimate(&self, id: &str, link: (LinkKind, u32), trust: &trust::TrustStore) -> (u64, EstimateSource, u32) {
+    /// two links at what such a link gives in practice (Wi-Fi about half its rate, Ethernet nine tenths). Skips the local link-rate
+    /// estimate for Tailscale-only peers, where the WAN path rather than the NIC rate sets the speed.
+    fn estimate(&self, id: &str, link: (LinkKind, u32), trust: &trust::TrustStore, tailscale_only: bool) -> (u64, EstimateSource, u32) {
         let known = self.known.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied();
         let rtt = known.map(|k| k.rtt_ms).unwrap_or(0);
         if let Some(k) = known
@@ -704,6 +885,9 @@ impl Inner {
             && d.speed_bps > 0
         {
             return (d.speed_bps, if d.speed_measured { EstimateSource::Measured } else { EstimateSource::Transfer }, rtt);
+        }
+        if tailscale_only {
+            return (0, EstimateSource::Unknown, rtt);
         }
         let own = *self.link.lock().unwrap_or_else(|e| e.into_inner());
         let eff = |k: LinkKind| match k {
@@ -769,13 +953,31 @@ impl Inner {
     }
 }
 
-/// The addresses of a device this endpoint can reach, IPv4 first: an IPv6 link-local address needs its interface, which a plain
-/// address can't carry. An IPv4 endpoint cannot send to an IPv6 address at all ("invalid remote address"), and a Mac's first
-/// announcement can hold its IPv6 address alone, its IPv4 one coming a few seconds later: such an address is left out, so the
-/// sender waits for the IPv4 one instead of failing (the first Windows to Mac transfer, 2026-12-13).
-fn usable_addrs(addrs: &[IpAddr], port: u16, endpoint_v6: bool) -> Vec<SocketAddr> {
+/// Binds the QUIC server endpoint. When Tailscale discovery is on and no port was chosen, uses [`TAILSCALE_PORT`] so peers on
+/// the tailnet know which port to probe, falling back to an ephemeral port if another instance already holds it.
+fn bind_endpoint(server: quinn::ServerConfig, local_only: bool, port: u16, tailscale: bool) -> Result<quinn::Endpoint, NearbyError> {
+    let ip = if local_only { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
+    if port != 0 || !tailscale {
+        return quinn::Endpoint::server(server, SocketAddr::from((ip, port))).map_err(|e| NearbyError::Network(e.to_string()));
+    }
+    match quinn::Endpoint::server(server.clone(), SocketAddr::from((ip, tailscale::DEFAULT_PORT))) {
+        Ok(ep) => Ok(ep),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            log::warn!("nearby: Tailscale port {} is in use ({e}); falling back to an ephemeral port", tailscale::DEFAULT_PORT);
+            quinn::Endpoint::server(server, SocketAddr::from((ip, 0))).map_err(|e| NearbyError::Network(e.to_string()))
+        }
+        Err(e) => Err(NearbyError::Network(e.to_string())),
+    }
+}
+
+/// The addresses of a device this endpoint can reach, LAN before Tailscale and IPv4 before IPv6: an IPv6 link-local address needs
+/// its interface, which a plain address can't carry. An IPv4 endpoint cannot send to an IPv6 address at all ("invalid remote
+/// address"), and a Mac's first announcement can hold its IPv6 address alone, its IPv4 one coming a few seconds later: such an
+/// address is left out, so the sender waits for the IPv4 one instead of failing (the first Windows to Mac transfer, 2026-12-13).
+pub(crate) fn usable_addrs(addrs: &[IpAddr], port: u16, endpoint_v6: bool) -> Vec<SocketAddr> {
     let mut addrs: Vec<IpAddr> = addrs.iter().copied().filter(|a| endpoint_v6 || a.is_ipv4()).collect();
-    addrs.sort_by_key(|a| a.is_ipv6());
+    addrs.sort_by_key(|a| (tailscale::is_tailscale_ip(*a), a.is_ipv6()));
+    addrs.dedup();
     addrs.into_iter().map(|a| SocketAddr::new(a, port)).collect()
 }
 
@@ -794,6 +996,9 @@ mod addr_tests {
         assert_eq!(usable_addrs(&[v6, v4], 55771, false), vec![SocketAddr::new(v4, 55771)]);
         // a dual-stack endpoint keeps both, IPv4 first
         assert_eq!(usable_addrs(&[v6, v4], 1, true), vec![SocketAddr::new(v4, 1), SocketAddr::new(v6, 1)]);
+        // LAN addresses come before Tailscale addresses, and duplicates are dropped
+        let ts: IpAddr = "100.64.10.2".parse().unwrap();
+        assert_eq!(usable_addrs(&[ts, v4, ts], 45873, false), vec![SocketAddr::new(v4, 45873), SocketAddr::new(ts, 45873)]);
     }
 }
 
@@ -811,5 +1016,117 @@ mod crossing_tests {
         // the connection b opened: both let it go
         assert!(!crossing_winner(b, a, true));
         assert!(!crossing_winner(a, b, false));
+    }
+}
+
+#[cfg(test)]
+mod tailscale_merge_tests {
+    use super::*;
+    use crate::discovery::Seen;
+
+    struct Noop;
+    impl NearbyListener for Noop {
+        fn peers_changed(&self, _: Vec<Peer>) {}
+        fn offer(&self, _: Offer) {}
+        fn receiving(&self, _: Offer) {}
+        fn progress(&self, _: u64, _: u64, _: u64) {}
+        fn finished(&self, _: u64, _: TransferResult) {}
+        fn pairing_code(&self, _: String, _: String) {}
+        fn paired(&self, _: String, _: bool) {}
+        fn visibility_changed(&self, _: Visibility) {}
+        fn speed_measured(&self, _: String, _: SpeedResult) {}
+        fn status(&self, _: NetStatus) {}
+    }
+
+    fn test_nearby() -> (Arc<Nearby>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            name: "Me".into(),
+            os: "test".into(),
+            state_dir: dir.path().to_string_lossy().into(),
+            inbox: dir.path().to_string_lossy().into(),
+            auto_accept_trusted: false,
+            port: 0,
+            discovery: false,
+            everyone_minutes: 0,
+            local_only: true,
+            tailscale: false,
+        };
+        (Nearby::start(cfg, Arc::new(Noop)).unwrap(), dir)
+    }
+
+    fn seen(id: &str, name: &str, ip: &str, port: u16) -> Seen {
+        Seen {
+            id: id.into(),
+            name: name.into(),
+            os: "macos".into(),
+            proto: proto::PROTOCOL,
+            vis: "everyone".into(),
+            addrs: vec![ip.parse().unwrap()],
+            port,
+            link_kind: LinkKind::Wifi,
+            link_mbps: 866,
+        }
+    }
+
+    #[test]
+    fn lan_and_tailscale_peers_deduplicate_and_prefer_lan() {
+        let (n, _dir) = test_nearby();
+        let lan_ip: IpAddr = "192.168.1.20".parse().unwrap();
+        let ts_ip: IpAddr = "100.64.0.20".parse().unwrap();
+
+        n.inner.tailscale_peer_seen(seen("peer1", "Mac", "100.64.0.20", TAILSCALE_PORT));
+        let peers = n.peers();
+        assert_eq!(peers.len(), 1);
+        assert!(peers[0].tailscale);
+        // Tailscale-only peers do not invent a LAN link-speed estimate
+        assert_eq!(peers[0].estimate_source, EstimateSource::Unknown);
+        assert_eq!(n.inner.addrs_of("peer1").unwrap(), vec![SocketAddr::new(ts_ip, TAILSCALE_PORT)]);
+
+        // Once mDNS also sees the same device on LAN, it is listed once with LAN preferred and Tailscale as fallback
+        n.inner.peer_seen(seen("peer1", "Mac", "192.168.1.20", 55000));
+        let peers = n.peers();
+        assert_eq!(peers.len(), 1);
+        assert!(!peers[0].tailscale);
+        assert_eq!(
+            n.inner.addrs_of("peer1").unwrap(),
+            vec![SocketAddr::new(lan_ip, 55000), SocketAddr::new(ts_ip, TAILSCALE_PORT)]
+        );
+
+        // Leaving LAN (mDNS goodbye) keeps the device reachable via Tailscale
+        n.inner.peer_gone("peer1");
+        let peers = n.peers();
+        assert_eq!(peers.len(), 1);
+        assert!(peers[0].tailscale);
+        assert_eq!(n.inner.addrs_of("peer1").unwrap(), vec![SocketAddr::new(ts_ip, TAILSCALE_PORT)]);
+    }
+
+    #[test]
+    fn reconcile_keeps_one_transient_miss_and_drops_offline_peers() {
+        let (n, _dir) = test_nearby();
+        let ts_ip: IpAddr = "100.64.0.30".parse().unwrap();
+        let online: HashSet<IpAddr> = [ts_ip].into_iter().collect();
+        let mut misses = HashMap::new();
+
+        let mut found = HashMap::new();
+        found.insert("peer2".into(), seen("peer2", "Desk", "100.64.0.30", TAILSCALE_PORT));
+        n.inner.reconcile_tailscale_peers(found, &online, &mut misses, 2);
+        assert_eq!(n.peers().len(), 1);
+
+        // One missed probe while still online in Tailscale: kept
+        n.inner.reconcile_tailscale_peers(HashMap::new(), &online, &mut misses, 2);
+        assert_eq!(n.peers().len(), 1);
+
+        // Second consecutive miss: removed
+        n.inner.reconcile_tailscale_peers(HashMap::new(), &online, &mut misses, 2);
+        assert!(n.peers().is_empty());
+
+        // Re-added, then Tailscale reports the IP offline: removed immediately on first pass
+        let mut found = HashMap::new();
+        found.insert("peer2".into(), seen("peer2", "Desk", "100.64.0.30", TAILSCALE_PORT));
+        n.inner.reconcile_tailscale_peers(found, &online, &mut misses, 2);
+        assert_eq!(n.peers().len(), 1);
+        n.inner.reconcile_tailscale_peers(HashMap::new(), &HashSet::new(), &mut misses, 2);
+        assert!(n.peers().is_empty());
     }
 }
