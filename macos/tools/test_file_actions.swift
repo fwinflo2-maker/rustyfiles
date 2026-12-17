@@ -12,8 +12,9 @@ import Foundation
         let decoded = try JSONDecoder().decode(FileActionQuery.self, from: JSONEncoder().encode(query))
         precondition(decoded.valid && decoded.paths.map { Data($0.utf8) } == query.paths.map { Data($0.utf8) })
         let token = UUID()
-        let response = FileActionResult(badges: ["clean", nil], items: [.init(title: "Test", children: [.init(title: "Action", token: token)])])
+        let response = FileActionResult(badges: ["clean", nil], menuIcon: Data([1, 2]), items: [.init(title: "Test", children: [.init(title: "Action", token: token)])])
         let result = try JSONDecoder().decode(FileActionResult.self, from: JSONEncoder().encode(response))
+        precondition(result.menuIcon == response.menuIcon)
         precondition(result.badges == response.badges && result.items.first?.children.first?.token == token)
     }
 }

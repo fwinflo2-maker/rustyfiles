@@ -93,6 +93,7 @@ import Observation
             peer.send(query) { [weak menu, weak parent, weak peer] result in
                 guard let menu, let parent, let peer, parent.menu === menu else { return }
                 guard let items = result?.items, !items.isEmpty else { menu.removeItem(parent); return }
+                parent.image = result?.menuIcon.flatMap(FileProviderPeer.image)
                 parent.submenu = peer.menu(items)
                 parent.isEnabled = true
             }
@@ -239,7 +240,7 @@ private final class FileChangeListener: NSObject, FileChangesV1 {
         }
     }
 
-    private static func image(_ data: Data) -> NSImage? {
+    static func image(_ data: Data) -> NSImage? {
         guard data.count <= 65536, let bitmap = NSBitmapImageRep(data: data),
               (1...256).contains(bitmap.pixelsWide), (1...256).contains(bitmap.pixelsHigh) else { return nil }
         let image = NSImage(size: NSSize(width: 16, height: 16))

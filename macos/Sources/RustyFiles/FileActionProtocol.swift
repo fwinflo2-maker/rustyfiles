@@ -43,6 +43,7 @@ struct FileActionResult: Codable {
     var icons: [String: Data] = [:]
     // Positional results preserve distinct Unicode spellings of a file name.
     var badges: [String?] = []
+    var menuIcon: Data?
     var items: [Item] = []
     var accepted = false
 }
