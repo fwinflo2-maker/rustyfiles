@@ -12,6 +12,7 @@ pub mod hex;
 pub mod image;
 pub mod info;
 pub mod markdown;
+mod model;
 pub mod pdf;
 pub mod rd_video;
 pub(crate) mod rtl_markdown;
@@ -24,6 +25,7 @@ use super::viewer::Viewer;
 
 pub fn all() -> Vec<Box<dyn Viewer>> {
     vec![
+        Box::new(model::ModelViewer::default()),
         Box::new(image::ImageViewer::default()),
         Box::new(video::VideoViewer::default()),
         Box::new(pdf::PdfViewer::default()),

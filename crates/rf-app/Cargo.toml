@@ -62,11 +62,12 @@ gpui_platform_windows = "=0.3.0"
 windows-registry = "0.6"
 windows.workspace = true
 
+flate2.workspace = true
+zstd.workspace = true
+
 [dev-dependencies]
 png = "0.18"
-flate2.workspace = true
 memchr = "2"
-zstd.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
