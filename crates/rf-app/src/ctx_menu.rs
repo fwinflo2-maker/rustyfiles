@@ -73,6 +73,22 @@ const DEFERRED_KEYS: [&str; rf_win::ctxmenu::MAX_DEFERRED] = ["shell-later-0", "
 const PREPARE_AFTER: std::time::Duration = std::time::Duration::from_millis(350);
 /// How long a prepared menu is used for a right click; older, it is built again.
 const PREPARED_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a menu that lists the shell's items in its own rows waits for them before it shows anyway (issue 1998): it
+/// opens once, complete, instead of opening short and growing, and a hung shell extension cannot hold it past this.
+/// The same 1.5 s pull request 1388 measured with: the items usually land in a few hundred ms, and at once when the
+/// menu was prepared ahead.
+const MENU_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Whether a menu that waited is still the one the user asked for: the selection it was built for is still the
+/// selection (a click elsewhere while it waited moved it). Pure.
+fn menu_still_wanted(built_for: &[PathBuf], selected_now: &[PathBuf]) -> bool {
+    built_for == selected_now
+}
+
+/// Whether the wait for the shell's items has run out. Pure.
+fn menu_wait_expired(started: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(started) >= MENU_WAIT
+}
 
 /// What the shell's worker gives for a menu: the classic menu (session, items), Windows 11's packaged commands.
 type MenuFirst = (Result<(u64, Vec<ShellItem>), String>, Vec<Packaged>);
@@ -181,11 +197,19 @@ impl FolderView {
         // opened with its height and then shrank.
         let more_key = more_kind(background, &items);
         let inline_more = !cx.global::<crate::settings::Settings>().menu.shell_submenu;
-        let menu_view = if !inline_more && more_was_empty(&more_key) {
+        // With the shell's items in the menu itself, the menu is built hidden and shown only once they are in, at its
+        // final size, instead of opening short and growing under the pointer (issue 1998). The short menu, whose shell
+        // items sit in a submenu, shows at once as before: its size never changes.
+        let menu_view = if inline_more {
+            fluent_menu::show_context_waiting(menu, window.mouse_position(), window, cx)
+        } else if more_was_empty(&more_key) {
             fluent_menu::show_context_holding(menu, window.mouse_position(), "more", window, cx)
         } else {
             fluent_menu::show_context(menu, window.mouse_position(), window, cx)
         };
+        // what the selection was when the menu was asked for: a click elsewhere while it waits moves it, and the menu
+        // is then put away unseen instead of appearing over whatever the user went on to do
+        let wanted_selection = self.selection_paths();
 
         // Shell items in the background: QueryContextMenu can take a second with slow extensions.
         let target = if background { ShellTarget::Background(dir.clone()) } else { ShellTarget::Items(items.clone()) };
@@ -271,7 +295,48 @@ impl FolderView {
             .detach();
         }
         cx.spawn(async move |_, cx| {
-            let (result, packaged) = rx.await.unwrap_or_else(|_| (Err("cancelled".into()), Vec::new()));
+            // the full menu waits for the shell's items, bounded by MENU_WAIT: in time, it is filled below and only
+            // then shown, complete; past it, it shows with what it has and they join it as before, so a hung shell
+            // extension cannot hold the menu for good (issue 1998)
+            let mut rx = rx;
+            let mut waited = None;
+            if inline_more {
+                let started = std::time::Instant::now();
+                loop {
+                    match rx.try_recv() {
+                        Ok(Some(v)) => {
+                            waited = Some(v);
+                            break;
+                        }
+                        Ok(None) if !menu_wait_expired(started, std::time::Instant::now()) => {
+                            cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+                        }
+                        _ => break,
+                    }
+                }
+                if waited.is_none() {
+                    // past the wait: show what there is, unless the user has moved on meanwhile
+                    let shown = cx.update(|cx| {
+                        let still = me.upgrade().is_some_and(|v| menu_still_wanted(&wanted_selection, &v.read(cx).selection_paths()));
+                        match menu_weak.upgrade() {
+                            Some(m) if still => fluent_menu::reveal(&m, cx),
+                            Some(m) => {
+                                fluent_menu::dismiss(&m, cx);
+                                false
+                            }
+                            None => false,
+                        }
+                    });
+                    if !shown {
+                        return;
+                    }
+                }
+            }
+            let in_time = waited.is_some();
+            let (result, packaged) = match waited {
+                Some(v) => v,
+                None => rx.await.unwrap_or_else(|_| (Err("cancelled".into()), Vec::new())),
+            };
             // the SendTo folder is read from a cache in a few ms, long before the shell's menu is done; a short wait covers a first,
             // slow read, and after it the shell's submenu stays rather than the menu waiting on "Send to"
             if send_to {
@@ -315,6 +380,16 @@ impl FolderView {
                             m.inline_pending("more", cx);
                         }
                     });
+                    // filled before it was ever shown: now its window is made, at the complete menu's size, unless
+                    // the selection moved while it waited (issue 1998)
+                    if inline && in_time {
+                        let still = me.upgrade().is_some_and(|v| menu_still_wanted(&wanted_selection, &v.read(cx).selection_paths()));
+                        if still {
+                            fluent_menu::reveal(&m, cx);
+                        } else {
+                            fluent_menu::dismiss(&m, cx);
+                        }
+                    }
                 }
             });
             // the submenus left for later, filled by the worker right after the rest
@@ -2991,13 +3066,11 @@ impl FolderView {
             menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
             own_access_keys(&mut menu.items);
         }
-        // on the background "more" is held back until non-empty shell verbs arrive, so virtual folders with no background menu never
-        // flash "Show more options" or leave a failed placeholder at the end (issues 368, 1084)
-        let menu_view = if background {
-            fluent_menu::show_context_holding(menu, window.mouse_position(), "more", window, cx)
-        } else {
-            fluent_menu::show_context(menu, window.mouse_position(), window, cx)
-        };
+        // This menu always lists the shell's items in its own rows, so it is built hidden and shown once they are in, at
+        // its final size, instead of opening short and growing (issue 1998); on the background that also keeps virtual
+        // folders with no background menu from flashing "Show more options" (issues 368, 1084)
+        let menu_view = fluent_menu::show_context_waiting(menu, window.mouse_position(), window, cx);
+        let wanted_selection = self.selection_paths();
         let target = match items.as_slice() {
             [] => ShellTarget::Background(PathBuf::from(&parsing)),
             [one] => ShellTarget::One(one.clone()),
@@ -3009,7 +3082,44 @@ impl FolderView {
         });
         let menu_weak = menu_view.downgrade();
         cx.spawn(async move |_, cx| {
-            let result = rx.await.unwrap_or_else(|_| Err("cancelled".into()));
+            // bounded wait, as in the file list's menu (issue 1998): past MENU_WAIT the menu shows with what it has
+            // and the shell's items join it when they land
+            let mut rx = rx;
+            let started = std::time::Instant::now();
+            let mut waited = None;
+            loop {
+                match rx.try_recv() {
+                    Ok(Some(v)) => {
+                        waited = Some(v);
+                        break;
+                    }
+                    Ok(None) if !menu_wait_expired(started, std::time::Instant::now()) => {
+                        cx.background_executor().timer(std::time::Duration::from_millis(8)).await;
+                    }
+                    _ => break,
+                }
+            }
+            if waited.is_none() {
+                let shown = cx.update(|cx| {
+                    let still = me.upgrade().is_some_and(|v| menu_still_wanted(&wanted_selection, &v.read(cx).selection_paths()));
+                    match menu_weak.upgrade() {
+                        Some(m) if still => fluent_menu::reveal(&m, cx),
+                        Some(m) => {
+                            fluent_menu::dismiss(&m, cx);
+                            false
+                        }
+                        None => false,
+                    }
+                });
+                if !shown {
+                    return;
+                }
+            }
+            let in_time = waited.is_some();
+            let result = match waited {
+                Some(v) => v,
+                None => rx.await.unwrap_or_else(|_| Err("cancelled".into())),
+            };
             let _ = cx.update(|cx| {
                 let more = match result {
                     Ok((session, shell)) => Pending::Ready(Rc::new(to_items(&me, session, &tidy(shell), cx))),
@@ -3023,6 +3133,14 @@ impl FolderView {
                         m.set_pending("more", more, cx);
                         m.inline_pending("more", cx);
                     });
+                    if in_time {
+                        let still = me.upgrade().is_some_and(|v| menu_still_wanted(&wanted_selection, &v.read(cx).selection_paths()));
+                        if still {
+                            fluent_menu::reveal(&m, cx);
+                        } else {
+                            fluent_menu::dismiss(&m, cx);
+                        }
+                    }
                 }
             });
         })
@@ -3042,6 +3160,31 @@ fn wallpaper_file(p: &std::path::Path) -> Option<std::path::PathBuf> {
     let to = dir.join(p.file_name()?);
     std::fs::copy(&extracted, &to).ok()?;
     Some(to)
+}
+
+#[cfg(test)]
+mod menu_wait_tests {
+    use super::{menu_still_wanted, menu_wait_expired, MENU_WAIT};
+    use std::path::PathBuf;
+
+    /// A menu that waited shows only for the selection it was built for (issue 1998).
+    #[test]
+    fn a_waited_menu_shows_only_for_its_selection() {
+        let a = vec![PathBuf::from("a.txt")];
+        assert!(menu_still_wanted(&a, &a));
+        assert!(!menu_still_wanted(&a, &[]), "a click on the background while it waited");
+        assert!(!menu_still_wanted(&a, &[PathBuf::from("b.txt")]), "a click on another file");
+        assert!(menu_still_wanted(&[], &[]), "the background menu, nothing selected");
+    }
+
+    /// The wait is bounded: a hung shell extension cannot hold the menu past it (issue 1998).
+    #[test]
+    fn the_menu_wait_runs_out() {
+        let started = std::time::Instant::now();
+        assert!(!menu_wait_expired(started, started));
+        assert!(!menu_wait_expired(started, started + MENU_WAIT - std::time::Duration::from_millis(1)));
+        assert!(menu_wait_expired(started, started + MENU_WAIT));
+    }
 }
 
 #[cfg(test)]

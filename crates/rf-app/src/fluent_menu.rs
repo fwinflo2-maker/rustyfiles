@@ -327,6 +327,9 @@ pub struct MenuView {
     /// Per level: its whole height fitted the area it was laid out in (`layout`), so it never scrolls, whatever the window
     /// made of that height (see `level_scrolls`).
     fits: RefCell<Vec<bool>>,
+    /// Built but not shown yet (`show_context_waiting`): no window is made and nothing is painted until `reveal`, so a menu
+    /// whose shell items join its own rows opens once, at its final size (issue 1998).
+    hidden: bool,
 }
 
 /// Popup mode: each level is a borderless Acrylic window (the material of Windows 11 menus),
@@ -377,37 +380,45 @@ fn host(cx: &App) -> Option<HostState> {
 
 /// Opens `menu` at `pos` (window coordinates), replacing any open menu.
 pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, 0., window, cx)
+    show_ex(menu, pos, None, false, false, None, 0., false, window, cx)
 }
 
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, None, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, false, None, 0., false, window, cx)
 }
 
 /// [`show_context`] with the lazy submenu `hold` held back from the start (see [`MenuView::hold_back`]): taken out before the menu's
 /// window is made, so the window does not open with the row's height and then shrink (issue 368).
 pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., false, window, cx)
+}
+
+/// [`show_context`] built hidden: the caller fills its lazy rows and calls [`reveal`], and only then is the menu's window
+/// made, at the size the filled menu has. A menu that shows its shell items in its own rows otherwise opens short and
+/// grows when they arrive (issue 1998).
+pub fn show_context_waiting(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+    let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+    show_ex(menu, pos, None, explorer_context, false, None, 0., true, window, cx)
 }
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, None, 0., window, cx)
+    show_ex(menu, pos, None, explorer_context, true, None, 0., false, window, cx)
 }
 
 /// Desktop menus match the Dock's glass in Automatic mode, even when their own window has no glass.
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., false, window, cx)
 }
 
 /// [`show`] at least `width` wide: a menu of long names (Windows Terminal's profiles, "Developer Command Prompt for VS 18") that
 /// the usual width would cut short. Its submenus are as wide.
 pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, width, window, cx)
+    show_ex(menu, pos, None, false, false, None, width, false, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -419,6 +430,7 @@ fn show_ex(
     original_icons: bool,
     hold: Option<&'static str>,
     min_w: f32,
+    hidden: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
@@ -453,6 +465,7 @@ fn show_ex(
         glides: RefCell::new(BTreeMap::new()),
         scrolls: RefCell::new(Vec::new()),
         fits: RefCell::new(Vec::new()),
+        hidden,
     });
     if let Some(key) = hold {
         view.update(cx, |m, _| m.hold_back(key));
@@ -470,6 +483,10 @@ fn show_ex(
         let wins: Wins = Default::default();
         view.update(cx, |m, _| m.popup = Some(PopupState { anchor, area, display, wins: wins.clone() }));
         cx.set_global(Host(Some(HostState { main, view: view.clone(), restore: restore.clone(), popup: true, wins, on_dismiss: Default::default() })));
+        if hidden {
+            // no window yet: `reveal` makes it, once the menu is complete (issue 1998)
+            return view;
+        }
         gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
         if sync_popups(&view, cx) {
             // follow level changes (submenus opening, shell items arriving)
@@ -487,9 +504,61 @@ fn show_ex(
         view.update(cx, |m, _| m.popup = None);
     }
     cx.set_global(Host(Some(HostState { main, view: view.clone(), restore, popup: false, wins: Default::default(), on_dismiss: Default::default() })));
-    window.focus(&view.read(cx).focus.clone(), cx);
-    window.refresh();
+    if !hidden {
+        window.focus(&view.read(cx).focus.clone(), cx);
+        window.refresh();
+    }
     view
+}
+
+/// Shows a menu built by [`show_context_waiting`], now that its rows are in: its window is made at the filled menu's size,
+/// so it opens once instead of opening short and growing (issue 1998). False when the menu is no longer the open one (a
+/// newer right click replaced it) or its window is no longer in front (the user went elsewhere while it waited): then it
+/// is put away unseen.
+pub fn reveal(view: &Entity<MenuView>, cx: &mut App) -> bool {
+    let Some(h) = host(cx).filter(|h| h.view == *view) else { return false };
+    if !view.read(cx).hidden {
+        return true;
+    }
+    let active = h.main.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false);
+    if !active {
+        dismiss(view, cx);
+        return false;
+    }
+    view.update(cx, |m, _| m.hidden = false);
+    if h.popup {
+        gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
+        if sync_popups(view, cx) {
+            let view = view.clone();
+            cx.observe(&view, |view, cx| {
+                if host(cx).is_some_and(|h| h.view == view) {
+                    sync_popups(&view, cx);
+                }
+            })
+            .detach();
+            watch_orphan(view, cx);
+            return true;
+        }
+        log::warn!("menu: popup window failed, drawing in-window");
+        gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
+        view.update(cx, |m, _| m.popup = None);
+        if let Some(mut h) = host(cx) {
+            h.popup = false;
+            cx.set_global(Host(Some(h)));
+        }
+    }
+    let focus = view.read(cx).focus.clone();
+    let _ = h.main.update(cx, |_, window, cx| {
+        window.focus(&focus, cx);
+        window.refresh();
+    });
+    true
+}
+
+/// Puts a still-hidden menu away without showing it (the wait was given up: the selection moved, the window went behind).
+pub fn dismiss(view: &Entity<MenuView>, cx: &mut App) {
+    let Some(h) = host(cx).filter(|h| h.view == *view) else { return };
+    let _ = h.main.update(cx, |_, window, cx| close_inner(false, window, cx));
 }
 
 /// Menus drawn inside the window instead of in popup windows of their own: with RF_INWINDOW_MENU=1, and always on Linux, where a
@@ -525,7 +594,7 @@ pub fn on_dismiss_for(window: WindowId, f: impl FnOnce(&mut App) + 'static, cx: 
 /// The open in-window menu, if it belongs to `window` (the workspace paints it as its top layer).
 pub fn current(window: &Window, cx: &App) -> Option<Entity<MenuView>> {
     let h = host(cx)?;
-    (!h.popup && h.main == window.window_handle()).then_some(h.view)
+    (!h.popup && h.main == window.window_handle() && !h.view.read(cx).hidden).then_some(h.view)
 }
 
 /// The screen rectangle of a window of ours (device px); `None` when it is gone.
