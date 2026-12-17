@@ -192,8 +192,10 @@ pub struct MiddleIsland {
     last_slots: Vec<(f32, f32)>,
     /// The look at Escape and the buttons while an icon is in the hand.
     drag_watch: Option<gpui_kit::Task<()>>,
-    /// The apps (keys) that have a window asking for attention: their icon carries a dot (`rf_win::dock::attention`).
+    /// The apps (keys) that have a window asking for attention or an unseen Windows toast notification: their icon carries a dot.
     wanting: Vec<String>,
+    /// The idle pinned apps on the left island (keys) that have an unseen Windows toast notification.
+    left_wanting: Vec<String>,
     /// The apps with a badge on one of their windows (`rf_win::dock::badges`), each with its pictures.
     badges: Vec<BadgePics>,
     /// With the pinned apps that are not running in the left island (`Settings::dock_pins_left`): those apps, with their icon's key and
@@ -283,6 +285,7 @@ impl MiddleIsland {
             last_slots: Vec::new(),
             drag_watch: None,
             wanting: Vec::new(),
+            left_wanting: Vec::new(),
             badges: Vec::new(),
             left_pins: Vec::new(),
         };
@@ -398,9 +401,21 @@ impl MiddleIsland {
         let left = if cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
         model::drop_lone_separator(&mut items);
         self.set_left_pins(left, cx);
-        let wanting = wanting_attention(&items);
+        for item in &items {
+            if let DockItem::App(a) = item && a.active {
+                super::notif_state::mark_seen(a, cx);
+            }
+        }
+        let wanting = wanting_attention(&items, cx);
         let attention_changed = wanting != self.wanting;
         self.wanting = wanting;
+        let left_wanting = left_wanting_attention(&self.left_pins, cx);
+        if left_wanting != self.left_wanting {
+            self.left_wanting = left_wanting;
+            if let Some(left) = host::left_island_on(self.mon, cx) {
+                left.update(cx, |_, cx| cx.notify());
+            }
+        }
         let badges_changed = self.take_badges(&items, cx);
         if (attention_changed || badges_changed) && items == self.items {
             cx.notify();
@@ -1092,9 +1107,43 @@ impl MiddleIsland {
         }
     }
 
-    /// The left island's launchers: each app with its picture at `px` (device px), when it has come.
-    pub(super) fn left_pins(&self, px: f32) -> Vec<(rf_win::dock::DockApp, Option<std::sync::Arc<RenderImage>>)> {
-        self.left_pins.iter().map(|(a, key, _)| (a.clone(), self.levels.get(key).map(|l| l.pick(px).clone()).or_else(|| self.icons.get(key)))).collect()
+    /// Currently active (foreground) apps on this island, used so newly arriving toasts for an already-focused app are marked seen.
+    pub(super) fn active_apps(&self) -> Vec<rf_win::dock::DockApp> {
+        self.items
+            .iter()
+            .filter_map(|i| match i {
+                DockItem::App(a) if a.active => Some(a.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Re-evaluates per-app notification dots on this middle island and its left-island launchers when Windows toasts change.
+    pub(super) fn notifications_changed(&mut self, cx: &mut Context<Self>) {
+        let wanting = wanting_attention(&self.items, cx);
+        if wanting != self.wanting {
+            self.wanting = wanting;
+            cx.notify();
+        }
+        let left_wanting = left_wanting_attention(&self.left_pins, cx);
+        if left_wanting != self.left_wanting {
+            self.left_wanting = left_wanting;
+            if let Some(left) = host::left_island_on(self.mon, cx) {
+                left.update(cx, |_, cx| cx.notify());
+            }
+        }
+    }
+
+    /// The left island's launchers: each app with its picture at `px` (device px) and whether it has an unseen notification dot.
+    pub(super) fn left_pins(&self, px: f32) -> Vec<(rf_win::dock::DockApp, Option<std::sync::Arc<RenderImage>>, bool)> {
+        self.left_pins
+            .iter()
+            .map(|(a, key, _)| {
+                let pic = self.levels.get(key).map(|l| l.pick(px).clone()).or_else(|| self.icons.get(key));
+                let wants = self.left_wanting.contains(&a.key);
+                (a.clone(), pic, wants)
+            })
+            .collect()
     }
 
     /// Win+1 .. Win+9 (issue 91): the `n`-th app of the island (pinned or running; the places and the separator do not count), as a
@@ -2127,13 +2176,25 @@ fn badge_images(p: &rf_win::trayhost::IconBitmap) -> Option<(u32, Vec<std::sync:
     (!images.is_empty()).then(|| (p.width.max(p.height), images))
 }
 
-fn wanting_attention(items: &[DockItem]) -> Vec<String> {
+fn wanting_attention(items: &[DockItem], cx: &App) -> Vec<String> {
     items
         .iter()
         .filter_map(|i| match i {
-            DockItem::App(a) if a.windows.iter().any(|h| rf_win::dock::attention::wants(*h)) => Some(a.key.clone()),
+            DockItem::App(a)
+                if a.windows.iter().any(|h| rf_win::dock::attention::wants(*h))
+                    || (!a.active && super::notif_state::has_unseen(a, cx)) =>
+            {
+                Some(a.key.clone())
+            }
             _ => None,
         })
+        .collect()
+}
+
+fn left_wanting_attention(left_pins: &[(rf_win::dock::DockApp, String, Vec<IconSource>)], cx: &App) -> Vec<String> {
+    left_pins
+        .iter()
+        .filter_map(|(a, _, _)| super::notif_state::has_unseen(a, cx).then(|| a.key.clone()))
         .collect()
 }
 
