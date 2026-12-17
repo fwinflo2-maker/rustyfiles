@@ -3460,5 +3460,23 @@ pub const EN: &[(&str, &str)] = &[
     ("USB sürücüsünü zorla durdur / yeniden bağla", "Force-stop the USB drive / reconnect it"),
     ("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister", "The shortcut force-stops the first removable USB drive; if a drive is stopped it reconnects it instead. Force-stopping needs the administrator helper"),
     ("Kısayol seçin", "Choose a shortcut"),
+    // Start: "All apps" by category (issue 2581), the categories as Windows 11 names them
+    ("Başlat'ta tüm uygulamaları kategorilere göre göster", "Show all apps by category in Start"),
+    ("Tüm uygulamalar, Windows 11'deki gibi Verimlilik, Oyunlar, Geliştirici araçları gibi kartlarda gruplanır. Başlat'taki Görünüm düğmesi de bunu değiştirir.", "All apps are grouped in cards such as Productivity, Games and Developer tools, as in Windows 11. The View button in Start changes it too."),
+    ("Görünüm: Kategori", "View: Category"),
+    ("Görünüm: Liste", "View: List"),
+    ("Erişilebilirlik", "Accessibility"),
+    ("Yaratıcılık", "Creativity"),
+    ("Eğlence", "Entertainment"),
+    ("Oyunlar", "Games"),
+    ("Diğerleri", "Other"),
+    ("Verimlilik", "Productivity"),
+    ("Sosyal", "Social"),
+    ("Yardımcı programlar ve araçlar", "Utilities & tools"),
+    ("Kategoriye taşı", "Move to category"),
+    ("Tümünü göster", "Show all"),
+    ("Daha az göster", "Show less"),
+    ("Önerilenlerde son kullanılan uygulamalar", "Recently used apps in Recommended"),
+    ("Önerilenler, son belgelerin yanında Başlat'tan ve aramadan en son başlattığınız uygulamaları da ne zaman başlattığınızla birlikte gösterir.", "Recommended also shows the apps you started last from Start and the search, with when you started them, beside the recent documents."),
 ];
 

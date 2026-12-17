@@ -482,6 +482,28 @@ fn with_usage<R>(f: impl FnOnce(&mut HashMap<String, Use>) -> R) -> R {
     with_store(|u| f(&mut u.map))
 }
 
+/// The apps started last from Start and the search, newest first, at most `limit`: `(id, name, when in seconds since 1970)`. For
+/// "Önerilenler" (the setting `dock_start_recent_apps`). Reads the file when it changed: a worker thread.
+pub(crate) fn recent_apps(limit: usize) -> Vec<(String, String, u64)> {
+    let mut v: Vec<(String, String, u64)> = with_usage(|m| {
+        m.values()
+            .filter_map(|u| match &u.target {
+                Target::App { id, name } if u.last > 0 => Some((id.clone(), if name.trim().is_empty() { u.title.clone() } else { name.clone() }, u.last)),
+                _ => None,
+            })
+            .collect()
+    });
+    v.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
+    v.truncate(limit);
+    v
+}
+
+/// How much each app has been used, by its id in lower case (what [`boost`] gives its "app:" entry): the Start panel's category cards
+/// put the apps used most first (issue 2581). Reads the file when it changed: a worker thread.
+pub(crate) fn app_uses() -> HashMap<String, u32> {
+    with_usage(|m| m.iter().filter_map(|(k, u)| k.strip_prefix("app:").map(|id| (id.to_lowercase(), boost(u).max(0) as u32))).collect())
+}
+
 /// How much use lifts an item: grows with the count, fades over weeks without use.
 fn boost(u: &Use) -> i32 {
     let days = now_secs().saturating_sub(u.last) as f64 / 86_400.0;

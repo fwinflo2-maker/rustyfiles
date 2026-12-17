@@ -1141,6 +1141,7 @@ mod tests {
             version: 1,
             seeded: true,
             pins: vec![pin("D"), pin("GONE"), pin("B"), pin("a"), pin("GONE2"), pin("c")],
+            ..Default::default()
         };
         let shown = shown_in(&file, &apps);
         let resolved: Vec<&str> = file.resolve(&apps).into_iter().map(|(_, p)| p.id.as_str()).collect();

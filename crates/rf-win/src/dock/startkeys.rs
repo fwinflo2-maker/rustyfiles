@@ -87,11 +87,19 @@ pub fn results_step(selected: usize, up: bool, n: usize) -> usize {
 /// The stop Tab (or Shift+Tab with `back`) goes to from `at`, for a field at `field`. The page button is a stop only while it is drawn
 /// (see `startpage::next_tab_stop`).
 pub fn tab_stop(field: FieldAt, at: TabStop, back: bool, page_button_shown: bool) -> TabStop {
+    tab_stop_with(field, at, back, page_button_shown, false)
+}
+
+/// [`tab_stop`] with the "Görünüm" button too, while it is drawn (left of the page button on the same row).
+pub fn tab_stop_with(field: FieldAt, at: TabStop, back: bool, page_button_shown: bool, view_shown: bool) -> TabStop {
     if field == FieldAt::Top {
-        return startpage::next_tab_stop(at, back, page_button_shown);
+        return startpage::next_tab_stop_with(at, back, page_button_shown, view_shown);
     }
-    // the order on the screen, top to bottom: the header's gear and power button, the content's page button, the field
-    let stops: &[TabStop] = if page_button_shown { &[TabStop::Gear, TabStop::Power, TabStop::PageButton, TabStop::Field] } else { &[TabStop::Gear, TabStop::Power, TabStop::Field] };
+    // the order on the screen, top to bottom: the header's gear and power button, the content's view and page buttons, the field
+    let stops: Vec<TabStop> = [(TabStop::Gear, true), (TabStop::Power, true), (TabStop::View, view_shown), (TabStop::PageButton, page_button_shown), (TabStop::Field, true)]
+        .into_iter()
+        .filter_map(|(s, on)| on.then_some(s))
+        .collect();
     // a stop that is not there any more (the page button went away while it had the focus) counts as the field
     let i = stops.iter().position(|s| *s == at).unwrap_or(stops.len() - 1);
     stops[if back { (i + stops.len() - 1) % stops.len() } else { (i + 1) % stops.len() }]
@@ -227,5 +235,12 @@ mod tests {
         assert_eq!(walk(TabStop::Field, false, false, 3), [TabStop::Gear, TabStop::Power, TabStop::Field]);
         // a page button that went away while it had the focus counts as the field
         assert_eq!(tab_stop(FieldAt::Bottom, TabStop::PageButton, false, false), TabStop::Gear);
+        // the view button stands in the content's row, before the page button
+        let mut at = TabStop::Field;
+        let seen: Vec<TabStop> = (0..5).map(|_| {
+            at = tab_stop_with(FieldAt::Bottom, at, false, true, true);
+            at
+        }).collect();
+        assert_eq!(seen, [TabStop::Gear, TabStop::Power, TabStop::View, TabStop::PageButton, TabStop::Field]);
     }
 }

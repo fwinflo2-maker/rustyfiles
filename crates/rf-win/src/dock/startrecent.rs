@@ -37,6 +37,9 @@ pub struct Candidate {
     pub source: Source,
     /// When it was last opened (a document) or installed (an app): Unix time, ms.
     pub at_ms: i64,
+    /// An app the user started ("Son kullanılan uygulamalar", issue 2581: rustyfiles' own record of what was started from Start and
+    /// the search), not one that was installed: its second line says when, as a document's does. `at_ms` is then when it was started.
+    pub used: bool,
 }
 
 /// The second line of an entry.
@@ -82,8 +85,8 @@ pub fn choose(mut candidates: Vec<Candidate>, now_ms: i64, limit: usize, day_of:
             continue;
         }
         let when = match c.source {
-            Source::App(_) => When::Added,
-            Source::File(_) => When::Ago(toasts::ago((now_ms - c.at_ms) / 1000, today, day_of(c.at_ms))),
+            Source::App(_) if !c.used => When::Added,
+            Source::App(_) | Source::File(_) => When::Ago(toasts::ago((now_ms - c.at_ms) / 1000, today, day_of(c.at_ms))),
         };
         out.push(Pick { name: c.name, source: c.source, at_ms: c.at_ms, when });
     }
@@ -118,7 +121,7 @@ pub fn candidates_from(links: &[(i64, PathBuf)], mut resolve: impl FnMut(&Path) 
         if out.iter().any(|c| same(&c.source, &source)) {
             continue;
         }
-        out.push(Candidate { name, source, at_ms: *at_ms });
+        out.push(Candidate { name, source, at_ms: *at_ms, used: false });
     }
     out
 }
@@ -237,11 +240,11 @@ mod tests {
     }
 
     fn file(name: &str, at_ms: i64) -> Candidate {
-        Candidate { name: name.into(), source: Source::File(PathBuf::from(format!(r"C:\Docs\{name}"))), at_ms }
+        Candidate { name: name.into(), source: Source::File(PathBuf::from(format!(r"C:\Docs\{name}"))), at_ms, used: false }
     }
 
     fn app(name: &str, at_ms: i64) -> Candidate {
-        Candidate { name: name.into(), source: Source::App(format!("{name}!App")), at_ms }
+        Candidate { name: name.into(), source: Source::App(format!("{name}!App")), at_ms, used: false }
     }
 
     /// 20 days in, noon.
@@ -325,6 +328,14 @@ mod tests {
         assert_eq!(got[0].when, When::Ago(Ago::Now));
         assert_eq!(got[1].when, When::Added, "an app's second line is 'Son eklenen', whatever its age");
         assert_eq!(got[1].source, Source::App("Paint!App".into()));
+    }
+
+    #[test]
+    fn an_app_that_was_started_says_how_long_ago_and_takes_its_place_among_the_files() {
+        let used = Candidate { used: true, ..app("Terminal", NOW - 2 * 3_600_000) };
+        let got = pick(vec![file("a.txt", NOW - DAY), used, file("b.txt", NOW - 60_000)]);
+        assert_eq!(got.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["b.txt", "Terminal", "a.txt"]);
+        assert_eq!(got[1].when, When::Ago(Ago::Hours(2)));
     }
 
     #[test]
@@ -456,7 +467,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("doc.txt"), b"x").unwrap();
-        let c = |p: PathBuf| Candidate { name: "x".into(), source: Source::File(p), at_ms: 1 };
+        let c = |p: PathBuf| Candidate { name: "x".into(), source: Source::File(p), at_ms: 1, used: false };
         assert!(still_there(&c(dir.join("doc.txt"))));
         assert!(!still_there(&c(dir.join("sub"))));
         assert!(!still_there(&c(dir.join("gone.txt"))));

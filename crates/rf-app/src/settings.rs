@@ -1978,6 +1978,12 @@ pub struct Settings {
     pub dock_start_recommended: bool,
     /// Show pinned apps and the alphabetical list together when Start opens.
     pub dock_start_app_overview: bool,
+    /// The Start panel's "Tüm uygulamalar" grouped by category in cards, as Windows 11's category view (issue 2581). Off: the
+    /// alphabetical list. Also switched by the "Görünüm" button on the panel itself, which remembers it here.
+    pub dock_start_categories: bool,
+    /// "Önerilenler" also lists the apps started last from Start and the search (rustyfiles' own record of them), among the recent
+    /// documents by their time. Off: documents only, as before.
+    pub dock_start_recent_apps: bool,
     /// The Start panel grows out of the left island: the island's glass widens upwards into the panel and shrinks back into the island
     /// when it closes (`dock/grow_host.rs`). On by default; off: the panel opens above the island as a window of its own, as it always did.
     pub dock_start_grow: bool,
@@ -2518,6 +2524,8 @@ impl Default for Settings {
             dock_window_titles: false,
             dock_start_recommended: true,
             dock_start_app_overview: false,
+            dock_start_categories: false,
+            dock_start_recent_apps: false,
             // on: the Start panel grows out of the island; the switch on the Dock page turns it off
             dock_start_grow: true,
             dock_size: Default::default(),

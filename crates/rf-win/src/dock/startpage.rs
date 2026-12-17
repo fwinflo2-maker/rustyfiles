@@ -113,6 +113,8 @@ pub fn backspace_goes_back(page: Page, query_empty: bool) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabStop {
     Field,
+    /// The "Görünüm" button of the all-apps part (issue 2581): cards or the alphabetical list.
+    View,
     /// The "Tümü" / "Geri" button.
     PageButton,
     Gear,
@@ -123,7 +125,15 @@ pub enum TabStop {
 /// and the "loading" text draw none, and a stop on a thing that is not drawn is an invisible dead end. A `at` that is no longer a
 /// stop (the button went away while it had the focus) counts as the field.
 pub fn next_tab_stop(at: TabStop, back: bool, page_button_shown: bool) -> TabStop {
-    let stops: &[TabStop] = if page_button_shown { &[TabStop::Field, TabStop::PageButton, TabStop::Gear, TabStop::Power] } else { &[TabStop::Field, TabStop::Gear, TabStop::Power] };
+    next_tab_stop_with(at, back, page_button_shown, false)
+}
+
+/// [`next_tab_stop`] with the "Görünüm" button too, while it is drawn: it stands left of the page button, so it comes before it.
+pub fn next_tab_stop_with(at: TabStop, back: bool, page_button_shown: bool, view_shown: bool) -> TabStop {
+    let stops: Vec<TabStop> = [(TabStop::Field, true), (TabStop::View, view_shown), (TabStop::PageButton, page_button_shown), (TabStop::Gear, true), (TabStop::Power, true)]
+        .into_iter()
+        .filter_map(|(s, on)| on.then_some(s))
+        .collect();
     let i = stops.iter().position(|s| *s == at).unwrap_or(0);
     stops[if back { (i + stops.len() - 1) % stops.len() } else { (i + 1) % stops.len() }]
 }
@@ -193,6 +203,16 @@ pub fn home_layout(h: f32, pins: usize, recs: usize) -> HomeLayout {
     }
     let per_page = rows * COLS;
     HomeLayout { rows, per_page, pages: pins.div_ceil(per_page).max(1), rec_rows }
+}
+
+/// The home page of the category view (issue 2581), which scrolls as one page like Windows 11's Start: the pinned grid (as many rows
+/// as the pins need, up to [`ROWS`]; more pins are on pages), all the recommended rows there are, then the category cards. Nothing is
+/// given up to fit the window: the page scrolls instead.
+/// `expanded`: "Tümünü göster" was pressed, every pin is on the one page (Windows' "Show all"), as many rows as they need.
+pub fn scroll_layout(pins: usize, recs: usize, expanded: bool) -> HomeLayout {
+    let rows = if expanded { pins.div_ceil(COLS).max(1) } else { pins.div_ceil(COLS).clamp(1, ROWS) };
+    let per_page = rows * COLS;
+    HomeLayout { rows, per_page, pages: pins.div_ceil(per_page).max(1), rec_rows: recs.min(REC_MAX).div_ceil(REC_COLS) }
 }
 
 /// Page the pins rather than squeezing the alphabetical list out of the overview.
@@ -396,6 +416,36 @@ mod tests {
         assert_eq!(room_above(100, 60, 1.0, 8.0), 32.0);
         assert_eq!(room_above(50, 60, 1.0, 8.0), 0.0, "no room is no negative room");
         assert_eq!(room_above(500, 0, 0.0, 8.0), 492.0, "a scale that was not read is 100 %");
+    }
+
+    #[test]
+    fn the_scrolling_home_page_keeps_every_section_whole() {
+        // a few pins: one row; a full grid: three rows and pages for the rest; every recommended entry gets its row
+        assert_eq!(scroll_layout(4, 6, false), HomeLayout { rows: 1, per_page: 6, pages: 1, rec_rows: 3 });
+        assert_eq!(scroll_layout(13, 3, false), HomeLayout { rows: 3, per_page: 18, pages: 1, rec_rows: 2 });
+        assert_eq!(scroll_layout(40, 0, false), HomeLayout { rows: 3, per_page: 18, pages: 3, rec_rows: 0 });
+        // no pins still draws a row (the hint), and more entries than the section holds are cut to it
+        assert_eq!(scroll_layout(0, 20, false), HomeLayout { rows: 1, per_page: 6, pages: 1, rec_rows: 3 });
+        // "Show all": every pin on one page, as many rows as they need
+        assert_eq!(scroll_layout(40, 0, true), HomeLayout { rows: 7, per_page: 42, pages: 1, rec_rows: 0 });
+        assert_eq!(scroll_layout(0, 0, true), HomeLayout { rows: 1, per_page: 6, pages: 1, rec_rows: 0 });
+    }
+
+    #[test]
+    fn the_view_button_is_a_stop_left_of_the_page_button_while_it_is_drawn() {
+        let walk = |view: bool, page: bool| {
+            let mut at = TabStop::Field;
+            (0..5).map(|_| {
+                at = next_tab_stop_with(at, false, page, view);
+                at
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(walk(true, true), [TabStop::View, TabStop::PageButton, TabStop::Gear, TabStop::Power, TabStop::Field]);
+        assert_eq!(walk(true, false)[..2], [TabStop::View, TabStop::Gear], "the cards' home page has no page button");
+        assert_eq!(walk(false, true)[..2], [TabStop::PageButton, TabStop::Gear], "as before without it");
+        assert_eq!(next_tab_stop_with(TabStop::View, true, true, true), TabStop::Field);
+        // a View stop that went away counts as the field
+        assert_eq!(next_tab_stop_with(TabStop::View, false, true, false), TabStop::PageButton);
     }
 
     #[test]

@@ -629,7 +629,9 @@ the first.
   a network drive: a share that is asleep must not make the panel wait) not shown, and the entries of the last opening are put away
   first, so a file deleted since is not shown even for the moment the reading takes (`startrecent::choose`). RECENTLY INSTALLED APPS:
   the list of installed apps the panel has (`apps::list`, the AppsFolder) gives a name and an id and no date of installation, so there is
-  no source for them today; the code has the entry kind ("Son eklenen") and its ordering by time, and nothing makes one. A click opens
+  no source for them today; the code has the entry kind ("Son eklenen") and its ordering by time, and nothing makes one. RECENTLY USED
+  APPS (off by default, `dock_start_recent_apps`): the apps started last from Start and the search, from rustyfiles' own record of them
+  (`quicksearch.json`), still installed, among the documents by when they were started ("7 sa önce"). A click opens
   the document (Ctrl+click shows it in its folder; a failed opening is logged without the path). The pictures of the documents stay in
   the icon cache only while they are among the recommended ones (`keep_icon_on_hide`), so the cache does not grow with every document
   opened over weeks. With nothing to recommend, or the setting off, the section is not drawn and the
@@ -639,6 +641,24 @@ the first.
   app's virtual list; an icon is asked for only for rows in view, through the dock's icon cache and the shell thread. Escape and
   Backspace on an empty search, and "Geri", lead back to the home page; ONLY from the home page does Escape close the panel
   (`startpage::escape`, `backspace_goes_back`; a held Backspace does not step back).
+  BY CATEGORY (issue 2581; off by default: the setting `dock_start_categories`, its switch on the Dock page, and the "Görünüm"
+  button beside the heading, which keeps the choice in the same setting). In place of the list, Windows 11's category view: cards four
+  across, one for each of its nine categories (Accessibility, Creativity, Developer tools, Entertainment, Games, Other, Productivity,
+  Social, Utilities & tools), ordered by their names in the user's language. A card shows its first four apps two by two; with more,
+  three and a small square of the next four, which opens the whole category over the page as a pinned folder opens. Windows takes the
+  category from the Store's catalogue on Microsoft's servers and keeps nothing readable on the PC, so `rf_win::dock::startcats` works
+  it out from each app's name and AppsFolder id (a word list of kinds of programs and well-known ones; Windows' own tools by their
+  folder). A category with fewer than three apps goes into Other; inside a card the apps started most come first (the quick search's
+  use counts). The arrows walk the cards and Enter opens one; in an open category they walk its apps and Escape closes it.
+  With the cards on, the HOME PAGE is Windows 11's one scrolling page: "Sabitlenenler" (up to three rows; more pins on pages, turned
+  by the dots, since the wheel scrolls the page), "Önerilenler" whole (also with the overview switch on), then "Tüm uygulamalar" with
+  the "Görünüm" button and the cards (`startpage::scroll_layout`). There is no "Tümü" button; the arrows run on from the pins and the
+  recommended entries into the cards and back (`startcats::home_step`, pure and tested). More pins than three rows hold are reached by
+  "Tümünü göster" / "Daha az göster" over the grid (Windows' "Show all"), not by the dots. "Görünüm" is a Tab stop of its own
+  (`startpage::next_tab_stop_with`). A card has a soft fill and a hairline, so it shows on either tone of the glass. The Menu key on a
+  card opens it; an app on a card or in an open category can be dragged out like a row of the list. "Kategoriye taşı" in an app's
+  menu moves it to another category or back to "Otomatik"; the choice is kept in `start-pins.json` (`categories`, by the app's id), and
+  a category the user put an app in keeps its card even with fewer than three apps.
 * Bottom: a line, then the user's ACCOUNT PICTURE (round, 28 px) and name at the left; the gear (Windows' Settings, `ms-settings:`)
   and the power button at the right (Kilitle, Uyku, Oturumu kapat, Yeniden başlat, Bilgisayarı kapat; the last two ask "Emin
   misiniz?" in the panel first). The picture is the one Windows keeps for the account: the files listed under

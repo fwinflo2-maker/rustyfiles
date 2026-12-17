@@ -37,11 +37,16 @@ pub struct PinFile {
     /// The taskbar's pins have been copied in (once: an empty list after that is the user's choice).
     pub seeded: bool,
     pub pins: Vec<Pin>,
+    /// The category the user moved an app to in "Tüm uygulamalar" by category ("Kategoriye taşı", issue 2581): the app's id in lower
+    /// case to `startcats::Category::key`. An app not in here is in the category `startcats::classify` works out. A program from
+    /// before this reads the file and leaves the map alone (it is written again by this version only).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub categories: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for PinFile {
     fn default() -> Self {
-        PinFile { version: 1, seeded: false, pins: Vec::new() }
+        PinFile { version: 1, seeded: false, pins: Vec::new(), categories: Default::default() }
     }
 }
 
@@ -64,11 +69,33 @@ impl PinFile {
             .and_then(|p| p.as_array())
             .map(|a| a.iter().filter_map(|e| serde_json::from_value::<Pin>(e.clone()).ok()).filter(|p| !p.id.trim().is_empty()).collect())
             .unwrap_or_default();
+        // (an entry that is not a text costs only itself)
+        let categories = obj
+            .get("categories")
+            .and_then(|c| c.as_object())
+            .map(|m| m.iter().filter_map(|(id, cat)| Some((id.to_lowercase(), cat.as_str()?.to_string()))).filter(|(id, _)| !id.trim().is_empty()).collect())
+            .unwrap_or_default();
         Some(PinFile {
             version: obj.get("version").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
             seeded: obj.get("seeded").and_then(|x| x.as_bool()).unwrap_or(false),
             pins: dedupe(pins),
+            categories,
         })
+    }
+
+    /// The category the user chose for the app of id `id` (`startcats::Category::key`), if one was chosen.
+    pub fn category_of(&self, id: &str) -> Option<&str> {
+        self.categories.get(&id.to_lowercase()).map(String::as_str)
+    }
+
+    /// Keeps `key` as the app's category, or forgets the choice (`None`: back to the category worked out for it). True when the file
+    /// changed.
+    pub fn set_category(&mut self, id: &str, key: Option<&str>) -> bool {
+        let id = id.to_lowercase();
+        match key {
+            Some(k) => self.categories.insert(id, k.to_string()).as_deref() != Some(k),
+            None => self.categories.remove(&id).is_some(),
+        }
     }
 
     pub fn is_pinned(&self, id: &str) -> bool {
@@ -456,8 +483,26 @@ mod tests {
             version: 1,
             seeded: true,
             pins: vec![Pin { id: "Microsoft.Paint_8wekyb3d8bbwe!App".into(), name: "Paint".into(), folder: None }, Pin { id: r"{6D809377}\Notepad++\notepad++.exe".into(), name: "Notepad++".into(), folder: None }, Pin { id: "isik".into(), name: "Işık Ayarları".into(), folder: None }],
+            categories: Default::default(),
         };
         assert_eq!(PinFile::parse(&f.to_json()), Some(f));
+    }
+
+    #[test]
+    fn a_category_chosen_for_an_app_is_kept_by_its_id_in_any_case_and_can_be_forgotten() {
+        let mut f = PinFile::default();
+        assert!(!f.to_json().contains("categories"), "no choices, no key: an older program reads the file as before");
+        assert!(f.set_category("Microsoft.Paint_8wekyb3d8bbwe!App", Some("productivity")));
+        assert!(!f.set_category("microsoft.paint_8wekyb3d8bbwe!app", Some("productivity")), "the same choice again changes nothing");
+        assert_eq!(f.category_of("MICROSOFT.PAINT_8WEKYB3D8BBWE!APP"), Some("productivity"));
+        let back = PinFile::parse(&f.to_json()).unwrap();
+        assert_eq!(back.category_of("Microsoft.Paint_8wekyb3d8bbwe!App"), Some("productivity"));
+        assert!(f.set_category("Microsoft.Paint_8wekyb3d8bbwe!App", None));
+        assert_eq!(f.category_of("Microsoft.Paint_8wekyb3d8bbwe!App"), None);
+        // a file whose map holds something this version cannot read keeps the rest
+        let odd = PinFile::parse(r#"{"version":1,"seeded":true,"pins":[],"categories":{"a":"games","b":7}}"#).unwrap();
+        assert_eq!(odd.category_of("A"), Some("games"));
+        assert_eq!(odd.category_of("b"), None);
     }
 
     #[test]

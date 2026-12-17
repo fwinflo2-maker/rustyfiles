@@ -58,10 +58,22 @@ pub(super) fn rec_line(when: When, date: &str, w: Words) -> String {
 }
 
 /// Reads the recent documents and chooses the entries: the newest first, each once, only those still there. Each comes with its date
-/// written in the user's format (for an old one). Blocks (the disk, the shell thread): a worker thread.
-fn read_recs() -> Vec<(Pick, String)> {
+/// written in the user's format (for an old one). With `apps` (the setting `dock_start_recent_apps`) the apps started last from Start
+/// and the search are candidates too, by when they were started, and only those still installed. Blocks (the disk, the shell thread):
+/// a worker thread.
+fn read_recs(apps: bool) -> Vec<(Pick, String)> {
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    let picks = startrecent::choose(startrecent::recent_candidates(), now_ms, startrecent::LIMIT, |ms| toasts::local_day(ms.div_euclid(1000)), startrecent::still_there);
+    let mut candidates = startrecent::recent_candidates();
+    if apps {
+        let installed: std::collections::HashSet<String> = quick_search::apps().iter().map(|a| a.id.to_lowercase()).collect();
+        candidates.extend(
+            quick_search::recent_apps(startrecent::LIMIT)
+                .into_iter()
+                .filter(|(id, _, _)| installed.contains(&id.to_lowercase()))
+                .map(|(id, name, last_secs)| startrecent::Candidate { name, source: Source::App(id), at_ms: (last_secs as i64).saturating_mul(1000), used: true }),
+        );
+    }
+    let picks = startrecent::choose(candidates, now_ms, startrecent::LIMIT, |ms| toasts::local_day(ms.div_euclid(1000)), startrecent::still_there);
     if picks.is_empty() {
         return Vec::new();
     }
@@ -91,7 +103,8 @@ impl StartView {
     /// Starts reading the recommended entries for this opening (the setting is read now). The entries of the last opening are put away
     /// first: a file that was deleted since must not be shown, not even for the moment the reading takes.
     pub(super) fn load_recs(&mut self, cx: &mut Context<Self>) {
-        self.recs_wanted = !self.overview && cx.global::<Settings>().dock_start_recommended;
+        // (the overview of the list gives the section's room to the list; the home page of the cards scrolls and has room for both)
+        self.recs_wanted = (!self.overview || self.categories) && cx.global::<Settings>().dock_start_recommended;
         self.recs.clear();
         self._recs_task = None;
         if !self.recs_wanted {
@@ -99,7 +112,8 @@ impl StartView {
             return;
         }
         self.recs_loaded = false;
-        let work = cx.background_spawn(async move { read_recs() });
+        let apps = cx.global::<Settings>().dock_start_recent_apps;
+        let work = cx.background_spawn(async move { read_recs(apps) });
         self._recs_task = Some(cx.spawn(async move |this, cx| {
             let read = work.await;
             let _ = this.update(cx, |me, cx| {
@@ -257,7 +271,14 @@ impl StartView {
         // (and a panel that has given up its own bottom row to the island's row has the height it had: the layout counts the row back in)
         let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
         let room = page::page_room(panel_h, self.notice.is_some());
-        let layout = if self.overview { page::overview_layout(room, pins) } else { page::home_layout(room, pins, for_layout) };
+        let cards_home = self.cards_home();
+        let layout = if cards_home {
+            page::scroll_layout(pins, for_layout, self.pins_expanded)
+        } else if self.overview {
+            page::overview_layout(room, pins)
+        } else {
+            page::home_layout(room, pins, for_layout)
+        };
         self.layout = layout;
         self.grid_page = page::clamp_page(self.grid_page, layout.pages);
         if let Some(Spot::Rec(j)) = self.spot
@@ -270,8 +291,9 @@ impl StartView {
         let range = page::page_range(self.grid_page, layout.per_page, pins);
         let shown: Vec<usize> = range.collect();
         let mut grid = v_flex().id("pins").relative().w_full().flex_shrink_0().h(px(layout.rows as f32 * page::TILE_H)).on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-            // (no page is turned under a tile that is held: its slots are those of the page it was picked up from)
-            if this.layout.pages < 2 || !this.live() || this.drag_active() {
+            // (no page is turned under a tile that is held: its slots are those of the page it was picked up from; on the home page of
+            // the cards the wheel scrolls the page, and the dots turn the grid's pages)
+            if this.layout.pages < 2 || !this.live() || this.drag_active() || this.cards_home() {
                 return;
             }
             let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
@@ -322,8 +344,9 @@ impl StartView {
                 grid = grid.child(line);
             }
         }
-        // the dots at the grid's right edge, in the padding: one for each page
-        if layout.pages > 1 {
+        // the dots at the grid's right edge, in the padding: one for each page (the home page of the cards has "Tümünü göster" instead,
+        // as Windows 11's Start)
+        if layout.pages > 1 && !cards_home {
             let mut dots = v_flex().absolute().right(px(-(page::SIDE_PAD - 4.0))).top_0().h_full().justify_center();
             for p in 0..layout.pages {
                 let on = p == self.grid_page;
@@ -412,8 +435,68 @@ impl StartView {
             block.child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Önerilenler"), text))).child(col).into_any_element()
         });
 
-        // (an open folder stands over the page: the page fades out under it, so that the folder's glass shows the glass and not the tiles)
-        let folder_open = self.folder.is_some();
+        // (an open folder or category stands over the page: the page fades out under it, so that its glass shows the glass and not the
+        // tiles)
+        let folder_open = self.folder.is_some() || self.cat_open.is_some();
+        if cards_home {
+            // Windows 11's Start: the pinned grid, "Önerilenler" and the cards, one page that scrolls. Each section is a child of the
+            // scrolling column and so is each row of cards, so that the keyboard can bring one into view (`home_cards_at`).
+            let has_recs = recommended.is_some();
+            self.home_cards_at = 3 + usize::from(has_recs);
+            let view = self.view_button(pal, cx);
+            let rows = self.card_rows(pal, theme, cx);
+            // "Tümünü göster" / "Daha az göster" (Windows' "Show all"): every pin on the page, or the first three rows again
+            let expand = (layout.pages > 1 || self.pins_expanded).then(|| {
+                let (hover, pressed) = (pal.hover_fill().hsla(), pal.pressed_fill().hsla());
+                let open = self.pins_expanded;
+                h_flex()
+                    .id("start-pins-expand")
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(4.))
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(pressed))
+                    .child(div().text_size(px(12.)).child(if open { t!("Daha az göster") } else { t!("Tümünü göster") }))
+                    .child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(px(12.)).text_color(secondary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.live() {
+                            return;
+                        }
+                        this.pins_expanded = !open;
+                        this.grid_page = 0;
+                        // (a cursor on a pin that a shorter grid no longer shows would start an app that is not on the screen)
+                        this.spot = None;
+                        cx.notify();
+                    }))
+            });
+            return v_flex()
+                .id("start-home-scroll")
+                .size_full()
+                .px(px(PAD))
+                .overflow_y_scroll()
+                .track_scroll(&self.home_scroll)
+                .when(folder_open, |d| d.opacity(0.08))
+                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Sabitlenenler"), text)).children(expand))
+                .child(grid)
+                .children(recommended)
+                .child(
+                    h_flex()
+                        .h(px(page::HEAD_H))
+                        .mt(px(page::SECTION_GAP))
+                        .mb(px(8.))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .child(heading(t!("Tüm uygulamalar"), text))
+                        .child(view),
+                )
+                .children(rows)
+                .child(div().h(px(12.)).flex_shrink_0())
+                .into_any_element();
+        }
         v_flex()
             .size_full()
             .px(px(PAD))
@@ -434,10 +517,12 @@ impl StartView {
             let text = if self.apps_failed && !self.loading { t!("Uygulama listesi okunamadı. Yeniden denemek için paneli kapatıp açın.") } else { t!("Uygulamalar yükleniyor…") };
             return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).child(text).into_any_element();
         }
-        div().size_full().flex().flex_col().px(px(PAD)).child(self.apps_section(pal, theme, false, false, cx)).into_any_element()
+        let open = self.cat_open.is_some();
+        div().size_full().flex().flex_col().px(px(PAD)).when(open, |d| d.opacity(0.08)).child(self.apps_section(pal, theme, false, false, cx)).into_any_element()
     }
 
-    fn apps_section(&self, pal: Palette, theme: ThemePalette, overview: bool, after_pins: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn apps_section(&mut self, pal: Palette, theme: ThemePalette, overview: bool, after_pins: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let cards = self.cards_shown();
         let n = self.rows.len();
         let list = uniform_list(
             "start-all-apps",
@@ -499,20 +584,32 @@ impl StartView {
         .track_scroll(&self.list_scroll)
         .flex_1()
         .min_h_0();
+        // (the cards in place of the list; the virtual list is still made, it costs nothing until it is drawn)
+        let body = if cards { self.render_cards(pal, theme, cx) } else { list.into_any_element() };
 
+        // (the A–Z index jumps between the list's letters: the cards have none)
         let button = if overview {
-            self.page_button("start-index", "A–Z", false, pal, theme, cx, |this, window, cx| this.open_alphabet(window, cx))
+            (!cards).then(|| self.page_button("start-index", "A–Z", false, pal, theme, cx, |this, window, cx| this.open_alphabet(window, cx)))
         } else {
-            self.page_button("start-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.set_page(Page::Home, window, cx))
+            Some(self.page_button("start-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.set_page(Page::Home, window, cx)))
         };
+        let view = self.view_button(pal, cx);
         v_flex()
             .w_full()
             .flex_1()
             .min_h_0()
             .when(after_pins, |d| d.mt(px(page::SECTION_GAP)))
-            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(button))
+            .child(
+                h_flex()
+                    .h(px(page::HEAD_H))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .child(heading(t!("Tüm uygulamalar"), pal.text().hsla()))
+                    .child(h_flex().gap(px(4.)).items_center().child(view).children(button)),
+            )
             .child(div().h(px(8.)).flex_shrink_0())
-            .child(list)
+            .child(body)
             .child(div().h(px(12.)).flex_shrink_0())
     }
 

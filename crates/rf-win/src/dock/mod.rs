@@ -115,6 +115,7 @@ pub mod preview;
 pub mod power;
 pub mod resample;
 pub mod startapps;
+pub mod startcats;
 pub mod startdrag;
 pub mod startkeys;
 pub mod startlist;
