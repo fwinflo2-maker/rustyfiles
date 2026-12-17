@@ -184,6 +184,19 @@ fn is_text_like(e: &Entry) -> bool {
         || matches!(&*e.ext, "gitignore" | "env" | "editorconfig" | "gitattributes" | "srt")
 }
 
+/// A text file's text in the pane, selectable: a drag or a double click selects, Ctrl+C copies (the folder view's CopyItems takes
+/// a text selection first), so that a line is taken without opening the file. Right-to-left text keeps
+/// `plain_text`, which lays those lines out. The id carries the file, so that a selection is not carried over to the next file's text.
+fn selectable_text(kind: &str, path: &Path, text: &SharedString, window: &Window, cx: &App) -> AnyElement {
+    if crate::rtl::has_rtl(text) {
+        return crate::look::viewers::rtl_markdown::plain_text(text, window, cx);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    path.hash(&mut h);
+    gpui_kit::base::SelectableText::new(SharedString::from(format!("{kind}-{:x}", h.finish())), text.clone()).into_any_element()
+}
+
 /// Separated values, shown as a table (the user, 2026-12-10: "our preview pane doesn't support CSV": it showed the raw lines).
 fn is_table(e: &Entry) -> bool {
     matches!(&*e.ext, "csv" | "tsv" | "tab" | "psv")
@@ -398,8 +411,8 @@ impl Preview {
                 .text_sm()
                 // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
                 .when(is_table(&e), |d| d.child(table_preview("ql-table", &text, &e.ext, &p)))
-                .when(!is_markdown(&e) && !is_table(&e), |d| d.font_family("Cascadia Mono").child(crate::look::viewers::rtl_markdown::plain_text(&text, window, cx)))
-                .when(is_markdown(&e), |d| d.child(gpui_kit::component::text::TextView::markdown("ql-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
+                .when(!is_markdown(&e) && !is_table(&e), |d| d.font_family("Cascadia Mono").child(selectable_text("ql-plain", &path, &text, window, cx)))
+                .when(is_markdown(&e), |d| d.child(gpui_kit::component::text::TextView::markdown("ql-md", text.clone()).selectable(true).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
                 .into_any_element()
         } else {
             self.hide_host();
@@ -1498,8 +1511,8 @@ impl Preview {
                         .text_xs()
                         // (right-to-left lines and Markdown blocks are drawn by `rtl_markdown`: the toolkit lays them out left to right)
                         .when(is_table(&e), |d| d.p_0().child(table_preview("pv-table", text, &e.ext, &p)))
-                        .when(!md && !is_table(&e), |d| d.font_family("Cascadia Mono").text_color(p.text_secondary).child(crate::look::viewers::rtl_markdown::plain_text(text, window, cx)))
-                        .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
+                        .when(!md && !is_table(&e), |d| d.font_family("Cascadia Mono").text_color(p.text_secondary).child(selectable_text("pv-plain", &path, text, window, cx)))
+                        .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).selectable(true).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
                 );
             }
         }
