@@ -37,6 +37,8 @@ pub const PROGRAM_KEYS: &[&str] = &[
 /// the weather city, and Ferry's name and inbox. Left out of an export (a private security report: an exported file shared with others
 /// carried them), and kept as they are at an import.
 pub const PRIVATE_KEYS: &[&str] = &[
+    // The local user's permission must not travel with a settings file (issue 2060).
+    "mcp_access",
     "search_history",
     "session_tabs",
     "session_panes",
@@ -155,6 +157,7 @@ pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx
                 let old = s.clone();
                 *s = new;
                 // this machine's window placement, session and private things
+                s.mcp_access = old.mcp_access;
                 s.window = old.window;
                 s.session_tabs = old.session_tabs.clone();
                 s.session_panes = old.session_panes.clone();
@@ -256,6 +259,16 @@ show_hidden = true",
         )
         .unwrap();
         assert!(!back.contains("Startup"));
+    }
+
+    #[test]
+    fn mcp_access_is_off_by_default_and_cannot_be_granted_by_an_import() {
+        assert!(!crate::settings::Settings::default().mcp_access);
+        let mut s = toml::Table::new();
+        s.insert("mcp_access".into(), true.into());
+        assert!(!export_text(&s, false, r"C:\Users\Me").unwrap().contains("mcp_access"));
+        let (back, _) = import_text("mcp_access = true\n", r"C:\Users\Me").unwrap();
+        assert!(!back.contains("mcp_access"));
     }
 
     #[test]

@@ -778,7 +778,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     /// This window for `RustyFiles --state` (StateAPI): its tabs, each one's folder and selection.
-    func scriptState() -> [String: Any] {
+    func scriptState(includeOtherKind: Bool = false) -> [String: Any] {
         func pane(_ t: BrowserTab) -> (path: Any, kind: String, selection: [String]) {
             let kind = t.isHome ? "home" : t.isSettings ? "settings" : t.isDownloads ? "downloads" : t.diskRoot != nil ? "disk_usage" : t.searchSpec != nil ? "search"
                 : t.tagName != nil ? "tag" : t.smartFolder != nil ? "smart_folder" : "folder"
@@ -800,6 +800,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             if let r = t.right {
                 let o = pane(shown === r ? t : r)
                 d["other_path"] = o.path
+                if includeOtherKind { d["other_kind"] = o.kind }
                 d["other_selection"] = o.selection
             }
             return d

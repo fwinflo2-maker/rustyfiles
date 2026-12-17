@@ -2551,6 +2551,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Kod", "Code"),
     ("Ev", "Home"),
     ("Yıldız", "Star"),
+    ("MCP için salt okunur erişime izin ver", "Allow read-only MCP access"),
+    ("Sizin adınıza çalışan programlar rustyfiles-mcp ile açık sekmeleri ve seçimi okuyabilir, dizindeki dosya adlarını arayabilir.", "Programs running as you can read open tabs and selections and search indexed names with rustyfiles-mcp."),
     ("Betikler açık klasörleri okuyabilsin", "Let scripts read the open folders"),
     ("\"rustyfiles --state\" açık pencereleri, sekmelerin klasörlerini ve seçimi JSON olarak yazar. Yalnızca bu Windows kullanıcısının programları okuyabilir; hiçbir şey değiştirilemez.", "\"rustyfiles --state\" prints the open windows, their tabs' folders and the selection as JSON. Only programs of this Windows user can read it, and nothing can be changed through it."),
     ("Sağ taraf", "Right side"),

@@ -13,6 +13,12 @@ extension AppSettings {
         NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": key])
     }
 
+    // Separate from scriptState: access to the name index needs its own opt-in (issue 2060).
+    static var mcpAccess: Bool {
+        get { d.bool(forKey: "mcpAccess") }
+        set { store(newValue, "mcpAccess") }
+    }
+
     static let defaultPackageExtensions = ["app", "appex", "bundle", "framework", "plugin", "prefpane", "kext", "xcodeproj", "xcworkspace", "playground", "photoslibrary", "rtfd"]
 
     static var packageExtensions: [String] {
@@ -202,7 +208,7 @@ enum SettingsFile {
     /// Everything rustyfiles keeps in its preferences (not window frames, not the saved session).
     private static var mine: [String: Any] {
         let all = UserDefaults.standard.persistentDomain(forName: Bundle.main.bundleIdentifier ?? "") ?? [:]
-        return all.filter { !$0.key.hasPrefix("NS") && $0.key != "lastSession" && !$0.key.hasPrefix("rustyfiles.window") }
+        return all.filter { !$0.key.hasPrefix("NS") && $0.key != "lastSession" && $0.key != "mcpAccess" && !$0.key.hasPrefix("rustyfiles.window") }
     }
 
     static func export() {
@@ -223,7 +229,7 @@ enum SettingsFile {
         do {
             let data = try Data(contentsOf: url)
             guard let dict = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return }
-            for (k, v) in dict where !k.hasPrefix("NS") { UserDefaults.standard.set(v, forKey: k) }
+            for (k, v) in dict where k != "mcpAccess" && !k.hasPrefix("NS") { UserDefaults.standard.set(v, forKey: k) }
             AppSettings.apply()
             Metrics.fontsChanged()
             NSApp.mainMenu = MainMenu.make()
@@ -457,6 +463,11 @@ extension SettingsContent {
                 detail: String(localized: "\"RustyFiles --state\" prints the open windows, their tabs' folders and the selection as JSON. Only programs of this Mac user can read it, and nothing can be changed through it."),
                 icon: "square-terminal",
                 control: .toggle(get: { AppSettings.scriptState }, set: { AppSettings.scriptState = $0 })),
+            .card(
+                title: String(localized: "Allow read-only MCP access"),
+                detail: String(localized: "Programs running as you can read open tabs and selections and search indexed names with rustyfiles-mcp."),
+                icon: "square-terminal",
+                control: .toggle(get: { AppSettings.mcpAccess }, set: { AppSettings.mcpAccess = $0 })),
             .section(String(localized: "Settings and files")),
             .card(
                 title: String(localized: "Settings file"), detail: nil, icon: "file-cog",

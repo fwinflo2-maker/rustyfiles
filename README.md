@@ -380,6 +380,10 @@ does: right-click › **Send with Ferry**. Off until you turn it on in Settings 
 
 </details>
 
+## MCP
+
+[Read open tabs and selections and search indexed names](docs/mcp.md) from an MCP client on Windows or macOS. Access is off by default.
+
 ## HyperDownload
 
 rustyfiles' own download manager, an add-on: Settings › Add-ons › HyperDownload › **Install**. One

@@ -8,6 +8,7 @@
 //! rustyfiles, SYSTEM and administrators: a named pipe's default one gives every account read access, and other users of the same PC
 //! must not read one's open folders. Nothing is ever read FROM the pipe: whatever a client writes is ignored, so it cannot ask for
 //! anything else. Each answer is made afresh for the connection.
+//! The separate MCP endpoint (issue 2060) shares the local-only ACL and accepts one bounded request.
 
 use std::time::Duration;
 
@@ -44,6 +45,41 @@ pub fn serve(answer: impl Fn() -> String + Send + 'static) -> bool {
 
 /// [`serve`] under another name (the tests use one of their own: the user's rustyfiles may be serving the real one).
 fn serve_at(name: String, answer: impl Fn() -> String + Send + 'static) -> bool {
+    serve_pipe(name, false, move |_| answer())
+}
+
+/// A different pipe and opt-in from --state. The latter remains outbound only.
+pub fn serve_mcp(answer: impl Fn(&str) -> String + Send + 'static) -> bool {
+    serve_pipe(format!("{}-mcp", pipe_name()), true, answer)
+}
+
+// One UTF-8 line, at most "find " and 256 Unicode characters. A stalled client cannot hold up later requests.
+fn request(pipe: HANDLE) -> Option<String> {
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let mut bytes = [0; 1030];
+    let mut used = 0;
+    while used < bytes.len() && std::time::Instant::now() < end {
+        let mut ready = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut ready), None) }.ok()?;
+        if ready == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let until = bytes.len().min(used + ready as usize);
+        let mut got = 0;
+        unsafe { ReadFile(pipe, Some(&mut bytes[used..until]), Some(&mut got), None) }.ok()?;
+        if got == 0 {
+            return None;
+        }
+        used += got as usize;
+        if bytes[used - 1] == b'\n' {
+            return String::from_utf8(bytes[..used - 1].to_vec()).ok();
+        }
+    }
+    None
+}
+
+fn serve_pipe(name: String, mcp: bool, answer: impl Fn(&str) -> String + Send + 'static) -> bool {
     let Some(sid) = crate::dock::startuser::current_sid() else { return false };
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let text = wide(sddl(&sid));
@@ -60,11 +96,11 @@ fn serve_at(name: String, answer: impl Fn() -> String + Send + 'static) -> bool 
                 let pipe = unsafe {
                     CreateNamedPipeW(
                         PCWSTR(w.as_ptr()),
-                        PIPE_ACCESS_OUTBOUND,
+                        if mcp { windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX } else { PIPE_ACCESS_OUTBOUND },
                         PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                         PIPE_UNLIMITED_INSTANCES,
                         1 << 20,
-                        0,
+                        if mcp { 4096 } else { 0 },
                         0,
                         Some(&attrs),
                     )
@@ -75,7 +111,7 @@ fn serve_at(name: String, answer: impl Fn() -> String + Send + 'static) -> bool 
                 }
                 let connected = unsafe { ConnectNamedPipe(pipe, None) }.is_ok() || unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_PIPE_CONNECTED;
                 if connected {
-                    let text = answer();
+                    let text = if mcp { request(pipe).map(|s| answer(&s)).unwrap_or_default() } else { answer("") };
                     let mut wrote = 0u32;
                     let _ = unsafe { WriteFile(pipe, Some(text.as_bytes()), Some(&mut wrote), None) };
                     let _ = unsafe { windows::Win32::Storage::FileSystem::FlushFileBuffers(pipe) };
@@ -153,6 +189,21 @@ mod tests {
     /// A pipe of the test's own: under the real name it would meet the user's rustyfiles if that is running with the state API on.
     fn test_pipe(what: &str) -> String {
         format!(r"\\.\pipe\rustyfiles-state-test-{what}-{}", std::process::id())
+    }
+
+    #[test]
+    fn the_mcp_pipe_reads_one_name_and_returns_the_answer() {
+        use std::io::{Read, Write};
+        let name = test_pipe("mcp");
+        assert!(serve_pipe(name.clone(), true, |request| format!("got {request}")));
+        let mut pipe = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::OpenOptions::new().read(true).write(true).open(&name).ok()
+        }).expect("MCP pipe");
+        pipe.write_all("find 資料\n".as_bytes()).unwrap();
+        let mut got = [0; 15];
+        pipe.read_exact(&mut got).unwrap();
+        assert_eq!(&got, "got find 資料".as_bytes());
     }
 
     #[test]

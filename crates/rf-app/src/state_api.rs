@@ -25,14 +25,45 @@ const SELECTION_MOST: usize = 10_000;
 
 /// Follows the setting: the pipe starts the first time it is on, and answers only while it is.
 pub fn apply(on: bool, cx: &mut App) {
-    ON.store(on, Ordering::Relaxed);
-    if !on || STARTED.swap(true, Ordering::Relaxed) {
+    start(on, &ON, &STARTED, false, cx);
+}
+
+/// The MCP process can read the index as well as the window state, so it has its own switch (issue 2060).
+#[cfg(windows)]
+pub fn apply_mcp(on: bool, cx: &mut App) {
+    static MCP_ON: AtomicBool = AtomicBool::new(false);
+    static MCP_STARTED: AtomicBool = AtomicBool::new(false);
+    start(on, &MCP_ON, &MCP_STARTED, true, cx);
+}
+
+#[cfg(windows)]
+fn search(query: &str) -> String {
+    if query.trim().is_empty() || query.chars().count() > 256 || query.contains(['*', '?']) || query.contains(char::is_control) {
+        return r#"{"error":"invalid name"}"#.into();
+    }
+    // Query only ready indexes, on the pipe thread. Never launch indexing or fall back to a walk.
+    let mut paths = Vec::new();
+    let mut ready = false;
+    for (root, state, _, _) in rf_win::indexer::status() {
+        if state != rf_win::indexer::State::Ready { continue }
+        if let Some(hits) = rf_win::indexer::search(query, &root, false, 101 - paths.len()) {
+            ready = true;
+            paths.extend(hits);
+            if paths.len() >= 101 { break }
+        }
+    }
+    if ready { serde_json::json!({"paths": paths}).to_string() } else { r#"{"error":"no ready index"}"#.into() }
+}
+
+fn start(on: bool, enabled: &'static AtomicBool, started: &'static AtomicBool, _mcp: bool, cx: &mut App) {
+    enabled.store(on, Ordering::Relaxed);
+    if !on || started.swap(true, Ordering::Relaxed) {
         return;
     }
     // the pipe's thread asks the interface's thread for each answer, and waits for it at most a moment
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<std::sync::mpsc::Sender<String>>();
-    let served = rf_win::statepipe::serve(move || {
-        if !ON.load(Ordering::Relaxed) {
+    let snapshot = move || {
+        if !enabled.load(Ordering::Relaxed) {
             return "{\"version\":1,\"enabled\":false}".to_string();
         }
         let (back, answer) = std::sync::mpsc::channel();
@@ -40,10 +71,29 @@ pub fn apply(on: bool, cx: &mut App) {
             return "{\"version\":1,\"error\":\"rustyfiles is closing\"}".to_string();
         }
         answer.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "{\"version\":1,\"error\":\"rustyfiles did not answer\"}".to_string())
-    });
+    };
+    #[cfg(windows)]
+    let served = if _mcp {
+        rf_win::statepipe::serve_mcp(move |request| {
+            let off = r#"{"enabled":false}"#;
+            if !enabled.load(Ordering::Relaxed) { return off.into() }
+            let reply = if request == "state" {
+                snapshot()
+            } else if let Some(query) = request.strip_prefix("find ") {
+                search(query)
+            } else {
+                return r#"{"error":"unknown request"}"#.into();
+            };
+            if enabled.load(Ordering::Relaxed) { reply } else { off.into() }
+        })
+    } else {
+        rf_win::statepipe::serve(snapshot)
+    };
+    #[cfg(not(windows))]
+    let served = rf_win::statepipe::serve(snapshot);
     if !served {
         log::warn!("state API: the pipe could not be started");
-        STARTED.store(false, Ordering::Relaxed);
+        started.store(false, Ordering::Relaxed);
         return;
     }
     cx.spawn(async move |cx| {

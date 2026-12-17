@@ -1503,6 +1503,8 @@ pub struct Settings {
     /// Settings › Advanced › "Let scripts read the open folders": `rustyfiles --state` answers with the open windows' tabs, folders
     /// and selection (issue 690). Off by default.
     pub state_api: bool,
+    /// Separate permission for open tabs, selections and indexed names (issue 2060).
+    pub mcp_access: bool,
     pub single_click: ClickPref,
     pub open_folders_in_new_tab: bool,
     pub confirm_delete: DeletePref,
@@ -2337,6 +2339,7 @@ impl Default for Settings {
             show_overlays: true,
             show_checkboxes: false,
             state_api: false,
+            mcp_access: false,
             single_click: ClickPref::Never,
             open_folders_in_new_tab: false,
             confirm_delete: DeletePref::PermanentOnly,
@@ -3360,6 +3363,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     if s.state_api != old.state_api {
         crate::state_api::apply(s.state_api, cx);
+    }
+    #[cfg(windows)]
+    if s.mcp_access != old.mcp_access {
+        crate::state_api::apply_mcp(s.mcp_access, cx);
     }
     s.apply_side_effects();
     apply_component_theme(cx);
