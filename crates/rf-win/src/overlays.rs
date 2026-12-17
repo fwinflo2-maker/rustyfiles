@@ -6,7 +6,8 @@
 //! `HKLM\...\Explorer\ShellIconOverlayIdentifiers`. Explorer asks the folder (`IShellIconOverlay` of its `IShellFolder`), which asks the
 //! shell's overlay manager: it loads the handlers, keeps Windows' limit of 15 in the registry's order, and answers with the index of
 //! the overlay's picture in the system image list. That picture is icon-sized with the mark in its corner: it is drawn over the item's
-//! icon at the same size. The folder's answer has the shortcut arrow too, which rustyfiles draws itself (the caller skips links).
+//! icon at the same size. The folder's answer has the shortcut arrow too, but only when no other mark wins: a junction inside a
+//! synced folder answers with the sync program's mark. So the caller skips links and draws Windows' arrow from [`link_arrow`].
 //!
 //! The handlers are the programs' own DLLs, loaded into this process as Explorer loads them into its own. They are asked on one
 //! thread of their own (an STA, as in Explorer), never the UI thread: a handler that asks its service over a pipe can take a while,
@@ -19,12 +20,12 @@ use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IShellFolder, IShellIconOverlay, OI_DEFAULT, SHBindToObject, SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
-    SHParseDisplayName,
+    IShellFolder, IShellIconOverlay, OI_DEFAULT, SHBindToObject, SHGSI_SYSICONINDEX, SHGetImageList, SHGetStockIconInfo, SHIL_EXTRALARGE,
+    SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SHParseDisplayName, SHSTOCKICONINFO, SIID_LINK,
 };
 use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::core::{Interface, PCWSTR};
@@ -122,21 +123,46 @@ pub fn indexes(dir: &Path, names: Vec<String>, cancel: Arc<AtomicBool>) -> Vec<(
 
 /// The overlay picture `index` (from [`indexes`]) at about `px` pixels: the system image list's size at or above it.
 pub fn picture(index: i32, px: u32) -> Option<Bgra> {
+    on_worker(move || read_picture(index, px)).flatten()
+}
+
+/// The system image list's picture `index` at about `px` pixels. On a thread with COM set up.
+fn read_picture(index: i32, px: u32) -> Option<Bgra> {
     let list = match px {
         0..=16 => SHIL_SMALL,
         17..=32 => SHIL_LARGE,
         33..=48 => SHIL_EXTRALARGE,
         _ => SHIL_JUMBO,
     };
-    on_worker(move || {
-        // SAFETY: the image list is the process's system one; the icon it hands out is ours to destroy.
-        unsafe {
-            let il: IImageList = SHGetImageList(list as i32).ok()?;
-            let icon = il.GetIcon(index, ILD_TRANSPARENT.0).ok()?;
-            let b = crate::dock::icons::hicon_to_bgra(icon);
-            let _ = DestroyIcon(icon);
-            b
+    // SAFETY: the image list is the process's system one; the icon it hands out is ours to destroy.
+    unsafe {
+        let il: IImageList = SHGetImageList(list as i32).ok()?;
+        let icon = il.GetIcon(index, ILD_TRANSPARENT.0).ok()?;
+        let b = crate::dock::icons::hicon_to_bgra(icon);
+        let _ = DestroyIcon(icon);
+        b
+    }
+}
+
+/// Windows' shortcut arrow at about `px` pixels, as Explorer draws it on shortcuts and links: icon-sized with the arrow in its
+/// corner, like an overlay's picture. It is the arrow the user set under `Explorer\Shell Icons` (value 29). Blocking: call off the
+/// UI thread.
+pub fn link_arrow(px: u32) -> Option<Bgra> {
+    // (a thread of its own, not the overlay thread: there it would wait behind other programs' handlers, which can take a while or
+    // hang, and the links would show no arrow meanwhile)
+    std::thread::spawn(move || {
+        // SAFETY: COM is set up for this thread and undone below when it was.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+        // SAFETY: `info` is a valid structure with its size set, as the call wants.
+        let got = unsafe { SHGetStockIconInfo(SIID_LINK, SHGSI_SYSICONINDEX, &mut info) }.ok().and_then(|_| read_picture(info.iSysImageIndex, px));
+        if com.is_ok() {
+            // SAFETY: paired with the successful CoInitializeEx above, on the same thread.
+            unsafe { CoUninitialize() };
         }
+        got
     })
+    .join()
+    .ok()
     .flatten()
 }

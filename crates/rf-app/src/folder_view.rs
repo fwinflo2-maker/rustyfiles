@@ -24,7 +24,7 @@ use rf_core::{Entry, History, Location, SortDir, SortKey, SortSpec, SortThen, fo
 
 use crate::actions::*;
 use crate::icons::{self, Category};
-use crate::image_cache::ImageCache;
+use crate::image_cache::{ImageCache, LinkArrow};
 use crate::places::{self, Places};
 use crate::theme::{self, Palette};
 
@@ -2734,6 +2734,7 @@ impl FolderView {
             let previews = cx.global::<crate::settings::Settings>().show_thumbnails;
             let shell_icon = parent.and_then(|d| self.images.update(cx, |c, cx| c.row_picture(&d, e, previews, cx)));
             let overlay = self.overlay_of(ei, px(16.), cx);
+            let link = self.link_arrow_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let is_dir = e.is_dir();
             let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
@@ -2817,7 +2818,7 @@ impl FolderView {
                             None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark), is_dir),
                         }, dim, px(16.)),
                         px(16.),
-                        e.link,
+                        link,
                         overlay,
                     ), self.part_frac(ei))).when_some(self.path_of(ei).and_then(|p| crate::tags::first_color(&p, cx)), |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                     .child(name_el)
@@ -3224,6 +3225,15 @@ impl FolderView {
         let index = *self.overlays.as_ref()?.get(&*self.entries.get(ei as usize)?.name)?;
         let device = ((f32::from(overlay_box(size)) * 2.0) as u32).max(32);
         self.images.update(cx, |c, cx| c.overlay(index, device, cx))
+    }
+
+    /// Windows' shortcut arrow over item `ei`'s icon drawn `size` wide, when the item is a symbolic link or a junction.
+    fn link_arrow_of(&mut self, ei: u32, size: Pixels, cx: &mut Context<Self>) -> Option<LinkArrow> {
+        if !self.entries.get(ei as usize)?.link {
+            return None;
+        }
+        let device = ((f32::from(overlay_box(size)) * 2.0) as u32).max(32);
+        Some(self.images.update(cx, |c, cx| c.link_arrow(device, cx)))
     }
 
     fn commit_cols_on(&self, cx: &App) -> bool {
@@ -6345,8 +6355,9 @@ impl FolderView {
             None => visual,
         };
         let overlay = self.overlay_of(ei, visual_px, cx);
+        let link = self.link_arrow_of(ei, visual_px, cx);
         let e = &self.entries[ei as usize];
-        let visual = download_marked(link_marked(visual, visual_px, e.link, overlay), self.part_frac(ei));
+        let visual = download_marked(link_marked(visual, visual_px, link, overlay), self.part_frac(ei));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
         let renaming_here = rename_input.is_some();
         let label: AnyElement = match rename_input {
@@ -9609,6 +9620,7 @@ impl FolderView {
             let previews = cx.global::<crate::settings::Settings>().show_thumbnails;
             let shell_icon = parent.and_then(|d| self.images.update(cx, |c, cx| c.row_picture(&d, e, previews, cx)));
             let overlay = self.overlay_of(ei, px(16.), cx);
+            let link = self.link_arrow_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let git_state = self.git.as_ref().and_then(|g| rf_win::git::state_for_child(g, self.parent_of(ei)?, &e.name));
             let git_cell = col_git.then(|| {
@@ -9898,7 +9910,7 @@ impl FolderView {
                                 None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, p.dark), e.is_dir()),
                             }, dim, px(16.)),
                             px(16.),
-                            e.link,
+                            link,
                             overlay,
                         ), self.part_frac(ei))).map(|d| if names_only {
                             Self::name_target(d, vi, ei, true, hover_select, hand, cx)
@@ -13894,9 +13906,9 @@ mod rename_name_tests {
     }
 }
 
-/// An item's icon with Explorer's link arrow at its lower left when the item is a symbolic link or a junction (issue 50): a small
-/// light square with a blue arrow, as Explorer draws it, so it reads the same in a light and a dark list. The icon keeps its place
-/// and size; a plain item's icon is returned as it is.
+/// An item's icon with Explorer's link arrow at its lower left when the item is a symbolic link or a junction (issue 50): Windows'
+/// own arrow, so one the user changed for Explorer shows here too; when Windows gives none, a small light square with a blue arrow,
+/// so it reads the same in a light and a dark list. The icon keeps its place and size; a plain item's icon is returned as it is.
 /// The square another program's overlay picture is drawn in, at the bottom left of an icon drawn `size` wide.
 fn overlay_box(size: Pixels) -> Pixels {
     size.min(px(48.))
@@ -13935,8 +13947,8 @@ fn download_marked(icon: AnyElement, frac: Option<f32>) -> AnyElement {
         .into_any_element()
 }
 
-fn link_marked(icon: AnyElement, size: Pixels, link: bool, overlay: Option<Arc<gpui::RenderImage>>) -> AnyElement {
-    if !link && overlay.is_none() {
+fn link_marked(icon: AnyElement, size: Pixels, link: Option<LinkArrow>, overlay: Option<Arc<gpui::RenderImage>>) -> AnyElement {
+    if link.is_none() && overlay.is_none() {
         return icon;
     }
     let s = (size * 0.3).max(px(8.)).min(px(22.));
@@ -13951,7 +13963,11 @@ fn link_marked(icon: AnyElement, size: Pixels, link: bool, overlay: Option<Arc<g
         // (in the corner of a big tile at most a 48 px icon's overlay: drawn the tile's size, a mark meant for a small corner covered
         // half the folder)
         .when_some(overlay, |d, im| d.child(img(im).absolute().left_0().bottom_0().size(overlay_box(size))))
-        .when(link, |d| d.child(
+        // (Windows' arrow, so a link shows the arrow the user set for Explorer; rustyfiles' own only when Windows gives none)
+        .when_some(link, |d, link| match link {
+            LinkArrow::Ready(im) => d.child(img(im).absolute().left_0().bottom_0().size(overlay_box(size))),
+            LinkArrow::Pending => d,
+            LinkArrow::Missing => d.child(
             div()
                 .absolute()
                 .left(px(-1.))
@@ -13965,7 +13981,8 @@ fn link_marked(icon: AnyElement, size: Pixels, link: bool, overlay: Option<Arc<g
                 .items_center()
                 .justify_center()
                 .child(Icon::new(L::ArrowUpRight).size(s * 0.85).text_color(gpui::rgb(0x1A73E8))),
-        ))
+            ),
+        })
         .into_any_element()
 }
 

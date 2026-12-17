@@ -39,6 +39,15 @@ pub enum PackPicture {
     Native,
 }
 
+/// Windows' shortcut arrow from [`ImageCache::link_arrow`].
+pub enum LinkArrow {
+    Ready(Arc<RenderImage>),
+    /// Being read: nothing is drawn yet, so a changed arrow does not first show as rustyfiles' own.
+    Pending,
+    /// Windows gave no picture: the caller draws rustyfiles' own arrow.
+    Missing,
+}
+
 /// Pack and appearance changes invalidate every pending/ready pack slot. Reuse the existing "clear cache"
 /// path: rare, and it also drops shell pictures that may have been drawn with the old icon theme.
 pub fn clear_for_pack_change(cx: &mut App) {
@@ -851,6 +860,29 @@ impl ImageCache {
         })
         .detach();
         None
+    }
+
+    /// Windows' shortcut arrow (`rf_win::overlays::link_arrow`) at `px`, so a link shows the arrow the user set for Explorer.
+    /// One per size: kept for good.
+    pub fn link_arrow(&mut self, px: u32, cx: &mut Context<Self>) -> LinkArrow {
+        let key = key_of(&[&"link-arrow", &px]);
+        match self.map.get(&key) {
+            Some(Slot::Ready(im)) => return LinkArrow::Ready(im.clone()),
+            Some(Slot::Pending) => return LinkArrow::Pending,
+            Some(_) => return LinkArrow::Missing,
+            None => {}
+        }
+        self.map.insert(key, Slot::Pending);
+        let work = cx.background_spawn(async move { rf_win::overlays::link_arrow(px) });
+        cx.spawn(async move |this, cx| {
+            let b = work.await;
+            let _ = this.update(cx, |c, cx| {
+                c.map.insert(key, b.as_ref().and_then(to_render_image).map_or(Slot::Failed, Slot::Ready));
+                cx.notify();
+            });
+        })
+        .detach();
+        LinkArrow::Pending
     }
 
     /// Large thumbnail (falls back to the large icon when the file has no thumbnail).
