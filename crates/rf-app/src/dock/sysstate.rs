@@ -32,6 +32,16 @@ enum Event {
     Power(rf_win::sysstatus::power::BatterySnapshot),
 }
 
+fn notify_status_islands(home: &Entity<RightIsland>, cx: &mut App) {
+    if cx.try_global::<crate::settings::Settings>().is_some_and(|settings| settings.dock_secondary_tray) {
+        for island in super::host::right_islands(cx) {
+            island.update(cx, |_, cx| cx.notify());
+        }
+    } else {
+        home.update(cx, |_, cx| cx.notify());
+    }
+}
+
 /// Starts following the sound, network, and battery. Called once, when the dock's islands exist.
 pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Event>();
@@ -60,15 +70,13 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
                 let now = cx.background_executor().spawn(async { rf_win::sysstatus::power::read() }).await;
-                let changed = cx.update(|cx| {
+                cx.update(|cx| {
                     let before = cx.try_global::<SysState>().map(|s| s.battery);
                     if before != Some(now) {
                         cx.update_global::<SysState, _>(|s, _| s.battery = now);
-                        right.update(cx, |_, cx| cx.notify());
+                        notify_status_islands(&right, cx);
                     }
-                    before != Some(now)
                 });
-                let _ = changed;
             }
         })
         .detach();
@@ -85,7 +93,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
                     Event::Network(n) => s.network = Some(n),
                     Event::Power(b) => s.battery = b,
                 });
-                right.update(cx, |_, cx| cx.notify());
+                notify_status_islands(&right, cx);
             });
         }
     })

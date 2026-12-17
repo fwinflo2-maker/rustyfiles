@@ -164,6 +164,10 @@ pub fn ms_until_next_minute(t: &ClockTime) -> u32 {
     (60_000 - into.min(59_999)).max(1)
 }
 
+pub fn ms_until_next_tick(t: &ClockTime, show_seconds: bool) -> u32 {
+    if show_seconds { 1000 - u32::from(t.millisecond.min(999)) } else { ms_until_next_minute(t) }
+}
+
 /// One of the clocks Windows shows beside its own (Settings › Time & language › Date & time › Additional clocks, at most two): its
 /// name and its time zone. Issue 767: Windows' calendar showed both, the dock's calendar neither.
 #[derive(Clone)]
@@ -282,25 +286,39 @@ pub fn locale_names() -> LocaleNames {
     }
 }
 
+pub fn dock_formats(force_seconds: bool) -> ClockFormats {
+    use windows::Win32::Globalization::LOCALE_STIMEFORMAT;
+    let mut formats = system_formats();
+    let seconds = force_seconds || windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced")
+        .and_then(|key| key.get_u32("ShowSecondsInSystemClock"))
+        .unwrap_or(0) != 0;
+    formats.time = if seconds {
+        locale_string(LOCALE_STIMEFORMAT).filter(|pattern| super::calendar::has_seconds(pattern))
+            .unwrap_or_else(|| super::calendar::with_seconds(&formats.time))
+    } else {
+        super::calendar::without_seconds(&formats.time)
+    };
+    formats
+}
+
+pub fn lines_with_names(t: &ClockTime, f: &ClockFormats, names: Option<&LocaleNames>) -> ClockLines {
+    match names {
+        Some(names) => ClockLines {
+            time: format_pattern_named(&f.time, t, &f.am, &f.pm, Some(names)),
+            date: format_pattern_named(&f.date, t, &f.am, &f.pm, Some(names)),
+        },
+        None => lines(t, f),
+    }
+}
+
 /// The clock as the island shows it now, with or without the seconds (with them the time is in the user's long form). The
 /// formats can change while the app runs (the user switches region settings): read them again with [`system_formats`] now and
 /// then (at every minute change is cheap) rather than keeping them for ever.
-pub fn system_lines(seconds: bool) -> ClockLines {
-    use windows::Win32::Globalization::LOCALE_STIMEFORMAT;
-    let mut f = system_formats();
-    if seconds {
-        f.time = locale_string(LOCALE_STIMEFORMAT).unwrap_or_else(|| "HH:mm:ss".into());
-    }
+pub fn system_lines(force_seconds: bool) -> ClockLines {
+    let f = dock_formats(force_seconds);
     let t = local_time();
-    if f.date.contains("ddd") || f.date.contains("MMM") {
-        let names = locale_names();
-        ClockLines {
-            time: format_pattern_named(&f.time, &t, &f.am, &f.pm, Some(&names)),
-            date: format_pattern_named(&f.date, &t, &f.am, &f.pm, Some(&names)),
-        }
-    } else {
-        lines(&t, &f)
-    }
+    let names = (f.date.contains("ddd") || f.date.contains("MMM")).then(locale_names);
+    lines_with_names(&t, &f, names.as_ref())
 }
 
 #[cfg(test)]
@@ -349,6 +367,16 @@ mod tests {
         assert_eq!(format_pattern("d MMM yyyy", &t, "AM", "PM"), "12 11 2026");
         assert_eq!(format_pattern("", &t, "AM", "PM"), "");
         assert_eq!(format_pattern("dd/MM/yyyy", &ClockTime { year: 987, ..t }, "AM", "PM"), "12/11/0987");
+    }
+
+    #[test]
+    fn next_tick_matches_the_visible_precision() {
+        let time = at(12, 59);
+        assert_eq!(ms_until_next_tick(&time, true), 750);
+        assert_eq!(ms_until_next_tick(&time, false), 52_750);
+        let end = ClockTime { second: 59, millisecond: 999, ..time };
+        assert_eq!(ms_until_next_tick(&end, true), 1);
+        assert_eq!(ms_until_next_tick(&end, false), 1);
     }
 
     #[test]

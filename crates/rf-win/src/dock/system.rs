@@ -115,6 +115,7 @@ struct Shared {
     edge: DockEdge,
     /// The band the system granted.
     band: Option<Rect>,
+    other_grants: Vec<(String, Rect, Rect, DockEdge)>,
 }
 
 /// The hidden window, the toolbar registration and the change watch. See the module docs.
@@ -435,6 +436,12 @@ impl DockSystem {
         // The active band may still belong to the previous edge during a change.
         let edge = band.map_or(shared.edge, |b| if b.width() < b.height() { DockEdge::Right } else { DockEdge::Bottom });
         Some((m, placement_area_on_edge(m.work, band, m.rect, edge)))
+    }
+
+    pub fn anchored_area(&self, name: Option<&str>, monitor: MonitorInfo) -> Option<Rect> {
+        let state = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let (_, _, grant, edge) = state.other_grants.iter().find(|(id, rect, _, _)| *rect == monitor.rect && name.is_none_or(|n| n == id))?;
+        Some(placement_area_on_edge(monitor.work, Some(*grant), monitor.rect, *edge))
     }
 
     /// The last known state of the full-screen check (kept up to date by the watch).
@@ -792,25 +799,24 @@ impl AppBarCalls for RealBar {
         true
     }
 
-    fn query(&mut self, edge: Rect) -> Rect {
+    fn query(&mut self, edge: Rect) -> Option<Rect> {
         let mut d = bar_data(self.hwnd);
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: edge.left, top: edge.top, right: edge.right, bottom: edge.bottom };
-        unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) };
-        rect_of(d.rc)
+        (unsafe { bar_message(windows::Win32::UI::Shell::ABM_QUERYPOS, &mut d) } != 0).then(|| rect_of(d.rc))
     }
 
-    fn set_pos(&mut self, rc: Rect) {
+    fn set_pos(&mut self, rc: Rect) -> Option<Rect> {
         let mut d = bar_data(self.hwnd);
         d.uEdge = match self.edge {
             DockEdge::Bottom => windows::Win32::UI::Shell::ABE_BOTTOM,
             DockEdge::Right => windows::Win32::UI::Shell::ABE_RIGHT,
         };
         d.rc = windows::Win32::Foundation::RECT { left: rc.left, top: rc.top, right: rc.right, bottom: rc.bottom };
-        unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) };
+        (unsafe { bar_message(windows::Win32::UI::Shell::ABM_SETPOS, &mut d) } != 0).then(|| rect_of(d.rc))
     }
 
     fn remove(&mut self) {
@@ -918,6 +924,7 @@ unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut 
         }
     }
     let mut refused = false;
+    let mut grants = Vec::new();
     for o in ctx.others.iter_mut() {
         let Some(thickness) = want.iter().find(|(m, _)| *m == o.monitor).map(|(_, t)| (*t).max(1)) else { continue };
         let Some(d) = displays.iter().find(|d| d.name == o.monitor) else { continue };
@@ -931,8 +938,17 @@ unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut 
             Applied::Released => changed = true,
             Applied::Unchanged => {}
         }
+        if let Some(grant) = o.band.granted() {
+            grants.push((o.monitor.clone(), d.info.rect, grant, edge));
+        }
     }
-    if changed {
+    let grants_changed = {
+        let mut shared = ctx.shared();
+        let changed = shared.other_grants != grants;
+        shared.other_grants = grants;
+        changed
+    };
+    if changed || grants_changed {
         ctx.emit(SystemEvent::LayoutChanged);
     }
     if refused {

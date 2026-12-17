@@ -305,6 +305,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_side_tall, |s, v| s.dock_side_tall = v),
         ),
         e(
+            "dock-center-start",
+            "dock_center_start",
+            General,
+            dock,
+            L::PanelBottom,
+            t!("Başlat düğmesini ve uygulamaları ortala"),
+            Some(t!("Başlat düğmesi Dock'taki ilk uygulamadan önce görünür.")),
+            Control::Switch(|s| s.dock_center_start, |s, v| s.dock_center_start = v),
+        ),
+        e(
             "dock-autohide",
             "dock_autohide",
             General,
@@ -534,6 +544,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Dock'u her ekranda göster"),
             Some(t!("Birden çok ekranınız varsa her ekranın altında bir dock bulunur: Başlat logosu ve arama, uygulamalar, saat ve zil. Hava durumu, tepsi simgeleri, ağ ve ses düğmeleri yalnızca ana ekrandaki dock'ta kalır. Ekran dar kalırsa önce arama alanı düğmeye dönüşür, sonra zil gider. Kapalıyken ya da tek ekranda dock yalnızca ana ekrandadır.")),
             Control::Switch(|s| s.dock_all_monitors, |s, v| s.dock_all_monitors = v),
+        ),
+        e(
+            "dock-secondary-tray",
+            "dock_secondary_tray",
+            General,
+            dock,
+            L::Monitor,
+            t!("Bildirim alanını diğer ekranlarda göster"),
+            Some(t!("Dock her ekrandayken uygulama simgeleri ve sistem düğmeleri her ekranda görünür. Gizli simgeler ve menüler tıkladığınız ekranda açılır.")),
+            Control::Switch(|s| s.dock_secondary_tray, |s, v| s.dock_secondary_tray = v),
         ),
         e(
             "dock-magnify",
@@ -1132,6 +1152,8 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
                 Some(format!("{name} ({p})"))
             }
         }
+        _ if e.field == "dock_all_monitors" && s.dock_secondary_tray && !s.dock_start_main_only && s.dock_position == crate::settings::DockPosition::Bottom => Some(t!("Her ekranın altında Başlat, arama, uygulamalar ve saat görünür. Hava durumu ana ekranda kalır. Dar ekranlarda arama düğmeye dönüşür, gerekirse zil gizlenir.").to_string()),
+        _ if e.field == "dock_all_monitors" && s.dock_secondary_tray => Some(t!("Dock her ekrandayken uygulama simgeleri ve sistem düğmeleri her ekranda görünür. Gizli simgeler ve menüler tıkladığınız ekranda açılır.").to_string()),
         _ => e.desc.map(str::to_string),
     };
     let is_slider = matches!(e.control, Control::Size(..) | Control::Opacity(..));
@@ -1591,7 +1613,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_center_start", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_secondary_tray", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_language_hint"]);
@@ -1630,6 +1652,7 @@ mod tests {
         };
         assert!(!get("dock_enabled"), "experimental: off until asked for");
         assert!(get("dock_reserve"));
+        assert!(!get("dock_center_start"));
         // the parts come with the dock: their own values default to true (and nothing runs while the dock is off)
         assert!(Part::ALL.iter().all(|p| p.own_value(&d)));
     }

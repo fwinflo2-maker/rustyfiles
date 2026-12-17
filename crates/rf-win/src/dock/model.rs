@@ -17,6 +17,21 @@ pub enum Launch {
 }
 
 impl Launch {
+    pub fn button_key(&self) -> String {
+        match self {
+            Launch::Packaged(id) => id.to_lowercase(),
+            Launch::Exe { path, args } => format!("exe:{}\u{1f}{args}", path.to_string_lossy().to_lowercase()),
+            Launch::Link(path) => {
+                let copied = path.parent().and_then(std::path::Path::file_name).is_some_and(|dir|
+                    dir.eq_ignore_ascii_case("TaskBar") || dir.eq_ignore_ascii_case("dock-pins"));
+                let link = if copied { path.file_name().unwrap_or_default() } else { path.as_os_str() };
+                format!("link:{}", link.to_string_lossy().to_lowercase())
+            }
+        }
+    }
+}
+
+impl Launch {
     /// The file on disk this app is started from: the shortcut or the program. `None` for a packaged app, which has no file of its
     /// own to show, to give properties for or to start as administrator.
     pub fn file(&self) -> Option<&std::path::Path> {
@@ -56,7 +71,8 @@ pub struct PinnedApp {
 }
 
 /// A place the dock links to after the apps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Place {
     RecycleBin,
     Downloads,
