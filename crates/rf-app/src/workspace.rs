@@ -10656,8 +10656,8 @@ impl Render for Workspace {
             // name) takes the keyboard, and the rename box closed (issue 653: Tab renaming stopped with the preview pane open). It
             // follows once the rename ends.
             if self.active_tab().read(cx).renaming.is_none() {
-                let target = self.active_tab().read(cx).preview_target();
-                self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
+                let (target, label) = self.active_tab().read(cx).pane_target();
+                self.preview.update(cx, |pv, cx| pv.set_pane_target(target, label, cx));
             }
             let pair = self.preview_pair(cx);
             self.preview.update(cx, |pv, cx| pv.set_pair(pair, cx));

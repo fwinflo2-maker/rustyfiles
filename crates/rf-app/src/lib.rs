@@ -67,6 +67,7 @@ mod launch_prefetch;
 mod logfile;
 mod layouts;
 pub mod look;
+mod sequence;
 mod image_cache;
 pub mod video_thumb;
 mod video_thumb_helper;

@@ -284,6 +284,7 @@ impl FolderView {
         self.multi
             .as_ref()
             .and_then(|m| m.shown_named(&e.name, e.modified_ms, e.created_ms))
+            .or_else(|| self.sequence_labels.get(&e.name).cloned())
             .unwrap_or_else(|| crate::folder_view::row_name(e, ext, renamed))
     }
 
