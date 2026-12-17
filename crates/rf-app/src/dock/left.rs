@@ -686,13 +686,34 @@ impl Render for LeftIsland {
                 // (the Start panel's field stops before the launchers, so they keep their place and take clicks while it is open:
                 // only the weather fades into the room the field takes)
                 let mut row = h_flex().when(!vertical, |d| d.ml(px(PIN_START_GAP * k))).when(vertical, |d| d.flex_col().mt(px(PIN_START_GAP * k))).gap(px(PIN_GAP * k)).items_center();
-                for (i, (app, picture)) in pins.into_iter().enumerate() {
+                for (i, (app, picture, wants)) in pins.into_iter().enumerate() {
                     let glass = self.glass.clone();
                     let (for_click, for_menu, menu_pic) = (app.clone(), app.clone(), picture.clone());
                     let face: AnyElement = match picture {
                         Some(im) => gpui_kit::img(im).size(px(24. * k)).into_any_element(),
                         None => text_14(div(), k).child(plan::initial(&app.name)).into_any_element(),
                     };
+                    let icon_box = div()
+                        .relative()
+                        .size(px(24. * k))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(face)
+                        .when(wants, |d| {
+                            let r = 7.5 * k;
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-1. * k))
+                                    .right(px(-1. * k))
+                                    .size(px(r))
+                                    .rounded_full()
+                                    .bg(super::look::attention_dot().hsla())
+                                    .border(px((1. * k).max(1.0)))
+                                    .border_color(gpui::hsla(0., 0., 1., 0.9)),
+                            )
+                        });
                     row = row.child(
                         div()
                             .id(("dock-left-pin", i))
@@ -704,7 +725,7 @@ impl Render for LeftIsland {
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover))
                             .active(move |s| s.bg(plate))
-                            .child(face)
+                            .child(icon_box)
                             .on_click(move |_, _, _| super::actions::click_app_reporting(&for_click, rf_win::dock::foreground_root(), |_| {}))
                             .on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, window, cx| {
                                 if ev.modifiers.shift {
