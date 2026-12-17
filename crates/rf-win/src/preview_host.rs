@@ -315,6 +315,10 @@ struct Player {
 }
 
 const PLAY_TIMER: usize = 1;
+/// Puts the host back over the pane once the owner's restore animation is over (see [`on_minimize_event`]).
+const RESTORE_TIMER: usize = 2;
+/// How long Windows' restore animation takes, with a little to spare (it lasts about a quarter of a second).
+const RESTORE_SETTLE_MS: u32 = 350;
 /// For this long after a play / pause, what was asked answers "is it playing" (see `Player::asked`).
 const ASKED_HOLDS: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -406,6 +410,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let _ = KillTimer(Some(hwnd), PLAY_TIMER);
                 }
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == RESTORE_TIMER => {
+            settled(hwnd);
             LRESULT(0)
         }
         WM_SIZE | WM_PAINT => {
@@ -821,6 +829,7 @@ fn ensure_host_window() -> Option<HWND> {
             // a playing video or a document in this popup lies over the glass window: while there is glass it must not be captured and
             // bent into it (and a video would keep the glass redrawing at its frame rate)
             crate::glass::exclude_from_capture(hwnd.0 as isize, true);
+            watch_minimize();
             *h = Some(Host { hwnd, owner: 0, path: None, handler: None, player: None });
             SHOWN.store(hwnd.0 as isize, Ordering::SeqCst);
             SHOWN_OWNER.store(0, Ordering::SeqCst);
@@ -1028,6 +1037,16 @@ fn attach_and_position(hwnd: HWND, owner: isize, rect: RECT) {
         GW_HWNDPREV, GWL_EXSTYLE, GWLP_HWNDPARENT, GetWindow, GetWindowLongPtrW, GetWindowRect,
         HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SetWindowLongPtrW, WS_EX_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
     };
+    // The owner is minimized, or has just been restored and is still flying out of the taskbar: the host stays hidden until
+    // `settled` puts it back (WHY: see `on_minimize_event`). Where it belongs is kept for then.
+    if AWAY.get() || owner_iconic(owner) {
+        AWAY.set(true);
+        PLACED.with(|p| p.set(Some((hwnd, rect))));
+        if !owner_iconic(owner) {
+            start_settling(hwnd);
+        }
+        return;
+    }
     let w = (rect.right - rect.left).max(1);
     let h = (rect.bottom - rect.top).max(1);
     let already_owned = SHOWN_OWNER.load(Ordering::SeqCst) == owner;
@@ -1082,6 +1101,96 @@ fn attach_and_position(hwnd: HWND, owner: isize, rect: RECT) {
     }
     PLACED.with(|p| p.set(Some((hwnd, rect))));
     apply_holes(hwnd, rect);
+}
+
+// ------------------------------------------------------------------ the owner is minimized and restored
+
+thread_local! {
+    /// The window the host belongs to was minimized and has not finished coming back: the host stays hidden.
+    static AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The restore timer is running: the owner is back and the host waits for its animation to end.
+    static SETTLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The hook for minimize and restore events is installed on this thread.
+    static WATCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn owner_iconic(owner: isize) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(owner as *mut _)).as_bool() }
+}
+
+/// Lets the host wait [`RESTORE_SETTLE_MS`] for the owner's restore animation, once.
+fn start_settling(host: HWND) {
+    if !SETTLING.replace(true) {
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(Some(host), RESTORE_TIMER, RESTORE_SETTLE_MS, None);
+        }
+    }
+}
+
+/// The owner's restore animation is over: the host goes back over the pane where it was last placed. Preview STA thread.
+fn settled(host: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(host), RESTORE_TIMER);
+    }
+    SETTLING.set(false);
+    let owner = HOST.with(|h| h.try_borrow().ok().and_then(|h| h.as_ref().filter(|x| x.hwnd == host && (x.handler.is_some() || x.player.is_some())).map(|x| x.owner)));
+    let (Some(owner), Some((placed, rect))) = (owner.filter(|&o| o != 0), PLACED.with(|p| p.get())) else {
+        AWAY.set(false);
+        return;
+    };
+    // (minimized again meanwhile: the next restore starts the wait over)
+    if owner_iconic(owner) || placed != host {
+        return;
+    }
+    AWAY.set(false);
+    attach_and_position(host, owner, rect);
+    if let Some(mp) = current_player() {
+        unsafe {
+            let _ = mp.UpdateVideo();
+        }
+    }
+}
+
+/// Listens for the host's owner being minimized and restored. Call on the preview STA thread, once.
+fn watch_minimize() {
+    use windows::Win32::UI::Accessibility::SetWinEventHook;
+    use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, WINEVENT_OUTOFCONTEXT};
+    if WATCHING.replace(true) {
+        return;
+    }
+    // (out of context: the events come as messages of this thread, whose loop is the shell thread's)
+    unsafe {
+        let _ = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_minimize_event), 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+}
+
+/// The app window (the host's owner) goes down to the taskbar or comes back from it: the host is taken off it first, and put back
+/// over the pane when the window's animation has ended.
+///
+/// WHY: the host is a pop-up OWNED by the app window, so Windows hides it with its owner and shows it again, at once and where it
+/// was, the moment the owner starts to restore. The owner itself comes back as an animation out of the taskbar, so for a quarter of
+/// a second the PDF (or video) hung in the middle of the screen, alone, ahead of the window it belongs to, and the animation was
+/// spoiled by that lump. Unowned and hidden, Windows has nothing to show early; `settled` shows it when the window is in place.
+unsafe extern "system" fn on_minimize_event(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_MINIMIZESTART, KillTimer};
+    // only whole windows, not their parts
+    if id_object != 0 || id_child != 0 || hwnd.is_invalid() {
+        return;
+    }
+    let Some((host, owner)) = HOST.with(|h| h.try_borrow().ok().and_then(|h| h.as_ref().map(|x| (x.hwnd, x.owner)))) else { return };
+    if owner == 0 || hwnd.0 as isize != owner {
+        return;
+    }
+    if event == EVENT_SYSTEM_MINIMIZESTART {
+        AWAY.set(true);
+        SETTLING.set(false);
+        unsafe {
+            let _ = KillTimer(Some(host), RESTORE_TIMER);
+            detach_window(host);
+        }
+    } else if AWAY.get() {
+        start_settling(host);
+    }
 }
 
 // ------------------------------------------------------------------ holes for what the app draws over the preview
@@ -1374,6 +1483,45 @@ mod mf_tests {
         assert_ne!(GEN.load(Ordering::SeqCst), epoch);
         // Stale generation exits immediately without requiring a real HWND or handler
         assert!(!show_gen(epoch, 0x1234, Path::new(r"C:\nonexistent.pdf"), RECT { left: 0, top: 0, right: 100, bottom: 100 }, &Colors { background: 0, text: 0 }));
+    }
+
+    /// A host asked to show itself over a minimized owner stays hidden, and keeps where it belongs for the restore.
+    #[test]
+    fn the_host_stays_hidden_while_its_owner_is_minimized() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW, SW_SHOWMINNOACTIVE, ShowWindow, WINDOW_EX_STYLE,
+            WNDCLASSW, WS_OVERLAPPEDWINDOW,
+        };
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe extern "system" fn test_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+        }
+        let owner_hwnd = unsafe {
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("rustyfiles-preview-test-minimized-owner");
+            let wc = WNDCLASSW { lpfnWndProc: Some(test_wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
+            RegisterClassW(&wc);
+            CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WS_OVERLAPPEDWINDOW, 40, 40, 400, 300, None, None, Some(inst.into()), None).unwrap()
+        };
+        let owner = owner_hwnd.0 as isize;
+        unsafe {
+            let _ = ShowWindow(owner_hwnd, SW_SHOWMINNOACTIVE);
+        }
+        assert!(owner_iconic(owner));
+        let host = ensure_host_window().expect("host window");
+        let rect = RECT { left: 60, top: 60, right: 320, bottom: 260 };
+        attach_and_position(host, owner, rect);
+        assert!(!unsafe { IsWindowVisible(host) }.as_bool(), "the host must not show over a minimized owner");
+        assert_eq!(PLACED.with(|p| p.get()).map(|(h, r)| (h, r.left, r.top)), Some((host, 60, 60)), "where it belongs is kept");
+        assert!(AWAY.get());
+        // (the thread's own state, cleaned up for the tests after this one)
+        AWAY.set(false);
+        PLACED.with(|p| p.set(None));
+        SHOWN.store(0, Ordering::SeqCst);
+        unsafe {
+            let _ = DestroyWindow(host);
+            let _ = DestroyWindow(owner_hwnd);
+        }
     }
 
     #[test]
