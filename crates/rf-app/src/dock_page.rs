@@ -202,6 +202,17 @@ pub(crate) fn entries() -> Vec<Entry> {
             Some(parts::switch_description()),
             Control::Switch(|s| s.dock_enabled, |s, v| s.dock_enabled = v),
         ),
+        // (needs no dock: a process of its own, see notch.rs)
+        e(
+            "notch-show",
+            "notch_enabled",
+            General,
+            Needs::Nothing,
+            L::PanelTop,
+            t!("Çentiği göster"),
+            Some(t!("Ekranın üst ortasında küçük bir çentik durur. Fareyi üzerine getirince açılır: müzik, takvim, yapılacaklar, notlar, dosya rafı, pano ve daha fazlası. Kendi ayarları çentiğe sağ tıklayınca açılır.")),
+            Control::Switch(|s| s.notch_enabled, |s, v| s.notch_enabled = v),
+        ),
         e(
             "dock-reserve",
             "dock_reserve",
@@ -1075,6 +1086,11 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             if e.field == "dock_enabled" {
                 out.extend(held_off_card(p, s));
             }
+            // the notch's own settings (music, calendar, its tabs and looks) live in its own window: a way there from here too, not only
+            // the right-click on the notch, which nobody finds
+            if e.field == "notch_enabled" && s.notch_enabled {
+                out.push(notch_settings_card(p));
+            }
             // the weather from the PC's position belongs with the weather city: its card (`dock/weather_card.rs`, a switch and Windows' own
             // permission, which an entry cannot show) follows that row directly instead of standing at the end of the page
             if e.field == "dock_weather_city" {
@@ -1199,6 +1215,22 @@ fn held_off_card(p: &Palette, s: &Settings) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+fn notch_settings_card(p: &Palette) -> AnyElement {
+    shell(p)
+        .child(
+            h_flex()
+                .px_4()
+                .py_3()
+                .gap_4()
+                .items_center()
+                .child(div().flex_1().min_w_0().text_sm().text_color(p.text_secondary).child(t!("Sekmeler, müzik, takvim, hava durumu ve çentiğin görünüşü.")))
+                .child(button("notch-settings", p, t!("Çentik ayarları"), |_, cx| {
+                    crate::settings_view::open_place(crate::settings_nav::Place::sub(crate::settings_nav::Sub::Notch), cx);
+                })),
+        )
+        .into_any_element()
 }
 
 /// A small line under a card's text (aligned with it: past the icon).
@@ -1523,7 +1555,7 @@ mod tests {
                 // (`dock_cc_hidden` is on this page too: what our control centre shows, a card of its own: `dock/cc_card.rs`)
                 // (`dock_side_same`, `dock_side_size` live in the side-islands size card right under `dock_size`: `dock/side_card.rs`)
                 let own_cards = ["dock_weather_location", "dock_status_order", "dock_status_hidden", "dock_cc_hidden", "dock_side_same", "dock_side_size"];
-                let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
+                let ours = (name.starts_with("dock_") || name.starts_with("shell_") || name == "notch_enabled") && name != "shell_submenu" && !overrides.contains(&name) && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
                 (ours && rest.contains(':') && !rest.contains('(')).then(|| name.to_string())
             })
             .collect()
@@ -1591,7 +1623,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "notch_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_apps_where", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_language_hint"]);
@@ -1639,7 +1671,7 @@ mod tests {
         let off = Settings { dock_enabled: false, ..Default::default() };
         let on = Settings { dock_enabled: true, ..Default::default() };
         for e in entries() {
-            if e.field == "dock_enabled" {
+            if e.field == "dock_enabled" || e.field == "notch_enabled" {
                 assert_eq!(e.needs, Needs::Nothing);
                 assert!(e.needs.met(&off), "the switch that starts the dock must work while the dock is off");
                 assert_eq!(e.state(&off), RowState::Live);

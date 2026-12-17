@@ -29,6 +29,10 @@ fn the_glass_rectangle_is_the_shape_cut_to_the_window() {
     // sticking out on the left and the top: the part inside stays where it is
     assert_eq!(g(Some([-20.0, -10.0, 60.0, 40.0])).glass_rect(), [0.0, 0.0, 40.0, 30.0]);
     // wholly outside, negative size, not a number: nothing (never the whole window)
+    // what hangs from the window's top keeps its outline up there, and only there
+    assert_eq!(g(Some([50.0, -10.0, 60.0, 40.0])).outline_rect(), [50.0, -10.0, 60.0, 40.0]);
+    assert_eq!(g(Some([-20.0, 5.0, 60.0, 300.0])).outline_rect(), [0.0, 5.0, 40.0, 195.0]);
+    assert_eq!(g(Some([50.0, -50.0, 60.0, 40.0])).outline_rect()[3], 0.0, "all of it above the window");
     assert_eq!(g(Some([500.0, 0.0, 10.0, 10.0])).glass_rect()[2], 0.0);
     assert_eq!(g(Some([10.0, 10.0, -50.0, 20.0])).glass_rect()[2], 0.0);
     assert_eq!(g(Some([f32::NAN, 0.0, 10.0, 10.0])).glass_rect(), [0.0; 4]);

@@ -29,6 +29,7 @@ pub enum Page {
     General,
     Appearance,
     Dock,
+    Notch,
     Desktop,
     Layout,
     Files,
@@ -45,10 +46,11 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, L, &str); 17] = [
+const PAGES: [(Page, L, &str); 18] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
     (Page::Dock, L::PanelBottom, "Dock"),
+    (Page::Notch, L::PanelTop, "Çentik"),
     (Page::Desktop, L::Monitor, "Masaüstü"),
     (Page::Layout, L::LayoutGrid, "Sayfa düzeni"),
     (Page::Files, L::Folder, "Dosyalar ve klasörler"),
@@ -523,6 +525,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
             crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
         }
+        Page::Notch => crate::notch_page::page(p, s, cx),
         Page::Desktop => crate::desktop_page::page(p, s),
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
@@ -557,6 +560,7 @@ pub fn page_from_arg(name: &str) -> Page {
         "general" => Page::General,
         "appearance" => Page::Appearance,
         "dock" => Page::Dock,
+        "notch" => Page::Notch,
         "filetypes" => Page::FileTypes,
         "hypersearch" => Page::Search,
         "advanced" => Page::Advanced,

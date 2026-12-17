@@ -54,6 +54,8 @@ unicode-segmentation = "1"
 [target.'cfg(windows)'.dependencies]
 rf-win.workspace = true
 rf-elevate = { path = "../rf-elevate" }
+# the notch: PixelPerch's island (notch.rs)
+rf-notch = { path = "../rf-notch" }
 # installer and auto-update (GitHub Releases)
 velopack = "=1.2.161"
 
