@@ -1948,6 +1948,8 @@ pub struct Settings {
     /// panel. The strip grows to the left as far as its icons need, and the island's width follows. A dock that is off by default
     /// (a new setting) and has its own switch on the Dock page and in the island's menu.
     pub dock_tray_all_icons: bool,
+    /// Keep the tray overflow panel open after a tray icon's menu closes while the pointer stays over the panel (off). Issue 2967.
+    pub dock_tray_stay_open: bool,
     /// Turning the mouse wheel over a running app's icon in the dock turns that app's own sound level up or down (on; issue 21).
     pub dock_scroll_volume: bool,
     /// How much the dock's icons grow under the pointer (off / subtle / full).
@@ -2511,6 +2513,7 @@ impl Default for Settings {
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_all_icons: false,
+            dock_tray_stay_open: false,
             dock_scroll_volume: true,
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
