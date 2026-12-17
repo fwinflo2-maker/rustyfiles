@@ -196,6 +196,8 @@ pub struct Keys {
     /// The Start panel's "Önerilenler" section: read from the settings when the panel opens.
     pub start_recommended: bool,
     pub start_app_overview: bool,
+    /// "Tüm uygulamalar" by category: read from the settings when the panel opens.
+    pub start_categories: bool,
     /// The Start panel grows out of the left island: read from the settings when the panel opens.
     pub start_grow: bool,
     /// The dock's size: the islands, the icons and everything else change with it, so the running dock must read the file again.
@@ -267,6 +269,7 @@ impl Keys {
             app_theme: crate::dock::host::follows_app_theme(s).then(|| (s.theme, s.theme_folder.clone(), s.accent_color.clone(), s.backdrop)),
             start_recommended: s.dock_start_recommended,
             start_app_overview: s.dock_start_app_overview,
+            start_categories: s.dock_start_categories,
             start_grow: s.dock_start_grow,
             size: s.dock_size,
             all_monitors: s.dock_all_monitors,
@@ -487,6 +490,10 @@ pub struct MenuSettings {
     hide_recycle_bin: bool,
     hide_downloads: bool,
     show_task_manager: bool,
+    /// The Start panel's "Görünüm" button (issue 2581). Optional: a message from a dock that has no such button leaves the main app's
+    /// value as it is instead of turning it off.
+    #[serde(default)]
+    start_categories: Option<bool>,
 }
 
 impl MenuSettings {
@@ -504,6 +511,7 @@ impl MenuSettings {
             hide_recycle_bin: s.dock_hide_recycle_bin,
             hide_downloads: s.dock_hide_downloads,
             show_task_manager: s.dock_show_task_manager,
+            start_categories: Some(s.dock_start_categories),
         }
     }
 
@@ -520,6 +528,9 @@ impl MenuSettings {
         s.dock_hide_recycle_bin = self.hide_recycle_bin;
         s.dock_hide_downloads = self.hide_downloads;
         s.dock_show_task_manager = self.show_task_manager;
+        if let Some(on) = self.start_categories {
+            s.dock_start_categories = on;
+        }
     }
 
     pub fn encode(&self) -> String {
@@ -580,6 +591,16 @@ mod tests {
         MenuSettings::decode(&msg).expect("the message reads back").apply(&mut main);
         assert_eq!(MenuSettings::of(&main), MenuSettings::of(&dock));
         assert_eq!(main.dock_enabled, !dock.dock_enabled, "a setting the menu does not change stays the main app's");
+        // the Start panel's view travels too, and a message from a dock without it leaves the main app's choice alone
+        dock.dock_start_categories = true;
+        let mut main = Settings::default();
+        MenuSettings::decode(&MenuSettings::of(&dock).encode()).unwrap().apply(&mut main);
+        assert!(main.dock_start_categories);
+        let old = MenuSettings::of(&dock).encode().replace(",\"start_categories\":true", "");
+        assert!(!old.contains("start_categories"), "{old}");
+        let mut main = Settings { dock_start_categories: true, ..Default::default() };
+        MenuSettings::decode(&old).expect("an older dock's message reads").apply(&mut main);
+        assert!(main.dock_start_categories, "kept");
         assert_eq!(MenuSettings::decode("C:\\Users\\x"), None, "a folder to open is not this message");
         assert_eq!(MenuSettings::decode(&format!("{MENU_SETTINGS_PREFIX}{{broken")), None);
     }
@@ -622,7 +643,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, start_app_overview: false, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false), shell: [false; 6], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, own_control_centre: true, volume_mixer: false, own_calendar: true, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, battery_level: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, start_app_overview: false, start_categories: false, start_grow: true, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false), shell: [false; 6], corner_radius: 24, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false }
     }
 
     #[test]
@@ -666,6 +687,7 @@ mod tests {
             Settings { dock_backdrop_always: true, ..base.clone() },
             Settings { dock_start_recommended: false, ..base.clone() },
             Settings { dock_start_app_overview: true, ..base.clone() },
+            Settings { dock_start_categories: true, ..base.clone() },
             Settings { dock_start_grow: false, ..base.clone() },
             Settings { dock_size: crate::dock::size_pref::DockSizePref::from_permille(1400), ..base.clone() },
             Settings { dock_size: crate::dock::size_pref::DockSizePref::from_permille(1050), ..base.clone() },

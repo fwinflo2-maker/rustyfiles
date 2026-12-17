@@ -639,6 +639,19 @@ the first.
   app's virtual list; an icon is asked for only for rows in view, through the dock's icon cache and the shell thread. Escape and
   Backspace on an empty search, and "Geri", lead back to the home page; ONLY from the home page does Escape close the panel
   (`startpage::escape`, `backspace_goes_back`; a held Backspace does not step back).
+  BY CATEGORY (issue 2581; off by default: the setting `dock_start_categories`, its switch on the Dock page, and the "Görünüm"
+  button beside the heading, which keeps the choice in the same setting). In place of the list, Windows 11's category view: cards four
+  across, one for each of its nine categories (Accessibility, Creativity, Developer tools, Entertainment, Games, Other, Productivity,
+  Social, Utilities & tools), ordered by their names in the user's language. A card shows its first four apps two by two; with more,
+  three and a small square of the next four, which opens the whole category over the page as a pinned folder opens. Windows takes the
+  category from the Store's catalogue on Microsoft's servers and keeps nothing readable on the PC, so `rf_win::dock::startcats` works
+  it out from each app's name and AppsFolder id (a word list of kinds of programs and well-known ones; Windows' own tools by their
+  folder). A category with fewer than three apps goes into Other; inside a card the apps started most come first (the quick search's
+  use counts). The arrows walk the cards and Enter opens one; in an open category they walk its apps and Escape closes it.
+  With the cards on, the HOME PAGE is Windows 11's one scrolling page: "Sabitlenenler" (up to three rows; more pins on pages, turned
+  by the dots, since the wheel scrolls the page), "Önerilenler" whole (also with the overview switch on), then "Tüm uygulamalar" with
+  the "Görünüm" button and the cards (`startpage::scroll_layout`). There is no "Tümü" button; the arrows run on from the pins and the
+  recommended entries into the cards and back.
 * Bottom: a line, then the user's ACCOUNT PICTURE (round, 28 px) and name at the left; the gear (Windows' Settings, `ms-settings:`)
   and the power button at the right (Kilitle, Uyku, Oturumu kapat, Yeniden başlat, Bilgisayarı kapat; the last two ask "Emin
   misiniz?" in the panel first). The picture is the one Windows keeps for the account: the files listed under

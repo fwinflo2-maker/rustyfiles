@@ -10,6 +10,8 @@
 //!   "Önerilenler" (the documents opened most recently, two columns; the setting `dock_start_recommended`). ALL APPS ("Tümü" opens it,
 //!   "Geri" and Escape and Backspace on an empty search lead back): "Tüm uygulamalar", every installed app in the alphabet of the
 //!   user's language with letter headers, in the app's virtual list: only the rows in view are built and only they ask for an icon.
+//!   Or, with the setting `dock_start_categories` (or the page's "Görünüm" button), the apps in category cards as Windows 11 shows
+//!   them (`start_cats.rs`).
 //! * With a query: the result list of the quick search (`quick_search::search_local`, and the files the running rustyfiles answers
 //!   over a pipe: `search_pipe`). Local rows appear within a frame of the keystroke; the files arrive after them without moving the row
 //!   the user is on (`search.rs`).
@@ -43,6 +45,7 @@ use rf_win::dock::IconSource;
 use rf_win::dock::panel::{self as geo, CloseCause, PanelId};
 use rf_win::dock::power::{self, Action as PowerAction, Menu as PowerMenu, Step as PowerStep};
 use rf_win::dock::startapps;
+use rf_win::dock::startcats;
 use rf_win::dock::startkeys::{self, FieldAt};
 use rf_win::dock::startlist::{self, Cursor, Move, Row};
 use rf_win::dock::startpage::{self as page, Page, Spot};
@@ -228,6 +231,20 @@ pub struct StartView {
     page_button_drawn: bool,
     overview: bool,
     alphabet: Option<usize>,
+    /// "Tüm uygulamalar" by category (issue 2581, `start_cats.rs`): whether the cards are shown (the setting, read at each opening and
+    /// switched by "Görünüm"), the cards in the order they are drawn, the card the keyboard is on, the category open over the page
+    /// and the app the keyboard is on in it.
+    categories: bool,
+    cats: Vec<startcats::Group>,
+    cat_spot: Option<usize>,
+    cat_open: Option<usize>,
+    cat_app: Option<usize>,
+    cats_scroll: ScrollHandle,
+    cat_open_scroll: ScrollHandle,
+    /// The home page of the cards scrolls as one page (Windows 11's Start); the index among its children of the first row of cards,
+    /// as the last frame drew it (the keyboard brings a row into view by it).
+    home_scroll: ScrollHandle,
+    home_cards_at: usize,
     list_scroll: UniformListScrollHandle,
     results_scroll: ScrollHandle,
     reveal_results: bool,
@@ -299,6 +316,9 @@ mod detail;
 // Folders of the pinned grid: their tiles, the open folder, grouping and taking out.
 #[path = "start_folder.rs"]
 mod folder;
+// "Tüm uygulamalar" by category: the cards, the open category, the "Görünüm" button.
+#[path = "start_cats.rs"]
+mod cats;
 
 static WRITER: startpins::OrderedWriter = startpins::OrderedWriter::new();
 
@@ -465,6 +485,15 @@ impl StartView {
             page_button_drawn: false,
             overview: false,
             alphabet: None,
+            categories: false,
+            cats: Vec::new(),
+            cat_spot: None,
+            cat_open: None,
+            cat_app: None,
+            cats_scroll: ScrollHandle::new(),
+            cat_open_scroll: ScrollHandle::new(),
+            home_scroll: ScrollHandle::new(),
+            home_cards_at: 0,
             list_scroll: UniformListScrollHandle::new(),
             results_scroll: ScrollHandle::new(),
             reveal_results: false,
@@ -541,9 +570,15 @@ impl StartView {
         // (the panel always opens on its home page, at the first page of the pins, with the keyboard nowhere in particular)
         self.page = Page::Home;
         self.overview = cx.global::<Settings>().dock_start_app_overview;
+        self.categories = cx.global::<Settings>().dock_start_categories;
         self.alphabet = None;
         self.spot = None;
         self.cursor = None;
+        self.cat_spot = None;
+        self.cat_open = None;
+        self.cat_app = None;
+        self.cats_scroll.scroll_to_item(0);
+        self.home_scroll.scroll_to_item(0);
         self.grid_page = 0;
         self.wheel = page::WheelPager::default();
         self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -631,6 +666,7 @@ impl StartView {
         self.files_req = 0;
         self.app_menu = None;
         self.folder = None;
+        self.cat_open = None;
         self.power = PowerMenu::Closed;
         cx.notify();
     }
@@ -701,6 +737,7 @@ impl StartView {
         // the account picture is read once for each size it is drawn at (the registry, a small file: off the UI thread)
         let avatar_px = home::avatar_px(cx.global::<Env>().scale);
         let want_avatar = (self.avatar_px != avatar_px).then_some(avatar_px);
+        let current = self.apps.clone();
         cx.spawn(async move |this, cx| {
             let work = cx.background_executor().spawn(async move {
                 let list = quick_search::apps();
@@ -711,13 +748,17 @@ impl StartView {
                     let rows = startlist::rows(&v, turkish);
                     (v, rows)
                 });
+                // (the category cards at every opening, not only with a new list: what was started since changes their order)
+                let uses = quick_search::app_uses();
+                let base: &[AppEntry] = sorted.as_ref().map_or(current.as_slice(), |(v, _)| v.as_slice());
+                let groups = startcats::groups(base, |a| uses.get(&a.id.to_lowercase()).copied().unwrap_or(0));
                 let pins = if have_pins { None } else { load_or_seed_pins(&list) };
                 // (a domain account's display name can take a moment to come from the server: not on the UI thread)
                 let user = (!have_user).then(rf_win::dock::power::display_name);
                 let avatar = want_avatar.map(rf_win::dock::startuser::account_picture);
-                (list, sorted, pins, user, avatar)
+                (list, sorted, groups, pins, user, avatar)
             });
-            let (list, sorted, pins, user, avatar) = work.await;
+            let (list, sorted, groups, pins, user, avatar) = work.await;
             let _ = this.update(cx, |me, cx| {
                 me.loading = false;
                 if let Some(u) = user {
@@ -734,6 +775,15 @@ impl StartView {
                     me.apps_failed = v.is_empty();
                     me.apps = Arc::new(v);
                     me.rows = rows;
+                }
+                me.cats = cats::ordered(groups, me.turkish);
+                // (a card or a category that is not there any more lets go of the keyboard)
+                if me.cat_spot.is_some_and(|i| i >= me.cats.len()) {
+                    me.cat_spot = None;
+                }
+                if me.cat_open.is_some_and(|i| i >= me.cats.len()) {
+                    me.cat_open = None;
+                    me.cat_app = None;
                 }
                 if let Some(p) = pins {
                     me.pins = p;
@@ -1126,6 +1176,11 @@ impl StartView {
                 _ => None,
             };
         }
+        // (an app of the open category; a card is a group, not an app: it has no app menu)
+        if self.cat_open.is_some() {
+            let app = self.open_category_app()?;
+            return Some((app, point(px(page::PANEL_W / 2.0), px(PANEL_H / 3.0))));
+        }
         match (self.page, self.spot, self.cursor) {
             (Page::Home, Some(Spot::Pin(i)), _) => {
                 if self.folder_at(i).is_some() {
@@ -1162,7 +1217,13 @@ impl StartView {
                     None
                 }
                 (_, _, Some(Cursor::App(j))) => self.apps.get(j).cloned(),
-                _ => None,
+                _ => {
+                    // a category card: Enter opens it
+                    if let Some(gi) = self.cat_spot.filter(|_| self.cards_shown()) {
+                        self.open_category(gi, cx);
+                    }
+                    None
+                }
             };
             if let Some(app) = app {
                 self.activate_app(app, how, cx);
@@ -1464,6 +1525,14 @@ impl StartView {
             }
             self.close_folder(cx);
         }
+        // an open category: its keys walk its apps and Escape closes it; any other key closes it and does its work
+        if self.cat_open.is_some() {
+            if self.category_key(key, m.control, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            self.close_category(cx);
+        }
         // the detail pane's keys, while results are shown (Tab into it, its rows, Ctrl+Shift+Enter)
         if !self.query.trim().is_empty() && !self.entries.is_empty() && self.pane_key(key, m, !footer, cx) {
             cx.stop_propagation();
@@ -1473,7 +1542,7 @@ impl StartView {
             cx.stop_propagation();
             return;
         }
-        if !m.control && !m.alt && !m.platform && key == "f4" && self.query.trim().is_empty() && self.overview && self.apps_ready {
+        if !m.control && !m.alt && !m.platform && key == "f4" && self.query.trim().is_empty() && self.overview && self.apps_ready && !self.cards_shown() {
             self.open_alphabet(window, cx);
             cx.stop_propagation();
             return;
@@ -1527,8 +1596,8 @@ impl StartView {
                 self.move_cursor(if key == "pageup" { Move::PageUp } else { Move::PageDown }, field_at(cx));
                 cx.notify();
             }
-            // left and right are the text field's, except while the cursor is in the pinned grid or the recommended entries
-            "left" | "right" if !searching && self.page == Page::Home && self.spot.is_some() => {
+            // left and right are the text field's, except while the cursor is in the pinned grid, the recommended entries or the cards
+            "left" | "right" if !searching && ((self.page == Page::Home && self.spot.is_some()) || self.cat_spot.is_some()) => {
                 cx.stop_propagation();
                 self.move_cursor(if key == "left" { Move::Left } else { Move::Right }, field_at(cx));
                 cx.notify();
@@ -1546,6 +1615,10 @@ impl StartView {
     /// follows the cursor), on the all-apps page through the list. `field` is where the search field is: the way into the content and
     /// back to the field follows it (`startkeys`).
     fn move_cursor(&mut self, mv: Move, field: FieldAt) {
+        if self.cards_home() {
+            self.move_home_with_cards(mv, field);
+            return;
+        }
         if self.overview && self.page == Page::Home {
             if self.cursor == Some(Cursor::App(0)) && mv == Move::Up && !self.pin_cells.is_empty() {
                 let end = page::page_range(self.grid_page, self.layout.per_page, self.pin_cells.len()).end;
@@ -1558,7 +1631,7 @@ impl StartView {
                 _ => false,
             };
             let from_lower_field = field == FieldAt::Bottom && self.spot.is_none() && matches!(mv, Move::Up | Move::PageUp);
-            if self.cursor.is_some() || self.pin_cells.is_empty() || (last_pin_row && mv == Move::Down) || from_lower_field {
+            if self.cursor.is_some() || self.cat_spot.is_some() || self.pin_cells.is_empty() || (last_pin_row && mv == Move::Down) || from_lower_field {
                 self.spot = None;
                 self.move_list_cursor(mv, if last_pin_row { FieldAt::Top } else { field });
                 return;
@@ -1577,6 +1650,11 @@ impl StartView {
     }
 
     fn move_list_cursor(&mut self, mv: Move, field: FieldAt) {
+        // (the cards stand where the list stands)
+        if self.cards_shown() {
+            self.move_card_cursor(mv, field);
+            return;
+        }
         self.cursor = startkeys::list_step(field, self.cursor, mv, self.apps.len(), self.nearest_app_to_field());
         if let Some(Cursor::App(j)) = self.cursor
             && let Some(row) = startlist::row_of_app(&self.rows, j)
@@ -1603,10 +1681,14 @@ impl StartView {
         self.alphabet = None;
         self.spot = None;
         self.cursor = None;
+        self.cat_spot = None;
+        self.cat_open = None;
+        self.cat_app = None;
         self.app_menu = None;
         self.folder = None;
         if to == Page::All {
             self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.cats_scroll.scroll_to_item(0);
         }
         self.focus_field(window, cx);
         cx.notify();
@@ -1755,7 +1837,8 @@ impl Render for StartView {
         }
         let searching = !self.query.trim().is_empty();
         let theme = theme_of(pal);
-        self.page_button_drawn = page::page_button_shown(searching, self.apps_ready);
+        // (the home page of the cards has all apps on it: no "Tümü" button, so no Tab stop for one)
+        self.page_button_drawn = page::page_button_shown(searching, self.apps_ready) && !self.cards_home();
 
         let body = if searching {
             self.render_results(pal, theme, cx)
@@ -2062,8 +2145,9 @@ impl StartView {
             (widest + 2.0 * 6.0 + 2.0 * 10.0 + 16.0 + 12.0 + 2.0).max(at_least).min((view_w - 16.0).max(at_least))
         };
 
-        // ---- the open folder (under the app menu, which an app in it opens)
+        // ---- the open folder and the open category (under the app menu, which an app in them opens)
         out.extend(self.render_folder(pal, view_w, view_h, cx));
+        out.extend(self.render_category(pal, view_w, view_h, cx));
 
         // ---- the app menu
         if let Some(m) = &self.app_menu {

@@ -91,7 +91,8 @@ impl StartView {
     /// Starts reading the recommended entries for this opening (the setting is read now). The entries of the last opening are put away
     /// first: a file that was deleted since must not be shown, not even for the moment the reading takes.
     pub(super) fn load_recs(&mut self, cx: &mut Context<Self>) {
-        self.recs_wanted = !self.overview && cx.global::<Settings>().dock_start_recommended;
+        // (the overview of the list gives the section's room to the list; the home page of the cards scrolls and has room for both)
+        self.recs_wanted = (!self.overview || self.categories) && cx.global::<Settings>().dock_start_recommended;
         self.recs.clear();
         self._recs_task = None;
         if !self.recs_wanted {
@@ -257,7 +258,14 @@ impl StartView {
         // (and a panel that has given up its own bottom row to the island's row has the height it had: the layout counts the row back in)
         let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
         let room = page::page_room(panel_h, self.notice.is_some());
-        let layout = if self.overview { page::overview_layout(room, pins) } else { page::home_layout(room, pins, for_layout) };
+        let cards_home = self.cards_home();
+        let layout = if cards_home {
+            page::scroll_layout(pins, for_layout)
+        } else if self.overview {
+            page::overview_layout(room, pins)
+        } else {
+            page::home_layout(room, pins, for_layout)
+        };
         self.layout = layout;
         self.grid_page = page::clamp_page(self.grid_page, layout.pages);
         if let Some(Spot::Rec(j)) = self.spot
@@ -270,8 +278,9 @@ impl StartView {
         let range = page::page_range(self.grid_page, layout.per_page, pins);
         let shown: Vec<usize> = range.collect();
         let mut grid = v_flex().id("pins").relative().w_full().flex_shrink_0().h(px(layout.rows as f32 * page::TILE_H)).on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-            // (no page is turned under a tile that is held: its slots are those of the page it was picked up from)
-            if this.layout.pages < 2 || !this.live() || this.drag_active() {
+            // (no page is turned under a tile that is held: its slots are those of the page it was picked up from; on the home page of
+            // the cards the wheel scrolls the page, and the dots turn the grid's pages)
+            if this.layout.pages < 2 || !this.live() || this.drag_active() || this.cards_home() {
                 return;
             }
             let dy = f32::from(ev.delta.pixel_delta(px(20.)).y);
@@ -412,8 +421,41 @@ impl StartView {
             block.child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Önerilenler"), text))).child(col).into_any_element()
         });
 
-        // (an open folder stands over the page: the page fades out under it, so that the folder's glass shows the glass and not the tiles)
-        let folder_open = self.folder.is_some();
+        // (an open folder or category stands over the page: the page fades out under it, so that its glass shows the glass and not the
+        // tiles)
+        let folder_open = self.folder.is_some() || self.cat_open.is_some();
+        if cards_home {
+            // Windows 11's Start: the pinned grid, "Önerilenler" and the cards, one page that scrolls. Each section is a child of the
+            // scrolling column and so is each row of cards, so that the keyboard can bring one into view (`home_cards_at`).
+            let has_recs = recommended.is_some();
+            self.home_cards_at = 3 + usize::from(has_recs);
+            let view = self.view_button(pal, cx);
+            let rows = self.card_rows(pal, theme, cx);
+            return v_flex()
+                .id("start-home-scroll")
+                .size_full()
+                .px(px(PAD))
+                .overflow_y_scroll()
+                .track_scroll(&self.home_scroll)
+                .when(folder_open, |d| d.opacity(0.08))
+                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().child(heading(t!("Sabitlenenler"), text)))
+                .child(grid)
+                .children(recommended)
+                .child(
+                    h_flex()
+                        .h(px(page::HEAD_H))
+                        .mt(px(page::SECTION_GAP))
+                        .mb(px(8.))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .child(heading(t!("Tüm uygulamalar"), text))
+                        .child(view),
+                )
+                .children(rows)
+                .child(div().h(px(12.)).flex_shrink_0())
+                .into_any_element();
+        }
         v_flex()
             .size_full()
             .px(px(PAD))
@@ -434,10 +476,12 @@ impl StartView {
             let text = if self.apps_failed && !self.loading { t!("Uygulama listesi okunamadı. Yeniden denemek için paneli kapatıp açın.") } else { t!("Uygulamalar yükleniyor…") };
             return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).child(text).into_any_element();
         }
-        div().size_full().flex().flex_col().px(px(PAD)).child(self.apps_section(pal, theme, false, false, cx)).into_any_element()
+        let open = self.cat_open.is_some();
+        div().size_full().flex().flex_col().px(px(PAD)).when(open, |d| d.opacity(0.08)).child(self.apps_section(pal, theme, false, false, cx)).into_any_element()
     }
 
-    fn apps_section(&self, pal: Palette, theme: ThemePalette, overview: bool, after_pins: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn apps_section(&mut self, pal: Palette, theme: ThemePalette, overview: bool, after_pins: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let cards = self.cards_shown();
         let n = self.rows.len();
         let list = uniform_list(
             "start-all-apps",
@@ -499,20 +543,32 @@ impl StartView {
         .track_scroll(&self.list_scroll)
         .flex_1()
         .min_h_0();
+        // (the cards in place of the list; the virtual list is still made, it costs nothing until it is drawn)
+        let body = if cards { self.render_cards(pal, theme, cx) } else { list.into_any_element() };
 
+        // (the A–Z index jumps between the list's letters: the cards have none)
         let button = if overview {
-            self.page_button("start-index", "A–Z", false, pal, theme, cx, |this, window, cx| this.open_alphabet(window, cx))
+            (!cards).then(|| self.page_button("start-index", "A–Z", false, pal, theme, cx, |this, window, cx| this.open_alphabet(window, cx)))
         } else {
-            self.page_button("start-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.set_page(Page::Home, window, cx))
+            Some(self.page_button("start-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.set_page(Page::Home, window, cx)))
         };
+        let view = self.view_button(pal, cx);
         v_flex()
             .w_full()
             .flex_1()
             .min_h_0()
             .when(after_pins, |d| d.mt(px(page::SECTION_GAP)))
-            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(button))
+            .child(
+                h_flex()
+                    .h(px(page::HEAD_H))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .child(heading(t!("Tüm uygulamalar"), pal.text().hsla()))
+                    .child(h_flex().gap(px(4.)).items_center().child(view).children(button)),
+            )
             .child(div().h(px(8.)).flex_shrink_0())
-            .child(list)
+            .child(body)
             .child(div().h(px(12.)).flex_shrink_0())
     }
 

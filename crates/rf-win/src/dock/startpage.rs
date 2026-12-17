@@ -195,6 +195,15 @@ pub fn home_layout(h: f32, pins: usize, recs: usize) -> HomeLayout {
     HomeLayout { rows, per_page, pages: pins.div_ceil(per_page).max(1), rec_rows }
 }
 
+/// The home page of the category view (issue 2581), which scrolls as one page like Windows 11's Start: the pinned grid (as many rows
+/// as the pins need, up to [`ROWS`]; more pins are on pages), all the recommended rows there are, then the category cards. Nothing is
+/// given up to fit the window: the page scrolls instead.
+pub fn scroll_layout(pins: usize, recs: usize) -> HomeLayout {
+    let rows = pins.div_ceil(COLS).clamp(1, ROWS);
+    let per_page = rows * COLS;
+    HomeLayout { rows, per_page, pages: pins.div_ceil(per_page).max(1), rec_rows: recs.min(REC_MAX).div_ceil(REC_COLS) }
+}
+
 /// Page the pins rather than squeezing the alphabetical list out of the overview.
 pub fn overview_layout(h: f32, pins: usize) -> HomeLayout {
     let max_rows = ((h - CHROME_H - HEAD_H * 2.0 - SECTION_GAP - 126.0) / TILE_H).floor().clamp(0.0, 2.0) as usize;
@@ -396,6 +405,16 @@ mod tests {
         assert_eq!(room_above(100, 60, 1.0, 8.0), 32.0);
         assert_eq!(room_above(50, 60, 1.0, 8.0), 0.0, "no room is no negative room");
         assert_eq!(room_above(500, 0, 0.0, 8.0), 492.0, "a scale that was not read is 100 %");
+    }
+
+    #[test]
+    fn the_scrolling_home_page_keeps_every_section_whole() {
+        // a few pins: one row; a full grid: three rows and pages for the rest; every recommended entry gets its row
+        assert_eq!(scroll_layout(4, 6), HomeLayout { rows: 1, per_page: 6, pages: 1, rec_rows: 3 });
+        assert_eq!(scroll_layout(13, 3), HomeLayout { rows: 3, per_page: 18, pages: 1, rec_rows: 2 });
+        assert_eq!(scroll_layout(40, 0), HomeLayout { rows: 3, per_page: 18, pages: 3, rec_rows: 0 });
+        // no pins still draws a row (the hint), and more entries than the section holds are cut to it
+        assert_eq!(scroll_layout(0, 20), HomeLayout { rows: 1, per_page: 6, pages: 1, rec_rows: 3 });
     }
 
     #[test]
