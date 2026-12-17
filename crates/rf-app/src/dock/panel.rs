@@ -899,6 +899,10 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
     let at = geo::cursor();
     let on_start_corner = kind == Kind::Left && at.is_some_and(|(x, y)| rf_win::dock::corners::hit(host::active(cx).0, rf_win::dock::corners::Corner::Start, x, y));
     let outside = !on_start_corner && at.is_some_and(|c| geo::outside_click(was_down, down, c, rect, keep));
+    let stay_open = kind == Kind::Right
+        && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_tray_stay_open)
+        && at.is_some_and(|(x, y)| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
+    let has_menu_hold = cx.try_global::<PanelHost>().is_some_and(|p| p.menu_hold.is_some());
     {
         let p = cx.global_mut::<PanelHost>();
         p.been_front |= front;
@@ -909,7 +913,7 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
     if fg != 0 && fg != hwnd && rf_win::dock::fullscreen::is_capture_window(fg) {
         return true;
     }
-    if outside {
+    if outside && !(stay_open && has_menu_hold) {
         close(CloseCause::ClickOutside, cx);
         return false;
     }
@@ -942,11 +946,19 @@ fn watch_once(serial: u64, cx: &mut App) -> bool {
                 return true;
             }
             geo::HoldStep::MenuDone => {
+                if stay_open {
+                    cx.global_mut::<PanelHost>().menu_hold = None;
+                    return true;
+                }
                 close(CloseCause::Chosen, cx);
                 return false;
             }
             // (a menu the program drew in a window of its own was up, and that window has lost the foreground: the menu is gone)
             geo::HoldStep::Over if h.own_menu => {
+                if stay_open {
+                    cx.global_mut::<PanelHost>().menu_hold = None;
+                    return true;
+                }
                 close(CloseCause::Chosen, cx);
                 return false;
             }
