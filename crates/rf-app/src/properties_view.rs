@@ -155,6 +155,10 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: Lock
                 let path = v.paths[0].clone();
                 v.hash = Some(cx.new(|cx| crate::hash_panel::HashPanel::new(path, cx)));
                 v.start_page = Some(Page::Hashes);
+            } else if eff == Page::Metadata && v.paths.len() == 1 && v.paths[0].is_file() {
+                let path = v.paths[0].clone();
+                v.meta = Some(cx.new(|cx| crate::meta_page::MetaPanel::new(path, locked != Lock::Open, cx)));
+                v.start_page = Some(Page::Metadata);
             } else if eff != Page::General {
                 v.start_page = Some(eff);
             }
@@ -170,6 +174,11 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: Lock
 /// the preview; Files keeps them in Properties too). A Properties window of the file that is open already is brought forward.
 pub fn open_hashes(path: PathBuf, images: Entity<ImageCache>, cx: &mut App) {
     open_on(vec![path], images, Lock::Open, Page::Hashes, cx);
+}
+
+/// Opens Properties for one file on its Metadata page (the preview pane's "Show metadata").
+pub fn open_metadata(path: PathBuf, images: Entity<ImageCache>, cx: &mut App) {
+    open_on(vec![path], images, Lock::Open, Page::Metadata, cx);
 }
 
 /// A Properties window renamed its item: it is that item's window from now on.
@@ -261,6 +270,8 @@ enum Page {
     Sharing,
     Customize,
     Hashes,
+    /// A file's metadata: see meta_page.rs.
+    Metadata,
 }
 
 /// Totals for a multi-selection.
@@ -437,6 +448,7 @@ pub struct PropsView {
     folder_icon: Option<(String, i32)>,
     folder_icon_loaded: Option<(String, i32)>,
     hash: Option<Entity<crate::hash_panel::HashPanel>>,
+    meta: Option<Entity<crate::meta_page::MetaPanel>>,
     error: Option<SharedString>,
     busy: bool,
     /// How [`open_with`] locked this window. [`PropsView::apply`] writes only what it allows.
@@ -558,6 +570,7 @@ impl PropsView {
             folder_icon: None,
             folder_icon_loaded: None,
             hash: None,
+            meta: None,
             error: None,
             busy: false,
             frame_dark: None,
@@ -1182,6 +1195,7 @@ impl PropsView {
             }
         } else {
             pages.push((Page::Hashes, t!("Karmalar")));
+            pages.push((Page::Metadata, t!("Meta veriler")));
         }
         pages
     }
@@ -2231,7 +2245,7 @@ fn text_field(_p: &Palette, input: &Entity<InputState>) -> AnyElement {
     div().flex_1().min_w_0().child(crate::text_menu::input(input)).into_any_element()
 }
 
-fn card(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
+pub(crate) fn card(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
     let mut children = Vec::with_capacity(rows.len() * 2);
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
@@ -2364,6 +2378,10 @@ impl Render for PropsView {
                             let path = v.paths[0].clone();
                             v.hash = Some(cx.new(|cx| crate::hash_panel::HashPanel::new(path, cx)));
                         }
+                        Page::Metadata if v.meta.is_none() => {
+                            let (path, locked) = (v.paths[0].clone(), v.locked != Lock::Open);
+                            v.meta = Some(cx.new(|cx| crate::meta_page::MetaPanel::new(path, locked, cx)));
+                        }
                         Page::Security | Page::Details => v.load_security(cx),
                         _ => {}
                     }
@@ -2400,6 +2418,7 @@ impl Render for PropsView {
             Page::Sharing => self.render_sharing(&p, cx),
             Page::Customize => self.render_customize(&p, cx),
             Page::Hashes => self.hash.clone().map(|h| vec![card(&p, vec![div().py_2().child(h).into_any_element()])]).unwrap_or_default(),
+            Page::Metadata => self.meta.clone().map(|m| vec![m.into_any_element()]).unwrap_or_default(),
         };
 
         let button = |id: &'static str, label: &'static str, primary: bool| {

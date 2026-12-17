@@ -755,6 +755,18 @@ impl FolderView {
                 });
             }));
         }
+        // "Remove metadata" (meta_page.rs), for files on this PC's disks of a kind whose metadata can be
+        // taken out (told by the name: the menu reads no file), or for any file with Shift (its download info goes)
+        if !in_archive
+            && !single_dir
+            && !items.is_empty()
+            && !rf_win::ftp::is_remote(dir)
+            && !items.iter().any(|p| rf_win::ftp::is_remote(p))
+            && (full || items.iter().any(|p| rf_win::meta::cleanable_name(p)))
+        {
+            let files = items.to_vec();
+            v.push(Item::action(t!("Meta verileri kaldır"), icon(L::Eraser), move |_, cx| crate::meta_page::remove_paths(files.clone(), cx, None)));
+        }
         raise(&mut v, type_from, &mut type_at);
         v.push(Item::Separator);
 
