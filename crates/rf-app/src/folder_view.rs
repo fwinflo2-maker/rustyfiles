@@ -12819,7 +12819,19 @@ impl Render for FolderView {
                 this.properties(cx)
             }))
             .on_action(cx.listener(|this, _: &OpenWith, _, cx| this.open_with(cx)))
-            .on_action(cx.listener(|this, _: &CopyItems, window, cx| this.copy_to_clipboard(rf_win::fileops::Transfer::Copy, window, cx)))
+            .on_action(cx.listener(|this, _: &CopyItems, window, cx| {
+                // Text selected in the window (a text file's lines in the preview pane): Ctrl+C copies that text, not the selected
+                // files. The list keeps the keyboard while the pane's text is dragged over, so the toolkit's own Ctrl+C never runs.
+                // A press anywhere else ends that selection, and Ctrl+C copies files again.
+                if gpui_kit::base::TextSelection::has_selection(window, cx) {
+                    let text = gpui_kit::base::TextSelection::selected_text(window, cx);
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        return;
+                    }
+                }
+                this.copy_to_clipboard(rf_win::fileops::Transfer::Copy, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CutItems, window, cx| this.copy_to_clipboard(rf_win::fileops::Transfer::Move, window, cx)))
             .on_action(cx.listener(|this, _: &PasteItems, window, cx| this.paste(window, cx)))
             .on_action(cx.listener(|this, _: &PasteIntoSelected, window, cx| this.paste_into_selected(window, cx)))
