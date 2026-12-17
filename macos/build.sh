@@ -45,6 +45,8 @@ VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Car
 APP=macos/build/rustyfiles.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/Extensions"
+cp macos/FileActions.appexpt "$APP/Contents/Extensions/"
 cp "$BIN/RustyFiles" "$APP/Contents/MacOS/RustyFiles"
 sed "s/__VERSION__/$VERSION/g" macos/Info.plist > "$APP/Contents/Info.plist"
 

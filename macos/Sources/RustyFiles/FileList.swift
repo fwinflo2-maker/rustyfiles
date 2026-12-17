@@ -430,7 +430,7 @@ final class NameCellView: NSTableCellView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        let icon = NSImageView()
+        let icon = ProviderImageView()
         icon.imageScaling = .scaleProportionallyUpOrDown
         let text = NSTextField(labelWithString: "")
         text.font = Metrics.textSm

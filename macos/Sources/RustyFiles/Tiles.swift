@@ -114,7 +114,7 @@ final class TileView: HoverView, NSViewToolTipOwner {
         MainActor.assumeIsolated { detailTip?() ?? "" }
     }
 
-    let picture = NSImageView()
+    let picture = ProviderImageView()
     let label = NSTextField(wrappingLabelWithString: "")
     /// Cards: the type, size and date beside the picture.
     let facts = NSTextField(wrappingLabelWithString: "")

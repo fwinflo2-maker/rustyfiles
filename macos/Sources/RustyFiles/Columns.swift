@@ -131,6 +131,14 @@ final class MillerDivider: NSView {
 final class MillerRows: HoverView {
     weak var column: MillerColumn?
 
+    var visibleFiles: [String] {
+        guard let column, let dir = column.dir else { return [] }
+        let first = max(0, Int((visibleRect.minY - 4) / ColumnMetrics.rowH))
+        let end = min(column.count, Int((visibleRect.maxY - 4) / ColumnMetrics.rowH) + 1)
+        guard first < end else { return [] }
+        return (first..<end).compactMap { column.item($0).map { dir.appendingPathComponent($0.name).path } }
+    }
+
     private func index(at p: NSPoint) -> Int? {
         guard let column, p.y >= 4 else { return nil }
         let i = Int((p.y - 4) / ColumnMetrics.rowH)
@@ -165,6 +173,7 @@ final class MillerRows: HoverView {
             if let image = column.icon?(item, path) {
                 image.draw(in: NSRect(x: r.minX + 8, y: r.midY - 8, width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: item.hidden || Clipboard.isCut(path) ? 0.5 : 1, respectFlipped: true, hints: nil)
             }
+            FileProviders.shared.drawBadge(path, in: self, rect: NSRect(x: r.minX + 8, y: r.midY, width: 9, height: 9))
             let chevron = item.isDir && !column.isPackage(item)
             let font = on ? Metrics.textSmMedium : Metrics.textSm
             Draw.text(item.name, in: NSRect(x: r.minX + 32, y: r.minY, width: r.width - 32 - (chevron ? 24 : 8), height: r.height), font: font, color: on ? p.text : p.textSecondary)
