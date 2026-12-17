@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::fluent_menu::{self, Item as Row, Menu, MenuIcon};
+#[cfg(windows)]
+use rf_win::apps::taskbar;
 use rf_win::ctxmenu::{self, MenuOutcome, ShellTarget};
 use std::rc::Rc;
 
@@ -131,16 +133,15 @@ impl QuickSearch {
             }
             rows.push(row);
         }
-        let app = match &item.target {
-            #[cfg(windows)]
-            Target::App { id, .. } => Some(PathBuf::from(rf_win::apps::parsing_of(id))),
-            _ => None,
-        };
-        if app.is_some() {
-            rows.insert(1, Row::action(t!("Yükleniyor…"), MenuIcon::None, |_, _| {}).enabled(false));
+        #[cfg(windows)]
+        let app = app_target(&item.target);
+        #[cfg(windows)]
+        if let Some(target) = &app {
+            rows.insert(target.slot(), Row::action(t!("Yükleniyor…"), MenuIcon::None, |_, _| {}).enabled(false));
         }
         let menu = fluent_menu::show_context(Menu { items: rows.clone(), ..Default::default() }, pos, window, cx);
         menu.update(cx, |view, _| view.back_on_left = true);
+        #[cfg(windows)]
         if let Some(target) = app {
             load_app_actions(target, screen, menu.downgrade(), rows, cx);
         }
@@ -245,20 +246,78 @@ fn app_icon(verb: &str) -> Option<L> {
     })
 }
 
-fn load_app_actions(path: PathBuf, screen: (i32, i32), menu: WeakEntity<fluent_menu::MenuView>, mut rows: Vec<Row>, cx: &mut App) {
+// A program may also match as an executable or a Start menu shortcut.
+// Those rows already have their own file actions, including Run as administrator.
+#[cfg(windows)]
+enum AppTarget {
+    Installed(PathBuf),
+    File(PathBuf),
+}
+
+#[cfg(windows)]
+impl AppTarget {
+    fn slot(&self) -> usize {
+        match self {
+            Self::Installed(_) => 1,
+            Self::File(_) => 2,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn app_target(target: &Target) -> Option<AppTarget> {
+    match target {
+        Target::App { id, .. } => Some(AppTarget::Installed(rf_win::apps::parsing_of(id).into())),
+        Target::Path { path, dir: false } if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk")) => {
+            Some(AppTarget::File(path.clone()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn taskbar_row(path: PathBuf, action: taskbar::Action) -> Row {
+    let icon = if action.unpin { L::PinOff } else { L::Pin };
+    Row::action(action.label.clone(), MenuIcon::Lucide(icon), move |_, cx| {
+        let (path, action) = (path.clone(), action.clone());
+        let guard = LaunchGuard::new();
+        rf_win::sta::run(move |_| {
+            let _guard = guard;
+            if let Err(e) = taskbar::apply(&path, &action) {
+                log::warn!("quick search: taskbar: {e:#}");
+                rf_win::tray::notify(&action.label, t!("Windows görev çubuğu değişikliğini doğrulamadı."));
+            }
+        });
+        cx.defer(close);
+    })
+}
+
+#[cfg(windows)]
+fn load_app_actions(target: AppTarget, screen: (i32, i32), menu: WeakEntity<fluent_menu::MenuView>, mut rows: Vec<Row>, cx: &mut App) {
     let (tx, rx) = futures::channel::oneshot::channel();
     rf_win::sta::run_menu(move |owner| {
-        let result = ctxmenu::build_deferring(owner, &ShellTarget::One(path)).ok().map(|(id, items)| (Session(id), items));
-        let _ = tx.send(result);
+        let slot = target.slot();
+        let (path, result) = match target {
+            AppTarget::Installed(path) => {
+                let shell = ctxmenu::build_deferring(owner, &ShellTarget::One(path.clone())).ok().map(|(id, items)| (Session(id), items));
+                (path, shell)
+            }
+            AppTarget::File(path) => (path, None),
+        };
+        let pin = taskbar::action(&path);
+        let _ = tx.send((slot, path, pin, result));
     });
     cx.spawn(async move |cx| {
-        let Ok(result) = rx.await else { return };
+        let Ok((slot, path, pin, result)) = rx.await else { return };
         cx.update(|cx| {
             let Some(menu) = menu.upgrade().filter(|m| fluent_menu::is_showing(m, cx)) else { return };
             let mut extra = Vec::new();
             if let Some((session, items)) = result {
                 let session = Rc::new(session);
                 for it in items {
+                    if pin.is_some() && matches!(it.verb.to_ascii_lowercase().as_str(), "taskbarpin" | "taskbarunpin") {
+                        continue;
+                    }
                     let Some(icon) = app_icon(&it.verb) else { continue };
                     if it.id == 0 || it.separator {
                         continue;
@@ -272,8 +331,10 @@ fn load_app_actions(path: PathBuf, screen: (i32, i32), menu: WeakEntity<fluent_m
                     extra.push(row.enabled(it.enabled));
                 }
             }
-            // Replace the loading row without disturbing Open or Remove from list.
-            rows.splice(1..=1, extra);
+            if let Some(action) = pin {
+                extra.push(taskbar_row(path, action));
+            }
+            rows.splice(slot..=slot, extra);
             menu.update(cx, |m, cx| m.set_root(rows, cx));
         });
     }).detach();
@@ -283,6 +344,8 @@ fn load_app_actions(path: PathBuf, screen: (i32, i32), menu: WeakEntity<fluent_m
 mod tests {
     use super::{Command::*, Target, app_icon, commands, menu_key};
     use gpui::Modifiers;
+    #[cfg(windows)]
+    use super::app_target;
 
     #[cfg(windows)]
     #[test]
@@ -307,6 +370,17 @@ mod tests {
         assert!(app_icon("delete").is_none());
         assert!(app_icon("link").is_none());
         assert!(app_icon("TASKBARUNPIN").is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_apps_and_program_files_ask_for_taskbar_actions() {
+        let file = |p: &str, dir| app_target(&Target::Path { path: p.into(), dir });
+        assert!(file(r"C:\Apps\Example.EXE", false).is_some());
+        assert!(file(r"C:\Apps\Example.lnk", false).is_some());
+        assert!(file(r"C:\Apps\Example.exe", true).is_none());
+        assert!(file(r"C:\Apps\Example.txt", false).is_none());
+        assert!(app_target(&Target::App { id: "Chrome".into(), name: "Chrome".into() }).is_some());
     }
 
     #[test]

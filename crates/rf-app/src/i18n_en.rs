@@ -136,6 +136,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Terminalde aç", "Open in terminal"),
     ("inalterm'de yönetici olarak aç", "Open in inalterm as administrator"),
     ("Dosya Gezgini'nde aç", "Open in File Explorer"),
+    ("Windows görev çubuğu değişikliğini doğrulamadı.", "Windows couldn't confirm the taskbar change."),
     ("Tümünü seç", "Select all"),
     ("Seçimi kaldır", "Select none"),
     ("Kopyala", "Copy"),
