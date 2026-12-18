@@ -1376,16 +1376,17 @@ impl MenuView {
                 }
                 cx.notify();
             }
-            "right" => {
-                if let Some((lv, ix)) = self.hl {
-                    let is_sub = self.levels().get(lv).and_then(|l| l.get(ix)).is_some_and(|i| matches!(i, Item::Sub { .. }));
-                    if is_sub {
-                        self.activate_as(lv, ix, true, window, cx);
+            "right" | "left" => {
+                let rtl = crate::i18n::is_rtl();
+                let open_sub = (key == "right" && !rtl) || (key == "left" && rtl);
+                if open_sub {
+                    if let Some((lv, ix)) = self.hl {
+                        let is_sub = self.levels().get(lv).and_then(|l| l.get(ix)).is_some_and(|i| matches!(i, Item::Sub { .. }));
+                        if is_sub {
+                            self.activate_as(lv, ix, true, window, cx);
+                        }
                     }
-                }
-            }
-            "left" => {
-                if let Some((lv, _)) = self.hl.filter(|(lv, _)| *lv > 0) {
+                } else if let Some((lv, _)) = self.hl.filter(|(lv, _)| *lv > 0) {
                     let parent = self.open[lv - 1];
                     self.open.truncate(lv - 1);
                     self.hl = Some((lv - 1, parent));
@@ -1447,9 +1448,10 @@ impl MenuView {
     }
 
     fn render_quick(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let m = liquid::metrics(self.liquid);
         let explorer_toolbar = self.explorer_context && self.quick.len() >= 4;
-        let mut row = h_flex().h(px(quick_row_h())).px_1().items_center();
+        let mut row = h_flex().h(px(quick_row_h())).px_1().items_center().when(rtl, |d| d.flex_row_reverse());
         if explorer_toolbar {
             row = row.w_full();
         } else {
@@ -1597,8 +1599,10 @@ impl MenuView {
                     .into_any_element()
             }
             Item::Pair { left, right } => {
+                let rtl = crate::i18n::is_rtl();
                 let half = |k: usize, h: &Half, cx: &mut Context<Self>| {
                     let run = h.run.clone();
+                    let label: SharedString = if rtl { crate::rtl::ui_text(&h.label).into() } else { h.label.clone() };
                     h_flex()
                         .id(("mr-half", (level * 1000 + ix) * 2 + k))
                         .flex_1()
@@ -1607,13 +1611,14 @@ impl MenuView {
                         .px_2()
                         .map(|d| if crate::settings::compact_menus() { d.gap_2() } else { d.gap_3() })
                         .items_center()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .rounded(px(if self.liquid { m.hl_h / 2.0 } else { 4.0 }))
                         .hover(|d| d.bg(p.hover))
                         .active(|d| d.bg(p.pressed))
                         .map(|d| if crate::settings::compact_menus() { d.text_size(compact_text()) } else { d.text_sm() })
                         .text_color(p.text)
                         .child(div().w(icon_size()).flex_shrink_0().flex().items_center().justify_center().child(lucide_menu_icon(h.icon, self.windows_icons, self.original_icons, None)))
-                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h.label.clone()))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(label))
                         .on_click(cx.listener(move |_, _, window, cx| run_in_main(run.clone(), window, cx)))
                 };
                 let (l, r) = (half(0, left, cx), half(1, right, cx));
@@ -1624,6 +1629,7 @@ impl MenuView {
                     .px_1()
                     .gap_1()
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .on_hover(cx.listener(move |m, on: &bool, _, cx| {
                         if *on {
                             m.hover_row(level, ix, false, cx)
@@ -1858,9 +1864,13 @@ fn row_content(
 /// window is the menu and nothing more, so a tip wider than the menu was cut off at the window's edge (issue 1878).
 fn menu_tooltip(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
     let tip = tip.into();
+    let rtl = crate::i18n::is_rtl();
+    let shown: SharedString = if rtl { crate::rtl::ui_text(&tip).into() } else { tip };
     // (the panel's width less the tip's own margin and padding, and a little slack)
     let room = px(menu_w() - 48.);
-    let tooltip = gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(room).child(tip.clone()));
+    let tooltip = gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+        div().max_w(room).when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(shown.clone()))
+    });
     if crate::settings::compact_menus() { tooltip.text_size(compact_text()).build(window, cx) } else { tooltip.build(window, cx) }
 }
 
@@ -1928,11 +1938,7 @@ impl MenuView {
                     // (a parent that scrolls: where the row is now; the offset is 0 or below)
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h(&m) } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
-                    let mut x = px0 + self.width() - 2.;
-                    if x + self.width() > right - EDGE {
-                        x = px0 - self.width() + 2.;
-                    }
-                    x = x.max(ax + EDGE);
+                    let x = submenu_x(px0, self.width(), ax, right, crate::i18n::is_rtl());
                     let mut y = row_y - m.pad_y;
                     if y + h > bottom - EDGE {
                         y = (bottom - EDGE - h).max(ay + EDGE);
@@ -2353,5 +2359,41 @@ mod tests {
         assert!(!super::pending_expired(Some(t), t), "just opened");
         assert!(!super::pending_expired(Some(t), t + Duration::from_secs(4)));
         assert!(super::pending_expired(Some(t), t + super::PENDING_WAIT + Duration::from_millis(1)), "past the wait");
+    }
+
+    #[test]
+    fn submenu_opens_left_in_rtl_and_flips_at_screen_edges() {
+        use super::{EDGE, submenu_x};
+        let (w, ax, right) = (260., 0., 1920.);
+        // LTR opens right of parent, flips left near right edge.
+        assert_eq!(submenu_x(600., w, ax, right, false), 600. + w - 2.);
+        assert_eq!(submenu_x(1600., w, ax, right, false), 1600. - w + 2.);
+        // RTL opens left of parent (beside the left chevron), flips right near left edge.
+        assert_eq!(submenu_x(600., w, ax, right, true), 600. - w + 2.);
+        assert_eq!(submenu_x(100., w, ax, right, true), 100. + w - 2.);
+        // Narrow area still clamps inside margins.
+        assert_eq!(submenu_x(10., w, ax, 300., true), 300. - EDGE - w);
+    }
+}
+
+/// Horizontal position of a nested submenu beside its parent at `prev_x`.
+/// LTR cascades to the right and flips left near the right edge; RTL cascades to the left
+/// (next to the mirrored chevron) and flips right near the left edge.
+fn submenu_x(prev_x: f32, width: f32, area_left: f32, area_right: f32, rtl: bool) -> f32 {
+    let min_x = area_left + EDGE;
+    let max_x = (area_right - EDGE - width).max(min_x);
+    if rtl {
+        let left = prev_x - width + 2.;
+        if left >= min_x {
+            left
+        } else {
+            (prev_x + width - 2.).clamp(min_x, max_x)
+        }
+    } else {
+        let mut x = prev_x + width - 2.;
+        if x + width > area_right - EDGE {
+            x = prev_x - width + 2.;
+        }
+        x.max(min_x)
     }
 }

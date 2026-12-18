@@ -269,14 +269,14 @@ struct Form {
 impl Form {
     fn new(stem: String, submit: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(t!("Arşiv adı"));
+            let mut s = InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Arşiv adı")));
             s.set_value(stem, window, cx);
             s.select_all(window, cx);
             s
         });
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Parola")).masked(true));
-        let repeat = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Parolayı doğrula")).masked(true));
-        let own = cx.new(|cx| InputState::new(window, cx).placeholder(t!("ör. 250 MB")));
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Parola"))).masked(true));
+        let repeat = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Parolayı doğrula"))).masked(true));
+        let own = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("ör. 250 MB"))));
         let subs = [&name, &password, &repeat, &own]
             .into_iter()
             .map(|i| {
@@ -463,6 +463,7 @@ impl Form {
             .border_1()
             .border_color(if shown { p.accent } else { p.text_tertiary })
             .when(shown, |d| d.bg(p.accent).flex().items_center().justify_center().child(Icon::new(L::Check).size(px(12.)).text_color(p.accent_text)));
+        let rtl = crate::i18n::is_rtl();
         let row = h_flex()
             .id(match tick {
                 Tick::Protect => "arc-protect",
@@ -473,11 +474,12 @@ impl Form {
             .px_1()
             .gap_2()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(theme::RADIUS_SM)
             .border_1()
             .border_color(if ringed { p.text } else { hsla(0., 0., 0., 0.) })
             .child(mark)
-            .child(div().text_sm().whitespace_nowrap().child(label));
+            .child(div().text_sm().whitespace_nowrap().child(crate::rtl::ui_text(label)));
         if !usable {
             return row.opacity(0.45).into_any_element();
         }
@@ -513,10 +515,19 @@ impl Render for Form {
                 p.border
             }
         };
-        let label = |text: &'static str| div().text_xs().text_color(p.text_secondary).child(text);
-        let note = |text: SharedString| div().text_xs().text_color(p.text_secondary).child(text);
-        let fault = |text: &'static str| div().text_xs().text_color(p.danger).child(text);
-        let off = |text: &'static str| div().pl(px(28.)).text_xs().text_color(p.text_secondary).child(text);
+        let rtl = crate::i18n::is_rtl();
+        let label = |text: &'static str| div().text_xs().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(text));
+        let note = |text: SharedString| div().w_full().text_xs().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(&text)));
+        let fault = |text: &'static str| div().w_full().text_xs().text_color(p.danger).when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(text)));
+        let off = |text: &'static str| {
+            div()
+                .w_full()
+                .when(!rtl, |d| d.pl(px(28.)))
+                .when(rtl, |d| d.pr(px(28.)).text_right())
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child(crate::rtl::paragraph(crate::rtl::ui_text(text)))
+        };
 
         let suffix = div().flex_shrink_0().pl_1().text_sm().text_color(p.text_tertiary).child(format!(".{ext}")).into_any_element();
         let name = v_flex()
@@ -555,7 +566,7 @@ impl Render for Form {
                 .text_color(p.accent)
                 .cursor_pointer()
                 .hover(|s| s.underline())
-                .child(t!("Diğer seçenekleri göster"))
+                .child(crate::rtl::ui_text(t!("Diğer seçenekleri göster")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.more = true;
                     cx.notify();
@@ -563,7 +574,7 @@ impl Render for Form {
         });
         let level = v_flex()
             .gap_1()
-            .child(h_flex().justify_between().items_center().child(label(t!("Sıkıştırma düzeyi"))).children(more))
+            .child(h_flex().justify_between().items_center().when(rtl, |d| d.flex_row_reverse()).child(label(t!("Sıkıştırma düzeyi"))).children(more))
             .child(segmented("arc-level", &levels, self.level, &p, move |i, window, cx| set_level(&i, window, cx)));
 
         let dict_names: Vec<&'static str> = std::iter::once(t!("Otomatik")).chain(DICT_SIZES.iter().map(|d| d.0)).collect();
@@ -573,7 +584,8 @@ impl Render for Form {
             .gap_3()
             .items_center()
             .justify_between()
-            .child(div().text_sm().child(t!("Sözlük boyutu (7z)")))
+            .when(rtl, |d| d.flex_row_reverse())
+            .child(div().text_sm().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Sözlük boyutu (7z)"))))
             .child(div().w(px(150.)).flex_shrink_0().child(select_box_fill("arc-dict", &p, dict_names[self.dict.min(dict_names.len() - 1)], 30., move |_| {
                 dict_list
                     .iter()
@@ -603,13 +615,14 @@ impl Render for Form {
             .gap_2()
             .child(
                 v_flex()
-                    .child(h_flex().child(self.tick_row(Tick::Protect, t!("Parola ile koru"), self.protect, can_protect, &p, window, cx)))
+                    .child(h_flex().when(rtl, |d| d.justify_end()).child(self.tick_row(Tick::Protect, t!("Parola ile koru"), self.protect, can_protect, &p, window, cx)))
                     .when(!can_protect, |d| d.child(off(no_password))),
             )
             .when(protect_on, |d| {
                 d.child(
                     h_flex()
                         .gap_2()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .child(div().flex_1().min_w_0().child(text_box(&self.password, true, None, border(&self.password, Field::Password, cx), &p)))
                         .child(div().flex_1().min_w_0().child(text_box(&self.repeat, true, None, border(&self.repeat, Field::Repeat, cx), &p))),
                 )
@@ -651,19 +664,20 @@ impl Render for Form {
             .gap_2()
             .child(
                 v_flex()
-                    .child(h_flex().child(self.tick_row(Tick::Split, t!("Parçalara böl"), self.split, can_split, &p, window, cx)))
+                    .child(h_flex().when(rtl, |d| d.justify_end()).child(self.tick_row(Tick::Split, t!("Parçalara böl"), self.split, can_split, &p, window, cx)))
                     .when(!can_split, |d| d.child(off(t!("RAR parçalara bölünemiyor; ZIP, 7z, tar.zst, tar.gz ya da tar seçin")))),
             )
             .when(split_on, |d| {
                 d.child(
                     h_flex()
                         .gap_2()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .child(div().flex_1().min_w_0().child(parts))
                         .child(div().flex_1().min_w_0().when(self.part == OWN, |d| d.child(text_box(&self.own, false, None, border(&self.own, Field::Size, cx), &p)))),
                 )
                 .child(match wrong(Field::Size) {
                     Some(e) => fault(e),
-                    None => note(format!("{}: {stem}.{ext}.001, .002, …", t!("Parçalar")).into()),
+                    None => note(format!("{}: {}", t!("Parçalar"), crate::rtl::ltr_isolate(&format!("{stem}.{ext}.001, .002, …"))).into()),
                 })
             });
 

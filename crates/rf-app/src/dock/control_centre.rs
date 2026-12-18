@@ -799,7 +799,7 @@ impl CcView {
                 let input = match &self.wifi_input {
                     Some(input) => input.clone(),
                     None => {
-                        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Şifre")).masked(true));
+                        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Şifre"))).masked(true));
                         self._subs.push(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
                             InputEvent::PressEnter { .. } => this.submit_wifi_password(window, cx),
                             InputEvent::Change => {
@@ -814,7 +814,9 @@ impl CcView {
                         input
                     }
                 };
+                let pw_placeholder = crate::rtl::ui_text(t!("Şifre"));
                 input.update(cx, |s, cx| {
+                    s.set_placeholder(pw_placeholder, window, cx);
                     s.set_value("", window, cx);
                     s.focus(window, cx);
                 });
@@ -1332,7 +1334,10 @@ impl CcView {
             .border_color(transparent_black())
             .cursor_pointer()
             .when_some(focus, |d, f| d.track_focus(f).focus_visible(move |s| s.border_color(ring)))
-            .when_some(tip, |d, tip| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)))
+            .when_some(tip, |d, tip| {
+                let tip = crate::rtl::ui_text(tip);
+                d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+            })
             .when(lit, |d| d.bg(look.accent))
             .when(!lit, |d| d.bg(look.pal.field_fill().hsla()).hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
             .child(Icon::new(icon).size(px(size * 0.45)).text_color(glyph))
@@ -1372,6 +1377,7 @@ impl CcView {
             }
             None => self.round_button((id, 1usize), icon, 40.0, text.active, look, (None, None)),
         };
+        let rtl = crate::i18n::is_rtl();
         h_flex()
             .id(id)
             .flex_1()
@@ -1380,6 +1386,7 @@ impl CcView {
             .px(px(10.))
             .gap(px(10.))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(px(CARD_R))
             .border_2()
             .border_color(if open { ring } else { transparent_black() })
@@ -1393,16 +1400,18 @@ impl CcView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .when(rtl, |d| d.text_right())
                     .child(
                         h_flex()
                             .items_baseline()
                             .gap(px(5.))
                             .min_w_0()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .text_sm()
-                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(text.title))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(&text.title)))
                             .children(tag.map(|t| div().flex_shrink_0().font_weight(FontWeight::NORMAL).text_color(secondary).child(t))),
                     )
-                    .child(div().truncate().text_xs().text_color(secondary).child(text.subtitle)),
+                    .child(div().truncate().text_xs().text_color(secondary).child(crate::rtl::ui_text(&text.subtitle))),
             )
             // (a tile that opens out says so, and which way it is now)
             .when(matches!(act, TileAct::Detail(_)), |d| d.child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(px(14.)).flex_shrink_0().text_color(secondary)))
@@ -1446,16 +1455,18 @@ impl CcView {
                 }
             });
         }
+        let rtl = crate::i18n::is_rtl();
         // two to a row; a last one alone takes the row
         let mut rows = Vec::new();
         let mut it = items.into_iter();
         while let Some(first) = it.next() {
-            rows.push(h_flex().flex_shrink_0().gap(px(cc_model::GAP)).child(first).children(it.next()).into_any_element());
+            rows.push(h_flex().flex_shrink_0().gap(px(cc_model::GAP)).when(rtl, |d| d.flex_row_reverse()).child(first).children(it.next()).into_any_element());
         }
         rows
     }
 
     fn render_media(&self, look: &Look, words: Words, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rtl = crate::i18n::is_rtl();
         let media = self.media.as_ref()?;
         let s = media.session.as_ref()?;
         let (app, title, artist) = cc_model::media_lines(s, words);
@@ -1463,7 +1474,8 @@ impl CcView {
         let now = Instant::now();
         // more than one program plays: the first line says which this is, and a click on it turns to the next
         let several = media.sources > 1;
-        let source = div().id("cc-source").truncate().text_xs().text_color(secondary).child(cc_model::media_source_line(&app, media.source, media.sources)).when(several, |d| {
+        let next_src_tip = crate::rtl::ui_text(t!("Sonraki kaynak"));
+        let source = div().id("cc-source").truncate().text_xs().text_color(secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&cc_model::media_source_line(&app, media.source, media.sources))).when(several, |d| {
             let (stop, ring, hover) = (self.stop("cc-source", 0, cx), look.accent, look.pal.text().hsla());
             d.cursor_pointer()
                 .track_focus(&stop)
@@ -1472,7 +1484,7 @@ impl CcView {
                 .border_color(transparent_black())
                 .focus_visible(move |s| s.border_color(ring))
                 .hover(move |s| s.text_color(hover))
-                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Sonraki kaynak")).build(w, cx))
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(next_src_tip.clone()).build(w, cx))
                 .on_click(cx.listener(|this, _, _, _| this.next_source()))
         });
         let time = media.timeline.map(|t| cc_model::media_time(&t, s.playing, now));
@@ -1505,6 +1517,7 @@ impl CcView {
             let c = if on { look.pal.text().hsla() } else { secondary.opacity(0.45) };
             let ring = look.accent;
             let focus = self.stop(id, 0, cx);
+            let tip = crate::rtl::ui_text(tip);
             div()
                 .id(id)
                 .size(px(32.))
@@ -1515,7 +1528,7 @@ impl CcView {
                 .border_2()
                 .border_color(transparent_black())
                 // (a button that cannot be pressed is not a keyboard stop either)
-                .when(on, |d| d.track_focus(&focus).focus_visible(move |s| s.border_color(ring)).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)))
+                .when(on, |d| d.track_focus(&focus).focus_visible(move |s| s.border_color(ring)).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
                 .when(on, |d| d.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
                 .child(Icon::new(icon).size(px(16.)).text_color(c))
                 .when(on, |d| d.on_click(cx.listener(move |this, _, _, _| this.transport(t))))
@@ -1526,6 +1539,7 @@ impl CcView {
                 .h(px(cc_model::MEDIA_H))
                 .flex()
                 .items_center()
+                .when(rtl, |d| d.flex_row_reverse())
                 .px(px(12.))
                 .gap(px(12.))
                 .children(progress)
@@ -1535,15 +1549,17 @@ impl CcView {
                         .flex_1()
                         .min_w_0()
                         .gap(px(1.))
+                        .when(rtl, |d| d.text_right())
                         .child(source)
                         .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
                         .child(
                             h_flex()
                                 .gap(px(6.))
+                                .when(rtl, |d| d.flex_row_reverse())
                                 .text_xs()
                                 .text_color(secondary)
-                                .child(div().flex_1().min_w_0().truncate().child(artist))
-                                .children(time.map(|t| div().flex_shrink_0().child(t))),
+                                .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(artist))
+                                .children(time.map(|t| div().flex_shrink_0().child(crate::rtl::ltr_isolate(&t)))),
                         ),
                 )
                 .child(
@@ -1612,7 +1628,7 @@ impl CcView {
                     let me = me.clone();
                     gpui_kit::component::tooltip::Tooltip::element(move |_, cx| {
                         let now = me.upgrade().and_then(|e| e.read(cx).slider_state(which, cx)).map_or(frac, |(f, _)| f);
-                        format!("{} %", (now * 100.0).round() as i32)
+                        crate::i18n::pct(now * 100.0)
                     })
                     .build(w, cx)
                 }
@@ -1712,6 +1728,7 @@ impl CcView {
         } else {
             mic.device.clone()
         };
+        let rtl = crate::i18n::is_rtl();
         Some(
             self.card(look)
                 .flex_shrink_0()
@@ -1725,13 +1742,24 @@ impl CcView {
                     }))
                     .child(chevron),
                 )
-                .child(div().mt(px(4.)).h(px(16.)).pl(px(4.)).truncate().text_xs().text_color(secondary).child(name))
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .h(px(16.))
+                        .when(!rtl, |d| d.pl(px(4.)))
+                        .when(rtl, |d| d.pr(px(4.)).text_right())
+                        .truncate()
+                        .text_xs()
+                        .text_color(secondary)
+                        .child(crate::rtl::ui_text(&name)),
+                )
                 .into_any_element(),
         )
     }
 
     /// The line at the top while a program uses the microphone or the camera: which, and who.
     fn render_in_use(&self, look: &Look, words: Words) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let icon = if self.in_use.microphone.is_empty() { L::Camera } else { L::Mic };
         h_flex()
             .h(px(cc_model::IN_USE_H))
@@ -1739,10 +1767,11 @@ impl CcView {
             .px(px(6.))
             .gap(px(6.))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .text_xs()
             .text_color(look.pal.text_secondary().hsla())
             .child(Icon::new(icon).size(px(12.)).flex_shrink_0().text_color(look.accent))
-            .child(div().truncate().child(cc_model::in_use_text(&self.in_use, words)))
+            .child(div().truncate().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&cc_model::in_use_text(&self.in_use, words))))
             .into_any_element()
     }
 
@@ -1771,13 +1800,15 @@ impl CcView {
                 let _ = me.update(cx, |this, cx| this.press_radio(kind, cx));
             })
         });
+        let rtl = crate::i18n::is_rtl();
         h_flex()
             .h(px(cc_model::DETAIL_HEAD_H))
             .flex_shrink_0()
             .px(px(8.))
             .items_center()
             .justify_between()
-            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(rtl, |d| d.flex_row_reverse())
+            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&title)))
             .children(switch)
             .into_any_element()
     }
@@ -1786,12 +1817,14 @@ impl CcView {
     /// it is a choice (a keyboard stop, lit under the pointer); without, a line to read.
     #[allow(clippy::too_many_arguments)]
     fn detail_row(&self, id: (&'static str, usize), icon: Option<L>, text: String, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
-        self.detail_row_body(id, icon, div().flex_1().min_w_0().truncate().child(text), note, mark, look, click, cx)
+        let rtl = crate::i18n::is_rtl();
+        self.detail_row_body(id, icon, div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&text)), note, mark, look, click, cx)
     }
 
     /// A [`Self::detail_row`] whose middle is `body` (it takes the room that is left).
     #[allow(clippy::too_many_arguments)]
     fn detail_row_body(&self, id: (&'static str, usize), icon: Option<L>, body: impl IntoElement, note: Option<String>, mark: Option<L>, look: &Look, click: Option<RowClick>, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let secondary = look.pal.text_secondary().hsla();
         let ring = look.accent;
@@ -1802,13 +1835,14 @@ impl CcView {
             .px(px(8.))
             .gap(px(8.))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(px(8.))
             .border_1()
             .border_color(transparent_black())
             .text_sm()
             .child(div().w(px(14.)).flex_shrink_0().children(icon.map(|i| Icon::new(i).size(px(14.)).text_color(look.pal.text().hsla()))))
             .child(body)
-            .children(note.map(|n| div().flex_shrink_0().text_xs().text_color(secondary).child(n)))
+            .children(note.map(|n| div().flex_shrink_0().text_xs().text_color(secondary).child(crate::rtl::ui_text(&n))))
             .children(mark.map(|m| Icon::new(m).size(px(12.)).flex_shrink_0().text_color(secondary)));
         match click {
             Some(click) => {
@@ -1827,7 +1861,18 @@ impl CcView {
 
     /// A line of a detail that says why there is no list (the radio is off, nothing was found).
     fn detail_line(&self, text: &'static str, look: &Look) -> AnyElement {
-        div().h(px(cc_model::DETAIL_ROW_H)).flex_shrink_0().px(px(8.)).flex().items_center().text_sm().text_color(look.pal.text_secondary().hsla()).child(div().truncate().child(text)).into_any_element()
+        let rtl = crate::i18n::is_rtl();
+        div()
+            .h(px(cc_model::DETAIL_ROW_H))
+            .flex_shrink_0()
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .when(rtl, |d| d.justify_end().text_right())
+            .text_sm()
+            .text_color(look.pal.text_secondary().hsla())
+            .child(div().truncate().child(crate::rtl::ui_text(text)))
+            .into_any_element()
     }
 
     /// The last row of a detail: the way to Windows' own page for it.
@@ -1858,6 +1903,7 @@ impl CcView {
         if self.mixer.is_empty() {
             rows.push(self.detail_line(t!("Şu an ses çalan uygulama yok"), look));
         }
+        let rtl = crate::i18n::is_rtl();
         let secondary = look.pal.text_secondary().hsla();
         let mut slot = 0;
         for (i, dev) in self.mixer.iter().enumerate() {
@@ -1869,8 +1915,9 @@ impl CcView {
                     .px(px(8.))
                     .gap(px(8.))
                     .items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(dev.name.clone()))
-                    .children(dev.default.then(|| div().flex_shrink_0().text_xs().text_color(secondary).child(t!("Varsayılan"))))
+                    .when(rtl, |d| d.flex_row_reverse())
+                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(dev.name.clone()))
+                    .children(dev.default.then(|| div().flex_shrink_0().text_xs().text_color(secondary).child(crate::rtl::ui_text(t!("Varsayılan")))))
                     .into_any_element(),
             );
             // its own level, by a speaker that shows it
@@ -1917,7 +1964,10 @@ impl CcView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip({
+                        let tip = crate::rtl::ui_text(&tip);
+                        move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
                     .child(picture),
             )
             .child(self.slider_of(SL_APP + slot, frac, MIXER_SLIDER_W, look, cx))
@@ -2027,6 +2077,7 @@ impl CcView {
     /// "Connect automatically", under the password's field. The field gets the keyboard back after a press: the row takes it, and
     /// Enter must still connect.
     fn wifi_auto_row(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let click: RowClick = Rc::new(|this, window, cx| {
             this.wifi_auto = !this.wifi_auto;
             if let Some(input) = &this.wifi_input {
@@ -2035,22 +2086,29 @@ impl CcView {
             cx.notify();
         });
         let mark = if self.wifi_auto { L::SquareCheck } else { L::Square };
-        let body = div().flex_1().min_w_0().truncate().text_xs().child(t!("Otomatik bağlan"));
-        // (measured on the user's screen: so the box stands under the left edge of the field above, and its text under the field's text)
-        v_flex().flex_shrink_0().pl(px(20.)).child(self.detail_row_body(("cc-wifi-auto", 0), Some(mark), body, None, None, look, Some(click), cx)).into_any_element()
+        let body = div().flex_1().min_w_0().truncate().text_xs().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Otomatik bağlan")));
+        // (measured on the user's screen: so the box stands under the leading edge of the field above, and its text under the field's text)
+        v_flex()
+            .flex_shrink_0()
+            .when(!rtl, |d| d.pl(px(20.)))
+            .when(rtl, |d| d.pr(px(20.)))
+            .child(self.detail_row_body(("cc-wifi-auto", 0), Some(mark), body, None, None, look, Some(click), cx))
+            .into_any_element()
     }
 
     /// The row with the field for a network's password, and the button that connects with it.
     fn wifi_password_row(&self, look: &Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let rtl = crate::i18n::is_rtl();
         let input = self.wifi_input.as_ref()?;
         let stop = self.stop("cc-wifi-join", 0, cx);
         let (tip, mark) = if self.wifi_bad { (t!("Şifre 8-63 karakter olmalı"), gpui_kit::rgb(0xE81123).into()) } else { (t!("Bağlan"), transparent_black()) };
+        let join_icon = if rtl { L::ArrowLeft } else { L::ArrowRight };
         Some(
             h_flex()
                 .h(px(cc_model::DETAIL_ROW_H))
                 .flex_shrink_0()
-                .pl(px(30.))
-                .pr(px(4.))
+                .when(!rtl, |d| d.pl(px(30.)).pr(px(4.)))
+                .when(rtl, |d| d.pr(px(30.)).pl(px(4.)).flex_row_reverse())
                 .gap(px(6.))
                 .items_center()
                 .child(
@@ -2068,7 +2126,7 @@ impl CcView {
                         .text_sm()
                         .child(crate::text_menu::input(input).appearance(false)),
                 )
-                .child(self.round_button("cc-wifi-join", L::ArrowRight, 26.0, true, look, (Some(&stop), Some(tip))).on_click(cx.listener(|this, _, window, cx| this.submit_wifi_password(window, cx))))
+                .child(self.round_button("cc-wifi-join", join_icon, 26.0, true, look, (Some(&stop), Some(tip))).on_click(cx.listener(|this, _, window, cx| this.submit_wifi_password(window, cx))))
                 .into_any_element(),
         )
     }
@@ -2107,12 +2165,14 @@ impl CcView {
                     });
                     let row = match state {
                         Some(state) => {
+                            let rtl = crate::i18n::is_rtl();
                             // (two lines in the height of one row, so that the card's height stays what `cc_model` counts)
                             let body = v_flex()
                                 .flex_1()
                                 .min_w_0()
+                                .when(rtl, |d| d.text_right())
                                 .child(div().line_height(px(15.)).truncate().child(d.name.clone()))
-                                .child(div().text_size(px(11.)).line_height(px(13.)).text_color(look.pal.text_secondary().hsla()).truncate().child(state));
+                                .child(div().text_size(px(11.)).line_height(px(13.)).text_color(look.pal.text_secondary().hsla()).truncate().child(crate::rtl::ui_text(state)));
                             self.detail_row_body(("cc-bt-device", i), Some(icon), body, battery, None, look, click, cx)
                         }
                         None => self.detail_row(("cc-bt-device", i), Some(icon), d.name.clone(), battery, None, look, click, cx),
@@ -2253,15 +2313,34 @@ impl CcView {
             }
             row = row.child(item);
         }
-        Some(self.card(look).flex_shrink_0().px(px(12.)).py(px(12.)).child(row).child(div().mt(px(4.)).h(px(16.)).pl(px(4.)).text_xs().text_color(secondary).child(t!("Parlaklık"))).into_any_element())
+        let rtl = crate::i18n::is_rtl();
+        Some(
+            self.card(look)
+                .flex_shrink_0()
+                .px(px(12.))
+                .py(px(12.))
+                .child(row)
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .h(px(16.))
+                        .when(!rtl, |d| d.pl(px(4.)))
+                        .when(rtl, |d| d.pr(px(4.)).text_right())
+                        .text_xs()
+                        .text_color(secondary)
+                        .child(crate::rtl::ui_text(t!("Parlaklık"))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The bottom row: the quick buttons at the left (lit while the thing is on, each with its name under the pointer), the panel's
     /// own three at the right. All of one size, which gets smaller when the user shows more buttons than fit at the full one.
     fn render_bottom(&self, look: &Look, words: Words, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (state, quick) = (self.quick_state(), self.quick_now(cx));
         let (size, gap) = cc_model::bottom_buttons(quick.len() + 3, cc_model::WIDTH - 2.0 * cc_model::PAD);
-        let mut left = h_flex().gap(px(gap)).items_center();
+        let mut left = h_flex().gap(px(gap)).items_center().when(rtl, |d| d.flex_row_reverse());
         for q in quick {
             let stop = self.stop("cc-quick", q as usize, cx);
             left = left.child(
@@ -2273,13 +2352,14 @@ impl CcView {
         let right = h_flex()
             .gap(px(gap))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .child(
                 self.round_button("cc-edit", L::SlidersHorizontal, size, false, look, (Some(&edit_focus), Some(t!("Paneli düzenle"))))
                     .on_click(cx.listener(|this, _, _, cx| this.open_edit(cx))),
             )
             .child(self.round_button("cc-snip", L::Scissors, size, false, look, (Some(&snip_focus), Some(t!("Ekran alıntısı")))).on_click(cx.listener(|this, _, _, cx| this.start_snip(cx))))
             .child(self.round_button("cc-gear", L::Settings, size, false, look, (Some(&focus), Some(t!("Ayarlar")))).on_click(cx.listener(|this, _, _, cx| this.open_settings("ms-settings:", cx))));
-        h_flex().h(px(cc_model::BOTTOM_H)).flex_shrink_0().items_center().justify_between().child(left).child(right).into_any_element()
+        h_flex().h(px(cc_model::BOTTOM_H)).flex_shrink_0().items_center().justify_between().when(rtl, |d| d.flex_row_reverse()).child(left).child(right).into_any_element()
     }
 }
 

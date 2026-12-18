@@ -229,6 +229,7 @@ impl Render for NoticeView {
         let good = !matches!(headline, Headline::NotCopied | Headline::Failed) && !matches!(self.text, Some(TextRead::NoLanguage | TextRead::Failed));
         let offer = plan::offers_save(&self.outcome) && !self.saving;
         let offer_text = plan::offers_text(&self.outcome, self.text.as_ref()) && !self.saving;
+        let rtl = crate::i18n::is_rtl();
         let mark = if good { L::Check } else { L::X };
         h_flex()
             .id("snip-notice")
@@ -238,6 +239,7 @@ impl Render for NoticeView {
             .px(px(12.))
             .gap(px(10.))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .text_color(look.pal.text().hsla())
             .on_hover(cx.listener(|this, on: &bool, _, _| this.hovered = *on))
             .child(
@@ -255,8 +257,9 @@ impl Render for NoticeView {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(text_line.unwrap_or(headline_text(headline))))
-                    .child(div().truncate().text_size(px(12.)).text_color(look.pal.text_secondary().hsla()).child(subtitle(&self.outcome, self.saving, self.text.as_ref()))),
+                    .when(rtl, |d| d.text_right())
+                    .child(div().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(text_line.unwrap_or(headline_text(headline)))))
+                    .child(div().truncate().text_size(px(12.)).text_color(look.pal.text_secondary().hsla()).child(crate::rtl::ui_text(&subtitle(&self.outcome, self.saving, self.text.as_ref())))),
             )
             .when(offer_text, |d| {
                 d.child(
@@ -273,7 +276,7 @@ impl Render for NoticeView {
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(pressed))
                         .text_size(px(13.))
-                        .child(t!("Metni kopyala"))
+                        .child(crate::rtl::ui_text(t!("Metni kopyala")))
                         .on_click(cx.listener(|this, _, _, cx| this.copy_text(cx))),
                 )
             })
@@ -291,7 +294,7 @@ impl Render for NoticeView {
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(pressed))
                         .text_size(px(13.))
-                        .child(t!("Kaydet"))
+                        .child(crate::rtl::ui_text(t!("Kaydet")))
                         .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                 )
             })

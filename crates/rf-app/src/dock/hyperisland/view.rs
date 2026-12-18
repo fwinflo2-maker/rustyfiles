@@ -119,17 +119,22 @@ fn icon_of(a: &Activity) -> L {
 
 /// What the island says: its main words, the quieter second line (the artist, the drive...) and the level (0 to 1) when it has one.
 fn words_of(a: &Activity) -> (String, Option<String>, Option<f32>) {
-    let pct = |v: f32| format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
+    let pct = |v: f32| crate::i18n::pct(v.clamp(0.0, 1.0) * 100.0);
+    let rtl = crate::i18n::is_rtl();
+    let ui = |s: &str| if rtl { crate::rtl::ui_text(s) } else { s.to_string() };
     match a {
-        Activity::Volume { muted: true, .. } => (t!("Sessiz").to_string(), None, Some(0.0)),
+        Activity::Volume { muted: true, .. } => (ui(t!("Sessiz")), None, Some(0.0)),
         Activity::Volume { level, .. } => (pct(*level), None, Some(*level)),
         Activity::Brightness { level } => (pct(*level), None, Some(*level)),
-        Activity::Headset { name, battery } => (name.clone(), battery.map(|b| format!("{b}%")), None),
-        Activity::Power { plugged: true, percent, .. } => (t!("Şarj oluyor").to_string(), percent.map(|p| format!("{p}%")), None),
-        Activity::Power { low: true, percent, .. } => (t!("Pil azaldı").to_string(), percent.map(|p| format!("{p}%")), None),
-        Activity::Power { percent, .. } => (t!("Pilde").to_string(), percent.map(|p| format!("{p}%")), None),
+        Activity::Headset { name, battery } => (name.clone(), battery.map(|b| crate::i18n::pct(f32::from(b))), None),
+        Activity::Power { plugged: true, percent, .. } => (ui(t!("Şarj oluyor")), percent.map(|p| crate::i18n::pct(f32::from(p))), None),
+        Activity::Power { low: true, percent, .. } => (ui(t!("Pil azaldı")), percent.map(|p| crate::i18n::pct(f32::from(p))), None),
+        Activity::Power { percent, .. } => (ui(t!("Pilde")), percent.map(|p| crate::i18n::pct(f32::from(p))), None),
         Activity::Language { code } => (code.clone(), None, None),
-        Activity::SafeToRemove { letter, label } => (t!("Çıkarılabilir").to_string(), Some(format!("{label} ({letter}:)")), None),
+        Activity::SafeToRemove { letter, label } => {
+            let drive = format!("{label} ({letter}:)");
+            (ui(t!("Çıkarılabilir")), Some(if rtl { crate::rtl::ltr_isolate(&drive) } else { drive }), None)
+        }
         Activity::Music { title, artist, .. } => (title.clone(), (!artist.is_empty()).then(|| artist.clone()), None),
     }
 }
@@ -237,24 +242,34 @@ fn level_line(level: f32, width: Option<f32>, ink: Ink) -> Div {
 /// The compact form: the activity's symbol on a small round plate, then either its level as a line across the capsule with the
 /// number at its end (the volume, the brightness), or its words, centred; the activity before it as a small circle at the end.
 fn capsule(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, minimal: Option<&Activity>, ink: Ink) -> AnyElement {
+    let rtl = crate::i18n::is_rtl();
     let (main, second, level) = words_of(a);
     let plate = match cover {
         // (the track's cover, when it has one, in place of the symbol)
         Some(c) => gpui_kit::img(c).size(px(24.)).flex_shrink_0().rounded(px(6.)).into_any_element(),
         None => div().size(px(24.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.20)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(13.)).text_color(ink.accent)).into_any_element(),
     };
-    let mut row = h_flex().size_full().pl(px(6.)).pr(px(14.)).gap(px(10.)).items_center().justify_center().child(plate);
+    let mut row = h_flex()
+        .when(rtl && level.is_none(), |d| d.flex_row_reverse())
+        .size_full()
+        .when(!rtl || level.is_some(), |d| d.pl(px(6.)).pr(px(14.)))
+        .when(rtl && level.is_none(), |d| d.pr(px(6.)).pl(px(14.)))
+        .gap(px(10.))
+        .items_center()
+        .justify_center()
+        .child(plate);
     row = match level {
         Some(l) => row.child(level_line(l, None, ink)).child(div().w(px(36.)).flex_shrink_0().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
         None => row.child(
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .flex_1()
                 .min_w_0()
                 .justify_center()
                 .gap(px(6.))
                 .items_baseline()
-                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(main))
-                .children(second.map(|s| div().truncate().text_size(px(11.)).text_color(ink.quiet).child(s))),
+                .child(div().truncate().when(rtl, |d| d.text_right()).font_weight(FontWeight::SEMIBOLD).child(main))
+                .children(second.map(|s| div().truncate().when(rtl, |d| d.text_right()).text_size(px(11.)).text_color(ink.quiet).child(s))),
         ),
     };
     row.children(minimal.map(|m| {
@@ -265,12 +280,14 @@ fn capsule(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, minimal: Op
 
 /// The expanded form: the activity larger and centred; the music gets its three buttons, a level its full-width line.
 fn expanded(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, ink: Ink, cx: &mut Context<HyperView>) -> AnyElement {
+    let rtl = crate::i18n::is_rtl();
     let (main, second, level) = words_of(a);
     let symbol = match cover {
         Some(c) => gpui_kit::img(c).size(px(44.)).flex_shrink_0().rounded(px(9.)).into_any_element(),
         None => div().size(px(32.)).flex_shrink_0().rounded_full().bg(ink.accent.opacity(0.18)).flex().items_center().justify_center().child(Icon::new(icon_of(a)).size(px(17.)).text_color(ink.accent)).into_any_element(),
     };
     let head = h_flex()
+        .when(rtl, |d| d.flex_row_reverse())
         .gap(px(10.))
         .items_center()
         .justify_center()
@@ -278,8 +295,8 @@ fn expanded(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, ink: Ink, 
         .child(
             v_flex()
                 .min_w_0()
-                .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(main))
-                .children(second.map(|s| div().truncate().text_size(px(12.)).text_color(ink.quiet).child(s))),
+                .child(div().truncate().when(rtl, |d| d.text_right()).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(main))
+                .children(second.map(|s| div().truncate().when(rtl, |d| d.text_right()).text_size(px(12.)).text_color(ink.quiet).child(s))),
         );
     let button = |id: &'static str, icon: L, t: rf_win::sysstatus::media::Transport, big: bool| {
         let d = if big { 36.0 } else { 30.0 };

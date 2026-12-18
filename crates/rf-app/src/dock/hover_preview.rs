@@ -644,13 +644,14 @@ impl Render for PreviewView {
             .text_color(text)
             .text_size(px(12.))
             .on_hover(cx.listener(|_, on: &bool, _, cx| preview_hover(*on, cx)));
+        let rtl = crate::i18n::is_rtl();
         for (i, card) in self.cards.iter().enumerate() {
             // every rectangle of the card comes from the layout, the same ones the live pictures are placed from
             let b = self.layout.card(i);
             let [x, y, w, h] = b.card;
             let live = matches!(self.pictures.get(i), Some(Picture::Live(_)));
             let hot = self.hover == Some(i);
-            let title: SharedString = if card.title.trim().is_empty() { crate::t!("(adsız)").into() } else { card.title.clone().into() };
+            let title: SharedString = if card.title.trim().is_empty() { crate::rtl::ui_text(crate::t!("(adsız)")).into() } else { card.title.clone().into() };
             let win = card.win;
             // the picture box: DWM draws the live window in it, on the glass; a window with no live picture shows the app's large icon
             // on a tile of its own
@@ -665,7 +666,7 @@ impl Render for PreviewView {
                 .items_center()
                 .justify_center()
                 .when(!live, |d| d.bg(icon_tile).when_some(self.icon.clone(), |d, img| d.child(gpui_kit::img(img).size(px(48.)))));
-            // the title row, above the picture: the small icon, the title, and the x at the card's top right corner, on every card and
+            // the title row, above the picture: the small icon, the title, and the x at the card's top trailing corner, on every card and
             // all the time (not over the picture: DWM's picture is drawn over everything of ours that lies on it)
             let row = div()
                 .absolute()
@@ -676,9 +677,10 @@ impl Render for PreviewView {
                 .px(px(3.))
                 .flex()
                 .items_center()
+                .when(rtl, |d| d.flex_row_reverse())
                 .gap(px(6.))
                 .child(div().size(px(16.)).flex_shrink_0().when_some(self.icon_small.clone(), |d, img| d.child(gpui_kit::img(img).size(px(16.)))))
-                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(title))
                 .child(
                     div()
                         .id(("pv-close", i))

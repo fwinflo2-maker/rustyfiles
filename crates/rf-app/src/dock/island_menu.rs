@@ -886,13 +886,14 @@ impl Render for MenuView {
         if !frame.done {
             window.request_animation_frame();
         }
+        let rtl = crate::i18n::is_rtl();
         let (hover, text, secondary, line) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.text_secondary().hsla(), pal.separator().hsla());
         let accent: Hsla = gpui_kit::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
         let mut column = v_flex().size_full().p(px(PAD)).opacity(frame.opacity).mt(px(frame.drop_px));
         for item in self.items.clone() {
             column = column.child(match item {
                 // (an input method, as a row of Windows' own list: its icon, or the language's short name for a keyboard layout; the
-                // language over the IME's or the layout's name; the one in use filled and marked with the accent at its left)
+                // language over the IME's or the layout's name; the one in use filled and marked with the accent at its leading edge)
                 Item::Row(row @ Row::ImeSwitch(i)) => {
                     let (ix, ime) = (usize::from(i), self.ime.as_ref());
                     let active = ime.and_then(|m| m.active) == Some(ix);
@@ -906,6 +907,7 @@ impl Render for MenuView {
                     };
                     h_flex()
                         .id(SharedString::from(format!("island-menu-{row:?}")))
+                        .when(rtl, |d| d.flex_row_reverse())
                         .relative()
                         .h(px(METHOD_H))
                         .flex_shrink_0()
@@ -915,37 +917,60 @@ impl Render for MenuView {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .when(active || self.hot == Some(row), move |d| d.bg(hover))
-                        .when(active, move |d| d.child(div().absolute().left(px(0.)).top(px((METHOD_H - 18.) / 2.)).w(px(3.)).h(px(18.)).rounded(px(2.)).bg(accent)))
+                        .when(active, move |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .when(!rtl, |d| d.left(px(0.)))
+                                    .when(rtl, |d| d.right(px(0.)))
+                                    .top(px((METHOD_H - 18.) / 2.))
+                                    .w(px(3.))
+                                    .h(px(18.))
+                                    .rounded(px(2.))
+                                    .bg(accent),
+                            )
+                        })
                         .child(div().w(px(32.)).flex_shrink_0().flex().items_center().justify_center().child(lead))
-                        .child(v_flex().flex_1().min_w_0().child(div().truncate().child(lang)).child(div().truncate().text_size(px(12.)).text_color(secondary).child(name)))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().when(rtl, |d| d.text_right()).child(if rtl { crate::rtl::ui_text(&lang) } else { lang }))
+                                .child(div().truncate().when(rtl, |d| d.text_right()).text_size(px(12.)).text_color(secondary).child(if rtl { crate::rtl::ui_text(&name) } else { name })),
+                        )
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
                         .into_any_element()
                 }
                 // (the foot of the list: the settings, as plain text, as Windows' own)
-                Item::Row(row @ Row::MoreKeyboard) => h_flex()
-                    .id(SharedString::from(format!("island-menu-{row:?}")))
-                    .h(px(ROW_H))
-                    .flex_shrink_0()
-                    .px(px(12.))
-                    .items_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .when(self.hot == Some(row), move |d| d.bg(hover))
-                    .child(label(row).1)
-                    .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
-                    .into_any_element(),
+                Item::Row(row @ Row::MoreKeyboard) => {
+                    let txt = label(row).1;
+                    h_flex()
+                        .id(SharedString::from(format!("island-menu-{row:?}")))
+                        .when(rtl, |d| d.justify_end().text_right())
+                        .h(px(ROW_H))
+                        .flex_shrink_0()
+                        .px(px(12.))
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .when(self.hot == Some(row), move |d| d.bg(hover))
+                        .child(if rtl { crate::rtl::ui_text(&txt) } else { txt })
+                        .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
+                        .into_any_element()
+                }
                 // (the list's title and, beside it, the shortcut that also switches, as Windows' own)
                 Item::Header(Head::Methods) => h_flex()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .h(px(METHODS_HEAD_H))
                     .flex_shrink_0()
                     .px(px(12.))
                     .gap(px(10.))
                     .items_center()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(t!("Klavye düzeni")))
-                    .child(div().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1().border_color(line).text_size(px(11.)).text_color(secondary).child(t!("Windows + Boşluk")))
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(if rtl { crate::rtl::ui_text(t!("Klavye düzeni")) } else { t!("Klavye düzeni").to_string() }))
+                    .child(div().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1().border_color(line).text_size(px(11.)).text_color(secondary).child(if rtl { crate::rtl::ui_text(t!("Windows + Boşluk")) } else { t!("Windows + Boşluk").to_string() }))
                     .into_any_element(),
                 Item::Row(row) => {
                     let (glyph, mut text_of, hint) = label(row);
@@ -957,6 +982,7 @@ impl Render for MenuView {
                         let name = self.ime.as_ref().and_then(|ime| ime.tools.get(usize::from(i))).map_or("IME", |t| t.name.as_str());
                         text_of = text_of.replace("{ime}", name);
                     }
+                    let shown_text = if rtl { crate::rtl::ui_text(&text_of) } else { text_of };
                     let lead: AnyElement = match (tick, glyph) {
                         (Some(true), _) => Icon::new(L::Check).size(px(16.)).text_color(text).into_any_element(),
                         (Some(false), _) | (None, None) => div().size(px(16.)).into_any_element(),
@@ -964,6 +990,7 @@ impl Render for MenuView {
                     };
                     h_flex()
                         .id(SharedString::from(format!("island-menu-{row:?}")))
+                        .when(rtl, |d| d.flex_row_reverse())
                         .h(px(ROW_H))
                         .flex_shrink_0()
                         .px(px(10.))
@@ -973,28 +1000,32 @@ impl Render for MenuView {
                         .cursor_pointer()
                         .when(self.hot == Some(row), move |d| d.bg(hover))
                         .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(lead))
-                        .child(div().flex_1().min_w_0().truncate().child(text_of))
-                        .when_some(hint, move |d, h| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(h)))
+                        .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(shown_text))
+                        .when_some(hint, move |d, h| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(if rtl { crate::rtl::ui_text(h) } else { h.to_string() })))
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(row, *on, cx)))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(row, cx)))
                         .into_any_element()
                 }
-                Item::Header(head) => div()
-                    .h(px(HEADER_H))
-                    .flex_shrink_0()
-                    .px(px(10.))
-                    .flex()
-                    .items_end()
-                    .pb(px(3.))
-                    .text_xs()
-                    .text_color(secondary)
-                    .child(match head {
+                Item::Header(head) => {
+                    let heading = match head {
                         Head::Dock => t!("Dock"),
                         Head::Magnify => t!("Simge büyütme"),
                         Head::Symbols => t!("Gösterilen simgeler"),
                         Head::Methods => t!("Klavye düzeni"),
-                    })
-                    .into_any_element(),
+                    };
+                    div()
+                        .h(px(HEADER_H))
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .flex()
+                        .items_end()
+                        .when(rtl, |d| d.justify_end().text_right())
+                        .pb(px(3.))
+                        .text_xs()
+                        .text_color(secondary)
+                        .child(if rtl { crate::rtl::ui_text(heading) } else { heading.to_string() })
+                        .into_any_element()
+                }
                 Item::Separator => div()
                     .h(px(SEPARATOR_H))
                     .flex_shrink_0()

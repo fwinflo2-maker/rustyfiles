@@ -115,6 +115,10 @@ pub fn sync_tray(run_in_background: bool, hide_tray_icon: bool) {
     }
     let on = tray_icon_visible(run_in_background, hide_tray_icon, false);
     if TRAY_ON.swap(on, Ordering::Relaxed) == on {
+        if on {
+            // Refresh the tray menu's labels when the UI language changes without recreating or re-announcing the icon.
+            rf_win::tray::show(labels());
+        }
         return;
     }
     if on {

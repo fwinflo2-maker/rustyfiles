@@ -322,7 +322,7 @@ impl CommandPalette {
             PaletteMode::Folders => crate::t!("Geçmiş klasörlerde ara…"),
             PaletteMode::Tabs => crate::t!("Sekmelerde ara…"),
         };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(hint)));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => this.refilter(cx),
             InputEvent::PressEnter { .. } => this.run_selected(cx),
@@ -370,8 +370,16 @@ impl CommandPalette {
         }
     }
 
-    fn row(&self, ix: usize, icon: L, label: String, keys: SharedString, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, ix: usize, icon: L, label: String, keys: SharedString, keys_is_ltr: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let sel = ix == self.selected;
+        let shown_keys: SharedString = if rtl && keys_is_ltr {
+            crate::rtl::ltr_isolate(&keys).into()
+        } else if rtl {
+            crate::rtl::ui_text(&keys).into()
+        } else {
+            keys
+        };
         h_flex()
             .id(("pal", ix))
             .h(px(ROW_H))
@@ -379,14 +387,15 @@ impl CommandPalette {
             .px_3()
             .gap_3()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(theme::RADIUS_SM)
             .text_sm()
             .when(sel, |d| d.bg(p.selection))
             .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
             .child(Icon::new(icon).size(px(16.)).text_color(if sel { p.accent } else { p.text_secondary }))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&label)))
             // (a folder's full path here can be long: it gives way first)
-            .when(!keys.is_empty(), |d| {
+            .when(!shown_keys.is_empty(), |d| {
                 d.child(
                     div()
                         .max_w(px(320.))
@@ -396,7 +405,7 @@ impl CommandPalette {
                         .whitespace_nowrap()
                         .text_xs()
                         .text_color(p.text_tertiary)
-                        .child(keys),
+                        .child(shown_keys),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -410,6 +419,7 @@ impl CommandPalette {
 impl Render for CommandPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let rtl = crate::i18n::is_rtl();
         // (as high as `VISIBLE` rows at most: a longer list scrolls, and the row the keyboard is on is kept in view)
         let mut list = v_flex()
             .id("palette-list")
@@ -419,30 +429,35 @@ impl Render for CommandPalette {
             .track_scroll(&self.scroll);
         let mut ix = 0;
         if let Some(path) = self.path.clone() {
-            list = list.child(self.row(ix, L::FolderOpen, format!("{} {}", crate::t!("Git:"), path.display()), "Enter".into(), &p, cx));
+            list = list.child(self.row(ix, L::FolderOpen, format!("{} {}", crate::t!("Git:"), crate::rtl::ltr_isolate(&path.display().to_string())), "Enter".into(), true, &p, cx));
             ix += 1;
         }
         let visible: Vec<Row> = self.filtered.iter().take(listed(self.mode, self.filtered.len())).cloned().collect();
         let scrolls = visible.len() > VISIBLE;
         for r in visible {
-            let (icon, label, keys): (L, String, SharedString) = match r {
+            let (icon, label, keys, keys_is_ltr): (L, String, SharedString, bool) = match r {
                 Row::Cmd(ci) => {
                     let c = &self.cmds[ci];
-                    (c.icon, c.label.to_string(), c.keys.into())
+                    (c.icon, c.label.to_string(), c.keys.into(), true)
                 }
                 Row::Folder(path) => (
                     L::Folder,
                     rf_core::history::display_name(&path),
                     path.to_string_lossy().into_owned().into(),
+                    true,
                 ),
                 // (a closed tab says so before its place)
                 Row::Tab(ti) => {
                     let t = &self.tabs[ti];
-                    let detail = if t.closed { format!("{} · {}", crate::t!("Kapatıldı"), t.detail) } else { t.detail.clone() };
-                    (if t.closed { L::RotateCcw } else { L::PanelTop }, t.label.clone(), detail.into())
+                    let detail = if t.closed {
+                        format!("{} · {}", crate::t!("Kapatıldı"), crate::rtl::ltr_isolate(&t.detail))
+                    } else {
+                        t.detail.clone()
+                    };
+                    (if t.closed { L::RotateCcw } else { L::PanelTop }, t.label.clone(), detail.into(), !t.closed)
                 }
             };
-            list = list.child(self.row(ix, icon, label, keys, &p, cx));
+            list = list.child(self.row(ix, icon, label, keys, keys_is_ltr, &p, cx));
             ix += 1;
         }
         // scrim + card
@@ -491,26 +506,28 @@ impl Render for CommandPalette {
                                 cx.stop_propagation();
                                 cx.emit(PaletteEvent::Dismiss);
                             }
+                            "left" | "right" => {
+                                crate::rtl::handle_key_down(&this.input, ev, cx);
+                            }
                             _ => {}
                         }
                     }))
                     .child(
-                        div()
+                        h_flex()
                             .h(px(38.))
                             .px_2()
-                            .flex()
+                            .gap_2()
                             .items_center()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .rounded(theme::RADIUS_SM)
                             .bg(p.hover)
                             .child(
-                                crate::text_menu::input(&self.input)
-                                    .appearance(false)
-                                    .prefix(
-                                        Icon::new(if self.mode == PaletteMode::Folders { L::Clock } else { L::Command })
-                                            .size(px(14.))
-                                            .text_color(p.text_secondary),
-                                    ),
-                            ),
+                                Icon::new(if self.mode == PaletteMode::Folders { L::Clock } else { L::Command })
+                                    .size(px(14.))
+                                    .flex_shrink_0()
+                                    .text_color(p.text_secondary),
+                            )
+                            .child(div().flex_1().min_w_0().child(crate::rtl::selection(&self.input, rems(0.875), crate::text_menu::input(&self.input).appearance(false)))),
                     )
                     .child(div().relative().child(list).when(scrolls, |d| {
                         d.child(gpui_kit::component::scroll::Scrollbar::vertical(&self.scroll).id("palette-scrollbar").mode(gpui_kit::component::scroll::ScrollbarMode::Always))
@@ -522,7 +539,7 @@ impl Render for CommandPalette {
                             PaletteMode::Folders => crate::t!("Eşleşen klasör yok"),
                             PaletteMode::Tabs => crate::t!("Eşleşen sekme yok"),
                         };
-                        d.child(div().p_3().text_sm().text_color(p.text_secondary).child(none))
+                        d.child(div().p_3().text_sm().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(none)))
                     }),
             )
     }

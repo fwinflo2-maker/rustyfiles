@@ -79,7 +79,7 @@ fn page_title(page: Page, name: &str) -> String {
 
 /// The quiet pill next to an experimental page's name in the page list (the same for every such page).
 pub(crate) fn experimental_pill(p: &Palette) -> Div {
-    div().flex_shrink_0().whitespace_nowrap().px(px(6.)).py(px(1.)).rounded_full().border_1().border_color(p.border).text_size(px(10.)).text_color(p.text_secondary).child(t!("Deneysel"))
+    div().flex_shrink_0().whitespace_nowrap().px(px(6.)).py(px(1.)).rounded_full().border_1().border_color(p.border).text_size(px(10.)).text_color(p.text_secondary).child(crate::rtl::ui_text(t!("Deneysel")))
 }
 
 /// Which page is shown and which expanders are open (kept while the app runs).
@@ -94,6 +94,8 @@ struct Ui {
     open: HashSet<&'static str>,
     /// The search box above the pages (made at the first draw: it needs a window).
     search: Option<Entity<gpui_kit::component::input::InputState>>,
+    /// Language last applied to the Settings search placeholder.
+    search_lang: Option<crate::i18n::Lang>,
     /// One focus handle per HyperGlass slider (made at the first draw, kept so the arrow keys have something to be focused on).
     hg_focus: Vec<FocusHandle>,
     /// How wide the Settings pane was at its last paint, logical px (0: not painted yet). The list of pages is drawn as a strip of
@@ -116,7 +118,7 @@ pub(crate) fn nav_is_strip(pane_w: f32) -> bool {
 
 fn ui(cx: &mut App) -> &mut Ui {
     if !cx.has_global::<Ui>() {
-        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, hg_focus: Vec::new(), pane_w: 0.0 });
+        cx.set_global(Ui { at: Place::sub(Sub::GeneralLanguage), query_now: String::new(), result_for: None, open: HashSet::new(), search: None, search_lang: None, hg_focus: Vec::new(), pane_w: 0.0 });
     }
     cx.global_mut::<Ui>()
 }
@@ -1252,10 +1254,19 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         crate::addons_page::ensure_search(window, cx);
     }
     let s = cx.global::<Settings>().clone();
+    let lang_now = crate::i18n::active();
     let search = match ui(cx).search.clone() {
-        Some(e) => e,
+        Some(e) => {
+            if ui(cx).search_lang != Some(lang_now) {
+                ui(cx).search_lang = Some(lang_now);
+                let ph = crate::rtl::ui_text(t!("Ayarlarda ara"));
+                e.update(cx, |s, cx| s.set_placeholder(ph, window, cx));
+            }
+            e
+        }
         None => {
-            let e = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ayarlarda ara")));
+            let ph = crate::rtl::ui_text(t!("Ayarlarda ara"));
+            let e = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
             // typing redraws the page (the box is not part of a view of its own)
             cx.observe(&e, |_, cx| cx.refresh_windows()).detach();
             // Enter in the box, or a click into it, shows the results of what is in it again (issue 3166: after a result was picked
@@ -1268,6 +1279,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
             })
             .detach();
             ui(cx).search = Some(e.clone());
+            ui(cx).search_lang = Some(lang_now);
             e
         }
     };
@@ -1279,7 +1291,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // (scrolls: the 13 entries need more than the 420 px the window may be as low as)
     let mut nav = v_flex().id("settings-nav").w(px(if strip { NAV_STRIP_W } else { NAV_W })).flex_shrink_0().h_full().overflow_y_scroll().px_3().pt_5().gap_0p5();
     if !strip {
-        nav = nav.child(div().when(rtl, |d| d.text_right()).px_2().pb_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Ayarlar"))).child(
+        nav = nav.child(div().when(rtl, |d| d.text_right()).px_2().pb_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(t!("Ayarlar")))).child(
             h_flex()
                 .when(rtl, |d| d.flex_row_reverse())
                 .h(px(32.))
@@ -1939,9 +1951,12 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
     // one box per mode, side by side (wrapping on a narrow window); "Custom" is a box of its own, shown only while the switches make
     // no mode: it says where the window stands and is not something to pick
     let pp = *p;
+    let rtl = crate::i18n::is_rtl();
     let tile = move |id: &'static str, icon: L, name: &'static str, line: &'static str, selected: bool| {
         div()
             .id(id)
+            .flex_1()
+            .min_w_0()
             .px_3()
             .py_2p5()
             .rounded(theme::RADIUS)
@@ -1955,10 +1970,11 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
                         h_flex()
                             .gap_2()
                             .items_start()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .child(Icon::new(icon).size(px(15.)).mt(px(2.)).flex_shrink_0().text_color(if selected { pp.accent } else { pp.text }))
-                            .child(div().flex_1().min_w_0().text_sm().child(name)),
+                            .child(div().flex_1().min_w_0().text_sm().when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(name)))),
                     )
-                    .child(div().text_xs().text_color(pp.text_secondary).child(line)),
+                    .child(div().w_full().text_xs().text_color(pp.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(line)))),
             )
     };
     let mut tiles: Vec<AnyElement> = Vec::new();
@@ -1985,10 +2001,23 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
     if now.is_none() {
         tiles.push(tile("run-mode-custom", L::SlidersHorizontal, t!("Özel"), t!("Anahtarlar bir moda uymuyor"), true).into_any_element());
     }
+    // Equal columns, two per row for the four modes and three when "Custom" is a fifth; rows mirror in RTL so card #1 sits on the right.
+    let cols = if tiles.len() > 4 { 3 } else { 2 };
+    let mut rows = v_flex().gap_2().px_4().pb_4();
+    let mut iter = tiles.into_iter();
+    loop {
+        let mut row_items: Vec<AnyElement> = iter.by_ref().take(cols).collect();
+        if row_items.is_empty() {
+            break;
+        }
+        while row_items.len() < cols {
+            row_items.push(div().flex_1().min_w_0().into_any_element());
+        }
+        rows = rows.child(h_flex().w_full().gap_2().items_stretch().when(rtl, |d| d.flex_row_reverse()).children(row_items));
+    }
     shell(p)
         .child(card_body(p, L::AppWindow, t!("rustyfiles nasıl çalışsın").into(), Some(desc.into()), None))
-        // (equal columns, so the boxes line up: two of them a row for the four modes, three when "Custom" is a fifth)
-        .child(div().grid().grid_cols(if tiles.len() > 4 { 3 } else { 2 }).gap_2().px_4().pb_4().children(tiles))
+        .child(rows)
         .into_any_element()
 }
 

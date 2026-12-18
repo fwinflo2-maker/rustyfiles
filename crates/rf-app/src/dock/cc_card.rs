@@ -25,6 +25,7 @@ fn desc() -> &'static str {
 }
 
 pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
+    let rtl = crate::i18n::is_rtl();
     let words = Words::current();
     let (accent, border, hover, pressed, secondary) = (p.accent, p.border, p.hover, p.pressed, p.text_secondary);
     let chip = |key: &'static str, label: &'static str| -> AnyElement {
@@ -35,6 +36,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             .px_2p5()
             .gap_1p5()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(crate::theme::RADIUS_SM)
             .border_1()
             .border_color(if shown { accent } else { border })
@@ -42,14 +44,20 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             .text_sm()
             .when(!shown, |d| d.text_color(secondary))
             .child(Icon::new(if shown { L::Check } else { L::EyeOff }).size(px(14.)))
-            .child(label)
+            .child(crate::rtl::ui_text(label))
             .when(live, |d| {
                 d.cursor_pointer().hover(move |d| d.bg(pressed)).on_click(move |_, _, cx| settings::update(cx, move |s| s.dock_cc_hidden = cc_model::with_hidden(&s.dock_cc_hidden, key, shown)))
             })
             .into_any_element()
     };
     let group = |title: &'static str, chips: Vec<AnyElement>| {
-        v_flex().pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
+        v_flex()
+            .when(!rtl, |d| d.pl(px(50.)).pr_4())
+            .when(rtl, |d| d.pr(px(50.)).pl_4())
+            .pb_3()
+            .gap_2()
+            .child(div().text_xs().text_color(secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(title)))
+            .child(h_flex().flex_wrap().when(rtl, |d| d.justify_end()).gap_2().children(chips))
     };
     let parts: Vec<AnyElement> = cc_model::PARTS.into_iter().map(|key| chip(key, cc_model::part_name(key, words))).collect();
     let quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();

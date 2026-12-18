@@ -37,7 +37,15 @@ impl StartView {
                 .child(div().relative().top(px(-letter * 0.064)).child(initial))
                 .into_any_element(),
         };
-        h_flex().flex_1().min_w_0().gap(px(gap)).items_center().child(picture).child(div().min_w_0().truncate().text_size(px(text)).child(self.user.clone()))
+        let rtl = crate::i18n::is_rtl();
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(gap))
+            .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
+            .child(picture)
+            .child(div().min_w_0().truncate().text_size(px(text)).when(rtl, |d| d.text_right()).child(self.user.clone()))
     }
 
     /// The gear: Windows' Settings (as the gear of Windows' own Start does; rustyfiles' settings are in its own window).
@@ -65,6 +73,7 @@ impl StartView {
     pub(super) fn row_button(&self, id: &'static str, icon: L, on: bool, focus: &FocusHandle, tip: &'static str, side: f32, icon_size: f32, radius: f32, pal: Palette, theme: ThemePalette) -> Stateful<Div> {
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.pressed_fill().hsla());
         let ring = theme.accent;
+        let tip = crate::rtl::ui_text(tip);
         div()
             .id(id)
             .size(px(side))
@@ -81,7 +90,7 @@ impl StartView {
             .when(on, |d| d.bg(pressed))
             .when(!on, |d| d.hover(move |s| s.bg(hover)))
             .active(move |s| s.bg(pressed))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .child(Icon::new(icon).size(px(icon_size)).text_color(pal.text().hsla()))
     }
 
@@ -113,6 +122,7 @@ impl StartView {
                     .h(px(head.line_y))
                     .gap(px(head.buttons_gap))
                     .items_center()
+                    .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
                     .child(self.account(head.avatar, head.name_text, head.name_gap, pal))
                     .child(gear)
                     .child(power),
@@ -131,12 +141,23 @@ impl StartView {
     /// given the dock's text size, its inset is taken back, and the word is drawn here, as the island draws it, while nothing is typed
     /// (the input's own placeholder is empty in this row, `sync_placeholder`). `grow` is the glass's progress: the field widens by it.
     pub(super) fn render_row_field(&mut self, layout: Layout, alpha: f32, grow: f32, pal: Palette, cx: &App) -> Div {
+        let rtl = crate::i18n::is_rtl();
         let [x, y, _, h] = layout.field;
         let w = layout.field_width(grow);
         let k = layout.field_k;
         let secondary = pal.text_secondary().hsla();
         let word = self.input.read(cx).value().is_empty().then(|| {
-            div().absolute().left_0().top_0().bottom_0().flex().items_center().text_size(px(14. * k)).text_color(secondary).child(placeholder_for(FieldAt::Bottom))
+            div()
+                .absolute()
+                .when(!rtl, |d| d.left_0())
+                .when(rtl, |d| d.right_0())
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .text_size(px(14. * k))
+                .text_color(secondary)
+                .child(crate::rtl::ui_text(placeholder_for(FieldAt::Bottom)))
         });
         h_flex()
             .absolute()
@@ -147,6 +168,7 @@ impl StartView {
             .px(px(plan::FIELD_PAD_X * k))
             .gap(px(plan::FIELD_GAP * k))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded_full()
             .bg(pal.field_fill().hsla())
             .opacity(alpha)
@@ -156,8 +178,13 @@ impl StartView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .ml(px(-crate::dock::grow_head::INPUT_INSET))
-                        .child(gpui_kit::component::Sizable::with_size(crate::text_menu::input(&self.input).appearance(false), gpui_kit::component::Size::Size(px(16. * k)))),
+                        .when(!rtl, |d| d.ml(px(-crate::dock::grow_head::INPUT_INSET)))
+                        .when(rtl, |d| d.mr(px(-crate::dock::grow_head::INPUT_INSET)))
+                        .child(crate::rtl::selection(
+                            &self.input,
+                            px(16. * k),
+                            gpui_kit::component::Sizable::with_size(crate::text_menu::input(&self.input).appearance(false), gpui_kit::component::Size::Size(px(16. * k))),
+                        )),
                 ),
             )
     }

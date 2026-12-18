@@ -150,9 +150,10 @@ fn handle(msg: Msg, cx: &mut App) {
             cx.set_global(LookSettings::load());
             // rustyfiles' settings too: language, theme, and whether it has a tray icon
             let settings = crate::settings::Settings::load();
-            let explorer_theme_changed = cx.global::<crate::settings::Settings>().windows_file_explorer_theme != settings.windows_file_explorer_theme;
+            let old = cx.global::<crate::settings::Settings>();
+            let repaint = old.windows_file_explorer_theme != settings.windows_file_explorer_theme || old.language != settings.language;
             cx.set_global(settings);
-            if explorer_theme_changed {
+            if repaint {
                 cx.refresh_windows();
             }
             sync_tray(cx);

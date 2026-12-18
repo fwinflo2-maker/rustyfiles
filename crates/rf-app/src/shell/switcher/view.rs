@@ -574,12 +574,13 @@ impl Render for SwitcherView {
             .key_context("Switcher")
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.key_down(ev, cx)));
 
+        let rtl = crate::i18n::is_rtl();
         if self.session.is_empty() {
             return root
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().text_color(theme.text_secondary).child(t!("Açık pencere yok")))
+                .child(div().text_color(theme.text_secondary).child(crate::rtl::ui_text(t!("Açık pencere yok"))))
                 .into_any_element();
         }
 
@@ -592,7 +593,7 @@ impl Render for SwitcherView {
             let live = matches!(self.pictures.get(i), Some(Some(Picture::Live(_))));
             let icon_side = self.layout.small_icon();
             let big = self.layout.large_icon();
-            let title: SharedString = if item.title.trim().is_empty() { t!("(adsız)").into() } else { item.title.clone().into() };
+            let title: SharedString = if item.title.trim().is_empty() { crate::rtl::ui_text(t!("(adsız)")).into() } else { item.title.clone().into() };
             let picture_box = div()
                 .absolute()
                 .left(lg(pic.left - card.left))
@@ -614,9 +615,10 @@ impl Render for SwitcherView {
                 .h(lg(label.height()))
                 .flex()
                 .items_center()
+                .when(rtl, |d| d.flex_row_reverse())
                 .gap(px(6.))
                 .child(div().size(lg(icon_side)).flex_shrink_0().when_some(icon, |d, img| d.child(gpui_kit::img(img).size(lg(icon_side)))))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(font)).child(title))
+                .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).text_size(px(font)).child(title))
                 // The close button, in the card's upper right corner, on the selected card and on the card under the pointer.
                 // Its room is kept on every card, so that a title does not move when the selection does.
                 .child(

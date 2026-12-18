@@ -91,10 +91,11 @@ pub(crate) fn card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
             .text_sm()
             .text_color(p.text_secondary)
             .opacity(0.45)
-            .child(t!("Sıfırla"))
+            .child(crate::rtl::ui_text(t!("Sıfırla")))
             .into_any_element()
     };
 
+    let rtl = crate::i18n::is_rtl();
     let next_same = !s.dock_side_same;
     let same_toggle: AnyElement = if live_dock {
         switch("dock-side-same", p, s.dock_side_same, move |_, cx| settings::update(cx, move |s| s.dock_side_same = next_same))
@@ -104,7 +105,8 @@ pub(crate) fn card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
 
     let control = v_flex()
         .gap_1p5()
-        .items_end()
+        .when(!rtl, |d| d.items_end())
+        .when(rtl, |d| d.items_start())
         .child(
             h_flex()
                 .gap_3()
@@ -126,7 +128,8 @@ pub(crate) fn card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().text_xs().text_color(p.text_secondary).child(t!("Dock ile aynı")))
+                .when(rtl, |d| d.flex_row_reverse())
+                .child(div().text_xs().text_color(p.text_secondary).child(crate::rtl::ui_text(t!("Dock ile aynı"))))
                 .child(same_toggle),
         )
         .into_any_element();

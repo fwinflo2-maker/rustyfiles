@@ -521,6 +521,7 @@ impl NotifView {
                 cx.stop_propagation();
                 this.remove(id, cx);
             }));
+        let rtl = crate::i18n::is_rtl();
         let body = toasts::body_lines(&t.body);
         let (alpha, slide, _) = self.leave_state(id, Instant::now());
         h_flex()
@@ -529,11 +530,12 @@ impl NotifView {
             .w_full()
             .flex_shrink_0()
             // (on its way out: it slides to the side and fades)
-            .when(alpha < 1.0 || slide > 0.0, |d| d.relative().left(px(slide)).opacity(alpha))
+            .when(alpha < 1.0 || slide > 0.0, |d| d.relative().left(px(if rtl { -slide } else { slide })).opacity(alpha))
             .px(px(10.))
             .py(px(8.))
             .gap(px(8.))
             .items_start()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(px(10.))
             .border_2()
             .border_color(if selected { ring } else { transparent_black() })
@@ -546,14 +548,16 @@ impl NotifView {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
+                    .when(rtl, |d| d.text_right())
                     .child(
                         h_flex()
                             .gap(px(8.))
                             .items_baseline()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(t.title.clone()))
-                            .child(div().flex_shrink_0().text_xs().text_color(secondary).child(when)),
+                            .when(rtl, |d| d.flex_row_reverse())
+                            .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(t.title.clone()))
+                            .child(div().flex_shrink_0().text_xs().text_color(secondary).child(crate::rtl::ui_text(&when))),
                     )
-                    .when(!body.is_empty(), |d| d.child(div().w_full().line_clamp(3).text_ellipsis().text_xs().text_color(secondary).child(body))),
+                    .when(!body.is_empty(), |d| d.child(div().w_full().line_clamp(3).text_ellipsis().text_xs().text_color(secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&body)))),
             )
             .when(removable, |d| d.child(div().flex_shrink_0().opacity(if selected { 1.0 } else { 0.0 }).group_hover("notif-row", |s| s.opacity(1.0)).child(x)))
             .on_click(cx.listener(move |this, _, _, cx| this.open_app(id, cx)))
@@ -561,6 +565,7 @@ impl NotifView {
     }
 
     fn render_list(&mut self, snap: &Snapshot, removable: bool, look: &Look, words: Words, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (now, secondary) = (toasts::now_unix(), look.pal.text_secondary().hsla());
         let today = toasts::local_day(now);
         let groups = self.groups.clone();
@@ -579,8 +584,9 @@ impl NotifView {
                     .px(px(6.))
                     .gap(px(8.))
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .child(picture)
-                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(secondary).child(name)),
+                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&name))),
             );
             for &i in &g.items {
                 column = column.child(self.render_item(&snap.toasts[i], removable, (now, today), look, words, cx));
@@ -590,22 +596,26 @@ impl NotifView {
     }
 
     fn render_header(&self, look: &Look, show_clear: bool, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let focus = self.stop("notif-clear", 0, cx);
         let mute_focus = self.stop("notif-mute", 0, cx);
         let muted = self.muted;
         let (hover, pressed, ring) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla(), look.accent);
+        let dnd_tip = crate::rtl::ui_text(t!("Rahatsız etmeyin"));
         h_flex()
             .h(px(notif_model::HEADER_H))
             .flex_shrink_0()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .px(px(4.))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(t!("Bildirimler")))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Bildirimler"))))
             .child(
                 div()
                     .id("notif-mute")
                     .h(px(30.))
                     .px(px(10.))
-                    .mr(px(4.))
+                    .when(!rtl, |d| d.mr(px(4.)))
+                    .when(rtl, |d| d.ml(px(4.)))
                     .flex()
                     .items_center()
                     .rounded(px(8.))
@@ -617,7 +627,7 @@ impl NotifView {
                     .focus_visible(move |s| s.border_color(ring))
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(pressed))
-                    .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Rahatsız etmeyin")).build(w, cx))
+                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(dnd_tip.clone()).build(w, cx))
                     // only the bell: crossed out while the notifications are muted
                     .child(Icon::new(if muted { L::BellOff } else { L::Bell }).size(px(16.)))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
@@ -639,7 +649,7 @@ impl NotifView {
                         .focus_visible(move |s| s.border_color(ring))
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(pressed))
-                        .child(t!("Tümünü temizle"))
+                        .child(crate::rtl::ui_text(t!("Tümünü temizle")))
                         .on_click(cx.listener(|this, _, _, cx| this.clear_all(cx))),
                 )
             })
@@ -656,7 +666,7 @@ impl NotifView {
                 .justify_center()
                 .gap(px(8.))
                 .child(Icon::new(L::Bell).size(px(28.)).text_color(secondary))
-                .child(div().text_sm().text_color(secondary).child(t!("Bildirim yok")))
+                .child(div().text_sm().text_color(secondary).child(crate::rtl::ui_text(t!("Bildirim yok"))))
                 .into_any_element();
         };
         let focus = self.stop("notif-privacy", 0, cx);
@@ -667,7 +677,7 @@ impl NotifView {
             .justify_center()
             .gap(px(12.))
             .px(px(12.))
-            .child(div().text_sm().text_center().text_color(secondary).child(notif_model::access_line(a, words)))
+            .child(div().text_sm().text_center().text_color(secondary).child(crate::rtl::paragraph(crate::rtl::ui_text(notif_model::access_line(a, words)))))
             .child(
                 div()
                     .id("notif-privacy")
@@ -685,7 +695,7 @@ impl NotifView {
                     .focus_visible(move |s| s.border_color(ring))
                     .hover(move |s| s.bg(hover))
                     .active(move |s| s.bg(pressed))
-                    .child(t!("Bildirim ayarlarını aç"))
+                    .child(crate::rtl::ui_text(t!("Bildirim ayarlarını aç")))
                     .on_click(cx.listener(|this, _, _, cx| this.open_privacy(cx))),
             )
             .into_any_element()

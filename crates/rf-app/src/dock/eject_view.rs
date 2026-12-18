@@ -272,9 +272,10 @@ impl Render for EjectView {
         let (hover, pressed, field) = (look.pal.hover_fill().hsla(), look.pal.press_plate().hsla(), look.pal.field_fill().hsla());
         let danger: Hsla = gpui_kit::rgb(0xE5484D).into();
 
+        let rtl = crate::i18n::is_rtl();
         let mut body = v_flex().size_full().p(px(PAD)).opacity(frame.opacity).mt(px(frame.drop_px));
         if list.is_empty() {
-            body = body.child(div().h(px(EMPTY_H)).flex().items_center().justify_center().text_color(secondary).child(t!("Çıkarılabilecek aygıt yok")));
+            body = body.child(div().h(px(EMPTY_H)).flex().items_center().justify_center().text_color(secondary).child(crate::rtl::ui_text(t!("Çıkarılabilecek aygıt yok"))));
         }
         for (letter, label) in list {
             let is_busy = busy == Some(letter);
@@ -296,7 +297,7 @@ impl Render for EjectView {
                 .bg(field)
                 .when(busy.is_none(), |d| d.cursor_pointer().hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
                 .when(busy.is_some(), |d| d.opacity(0.5))
-                .child(t!("Güvenle çıkar"))
+                .child(crate::rtl::ui_text(t!("Güvenle çıkar")))
                 .on_click(cx.listener(move |this, _, _, cx| this.eject(letter, cx)));
             body = body.child(
                 h_flex()
@@ -304,13 +305,15 @@ impl Render for EjectView {
                     .px(px(8.))
                     .gap(px(10.))
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .child(Icon::new(L::HardDrive).size(px(18.)).flex_shrink_0().text_color(text))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().child(row_title(letter, &label)))
-                            .child(div().text_size(px(11.)).truncate().text_color(if is_failed { danger } else { secondary }).child(under)),
+                            .when(rtl, |d| d.text_right())
+                            .child(div().truncate().child(crate::rtl::ltr_isolate(&row_title(letter, &label))))
+                            .child(div().text_size(px(11.)).truncate().text_color(if is_failed { danger } else { secondary }).child(crate::rtl::ui_text(under))),
                     )
                     .child(button),
             );

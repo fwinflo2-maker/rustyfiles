@@ -59,7 +59,10 @@ pub fn round_button(id: impl Into<ElementId>, icon: L, size: f32, look: &Look, f
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(pressed))
                 .when_some(focus, |d, f| d.track_focus(f).focus_visible(move |s| s.border_color(ring)))
-                .when_some(tip, |d, tip| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx)))
+                .when_some(tip, |d, tip| {
+                    let tip = crate::rtl::ui_text(tip);
+                    d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                })
         })
         .child(Icon::new(icon).size(px(size * 0.5)).text_color(glyph))
 }

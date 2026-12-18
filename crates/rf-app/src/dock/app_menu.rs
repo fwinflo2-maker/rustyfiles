@@ -718,8 +718,10 @@ impl MenuView {
     }
 
     fn render_row(&self, id: RowId, hot: bool, pal: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (hover, text) = (pal.hover_fill().hsla(), pal.text().hsla());
         let (image, glyph, label) = self.row_content(id);
+        let shown_label: SharedString = if rtl { crate::rtl::ui_text(&label).into() } else { label };
         let name_row = id == RowId::Fixed(Fixed::Open);
         let lead: AnyElement = match (image, glyph) {
             (Some(img), _) => gpui_kit::img(img).size(px(18.)).into_any_element(),
@@ -731,6 +733,7 @@ impl MenuView {
                 RowId::Entry(s, e) => ElementId::from(("menu-entry", s * 1000 + e)),
                 RowId::Fixed(_) => ElementId::from(SharedString::from(format!("menu-fixed-{id:?}"))),
             })
+            .when(rtl, |d| d.flex_row_reverse())
             .h(px(model::ROW_H))
             .flex_shrink_0()
             .px(px(10.))
@@ -742,7 +745,7 @@ impl MenuView {
             .when(name_row, |d| d.font_weight(FontWeight::SEMIBOLD))
             .when(hot, move |d| d.bg(hover))
             .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(lead))
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(shown_label))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover(id, *on, cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.choose(id, cx)))
             .into_any_element()
@@ -809,23 +812,29 @@ impl Render for MenuView {
             Some(a) => (a.menu.items(), a.menu.highlighted(), a.sections.iter().map(|s| s.title.clone().unwrap_or_default().into()).collect()),
             None => (Vec::new(), None, Vec::new()),
         };
+        let rtl = crate::i18n::is_rtl();
         let secondary = pal.text_secondary().hsla();
         let line = pal.separator().hsla();
         let mut column = v_flex().size_full().p(px(model::PAD)).opacity(frame.opacity).mt(px(frame.drop_px));
         for item in items {
             column = column.child(match item {
                 Item::Row(id) => self.render_row(id, hi == Some(id), pal, cx),
-                Item::Header(s) => div()
-                    .h(px(model::HEADER_H))
-                    .flex_shrink_0()
-                    .px(px(10.))
-                    .flex()
-                    .items_end()
-                    .pb(px(3.))
-                    .text_xs()
-                    .text_color(secondary)
-                    .child(titles.get(s).cloned().unwrap_or_default())
-                    .into_any_element(),
+                Item::Header(s) => {
+                    let title = titles.get(s).cloned().unwrap_or_default();
+                    let shown: SharedString = if rtl { crate::rtl::ui_text(&title).into() } else { title };
+                    div()
+                        .h(px(model::HEADER_H))
+                        .flex_shrink_0()
+                        .px(px(10.))
+                        .flex()
+                        .items_end()
+                        .when(rtl, |d| d.justify_end().text_right())
+                        .pb(px(3.))
+                        .text_xs()
+                        .text_color(secondary)
+                        .child(shown)
+                        .into_any_element()
+                }
                 Item::Separator => div()
                     .h(px(model::SEPARATOR_H))
                     .flex_shrink_0()

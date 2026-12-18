@@ -69,11 +69,22 @@ impl ToolbarView {
 
 impl Render for ToolbarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rtl = crate::i18n::is_rtl();
         let look = Look::of(Palette { mix: if self.dark { 0.0 } else { 1.0 } });
         let fill = glass_watch::dock_panel_fill(self.dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let current = self.state.read(cx).model.mode();
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
-        let mut bar = h_flex().id("snip-toolbar").size_full().font_family(super::ui_font(cx)).bg(fill).px(px(8.)).gap(px(4.)).items_center().text_color(look.pal.text().hsla()).text_size(px(13.));
+        let mut bar = h_flex()
+            .id("snip-toolbar")
+            .size_full()
+            .font_family(super::ui_font(cx))
+            .bg(fill)
+            .px(px(8.))
+            .gap(px(4.))
+            .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
+            .text_color(look.pal.text().hsla())
+            .text_size(px(13.));
         for (i, (mode, icon, label)) in modes().into_iter().enumerate() {
             let on = mode == current;
             bar = bar.child(
@@ -83,15 +94,17 @@ impl Render for ToolbarView {
                     .px(px(12.))
                     .gap(px(7.))
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .rounded(px(8.))
                     .cursor_pointer()
                     .when(on, |d| d.bg(look.accent).text_color(look.on_accent))
                     .when(!on, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
                     .child(Icon::new(icon).size(px(16.)))
-                    .child(label)
+                    .child(crate::rtl::ui_text(label))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx))),
             );
         }
+        let close_tip = crate::rtl::ui_text(t!("Kapat"));
         bar.child(div().w(px(1.)).h(px(22.)).mx(px(4.)).flex_shrink_0().bg(look.pal.separator().hsla())).child(
             h_flex()
                 .id("snip-close")
@@ -103,7 +116,7 @@ impl Render for ToolbarView {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .active(move |s| s.bg(pressed))
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kapat")).build(w, cx))
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(close_tip.clone()).build(w, cx))
                 .child(Icon::new(L::X).size(px(16.)))
                 .on_click(cx.listener(|_, _, _, cx| cx.defer(super::cancel))),
         )

@@ -1082,7 +1082,7 @@ impl DesktopView {
                 .w(px(w))
                 .flex()
                 .justify_center()
-                .child(div().px_3().py_1().rounded(px(6.)).bg(black(0.62)).text_xs().text_color(color).child(text))
+                .child(div().px_3().py_1().rounded(px(6.)).bg(black(0.62)).text_xs().text_color(color).child(crate::rtl::ui_text(&text)))
                 .into_any_element(),
         )
     }
@@ -1110,16 +1110,30 @@ impl DesktopView {
     }
 
     fn status(&self, p: &Palette, scaled: Option<u32>) -> Div {
+        let rtl = crate::i18n::is_rtl();
         // (every piece may be cut with an ellipsis: on a narrow window the strip must not run over its edge)
-        let piece = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).child(text);
-        let mut bar = div().w_full().h(px(STATUS_H)).flex_shrink_0().px_3().flex().items_center().gap_4().bg(p.card_bg).border_t_1().border_color(p.divider).text_xs().text_color(p.text_secondary);
+        let piece = |text: String, color: Hsla| div().min_w_0().truncate().text_color(color).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&text));
+        let mut bar = div()
+            .w_full()
+            .h(px(STATUS_H))
+            .flex_shrink_0()
+            .px_3()
+            .flex()
+            .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
+            .gap_4()
+            .bg(p.card_bg)
+            .border_t_1()
+            .border_color(p.divider)
+            .text_xs()
+            .text_color(p.text_secondary);
         if self.backend.is_none() {
             return bar.child(piece(t!("Yükleniyor…").to_string(), p.text_secondary));
         }
         if self.read_only() {
-            bar = bar.child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(t!("Salt okunur önizleme")));
+            bar = bar.child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(crate::rtl::ui_text(t!("Salt okunur önizleme"))));
         } else if self.backend.as_ref().is_some_and(|b| b.is_scratch()) {
-            bar = bar.child(div().flex_shrink_0().text_color(p.accent).child(t!("Deneme klasörü masaüstü yerine geçiyor")));
+            bar = bar.child(div().flex_shrink_0().text_color(p.accent).child(crate::rtl::ui_text(t!("Deneme klasörü masaüstü yerine geçiyor"))));
         }
         if let Some(n) = &self.notice {
             bar = bar.child(piece(n.clone(), p.danger));
@@ -1141,7 +1155,8 @@ impl DesktopView {
             bar = bar.child(piece(t!("Diğer ekranda {n} öğe var").replace("{n}", &other.to_string()), p.text_secondary));
         }
         let n = self.sel.selected.len();
-        bar.child(div().flex_1()).child(div().flex_shrink_0().child(if n > 0 { crate::i18n::items_selected(n) } else { crate::i18n::items(self.placed.len()) }))
+        let count = if n > 0 { crate::i18n::items_selected(n) } else { crate::i18n::items(self.placed.len()) };
+        bar.child(div().flex_1()).child(div().flex_shrink_0().child(crate::rtl::ui_text(&count)))
     }
 }
 
@@ -1292,7 +1307,7 @@ impl Render for DesktopView {
             (Some(_), true) if self.load_note.is_none() && self.cover.is_none() => Some(t!("Bu masaüstünde öğe yok")),
             _ => None,
         }
-        .map(|text| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).flex().items_center().justify_center().text_color(white(0.85)).child(text).into_any_element());
+        .map(|text| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).flex().items_center().justify_center().text_color(white(0.85)).child(crate::rtl::ui_text(text)).into_any_element());
         let scaled = self.map.scaled_down().then(|| self.map.percent());
         let area = div()
             .id("desktop-canvas")

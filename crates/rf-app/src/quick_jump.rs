@@ -368,7 +368,7 @@ impl QuickJump {
             JumpMode::PickerSave => crate::t!("Quick jump: switch save folder or search drives…"),
             JumpMode::PickerOpen | JumpMode::Workspace => crate::t!("Quick jump: open folders, bookmarks, or search drives…"),
         };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(placeholder)));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.on_query_change(window, cx),
             InputEvent::PressEnter { .. } => this.activate_selected(false, cx),
@@ -491,6 +491,7 @@ impl QuickJump {
     }
 
     fn render_row(&self, ix: usize, icon: L, label: String, tag: Option<&'static str>, detail: String, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let sel = ix == self.selected;
         h_flex()
             .id(("qj-row", ix))
@@ -499,13 +500,14 @@ impl QuickJump {
             .px_3()
             .gap_2p5()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(theme::RADIUS_SM)
             .text_sm()
             .cursor_pointer()
             .when(sel, |d| d.bg(p.selection))
             .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
             .child(Icon::new(icon).size(px(16.)).text_color(if sel { p.accent } else { p.text_secondary }))
-            .child(div().flex_shrink_0().max_w(px(220.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .child(div().flex_shrink_0().max_w(px(220.)).overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&label)))
             .when_some(tag, |d, t| {
                 d.child(
                     div()
@@ -518,7 +520,7 @@ impl QuickJump {
                         .border_color(p.border)
                         .text_xs()
                         .text_color(p.text_secondary)
-                        .child(t),
+                        .child(crate::rtl::ui_text(t)),
                 )
             })
             .child(
@@ -528,10 +530,11 @@ impl QuickJump {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_right()
+                    .when(!rtl, |d| d.text_right())
+                    .when(rtl, |d| d.text_left())
                     .text_xs()
                     .text_color(p.text_tertiary)
-                    .child(detail),
+                    .child(if rtl { crate::rtl::ltr_isolate(&detail) } else { detail }),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.selected = ix;
@@ -544,6 +547,7 @@ impl QuickJump {
 impl Render for QuickJump {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let rtl = crate::i18n::is_rtl();
         let mut list = v_flex()
             .id("quick-jump-list")
             .gap(px(ROW_GAP))
@@ -553,7 +557,7 @@ impl Render for QuickJump {
 
         let mut ix = 0usize;
         if let Some(raw) = self.typed_path.clone() {
-            list = list.child(self.render_row(ix, L::FolderOpen, format!("{} {raw}", crate::t!("Git:")), None, "Enter".into(), &p, cx));
+            list = list.child(self.render_row(ix, L::FolderOpen, format!("{} {}", crate::t!("Git:"), crate::rtl::ltr_isolate(&raw)), None, "Enter".into(), &p, cx));
             ix += 1;
         }
         let rows = self.rows.clone();
@@ -636,22 +640,23 @@ impl Render for QuickJump {
                                 cx.stop_propagation();
                                 cx.emit(QuickJumpEvent::Dismiss);
                             }
+                            "left" | "right" => {
+                                crate::rtl::handle_key_down(&this.input, ev, cx);
+                            }
                             _ => {}
                         }
                     }))
                     .child(
-                        div()
+                        h_flex()
                             .h(px(38.))
                             .px_2()
-                            .flex()
+                            .gap_2()
                             .items_center()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .rounded(theme::RADIUS_SM)
                             .bg(p.hover)
-                            .child(
-                                crate::text_menu::input(&self.input)
-                                    .appearance(false)
-                                    .prefix(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary)),
-                            ),
+                            .child(Icon::new(L::Search).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
+                            .child(div().flex_1().min_w_0().child(crate::rtl::selection(&self.input, rems(0.875), crate::text_menu::input(&self.input).appearance(false)))),
                     )
                     .child(div().relative().child(list).when(scrolls, |d| {
                         d.child(
@@ -661,7 +666,7 @@ impl Render for QuickJump {
                         )
                     }))
                     .when(total == 0, |d| {
-                        d.child(div().p_3().text_sm().text_color(p.text_secondary).child(crate::t!("No matching folders or files")))
+                        d.child(div().p_3().text_sm().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(crate::t!("No matching folders or files"))))
                     })
                     .child(
                         h_flex()
@@ -670,11 +675,12 @@ impl Render for QuickJump {
                             .border_t_1()
                             .border_color(p.divider)
                             .justify_between()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .gap_2()
                             .text_xs()
                             .text_color(p.text_tertiary)
-                            .child(footer_tip)
-                            .when_some(hint_text, |d, h| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(h))),
+                            .child(crate::rtl::ui_text(footer_tip))
+                            .when_some(hint_text, |d, h| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(h)))),
                     ),
             )
     }

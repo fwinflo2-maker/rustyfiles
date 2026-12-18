@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rf_win::dock::island;
 use rf_win::dock::layout::Rect;
@@ -410,6 +411,7 @@ impl Render for TipView {
         let dark = pal.mix < 0.5;
         let fill = glass_watch::dock_panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let lines = rules::lines_in_height(f32::from(window.viewport_size().height));
+        let rtl = crate::i18n::is_rtl();
         div()
             .size_full()
             .bg(fill)
@@ -417,7 +419,7 @@ impl Render for TipView {
             .text_size(px(TEXT_PX))
             .px(px(rules::PAD_X))
             .py(px(rules::PAD_Y))
-            .child(div().w_full().line_height(px(rules::LINE_H)).line_clamp(lines).text_ellipsis().child(self.text.clone()))
+            .child(div().w_full().line_height(px(rules::LINE_H)).line_clamp(lines).text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&self.text)))
             .into_any_element()
     }
 }

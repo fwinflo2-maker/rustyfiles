@@ -1363,7 +1363,7 @@ pub struct QuickSearch {
 
 impl QuickSearch {
     fn new(images: Entity<ImageCache>, max_h: f32, glassy: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Uygulama, dosya ya da web'de ara")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Uygulama, dosya ya da web'de ara"))));
         let mut subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
                 this.run_search(cx);
@@ -1752,6 +1752,7 @@ fn list_height(max_h: f32, notes: f32, titles: usize) -> f32 {
 impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let rtl = crate::i18n::is_rtl();
         let n = self.items.len();
         let mut list = v_flex().px_2().pb_2();
         let mut last: Option<Section> = None;
@@ -1769,9 +1770,10 @@ impl Render for QuickSearch {
                             .px_2()
                             .pt_2()
                             .pb_1()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .text_xs()
                             .text_color(p.text_tertiary)
-                            .child(div().flex_1().child(section_title(item.section)))
+                            .child(div().flex_1().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(section_title(item.section))))
                             .child(
                                 div()
                                     .id("qs-forget-all")
@@ -1779,13 +1781,13 @@ impl Render for QuickSearch {
                                     .rounded(theme::RADIUS_SM)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.hover).text_color(p.text))
-                                    .child(t!("Temizle"))
+                                    .child(crate::rtl::ui_text(t!("Temizle")))
                                     .on_click(cx.listener(|this, _, _, cx| this.forget_recent(None, cx))),
                             ),
                     );
                     child += 1;
                 } else if item.section != Section::Calc {
-                    list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).child(section_title(item.section)));
+                    list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(section_title(item.section))));
                     child += 1;
                 }
             }
@@ -1795,17 +1797,23 @@ impl Render for QuickSearch {
             child += 1;
             let sel = ix == self.selected;
             let title: SharedString = match &item.target {
-                Target::Web { query } => format!("\u{201c}{query}\u{201d} {}", t!("için webde ara")).into(),
+                Target::Web { query } => crate::rtl::ui_text(&format!("\u{201c}{query}\u{201d} {}", t!("için webde ara"))).into(),
+                Target::Setting { .. } | Target::RecycleBin => crate::rtl::ui_text(&item.title).into(),
                 _ => item.title.clone().into(),
             };
-            let hint = if sel {
+            let detail: SharedString = match &item.target {
+                Target::Path { .. } | Target::Url { .. } if rtl => crate::rtl::ltr_isolate(&item.detail).into(),
+                _ => crate::rtl::ui_text(&item.detail).into(),
+            };
+            let hint: SharedString = if sel {
                 match &item.target {
-                    Target::Path { .. } => t!("Ctrl+Enter: klasörde göster"),
-                    _ => "Enter",
+                    Target::Path { .. } => crate::rtl::ui_text(t!("Ctrl+Enter: klasörde göster")).into(),
+                    _ => if rtl { crate::rtl::ltr_isolate("Enter").into() } else { "Enter".into() },
                 }
             } else {
-                ""
+                SharedString::default()
             };
+            let forget_tip = crate::rtl::ui_text(t!("Listeden kaldır (Shift+Delete)"));
             let icon = self.icon(item, &p, cx);
             let recent = item.section == Section::Recent;
             list = list.child(
@@ -1817,6 +1825,7 @@ impl Render for QuickSearch {
                     .px_2()
                     .gap_3()
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .rounded(theme::RADIUS_SM)
                     .when(sel, |d| d.bg(p.selection).child(theme::selection_pill(&p)))
                     .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
@@ -1825,8 +1834,9 @@ impl Render for QuickSearch {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .when(rtl, |d| d.text_right())
                             .child(div().text_sm().truncate().child(title))
-                            .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
+                            .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(detail))),
                     )
                     .when(!hint.is_empty(), |d| d.child(div().flex_shrink_0().text_xs().text_color(p.text_tertiary).child(hint)))
                     // a recent item can be taken off the list: its × under the pointer, Shift+Delete on the selected row (issue 1230)
@@ -1840,7 +1850,7 @@ impl Render for QuickSearch {
                                 .when(!sel, |d| d.opacity(0.).group_hover("qs-row", |s| s.opacity(1.)))
                                 .hover(|s| s.bg(p.hover))
                                 .child(Icon::new(L::X).size(px(12.)).text_color(p.text_secondary))
-                                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Listeden kaldır (Shift+Delete)")).build(w, cx))
+                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(forget_tip.clone()).build(w, cx))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1945,6 +1955,9 @@ impl Render for QuickSearch {
                         cx.stop_propagation();
                         close_later(cx);
                     }
+                    "left" | "right" => {
+                        crate::rtl::handle_key_down(&this.input, ev, cx);
+                    }
                     _ => {}
                 }
             }))
@@ -1958,6 +1971,7 @@ impl Render for QuickSearch {
                                 .px_4()
                                 .gap_3()
                                 .items_center()
+                                .when(rtl, |d| d.flex_row_reverse())
                                 .relative()
                                 // the New Year's frost (seasonal.rs), rounded like the window's top (8 px on Windows 11, none on 10)
                                 .when(crate::seasonal::on(cx), |d| {
@@ -1965,14 +1979,14 @@ impl Render for QuickSearch {
                                     d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
                                 })
                                 .child(Icon::new(L::Search).size(px(20.)).text_color(p.text_secondary))
-                                .child(div().flex_1().text_lg().child(crate::text_menu::input(&self.input).appearance(false))),
+                                .child(div().flex_1().min_w_0().text_lg().child(crate::rtl::selection(&self.input, rems(1.125), crate::text_menu::input(&self.input).appearance(false)))),
                         )
                         .when(n > 0 || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
                         .when(self.index_building, |d| {
-                            d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Dosya dizini hazırlanıyor: bazı dosyalar henüz çıkmayabilir")))
+                            d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Dosya dizini hazırlanıyor: bazı dosyalar henüz çıkmayabilir"))))
                         })
                         .when(self.index_off && n > 0, |d| {
-                            d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Dosya araması kapalı: Ayarlar'da ad dizinini açın")))
+                            d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Dosya araması kapalı: Ayarlar'da ad dizinini açın"))))
                         })
                         // (the list itself is the scrolled element: the scroll handle indexes its children, the section
                         // titles and the rows, so bringing the selected row into view works past the first one, issue 2287)
@@ -1984,13 +1998,18 @@ impl Render for QuickSearch {
                                     .px_4()
                                     .gap_4()
                                     .items_center()
+                                    .when(rtl, |d| d.flex_row_reverse())
                                     .border_t_1()
                                     .border_color(p.divider)
                                     .text_xs()
                                     .text_color(p.text_tertiary)
-                                    .when(!on_answer, |d| d.child(t!("Enter: aç")).child(t!("Ctrl+Enter: klasörde göster")).child(t!("Shift+Enter: önizle")))
-                                    .when(on_answer, |d| d.child(format!("Enter: {}", t!("Panoya kopyala"))))
-                                    .child(t!("Esc: kapat")),
+                                    .when(!on_answer, |d| {
+                                        d.child(crate::rtl::ui_text(t!("Enter: aç")))
+                                            .child(crate::rtl::ui_text(t!("Ctrl+Enter: klasörde göster")))
+                                            .child(crate::rtl::ui_text(t!("Shift+Enter: önizle")))
+                                    })
+                                    .when(on_answer, |d| d.child(crate::rtl::ui_text(&format!("Enter: {}", t!("Panoya kopyala")))))
+                                    .child(crate::rtl::ui_text(t!("Esc: kapat"))),
                             )
                         }),
                 )

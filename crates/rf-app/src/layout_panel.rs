@@ -30,7 +30,15 @@ pub fn open(view: WeakEntity<FolderView>, dual: bool, shelf: bool, pos: Point<Pi
 }
 
 fn section(p: &Palette, title: &str) -> Div {
-    div().px_4().pt_3().pb_2().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string())
+    div()
+        .px_4()
+        .pt_3()
+        .pb_2()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.text)
+        .when(crate::i18n::is_rtl(), |d| d.text_right())
+        .child(crate::rtl::ui_text(title))
 }
 
 fn divider(p: &Palette) -> Div {
@@ -42,6 +50,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
         let r = v.read(cx);
         (r.view_mode, r.grid_style, r.layout_size(), r.filter.show_hidden, r.is_compared())
     };
+    let rtl = crate::i18n::is_rtl();
     let s = cx.global::<crate::settings::Settings>().clone();
     let weak = v.downgrade();
 
@@ -61,7 +70,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
             .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
             .when(!on, |d| d.bg(p.hover).hover(|s| s.bg(p.pressed)))
             .child(Icon::new(icon).size(px(20.)))
-            .child(label.to_string())
+            .child(crate::rtl::ui_text(label))
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |v, cx| v.set_layout(m, st, cx));
                 window.refresh();
@@ -71,6 +80,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
         .px_4()
         .gap_2()
         .justify_between()
+        .when(rtl, |d| d.flex_row_reverse())
         .child(tile("lt-details", L::List, t!("Ayrıntılar"), ViewMode::Details, GridStyle::Tiles))
         .child(tile("lt-list", L::TextAlignJustify, t!("Liste"), ViewMode::Grid, GridStyle::List))
         .child(tile("lt-cards", L::LayoutList, t!("Kartlar"), ViewMode::Grid, GridStyle::Cards))
@@ -166,7 +176,13 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
 
     // ---- switches
     let row = |label: &str, control: AnyElement| {
-        h_flex().px_4().h(px(44.)).items_center().child(div().flex_1().text_sm().child(label.to_string())).child(control)
+        h_flex()
+            .px_4()
+            .h(px(44.))
+            .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
+            .child(div().flex_1().text_sm().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(label)))
+            .child(control)
     };
     let w_hidden = weak.clone();
     let ext = s.show_extensions;

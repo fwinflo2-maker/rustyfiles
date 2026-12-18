@@ -220,7 +220,7 @@ impl Render for OverflowView {
             // wide), and each line is drawn on its own without wrapping again, so the text can neither run out at the side nor be cut at
             // the bottom, in either language.
             let empty = tray_strip::empty_panel();
-            let line = |text: &str, size: f32, height: f32, color: Hsla| div().w_full().h(px(height)).flex().justify_center().text_size(px(size)).text_color(color).whitespace_nowrap().child(text.to_string());
+            let line = |text: &str, size: f32, height: f32, color: Hsla| div().w_full().h(px(height)).flex().justify_center().text_size(px(size)).text_color(color).whitespace_nowrap().child(crate::rtl::ui_text(text));
             let (title_color, hint_color) = (look.pal.text().hsla(), look.pal.text_secondary().hsla());
             body = body.child(
                 div()

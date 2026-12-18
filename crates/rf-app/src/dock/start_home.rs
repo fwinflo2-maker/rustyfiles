@@ -76,7 +76,12 @@ fn read_recs() -> Vec<(Pick, String)> {
 }
 
 fn heading(text: &'static str, color: Hsla) -> Div {
-    div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(text)
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(color)
+        .when(crate::i18n::is_rtl(), |d| d.text_right())
+        .child(crate::rtl::ui_text(text))
 }
 
 impl StartView {
@@ -140,12 +145,14 @@ impl StartView {
     /// The search field at the top of the panel: a pill, 36 px high, with the keyboard in it. (While the island's glass has grown into
     /// the panel the field stands in the island's row instead and this room holds the header: `start_row.rs`.)
     pub(super) fn render_search_field(&mut self, pal: Palette, frost: bool) -> impl IntoElement {
+        let rtl = crate::i18n::is_rtl();
         let pill = h_flex()
             .h(px(page::SEARCH_H))
             .w_full()
             .px(px(14.))
             .gap_2()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(px(page::SEARCH_RADIUS))
             .bg(pal.field_fill().hsla())
             .border_1()
@@ -154,7 +161,7 @@ impl StartView {
             // the New Year's frost (seasonal.rs)
             .children(frost.then(|| crate::seasonal::frost(page::SEARCH_RADIUS, pal.mix < 0.5)))
             .child(Icon::new(L::Search).size(px(16.)).text_color(pal.text_secondary().hsla()))
-            .child(div().flex_1().min_w_0().text_size(px(14.)).child(crate::text_menu::input(&self.input).appearance(false)));
+            .child(div().flex_1().min_w_0().text_size(px(14.)).child(crate::rtl::selection(&self.input, px(14.), crate::text_menu::input(&self.input).appearance(false))));
         div().flex_shrink_0().px(px(page::SIDE_PAD)).pt(px(page::TOP_PAD)).child(pill)
     }
 
@@ -162,14 +169,18 @@ impl StartView {
 
     /// "Tümü" (home to all apps) or "Geri" (back): a small soft button with a chevron and a keyboard stop.
     fn page_button(&self, id: &'static str, label: &'static str, back: bool, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>, activate: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        let rtl = crate::i18n::is_rtl();
         let (hover, pressed, ring) = (pal.hover_fill().hsla(), pal.pressed_fill().hsla(), theme.accent);
         let secondary = pal.text_secondary().hsla();
+        let back_icon = if rtl { L::ChevronRight } else { L::ChevronLeft };
+        let fwd_icon = if rtl { L::ChevronLeft } else { L::ChevronRight };
         h_flex()
             .id(id)
             .h(px(28.))
             .px(px(8.))
             .gap(px(4.))
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .rounded(px(6.))
             // (room for the keyboard ring, which is the border's colour)
             .border_2()
@@ -179,9 +190,9 @@ impl StartView {
             .focus_visible(move |s| s.border_color(ring))
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(pressed))
-            .when(back, |d| d.child(Icon::new(L::ChevronLeft).size(px(12.)).text_color(secondary)))
-            .child(div().text_size(px(12.)).child(label))
-            .when(!back, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(secondary)))
+            .when(back, |d| d.child(Icon::new(back_icon).size(px(12.)).text_color(secondary)))
+            .child(div().text_size(px(12.)).child(crate::rtl::ui_text(label)))
+            .when(!back, |d| d.child(Icon::new(fwd_icon).size(px(12.)).text_color(secondary)))
             .on_click(cx.listener(move |this, _, window, cx| activate(this, window, cx)))
     }
 
@@ -235,9 +246,10 @@ impl StartView {
     }
 
     pub(super) fn render_home(&mut self, pal: Palette, theme: ThemePalette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         if !self.apps_ready {
             let text = if self.apps_failed && !self.loading { t!("Uygulama listesi okunamadı. Yeniden denemek için paneli kapatıp açın.") } else { t!("Uygulamalar yükleniyor…") };
-            return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).child(text).into_any_element();
+            return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(text))).into_any_element();
         }
         let secondary = pal.text_secondary().hsla();
         let text = pal.text().hsla();
@@ -287,7 +299,7 @@ impl StartView {
             }
         }));
         if pins == 0 && !self.overview {
-            grid = grid.child(div().h(px(44.)).flex().items_center().text_color(secondary).child(t!("Henüz sabitlenmiş uygulama yok. Bir uygulamaya sağ tıklayıp (ya da Menü tuşuna basıp) “Başlat'a sabitle”yi seçin.")));
+            grid = grid.child(div().h(px(44.)).flex().items_center().when(rtl, |d| d.justify_end().text_right()).text_color(secondary).child(crate::rtl::paragraph(crate::rtl::ui_text(t!("Henüz sabitlenmiş uygulama yok. Bir uygulamaya sağ tıklayıp (ya da Menü tuşuna basıp) “Başlat'a sabitle”yi seçin.")))));
         }
         // where the pointer is on the grid is known from its bounds of the last frame (a drag judges the slots by them)
         grid = grid.child(self.grid_probe());
@@ -322,9 +334,15 @@ impl StartView {
                 grid = grid.child(line);
             }
         }
-        // the dots at the grid's right edge, in the padding: one for each page
+        // the dots at the grid's trailing edge, in the padding: one for each page
         if layout.pages > 1 {
-            let mut dots = v_flex().absolute().right(px(-(page::SIDE_PAD - 4.0))).top_0().h_full().justify_center();
+            let mut dots = v_flex()
+                .absolute()
+                .when(!rtl, |d| d.right(px(-(page::SIDE_PAD - 4.0))))
+                .when(rtl, |d| d.left(px(-(page::SIDE_PAD - 4.0))))
+                .top_0()
+                .h_full()
+                .justify_center();
             for p in 0..layout.pages {
                 let on = p == self.grid_page;
                 dots = dots.child(
@@ -358,7 +376,7 @@ impl StartView {
             let entries: Vec<RecEntry> = self.recs.iter().take(shown_n).cloned().collect();
             let mut col = v_flex().w_full();
             for (r, pair) in entries.chunks(page::REC_COLS).enumerate() {
-                let mut line = h_flex().h(px(page::REC_ROW_H)).w_full();
+                let mut line = h_flex().h(px(page::REC_ROW_H)).w_full().when(rtl, |d| d.flex_row_reverse());
                 for (c, entry) in pair.iter().enumerate() {
                     let j = r * page::REC_COLS + c;
                     let selected = self.spot == Some(Spot::Rec(j));
@@ -376,6 +394,7 @@ impl StartView {
                             .px(px(8.))
                             .gap(px(12.))
                             .items_center()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .rounded(px(8.))
                             .cursor_pointer()
                             .when(selected, |d| d.bg(sel_fill).child(theme::selection_pill(&theme)))
@@ -385,8 +404,9 @@ impl StartView {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
+                                    .when(rtl, |d| d.text_right())
                                     .child(div().text_size(px(13.)).truncate().child(entry.pick.name.clone()))
-                                    .child(div().text_size(px(12.)).text_color(secondary).truncate().child(entry.line.clone())),
+                                    .child(div().text_size(px(12.)).text_color(secondary).truncate().child(crate::rtl::ui_text(&entry.line))),
                             )
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 if this.click_allowed() {
@@ -409,7 +429,7 @@ impl StartView {
                 }
                 col = col.child(line);
             }
-            block.child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Önerilenler"), text))).child(col).into_any_element()
+            block.child(div().h(px(page::HEAD_H)).flex().items_center().when(rtl, |d| d.justify_end()).child(heading(t!("Önerilenler"), text))).child(col).into_any_element()
         });
 
         // (an open folder stands over the page: the page fades out under it, so that the folder's glass shows the glass and not the tiles)
@@ -419,7 +439,7 @@ impl StartView {
             .px(px(PAD))
             .when(folder_open, |d| d.opacity(0.08))
             .when(!self.overview || pins > 0, |d| d
-                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Sabitlenenler"), text))
+                .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().when(rtl, |d| d.flex_row_reverse()).child(heading(t!("Sabitlenenler"), text))
                     .when(!self.overview, |h| h.child(self.page_button("start-all", t!("Tümü"), false, pal, theme, cx, |this, window, cx| this.set_page(Page::All, window, cx)))))
                 .child(grid))
             .children(recommended)
@@ -432,17 +452,19 @@ impl StartView {
     pub(super) fn render_all(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
         if !self.apps_ready {
             let text = if self.apps_failed && !self.loading { t!("Uygulama listesi okunamadı. Yeniden denemek için paneli kapatıp açın.") } else { t!("Uygulamalar yükleniyor…") };
-            return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).child(text).into_any_element();
+            return div().px(px(PAD)).text_color(pal.text_secondary().hsla()).when(crate::i18n::is_rtl(), |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(text))).into_any_element();
         }
         div().size_full().flex().flex_col().px(px(PAD)).child(self.apps_section(pal, theme, false, false, cx)).into_any_element()
     }
 
     fn apps_section(&self, pal: Palette, theme: ThemePalette, overview: bool, after_pins: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let rtl = crate::i18n::is_rtl();
         let n = self.rows.len();
         let list = uniform_list(
             "start-all-apps",
             n,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                let rtl = crate::i18n::is_rtl();
                 let pal = this.island.borrow().palette(super::super::backdrop::now_ms());
                 let theme = theme_of(pal);
                 let (hover, sel_fill) = (pal.hover_fill().hsla(), theme.selection);
@@ -455,6 +477,7 @@ impl StartView {
                             .h(px(ROW_H))
                             .flex()
                             .items_center()
+                            .when(rtl, |d| d.justify_end().text_right())
                             .px(px(10.))
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -476,12 +499,13 @@ impl StartView {
                                 .px(px(10.))
                                 .gap_3()
                                 .items_center()
+                                .when(rtl, |d| d.flex_row_reverse())
                                 .rounded(px(8.))
                                 .cursor_pointer()
                                 .when(selected, |d| d.bg(sel_fill).child(theme::selection_pill(&theme)))
                                 .when(!selected, |d| d.hover(move |s| s.bg(hover)))
                                 .child(icon)
-                                .child(div().flex_1().min_w_0().truncate().text_sm().child(app.name.clone()))
+                                .child(div().flex_1().min_w_0().truncate().text_sm().when(rtl, |d| d.text_right()).child(app.name.clone()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.click_allowed() {
                                         this.launch_app(a1.clone(), cx)
@@ -510,13 +534,14 @@ impl StartView {
             .flex_1()
             .min_h_0()
             .when(after_pins, |d| d.mt(px(page::SECTION_GAP)))
-            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(button))
+            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().when(rtl, |d| d.flex_row_reverse()).child(heading(t!("Tüm uygulamalar"), pal.text().hsla())).child(button))
             .child(div().h(px(8.)).flex_shrink_0())
             .child(list)
             .child(div().h(px(12.)).flex_shrink_0())
     }
 
     pub(super) fn render_alphabet(&self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let (hover, text, secondary) = (pal.hover_fill().hsla(), pal.text().hsla(), pal.text_secondary().hsla());
         let cells = startlist::jump_index(&self.rows, self.turkish);
         let mut grid = v_flex().items_center().w_full().py(px(16.));
@@ -537,7 +562,7 @@ impl StartView {
             grid = grid.child(row);
         }
         v_flex().size_full().px(px(PAD))
-            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().child(heading(t!("Tüm uygulamalar"), text))
+            .child(h_flex().h(px(page::HEAD_H)).flex_shrink_0().items_center().justify_between().when(rtl, |d| d.flex_row_reverse()).child(heading(t!("Tüm uygulamalar"), text))
                 .child(self.page_button("start-index-back", t!("Geri"), true, pal, theme, cx, |this, window, cx| this.close_alphabet(window, cx))))
             .child(div().id("start-alphabet").flex_1().min_h_0().overflow_y_scroll().child(grid))
             .into_any_element()
@@ -549,11 +574,12 @@ impl StartView {
     /// the island's glass has grown into the panel the panel has no bottom row of its own: the island's row is the glass's, and the same
     /// three stand in a header at the top of the panel, `start_row.rs`.)
     pub(super) fn render_footer(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let rtl = crate::i18n::is_rtl();
         let (settings_focus, power_focus) = (self.settings_focus.clone(), self.power_focus.clone());
         let power_on = self.power != PowerMenu::Closed;
         let gear = self.row_button("start-settings", L::Settings, false, &settings_focus, t!("Ayarlar"), 36.0, 18.0, 8.0, pal, theme).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         let power = self.row_button("start-power", L::Power, power_on, &power_focus, t!("Güç"), 36.0, 18.0, 8.0, pal, theme).on_click(cx.listener(|this, _, _, cx| this.toggle_power(cx)));
-        h_flex().h(px(BOTTOM_H)).flex_shrink_0().px(px(PAD)).gap_2().items_center().child(self.account(AVATAR, 14.0, 12.0, pal)).child(gear).child(power)
+        h_flex().h(px(BOTTOM_H)).flex_shrink_0().px(px(PAD)).gap_2().items_center().when(rtl, |d| d.flex_row_reverse()).child(self.account(AVATAR, 14.0, 12.0, pal)).child(gear).child(power)
     }
 }
 

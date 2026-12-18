@@ -82,7 +82,7 @@ fn category_name(c: Option<Category>) -> &'static str {
 
 impl ChooserView {
     fn new(target: Option<WeakEntity<crate::folder_view::FolderView>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Özellik ara…")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Özellik ara…"))));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
                 this.refilter(cx);
@@ -150,6 +150,7 @@ impl ChooserView {
             Some(view) => ChosenColumns::from_setting(&view.read(cx).col_prefs(cx).properties),
             None => ChosenColumns::from_setting(&cx.global::<crate::settings::Settings>().columns.properties),
         };
+        let rtl = crate::i18n::is_rtl();
         let mut out = Vec::with_capacity(range.len());
         for r in range {
             let Some(row) = self.rows.get(r).copied() else { break };
@@ -162,10 +163,11 @@ impl ChooserView {
                         .pt_2()
                         .flex()
                         .items_center()
+                        .when(rtl, |d| d.justify_end().text_right())
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_secondary)
-                        .child(category_name(c))
+                        .child(crate::rtl::ui_text(category_name(c)))
                         .into_any_element(),
                 ),
                 ChooserRow::Item(i) => {
@@ -178,6 +180,7 @@ impl ChooserView {
                             .px_3()
                             .gap_3()
                             .items_center()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .rounded(theme::RADIUS_SM)
                             .text_sm()
                             .cursor_pointer()
@@ -195,8 +198,8 @@ impl ChooserView {
                                     .when(!on, |d| d.border_color(p.text_tertiary))
                                     .when(on, |d| d.child(Icon::new(L::Check).size(px(11.)).text_color(p.accent_text))),
                             )
-                            .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(info.display.clone()))
-                            .child(div().text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(info.canonical.clone()))
+                            .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&info.display)))
+                            .child(div().text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(crate::rtl::ltr_isolate(&info.canonical)))
                             .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
                             .into_any_element(),
                     );
@@ -210,6 +213,7 @@ impl ChooserView {
 impl Render for ChooserView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let rtl = crate::i18n::is_rtl();
         let n = self.rows.len();
         let list = uniform_list("pc-list", n, cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)))
             .track_scroll(&self.scroll)
@@ -217,7 +221,7 @@ impl Render for ChooserView {
             .px_2();
         let empty = (n == 0).then(|| {
             let msg = if self.loaded { t!("Eşleşen özellik yok") } else { t!("Özellikler yükleniyor…") };
-            div().p_4().text_sm().text_color(p.text_secondary).child(msg)
+            div().p_4().text_sm().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(msg))
         });
         div()
             .id("prop-chooser-layer")
@@ -232,10 +236,12 @@ impl Render for ChooserView {
             .occlude()
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, cx| close(window, cx)))
-            .capture_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     cx.stop_propagation();
                     close(window, cx);
+                } else if matches!(ev.keystroke.key.as_str(), "left" | "right") {
+                    crate::rtl::handle_key_down(&this.input, ev, cx);
                 }
             }))
             .child(
@@ -256,18 +262,20 @@ impl Render for ChooserView {
                         v_flex()
                             .p_4()
                             .gap_3()
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t!("Sütunları seç")))
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Sütunları seç"))))
                             .child(
-                                div()
+                                h_flex()
                                     .h(px(34.))
                                     .px_2()
-                                    .flex()
+                                    .gap_2()
                                     .items_center()
+                                    .when(rtl, |d| d.flex_row_reverse())
                                     .rounded(theme::RADIUS_SM)
                                     .bg(p.content_bg)
                                     .border_1()
                                     .border_color(p.accent)
-                                    .child(crate::text_menu::input(&self.input).appearance(false).prefix(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary))),
+                                    .child(Icon::new(L::Search).size(px(14.)).flex_shrink_0().text_color(p.text_secondary))
+                                    .child(div().flex_1().min_w_0().child(crate::rtl::selection(&self.input, rems(0.875), crate::text_menu::input(&self.input).appearance(false)))),
                             ),
                     )
                     .child(list)
@@ -278,10 +286,11 @@ impl Render for ChooserView {
                             .py_3()
                             .gap_3()
                             .items_center()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .bg(p.hover)
                             .border_t_1()
                             .border_color(p.divider)
-                            .child(div().flex_1().text_xs().text_color(p.text_secondary).children(self.note.clone()))
+                            .child(div().flex_1().text_xs().text_color(p.text_secondary).when(rtl, |d| d.text_right()).children(self.note.clone().map(|n| crate::rtl::ui_text(&n))))
                             .child(
                                 div()
                                     .id("pc-done")
@@ -296,7 +305,7 @@ impl Render for ChooserView {
                                     .bg(p.accent)
                                     .text_color(p.accent_text)
                                     .hover(|s| s.opacity(0.9))
-                                    .child(t!("Bitti"))
+                                    .child(crate::rtl::ui_text(t!("Bitti")))
                                     .on_click(cx.listener(|_, _, window, cx| close(window, cx))),
                             ),
                     ),

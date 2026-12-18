@@ -721,6 +721,8 @@ pub struct Workspace {
     addr_sel: Option<usize>,
     _addr_task: Option<Task<()>>,
     search: Entity<InputState>,
+    /// Language last applied to workspace input placeholders (`address`, `search`, `filter_input`).
+    placeholder_lang: crate::i18n::Lang,
     /// The highlighted row of the previous-searches list under the empty search box (the searches,
     /// then the clear row last): the arrow keys move it and Enter takes it, as with the address
     /// completions above. It was mouse-only, so the list could not be walked from the keyboard.
@@ -1894,9 +1896,9 @@ impl Workspace {
             cx.notify()
         })
         .detach();
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Yol girin")));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Ada ya da *.pdf gibi bir kalıba göre arayın; Enter alt klasörlere de bakar")));
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Dosya adı")));
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Yol girin"))));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Ada ya da *.pdf gibi bir kalıba göre arayın; Enter alt klasörlere de bakar"))));
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(crate::rtl::ui_text(t!("Dosya adı"))));
 
         let mut subs = Vec::new();
         // Intercept before GPUI dispatches BackspaceBack or the input's delete action.
@@ -2154,6 +2156,7 @@ impl Workspace {
             addr_sel: None,
             _addr_task: None,
             search,
+            placeholder_lang: crate::i18n::active(),
             search_hist_sel: None,
             filter_bar: false,
             filter_arrow_used: false,
@@ -4964,7 +4967,9 @@ impl Workspace {
             }
             list = list.child(self.vertical_tab(i, width - 8., collapsed, hints.get(i).cloned().flatten(), popups_open, p, cx));
         }
+        let rtl = crate::i18n::is_rtl();
         let icon_button = |id: &'static str, icon: L, label: &'static str| {
+            let tip = crate::rtl::ui_text(label);
             div()
                 .id(id)
                 .role(Role::Button)
@@ -4977,21 +4982,29 @@ impl Workspace {
                 .rounded(theme::RADIUS_SM)
                 .text_color(p.text_secondary)
                 .hover(|s| s.bg(p.hover))
-                .when(!popups_open, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(label).build(w, cx)))
+                .when(!popups_open, |d| d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
                 .child(Icon::new(icon).size(px(14.)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         let search = icon_button("vtab-search", L::Search, t!("Sekmelerde ara"))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_palette(crate::command_palette::PaletteMode::Tabs, window, cx)));
+        let collapse_icon = if rtl {
+            if collapsed { L::PanelRight } else { L::PanelRightClose }
+        } else if collapsed {
+            L::PanelLeftOpen
+        } else {
+            L::PanelLeftClose
+        };
         let collapse = icon_button(
             "vtab-collapse",
-            if collapsed { L::PanelLeftOpen } else { L::PanelLeftClose },
+            collapse_icon,
             if collapsed { t!("Sekme sütununu aç") } else { t!("Sekme sütununu daralt") },
         )
         .on_click(cx.listener(move |_, _, _, cx| {
             crate::settings::update(cx, |s| s.vertical_tabs_collapsed = !collapsed);
         }));
-        let header = h_flex().flex_shrink_0().h(theme::titlebar_h()).px_1().gap_1().items_center().child(search).child(div().flex_1()).child(collapse);
+        let header = h_flex().flex_shrink_0().h(theme::titlebar_h()).px_1().gap_1().items_center().when(rtl, |d| d.flex_row_reverse()).child(search).child(div().flex_1()).child(collapse);
+        let new_tab_tip = crate::rtl::ui_text(t!("Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler"));
         let new_tab = h_flex()
             .id("vtab-new")
             .role(Role::Button)
@@ -5002,16 +5015,17 @@ impl Workspace {
             .mx_1()
             .mb_1()
             .items_center()
+            .when(rtl && !collapsed, |d| d.flex_row_reverse())
             .rounded(theme::RADIUS_SM)
             .text_color(p.text_secondary)
             .hover(|s| s.bg(p.hover))
             .when(!popups_open, |d| {
-                d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler")).build(w, cx))
+                d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(new_tab_tip.clone()).build(w, cx))
             })
             .when(collapsed, |d| d.justify_center())
             .when(!collapsed, |d| d.px_2().gap_2())
             .child(Icon::new(L::Plus).size(px(14.)))
-            .when(!collapsed, |d| d.child(t!("Yeni sekme")))
+            .when(!collapsed, |d| d.child(crate::rtl::ui_text(t!("Yeni sekme"))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.open_new_tab(window, cx)))
             // a right click lists every tab, to find one among many (discussion 1101), as the strip's "+" does
@@ -5030,12 +5044,13 @@ impl Workspace {
             .flex()
             .flex_col()
             .bg(p.titlebar_bg)
-            .border_r_1()
+            .when(!rtl, |d| d.border_r_1())
+            .when(rtl, |d| d.border_l_1())
             .border_color(p.divider)
             .child(header)
             .child(new_tab)
             .child(list)
-            .child(resize_handle("vtab-resize", ResizeVtabs, false))
+            .child(resize_handle("vtab-resize", ResizeVtabs, rtl))
             .into_any_element()
     }
 
@@ -5100,6 +5115,7 @@ impl Workspace {
             pinned,
             pill: size(px(width), px(VTAB_ROW_H)),
         };
+        let rtl = crate::i18n::is_rtl();
         let accent = p.accent;
         let drop_bg = p.selection;
         h_flex()
@@ -5112,6 +5128,7 @@ impl Workspace {
             .h(px(VTAB_ROW_H))
             .w(px(width))
             .items_center()
+            .when(rtl && !collapsed, |d| d.flex_row_reverse())
             .rounded(theme::RADIUS_SM)
             .text_sm()
             .when(collapsed, |d| d.justify_center())
@@ -5131,6 +5148,7 @@ impl Workspace {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        .when(rtl, |d| d.text_right())
                         .when(path_title.is_some(), |d| d.text_xs())
                         .map(|d| match hint.clone() {
                             // the name first, the telling folder after it in a lighter colour; the name gives way last
@@ -10129,6 +10147,16 @@ impl Render for Workspace {
                     .into_any_element(),
             );
         }
+        let lang_now = crate::i18n::active();
+        if self.placeholder_lang != lang_now {
+            self.placeholder_lang = lang_now;
+            let addr_ph = crate::rtl::ui_text(t!("Yol girin"));
+            let search_ph = crate::rtl::ui_text(t!("Ada ya da *.pdf gibi bir kalıba göre arayın; Enter alt klasörlere de bakar"));
+            let filter_ph = crate::rtl::ui_text(t!("Dosya adı"));
+            self.address.update(cx, |s, cx| s.set_placeholder(addr_ph, window, cx));
+            self.search.update(cx, |s, cx| s.set_placeholder(search_ph, window, cx));
+            self.filter_input.update(cx, |s, cx| s.set_placeholder(filter_ph, window, cx));
+        }
         let frame_key = (p.dark, window.appearance());
         if self.frame_dark != Some(frame_key) {
             self.frame_dark = Some(frame_key);
@@ -10270,7 +10298,7 @@ impl Render for Workspace {
                 .absolute()
                 .top_0()
                 .when(!rtl, |d| d.left_0().border_r_1().rounded_r(theme::RADIUS))
-                .when(rtl, |d| d.right_0().border_l_1().rounded_l(theme::RADIUS))
+                .when(rtl, |d| d.right_0().border_l_1().rounded_l(theme::RADIUS).flex().justify_end())
                 .h_full()
                 .w(px(full_w))
                 // (the sidebar inside keeps its full width while the panel's own width moves: nothing in it is laid out anew)
@@ -11116,35 +11144,57 @@ impl Render for Workspace {
                             let full_w = self.sidebar_w;
                             let opening = peek_wanted;
                             let serial = self.rail_peek_serial;
-                            let clip_box = div().id("content-peek-clip").absolute().top_0().bottom_0().right_0().overflow_hidden();
-                            let inner_box = h_flex().id("content-peek-inner").absolute().top_0().bottom_0().right_0().child(content_card);
+                            let clip_box = div()
+                                .id("content-peek-clip")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .when(!rtl, |d| d.right_0())
+                                .when(rtl, |d| d.left_0())
+                                .overflow_hidden();
+                            let inner_box = h_flex()
+                                .id("content-peek-inner")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .when(!rtl, |d| d.right_0())
+                                .when(rtl, |d| d.left_0())
+                                .child(content_card);
                             // Clip the overlapped strip of the content card so HyperGlass shows cleanly behind the translucent peek panel
                             // instead of text/lenses bleeding through, without changing the content card's layout width.
                             let clipped = if crate::settings::animations() {
                                 let (ms, bounce) = if opening { (RAIL_OUT_MS, RAIL_BOUNCE) } else { (RAIL_IN_MS, 0.0) };
-                                let inner_el = inner_box.left_0().with_animation(
-                                    ("content-peek-inner", serial as usize),
-                                    Animation::new(std::time::Duration::from_millis(ms)).with_easing(move |t| rf_win::dock::spring::curve_with(t, bounce)),
-                                    move |el, t| {
-                                        let shown = if opening { t } else { 1.0 - t };
-                                        el.left(px(-rail_peek_overlap(full_w, shown)))
-                                    },
-                                );
+                                let inner_el = inner_box
+                                    .when(!rtl, |d| d.left_0())
+                                    .when(rtl, |d| d.right_0())
+                                    .with_animation(
+                                        ("content-peek-inner", serial as usize),
+                                        Animation::new(std::time::Duration::from_millis(ms)).with_easing(move |t| rf_win::dock::spring::curve_with(t, bounce)),
+                                        move |el, t| {
+                                            let shown = if opening { t } else { 1.0 - t };
+                                            let shift = px(-rail_peek_overlap(full_w, shown));
+                                            if rtl { el.right(shift) } else { el.left(shift) }
+                                        },
+                                    );
                                 clip_box
-                                    .left_0()
+                                    .when(!rtl, |d| d.left_0())
+                                    .when(rtl, |d| d.right_0())
                                     .child(inner_el)
                                     .with_animation(
                                         ("content-peek-clip", serial as usize),
                                         Animation::new(std::time::Duration::from_millis(ms)).with_easing(move |t| rf_win::dock::spring::curve_with(t, bounce)),
                                         move |el, t| {
                                             let shown = if opening { t } else { 1.0 - t };
-                                            el.left(px(rail_peek_overlap(full_w, shown)))
+                                            let inset = px(rail_peek_overlap(full_w, shown));
+                                            if rtl { el.right(inset) } else { el.left(inset) }
                                         },
                                     )
                                     .into_any_element()
                             } else {
                                 let overlap = rail_peek_overlap(full_w, 1.0);
-                                clip_box.left(px(overlap)).child(inner_box.left(px(-overlap))).into_any_element()
+                                let inner_el = if rtl { inner_box.right(px(-overlap)) } else { inner_box.left(px(-overlap)) };
+                                let clip_el = if rtl { clip_box.right(px(overlap)) } else { clip_box.left(px(overlap)) };
+                                clip_el.child(inner_el).into_any_element()
                             };
                             div().flex_1().min_w_0().h_full().relative().child(clipped).into_any_element()
                         } else {
@@ -11167,10 +11217,15 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
+                        .when(rtl, |d| d.flex_row_reverse())
                         // (h_flex centers its children; the column of bars and the file list must take the row's height)
                         .items_stretch()
                         .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeVtabs>, _, cx| {
-                            let w = f32::from(e.event.position.x - e.bounds.left());
+                            let w = if crate::i18n::is_rtl() {
+                                f32::from(e.bounds.right() - e.event.position.x)
+                            } else {
+                                f32::from(e.event.position.x - e.bounds.left())
+                            };
                             this.set_vertical_tabs_width(w, cx);
                         }))
                         .child(rail)

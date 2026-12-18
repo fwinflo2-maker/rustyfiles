@@ -217,13 +217,15 @@ fn facts(size: u64, is_dir: bool, time: Option<SystemTime>) -> String {
 }
 
 fn side(p: &Palette, title: &str, size: u64, is_dir: bool, time: Option<SystemTime>, newer: bool) -> Div {
+    let rtl = crate::i18n::is_rtl();
     h_flex()
         .gap_1()
+        .when(rtl, |d| d.flex_row_reverse())
         .text_xs()
         .text_color(p.text_secondary)
-        .child(div().w(px(56.)).flex_shrink_0().child(title.to_string()))
-        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(facts(size, is_dir, time)))
-        .when(newer, |d| d.child(div().flex_shrink_0().px_1().rounded(px(3.)).bg(p.hover).text_color(p.accent).child(t!("daha yeni"))))
+        .child(div().w(px(56.)).flex_shrink_0().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(title)))
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&facts(size, is_dir, time))))
+        .when(newer, |d| d.child(div().flex_shrink_0().px_1().rounded(px(3.)).bg(p.hover).text_color(p.accent).child(crate::rtl::ui_text(t!("daha yeni")))))
 }
 
 fn newer_flags(c: &Conflict) -> (bool, bool) {
@@ -248,6 +250,7 @@ impl ConflictView {
                 (None, _) => (t!("Her dosya için seç…"), t!("Boyutları ve tarihleri karşılaştırarak")),
             }
         };
+        let rtl = crate::i18n::is_rtl();
         let mut col = v_flex().px_4().gap_1();
         for (ix, (r, icon)) in BIG.iter().enumerate() {
             // "choose for each" only makes sense for several
@@ -263,6 +266,7 @@ impl ConflictView {
                     .py_2p5()
                     .gap_3()
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .rounded(theme::RADIUS_SM)
                     .border_1()
                     .border_color(if on { p.border } else { gpui_kit::transparent_black() })
@@ -276,10 +280,11 @@ impl ConflictView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                            .child(div().text_xs().text_color(p.text_secondary).child(desc)),
+                            .when(rtl, |d| d.text_right())
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(crate::rtl::ui_text(title)))
+                            .child(div().w_full().text_xs().text_color(p.text_secondary).child(crate::rtl::paragraph(crate::rtl::ui_text(desc)))),
                     )
-                    .when(r.is_none(), |d| d.child(Icon::new(L::ChevronRight).size(px(14.)).text_color(p.text_secondary)))
+                    .when(r.is_none(), |d| d.child(Icon::new(if rtl { L::ChevronLeft } else { L::ChevronRight }).size(px(14.)).text_color(p.text_secondary)))
                     .on_hover(cx.listener(move |v, on: &bool, _, cx| {
                         if *on && v.hl != ix {
                             v.hl = ix;
@@ -294,6 +299,7 @@ impl ConflictView {
 
     /// One row per item with its own answer.
     fn render_each(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rtl = crate::i18n::is_rtl();
         let me = cx.entity();
         let mut rows = v_flex().id("conflict-list").flex_1().min_h_0().overflow_y_scroll().gap_1().px_4();
         for (i, c) in self.list.iter().take(SHOWN).enumerate() {
@@ -308,6 +314,7 @@ impl ConflictView {
                     .py_2()
                     .gap_3()
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .rounded(theme::RADIUS_SM)
                     .bg(p.content_bg)
                     .child(Icon::new(if c.src_dir { L::Folder } else { L::File }).size(px(18.)).text_color(p.text_secondary))
@@ -316,6 +323,7 @@ impl ConflictView {
                             .flex_1()
                             .min_w_0()
                             .gap(px(2.))
+                            .when(rtl, |d| d.text_right())
                             .child(div().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
                             .child(side(p, t!("Gelen"), c.src_size, c.src_dir, c.src_time, src_newer))
                             .child(side(p, t!("Hedefte"), c.dst_size, c.dst_dir, c.dst_time, dst_newer)),
@@ -338,7 +346,8 @@ impl ConflictView {
             );
         }
         if self.list.len() > SHOWN {
-            rows = rows.child(div().px_3().py_2().text_xs().text_color(p.text_secondary).child(format!("+{} · {}", self.list.len() - SHOWN, t!("diğerlerinde ikisi de tutulur"))));
+            let more = format!("+{} · {}", self.list.len() - SHOWN, t!("diğerlerinde ikisi de tutulur"));
+            rows = rows.child(div().px_3().py_2().text_xs().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&more)));
         }
         rows
     }
@@ -362,17 +371,19 @@ fn button(p: &Palette, id: &'static str, text: &'static str, primary: bool) -> S
         .when(!primary, |d| d.border_1().border_color(p.border))
         .when(primary, |d| d.hover(|s| p.dialog_primary_hover(s)).active(|s| s.bg(p.dialog_colored_button(p.accent, true))))
         .when(!primary, |d| d.hover(|s| s.bg(p.dialog_button_hover())).active(|s| s.bg(p.dialog_button_pressed())))
-        .child(text)
+        .child(crate::rtl::ui_text(text))
 }
 
 impl Render for ConflictView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        let rtl = crate::i18n::is_rtl();
         let n = self.list.len();
         let place = |c: Option<&Conflict>, dst: bool| {
             c.and_then(|c| if dst { c.dst.parent() } else { c.src.parent() }).map(rf_core::history::display_name).unwrap_or_default()
         };
-        let route = format!("{} → {}", place(self.list.first(), false), place(self.list.first(), true));
+        let arrow = if rtl { "←" } else { "→" };
+        let route = format!("{} {arrow} {}", place(self.list.first(), false), place(self.list.first(), true));
         let title = if n == 1 { t!("Bu ad hedefte zaten var").to_string() } else { format!("{} {}", n, t!("öğe hedefte zaten var")) };
 
         // a single clash: both versions side by side under the title
@@ -387,6 +398,7 @@ impl Render for ConflictView {
                 .py_2()
                 .gap_3()
                 .items_center()
+                .when(rtl, |d| d.flex_row_reverse())
                 .rounded(theme::RADIUS_SM)
                 .bg(p.content_bg)
                 .child(Icon::new(if c.src_dir { L::Folder } else { L::File }).size(px(22.)).text_color(p.text_secondary))
@@ -395,6 +407,7 @@ impl Render for ConflictView {
                         .flex_1()
                         .min_w_0()
                         .gap(px(2.))
+                        .when(rtl, |d| d.text_right())
                         .child(div().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
                         .child(side(&p, t!("Gelen"), c.src_size, c.src_dir, c.src_time, src_newer))
                         .child(side(&p, t!("Hedefte"), c.dst_size, c.dst_dir, c.dst_time, dst_newer)),
@@ -406,6 +419,7 @@ impl Render for ConflictView {
         let footer = if self.each {
             h_flex()
                 .gap_2()
+                .when(rtl, |d| d.flex_row_reverse())
                 .child(
                     button(&p, "cf-back", t!("Geri"), false).on_click(cx.listener(|v, _, _, cx| {
                         v.each = false;
@@ -422,6 +436,7 @@ impl Render for ConflictView {
             h_flex()
                 .gap_2()
                 .items_center()
+                .when(rtl, |d| d.flex_row_reverse())
                 .child(
                     div()
                         .id("cf-newer")
@@ -429,7 +444,7 @@ impl Render for ConflictView {
                         .text_color(p.accent)
                         .cursor_pointer()
                         .hover(|s| s.underline())
-                        .child(t!("Yalnızca daha yenileri değiştir"))
+                        .child(crate::rtl::ui_text(t!("Yalnızca daha yenileri değiştir")))
                         .on_click(cx.listener(|v, _, window, cx| v.newer(window, cx))),
                 )
                 .child(div().flex_1())
@@ -465,8 +480,9 @@ impl Render for ConflictView {
                             .pt_6()
                             .pb_4()
                             .gap_1()
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_sm().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(route)),
+                            .when(rtl, |d| d.text_right())
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(&title)))
+                            .child(div().text_sm().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::ui_text(&route))),
                     )
                     .children(single)
                     .child(v_flex().min_h_0().flex_1().child(body))

@@ -247,7 +247,12 @@ impl StartView {
                     }
                     true
                 }
-                "escape" | "left" => {
+                "escape" => {
+                    self.pane_cursor = None;
+                    cx.notify();
+                    true
+                }
+                k if k == if crate::i18n::is_rtl() { "right" } else { "left" } => {
                     self.pane_cursor = None;
                     cx.notify();
                     true
@@ -371,7 +376,7 @@ impl StartView {
                     sub.extend(self.detail.version.clone());
                     (item.title.clone().into(), picture, Some(sub.join(" · ")))
                 }
-                Target::Url { url } => (item.title.clone().into(), glyph(L::Globe), Some(url.clone())),
+                Target::Url { url } => (item.title.clone().into(), glyph(L::Globe), Some(crate::rtl::ltr_isolate(url))),
                 Target::Web { query } => (
                     format!("\u{201c}{query}\u{201d} {}", t!("için webde ara")).into(),
                     glyph(L::Search),
@@ -405,6 +410,7 @@ impl StartView {
         let acts = pane::actions(kind, self.pane_facts(&entry));
         let cursor = self.pane_cursor;
 
+        let rtl = crate::i18n::is_rtl();
         let mut col = v_flex().w_full().px(px(14.)).pt(px(20.)).pb(px(12.));
         col = col.child(
             v_flex()
@@ -412,21 +418,23 @@ impl StartView {
                 .gap(px(4.))
                 .pb(px(14.))
                 .child(div().size(px(pane::ICON)).mb(px(6.)).flex().items_center().justify_center().child(picture))
-                .child(div().w_full().px(px(6.)).text_center().text_base().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(title))
-                .when_some(sub, |d, s| d.child(div().w_full().px(px(6.)).text_center().text_xs().text_color(secondary).line_clamp(3).child(s))),
+                .child(div().w_full().px(px(6.)).text_center().text_base().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(crate::rtl::ui_text(&title)))
+                .when_some(sub, |d, s| d.child(div().w_full().px(px(6.)).text_center().text_xs().text_color(secondary).line_clamp(3).child(crate::rtl::ui_text(&s)))),
         );
         let info = self.pane_info(&entry);
         if !info.is_empty() {
             let mut block = v_flex().w_full().px(px(10.)).pb(px(10.)).gap(px(3.));
-            for (label, value) in info {
+            for (idx, (label, value)) in info.into_iter().enumerate() {
+                let display = if idx == 0 { crate::rtl::ltr_isolate(&value) } else { crate::rtl::ui_text(&value) };
                 block = block.child(
                     h_flex()
                         .w_full()
                         .gap(px(8.))
                         .items_start()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .text_xs()
-                        .child(div().w(px(104.)).flex_shrink_0().text_color(secondary).child(label))
-                        .child(div().flex_1().min_w_0().line_clamp(2).child(value)),
+                        .child(div().w(px(104.)).flex_shrink_0().text_color(secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(label)))
+                        .child(div().flex_1().min_w_0().line_clamp(2).when(rtl, |d| d.text_right()).child(display)),
                 );
             }
             col = col.child(block);
@@ -444,6 +452,7 @@ impl StartView {
                     .px(px(10.))
                     .gap(px(10.))
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .rounded(px(8.))
                     .cursor_pointer()
                     .when(on, |d| d.bg(sel_fill))
@@ -451,8 +460,8 @@ impl StartView {
                     .when(!on && i == 0, |d| d.bg(hover))
                     .when(!on, |d| d.hover(move |s| s.bg(sel_fill)))
                     .child(Icon::new(icon).size(px(16.)).flex_shrink_0().text_color(if i == 0 { pal.text().hsla() } else { secondary }))
-                    .child(div().flex_1().min_w_0().text_sm().truncate().when(i == 0, |d| d.font_weight(FontWeight::MEDIUM)).child(label))
-                    .when_some(pane::shortcut(act), |d, keys| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(keys)))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().when(rtl, |d| d.text_right()).when(i == 0, |d| d.font_weight(FontWeight::MEDIUM)).child(crate::rtl::ui_text(label)))
+                    .when_some(pane::shortcut(act), |d, keys| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(crate::rtl::ltr_isolate(keys))))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pane_do(act, cx))),
             );
         }
@@ -460,7 +469,7 @@ impl StartView {
         let mut row = acts.len();
         for (heading, e) in self.pane_jump() {
             if let Some(h) = heading {
-                col = col.child(div().px(px(10.)).pt(px(14.)).pb(px(4.)).text_xs().text_color(secondary).child(h));
+                col = col.child(div().px(px(10.)).pt(px(14.)).pb(px(4.)).text_xs().text_color(secondary).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&h)));
             }
             let on = cursor == Some(row);
             let picture = match &e.icon {
@@ -475,12 +484,13 @@ impl StartView {
                     .px(px(10.))
                     .gap(px(10.))
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .rounded(px(8.))
                     .cursor_pointer()
                     .when(on, |d| d.bg(sel_fill))
                     .when(!on, |d| d.hover(move |s| s.bg(hover)))
                     .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(picture))
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(e.title.clone()))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().when(rtl, |d| d.text_right()).child(e.title.clone()))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pane_run_jump(action.clone(), cx))),
             );
             row += 1;

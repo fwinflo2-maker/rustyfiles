@@ -742,6 +742,7 @@ impl Render for MenuView {
         if !frame.done {
             window.request_animation_frame();
         }
+        let rtl = crate::i18n::is_rtl();
         let (hover, pressed, text, line) = (pal.hover_fill().hsla(), pal.pressed_fill().hsla(), pal.text().hsla(), pal.separator().hsla());
         let field = pal.field_fill().hsla();
 
@@ -756,6 +757,7 @@ impl Render for MenuView {
                     col = col.child(
                         h_flex()
                             .id(("sys", i))
+                            .when(rtl, |d| d.flex_row_reverse())
                             .h(px(ROW_H))
                             .flex_shrink_0()
                             .px(px(10.))
@@ -765,7 +767,7 @@ impl Render for MenuView {
                             .cursor_pointer()
                             .when(self.hot == i, move |d| d.bg(hover))
                             .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(Icon::new(row.icon).size(px(16.)).text_color(text)))
-                            .child(div().flex_1().min_w_0().truncate().child(row.label))
+                            .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(if rtl { crate::rtl::ui_text(row.label) } else { row.label.to_string() }))
                             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                                 if *on && this.hot != i {
                                     this.hot = i;
@@ -782,6 +784,7 @@ impl Render for MenuView {
                 col = col.child(
                     h_flex()
                         .id("sys-power-back")
+                        .when(rtl, |d| d.flex_row_reverse())
                         .h(px(ROW_H))
                         .flex_shrink_0()
                         .px(px(10.))
@@ -790,8 +793,8 @@ impl Render for MenuView {
                         .rounded(px(8.))
                         .cursor_pointer()
                         .when(self.power_hi == 0, move |d| d.bg(hover))
-                        .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(Icon::new(L::ArrowLeft).size(px(16.)).text_color(text)))
-                        .child(div().flex_1().min_w_0().truncate().child(t!("Geri")))
+                        .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(Icon::new(if rtl { L::ArrowRight } else { L::ArrowLeft }).size(px(16.)).text_color(text)))
+                        .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(if rtl { crate::rtl::ui_text(t!("Geri")) } else { t!("Geri").to_string() }))
                         .on_hover(cx.listener(|this, on: &bool, _, cx| {
                             if *on && this.power_hi != 0 {
                                 this.power_hi = 0;
@@ -806,6 +809,7 @@ impl Render for MenuView {
                     col = col.child(
                         h_flex()
                             .id(("sys-power", i))
+                            .when(rtl, |d| d.flex_row_reverse())
                             .h(px(ROW_H))
                             .flex_shrink_0()
                             .px(px(10.))
@@ -815,7 +819,7 @@ impl Render for MenuView {
                             .cursor_pointer()
                             .when(self.power_hi == hi_ix, move |d| d.bg(hover))
                             .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(Icon::new(power_icon(action)).size(px(16.)).text_color(text)))
-                            .child(div().flex_1().min_w_0().truncate().child(power_label(action)))
+                            .child(div().flex_1().min_w_0().truncate().when(rtl, |d| d.text_right()).child(if rtl { crate::rtl::ui_text(power_label(action)) } else { power_label(action).to_string() }))
                             .on_hover(cx.listener(move |this, on: &bool, _, cx| {
                                 if *on && this.power_hi != hi_ix {
                                     this.power_hi = hi_ix;
@@ -842,7 +846,7 @@ impl Render for MenuView {
                         .bg(if hot { pressed } else { field })
                         .when(faint, |d| d.opacity(0.45))
                         .when(!faint, |d| d.cursor_pointer().hover(move |s| s.bg(pressed)))
-                        .child(label)
+                        .child(if rtl { crate::rtl::ui_text(label) } else { label.to_string() })
                         .on_click(cx.listener(move |this, _, window, cx| this.answer_power(yes, window, cx)))
                 };
                 let no_button = answer("sys-power-no", t!("Hayır"), false, !yes_on, false, cx);
@@ -854,9 +858,9 @@ impl Render for MenuView {
                     .justify_center()
                     .opacity(frame.opacity)
                     .mt(px(frame.drop_px))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(power_label(action)))
-                    .child(div().text_sm().child(t!("Emin misiniz?")))
-                    .child(h_flex().gap_2().mt(px(4.)).child(no_button).child(yes_button))
+                    .child(div().when(rtl, |d| d.text_right()).text_sm().font_weight(FontWeight::SEMIBOLD).child(if rtl { crate::rtl::ui_text(power_label(action)) } else { power_label(action).to_string() }))
+                    .child(div().when(rtl, |d| d.text_right()).text_sm().child(if rtl { crate::rtl::ui_text(t!("Emin misiniz?")) } else { t!("Emin misiniz?").to_string() }))
+                    .child(h_flex().when(rtl, |d| d.flex_row_reverse()).gap_2().mt(px(4.)).child(no_button).child(yes_button))
                     .into_any_element()
             }
         };

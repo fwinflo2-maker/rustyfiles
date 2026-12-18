@@ -68,6 +68,7 @@ impl Render for RowDrag {
 /// A small square button with an arrow; `run` is `None` at the end of the list (drawn faint, nothing to click) and while the Dock is off.
 fn arrow(id: SharedString, p: &Palette, icon: L, tip: &'static str, run: Option<Box<dyn Fn(&mut App)>>) -> AnyElement {
     let pressed = p.pressed;
+    let tip = crate::rtl::ui_text(tip);
     let base = div().id(id).size(px(28.)).flex().items_center().justify_center().rounded(crate::theme::RADIUS_SM).child(Icon::new(icon).size(px(14.)).text_color(p.text));
     match run {
         Some(run) => base
@@ -75,7 +76,7 @@ fn arrow(id: SharedString, p: &Palette, icon: L, tip: &'static str, run: Option<
             // Tab reaches the arrow, Enter / Space presses it
             .tab_index(0)
             .hover(move |s| s.bg(pressed))
-            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .on_click(move |_, _, cx| run(cx))
             .into_any_element(),
         None => base.opacity(0.3).into_any_element(),
@@ -85,6 +86,7 @@ fn arrow(id: SharedString, p: &Palette, icon: L, tip: &'static str, run: Option<
 /// The card. `live`: the Dock runs (its switch is on); otherwise the card is dimmed and nothing in it can be clicked, like the page's
 /// other settings that need the Dock (the page adds the line that says why).
 pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
+    let rtl = crate::i18n::is_rtl();
     let order = status_order::order(&s.dock_status_order);
     let last = order.len() - 1;
     // (the battery's row only on a machine that has a battery; the others keep their places in the whole order)
@@ -101,7 +103,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             .id(SharedString::from(format!("dock-status-row-{key}")))
             .when(live, |d| {
                 // drag a row onto another: it takes that row's place (the mark is under the row when it comes from above, over it otherwise)
-                d.on_drag(RowDrag { which, ix: i, title: name(which).into() }, |d: &RowDrag, _, _, cx| cx.new(|_| d.clone()))
+                d.on_drag(RowDrag { which, ix: i, title: crate::rtl::ui_text(name(which)).into() }, |d: &RowDrag, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<RowDrag>(move |s, d: &RowDrag, _, _| if d.ix < i { s.border_b_2().border_color(accent) } else if d.ix > i { s.border_t_2().border_color(accent) } else { s })
                     .on_drop(move |d: &RowDrag, _, cx| {
                         let dragged = d.which;
@@ -109,14 +111,14 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
                     })
             })
             .h(px(44.))
-            .pl(px(50.))
-            .pr_4()
+            .when(!rtl, |d| d.pl(px(50.)).pr_4())
+            .when(rtl, |d| d.pr(px(50.)).pl_4().flex_row_reverse())
             .gap_3()
             .items_center()
             .border_t_1()
             .border_color(p.border)
             .child(Icon::new(icon(which)).size(px(16.)).flex_shrink_0().text_color(if shown { p.text } else { p.text_secondary }))
-            .child(div().flex_1().min_w_0().text_sm().text_color(if shown { p.text } else { p.text_secondary }).child(name(which)))
+            .child(div().flex_1().min_w_0().text_sm().when(rtl, |d| d.text_right()).text_color(if shown { p.text } else { p.text_secondary }).child(crate::rtl::ui_text(name(which))))
             .child(arrow(SharedString::from(format!("dock-status-up-{key}")), p, L::ArrowUp, t!("Yukarı taşı"), step(-1)))
             .child(arrow(SharedString::from(format!("dock-status-down-{key}")), p, L::ArrowDown, t!("Aşağı taşı"), step(1)))
             .child(switch(SharedString::from(format!("dock-status-shown-{key}")), p, shown, move |_, cx| {

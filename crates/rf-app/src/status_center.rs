@@ -2212,6 +2212,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
     if !o.open || !o.in_window {
         return None;
     }
+    let rtl = crate::i18n::is_rtl();
     let any_finished = o.ops.iter().any(|x| x.phase != OpPhase::Running);
     let mut list = v_flex().gap_1();
     // newest first
@@ -2229,7 +2230,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
             .justify_center()
             .text_sm()
             .text_color(p.text_secondary)
-            .child(t!("Devam eden dosya işlemleri yok"))
+            .child(crate::rtl::ui_text(t!("Devam eden dosya işlemleri yok")))
             .into_any_element()
     } else {
         div().id("sc-list").max_h(px(460.)).overflow_y_scroll().child(list).into_any_element()
@@ -2255,7 +2256,8 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
                     .id("sc-flyout")
                     .absolute()
                     .top(top)
-                    .right(px(8.))
+                    .when(!rtl, |d| d.right(px(8.)))
+                    .when(rtl, |d| d.left(px(8.)))
                     .w(px(400.))
                     .p_1()
                     .rounded(theme::RADIUS)
@@ -2270,7 +2272,8 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
                             .pt_2()
                             .pb_2()
                             .items_center()
-                            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Durum Merkezi")))
+                            .when(rtl, |d| d.flex_row_reverse())
+                            .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Durum Merkezi"))))
                             .child(
                                 div()
                                     .id("sc-clear")
@@ -2286,7 +2289,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
                                             .active(|s| s.bg(p.pressed))
                                             .on_click(move |_, _, cx| clear_e.update(cx, |o, cx| o.clear_finished(cx)))
                                     })
-                                    .child(t!("Tamamlananları temizle")),
+                                    .child(crate::rtl::ui_text(t!("Tamamlananları temizle"))),
                             ),
                     )
                     .children(update)
@@ -2325,6 +2328,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
         OpPhase::Cancelled => (t!("İptal edildi").to_string(), p.text_secondary, L::CircleSlash),
         OpPhase::Failed(e) => (format!("{} {}", t!("Hata:"), crate::i18n::td(e)), p.danger, L::CircleAlert),
     };
+    let rtl = crate::i18n::is_rtl();
     let icon_color = match &op.phase {
         OpPhase::Running => p.accent,
         OpPhase::Done => gpui_kit::rgb(0x30D158).into(),
@@ -2337,6 +2341,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
         .px_3()
         .py_2()
         .items_start()
+        .when(rtl, |d| d.flex_row_reverse())
         .rounded(theme::RADIUS_SM)
         .hover(|s| s.bg(p.hover))
         .child(div().pt(px(2.)).child(Icon::new(icon).size(px(16.)).text_color(icon_color)))
@@ -2345,6 +2350,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                 .flex_1()
                 .min_w_0()
                 .gap_1()
+                .when(rtl, |d| d.text_right())
                 // two lines and the whole text under the pointer: one line cut "Moving: a.txt + 1 more → Ne…" before the folder it
                 // goes to, and nothing showed the rest (issue 296)
                 .child({
@@ -2365,7 +2371,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                                 });
                             }
                         })
-                        .child(op.title.clone())
+                        .child(crate::rtl::ui_text(&op.title))
                 })
                 .when(ops.read(cx).is_expanded(op.id), |d| {
                     d.child(render_names(&op.names, &p))
@@ -2385,11 +2391,12 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                 .child(
                     h_flex()
                         .gap_2()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .text_xs()
                         .text_color(p.text_secondary)
-                        .child(div().flex_shrink_0().text_color(color).child(status))
+                        .child(div().flex_shrink_0().text_color(color).child(crate::rtl::ui_text(&status)))
                         .children(op.current.clone().filter(|_| running).map(|c| {
-                            div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(c)
+                            div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(rtl, |d| d.text_right()).child(c)
                         }))
                         .children(op.action.as_ref().filter(|_| !running || op.live).map(|(label, run)| {
                             let run = run.clone();
@@ -2405,12 +2412,13 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                                 .cursor_pointer()
                                 .hover(|s| s.bg(p.pressed))
                                 .tab_index(0)
-                                .child(label.clone())
+                                .child(crate::rtl::ui_text(label))
                                 .on_click(move |_, _, cx| run(cx))
                         })),
                 ),
         )
         .when(running, |d| {
+            let pause_tip = crate::rtl::ui_text(if is_paused { t!("Devam et") } else { t!("Duraklat") });
             d.child(
                 div()
                     .id(("op-pause", op.id as usize))
@@ -2421,7 +2429,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     .justify_center()
                     .rounded(theme::RADIUS_SM)
                     .text_color(p.text_secondary)
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(if is_paused { t!("Devam et") } else { t!("Duraklat") }).build(w, cx))
+                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(pause_tip.clone()).build(w, cx))
                     .hover(|s| s.bg(p.pressed))
                     .child(Icon::new(if is_paused { L::Play } else { L::Pause }).size(px(12.)))
                     .on_click({
@@ -3125,6 +3133,7 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
     } else {
         (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string())
     };
+    let rtl = crate::i18n::is_rtl();
     Some(
         div()
             .absolute()
@@ -3137,8 +3146,8 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
                 h_flex()
                     .id("update-toast")
                     .gap_3()
-                    .pl_4()
-                    .pr_2()
+                    .when(!rtl, |d| d.pl_4().pr_2())
+                    .when(rtl, |d| d.pr_4().pl_2().flex_row_reverse())
                     .py_2()
                     .items_center()
                     .rounded(theme::RADIUS)
@@ -3153,13 +3162,15 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
                     .child(Icon::new(sign).size(px(16.)).text_color(edge))
                     .child(
                         v_flex()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().text_xs().text_color(p.text_secondary).child(line)),
+                            .when(rtl, |d| d.text_right())
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(&title)))
+                            .child(div().text_xs().text_color(p.text_secondary).child(crate::rtl::ui_text(&line))),
                     )
                     .child(
                         div()
                             .id("update-toast-restart")
-                            .ml_2()
+                            .when(!rtl, |d| d.ml_2())
+                            .when(rtl, |d| d.mr_2())
                             .px_3()
                             .py_1p5()
                             .rounded(theme::RADIUS_SM)
@@ -3169,7 +3180,7 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
-                            .child(t!("Yeniden başlat"))
+                            .child(crate::rtl::ui_text(t!("Yeniden başlat")))
                             .on_click(|_, _, _| {
                                 std::thread::spawn(crate::installer::restart_to_update);
                             }),

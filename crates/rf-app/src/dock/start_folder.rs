@@ -244,9 +244,10 @@ impl StartView {
             this.close_folder(cx);
         });
         let backdrop = div().id("start-folder-backdrop").absolute().inset_0().on_mouse_down(MouseButton::Left, close).on_mouse_down(MouseButton::Right, close_r);
+        let rtl = crate::i18n::is_rtl();
         let name_field = match input {
-            Some(i) => div().w(px((w - 2.0 * FOLDER_PAD).min(260.0))).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::text_menu::input(&i).appearance(false)).into_any_element(),
-            None => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(folder.name.clone()).into_any_element(),
+            Some(i) => div().w(px((w - 2.0 * FOLDER_PAD).min(260.0))).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::rtl::selection(&i, px(15.), crate::text_menu::input(&i).appearance(false))).into_any_element(),
+            None => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(folder.name.clone()).into_any_element(),
         };
         let card = v_flex()
             .id("start-folder")
@@ -263,7 +264,7 @@ impl StartView {
             .occlude()
             // (a press in the card stays in it: the panel's own press would take the keyboard to the search field from the name)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(h_flex().h(px(FOLDER_HEAD)).flex_shrink_0().items_center().px(px(12.)).child(name_field))
+            .child(h_flex().h(px(FOLDER_HEAD)).flex_shrink_0().items_center().when(rtl, |d| d.justify_end()).px(px(12.)).child(name_field))
             .child(grid);
         vec![backdrop.into_any_element(), card.into_any_element()]
     }
