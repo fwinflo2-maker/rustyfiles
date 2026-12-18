@@ -165,6 +165,12 @@ enum SelfTest {
             ArchiveError.Failed(message: "no"), FerryError.Io(message: "no"), FsError.Other(path: "/a", message: "no"),
         ]
         check(coreErrors.allSatisfy { $0.localizedDescription == "no" }, "an error of the Rust core is shown as its message")
+        // (Ferry itself is not started here: it would announce this Mac on the network)
+        var presence = FerryPresence(chosen: .off)
+        presence.forPage = true
+        check(presence.now == .everyone && presence.chosen == .off, "the Ferry page shows this Mac to everyone and keeps the choice")
+        presence.chosen = .trusted
+        check(presence.now == .trusted, "a choice made on the Ferry page holds at once")
         let held = root.appendingPathComponent("held.txt")
         try? "x".write(to: held, atomically: true, encoding: .utf8)
         let holder = Process()
