@@ -151,6 +151,8 @@ pub mod thumb_disk;
 mod thumb_limit;
 pub mod thumbs;
 pub mod tray;
+// (hide a window in the notification area by right-clicking its Minimize button, issue 3840)
+pub mod trayhide;
 pub mod tray_wire;
 pub mod trayhost;
 pub mod watch;

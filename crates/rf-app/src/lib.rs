@@ -13,7 +13,7 @@ pub use linux_stubs::{dock, shell, video_thumb};
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
     glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
-    taskbar_preview, update_splash, video_thumb_helper,
+    taskbar_preview, trayhide, update_splash, video_thumb_helper,
 };
 
 mod actions;
@@ -31,6 +31,9 @@ mod convert_video;
 mod convert_video_helper;
 #[cfg(windows)]
 mod cursor_blur;
+// (hide a window in the notification area by right-clicking its Minimize button, issue 3840)
+#[cfg(windows)]
+mod trayhide;
 mod convert_documents;
 mod aliases;
 mod app_icon;
@@ -1145,6 +1148,12 @@ pub fn main() {
     // that clicks fall through; it reads its settings on stdin and ends with it
     if cursor_blur::is_arg(std::env::args().nth(1).as_deref()) {
         std::process::exit(cursor_blur::run());
+    }
+    // `--tray-hide`: the notification-area helper for hiding a window by right-clicking its Minimize button, nothing else (see
+    // trayhide): no settings, no logging, one hidden window of its own that listens to the mouse; it reads its menu's words on
+    // stdin and ends with it
+    if trayhide::is_arg(std::env::args().nth(1).as_deref()) {
+        std::process::exit(trayhide::run());
     }
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if std::env::args().nth(1).as_deref() == Some("--state") {

@@ -464,6 +464,13 @@ pub mod cursor_blur {
     pub fn sync(_s: &crate::settings::Settings) {}
 }
 
+pub mod trayhide {
+    pub const ARG: &str = "--tray-hide";
+    pub fn is_arg(_first: Option<&str>) -> bool { false }
+    pub fn run() -> i32 { 0 }
+    pub fn sync(_s: &crate::settings::Settings) {}
+}
+
 pub mod seer {
     use std::path::{Path, PathBuf};
     pub fn toggle(_path: &Path) -> bool { false }

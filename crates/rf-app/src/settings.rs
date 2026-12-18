@@ -2010,6 +2010,11 @@ pub struct Settings {
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
     /// as the wheel over the volume symbol does (off; issue 3604).
     pub dock_scroll_volume_overall: bool,
+    /// Right-clicking a window's Minimize button puts the window into the notification area instead of the taskbar (off; issue
+    /// 3840, after RBTray): a tray icon with the window's own picture and title, a single click on it brings the same window back
+    /// in front, its menu has Restore and Close. Left click Minimize is unchanged; works with other programs too; elevated windows
+    /// are left alone. The helper is `trayhide` (rf_win::trayhide).
+    pub minimize_to_tray: bool,
     /// How much the dock's icons grow under the pointer (off / subtle / full).
     pub dock_magnify: DockMagnify,
     /// Resting the pointer on a running app's icon in the dock shows a preview of its windows (on; the dock itself is opt-in). Off: nothing.
@@ -2598,6 +2603,7 @@ impl Default for Settings {
             dock_tray_all_icons: false,
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
+            minimize_to_tray: false,
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
             dock_hyperisland: false,
@@ -3249,6 +3255,7 @@ impl Settings {
         crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
+        crate::trayhide::sync(self);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(
             local_data_dir().map(|d| d.join("thumbcache")),
@@ -4588,6 +4595,11 @@ dock_own_notifications = 3
         assert!(!Settings::default().dock_scroll_volume_overall);
         assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_scroll_volume_overall);
         assert!(Settings::parse_lenient("dock_scroll_volume_overall = true\n").unwrap().dock_scroll_volume_overall);
+        // hiding a window in the notification area by right-clicking its Minimize button: off for a new install and for a file
+        // from before, and on when written (issue 3840)
+        assert!(!Settings::default().minimize_to_tray);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().minimize_to_tray);
+        assert!(Settings::parse_lenient("minimize_to_tray = true\n").unwrap().minimize_to_tray);
         assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_magnify, DockMagnify::Full, "a file from before has none: the default");
         // "highlight": the icons keep their size (no magnification) and the one under the pointer gets a plate, as on Windows' taskbar
         for (m, s, name) in [(DockMagnify::Off, Strength::Off, "off"), (DockMagnify::Highlight, Strength::Off, "highlight"), (DockMagnify::Subtle, Strength::Subtle, "subtle"), (DockMagnify::Full, Strength::Full, "full")] {
