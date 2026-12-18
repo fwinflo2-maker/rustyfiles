@@ -17,6 +17,7 @@ pub struct KeyStep {
 pub const VK_LWIN: u16 = 0x5B;
 pub const VK_A: u16 = 0x41;
 pub const VK_N: u16 = 0x4E;
+pub const VK_TAB: u16 = 0x09;
 
 /// The steps of "hold the Windows key, tap `key`, release the Windows key" (no `key`: the Windows key alone).
 pub fn win_chord(key: Option<u16>) -> Vec<KeyStep> {
@@ -56,6 +57,11 @@ pub fn start_menu_steps() -> Vec<KeyStep> {
 /// Quick settings: Win+A. On Windows 10 the same chord opens Action Center and the quick action tiles live there.
 pub fn quick_settings_steps() -> Vec<KeyStep> {
     win_chord(Some(VK_A))
+}
+
+/// Task View (virtual desktops and open windows): Win+Tab (issue 3343).
+pub fn task_view_steps() -> Vec<KeyStep> {
+    win_chord(Some(VK_TAB))
 }
 
 /// The notification centre and the calendar. Win+N on Windows 11. Win+A on Windows 10 where Win+N does not exist and the
@@ -115,6 +121,11 @@ pub fn notification_center() -> bool {
     send(&notification_center_steps())
 }
 
+/// The user clicked the Task View button: open Windows' Task View (Win+Tab, issue 3343).
+pub fn task_view() -> bool {
+    send(&task_view_steps())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +146,11 @@ mod tests {
     }
 
     #[test]
+    fn task_view_is_win_tab_released_in_reverse() {
+        assert_eq!(task_view_steps(), vec![k(VK_LWIN, false), k(VK_TAB, false), k(VK_TAB, true), k(VK_LWIN, true)]);
+    }
+
+    #[test]
     fn windows_10_gets_win_a_for_notifications_because_win_n_does_not_exist_there() {
         let win_a = vec![k(VK_LWIN, false), k(VK_A, false), k(VK_A, true), k(VK_LWIN, true)];
         let win_n = vec![k(VK_LWIN, false), k(VK_N, false), k(VK_N, true), k(VK_LWIN, true)];
@@ -146,7 +162,7 @@ mod tests {
 
     #[test]
     fn every_sequence_leaves_nothing_held() {
-        for s in [start_menu_steps(), quick_settings_steps(), notification_center_steps(), win_chord(Some(0x41))] {
+        for s in [start_menu_steps(), quick_settings_steps(), notification_center_steps(), task_view_steps(), win_chord(Some(0x41))] {
             assert!(is_balanced(&s), "{s:?}");
         }
     }

@@ -1560,6 +1560,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Sol adadaki arama: bir kutu, yalnızca simgesi ya da hiç. Logo Başlat'ı yine açar.", "The left island's search: a box, its icon only, or none. The logo still opens Start."),
     ("Arama HyperSearch'ü açar", "Search opens HyperSearch"),
     ("Win+S and Win+Q open the dock's search", "Win+S and Win+Q open the dock's search"),
+    ("Task View button", "Task View button"),
+    ("Show a button beside Start and search to open Windows Task View and virtual desktops (Win+Tab). In shell mode without Explorer it opens rustyfiles' own window switcher.", "Show a button beside Start and search to open Windows Task View and virtual desktops (Win+Tab). In shell mode without Explorer it opens rustyfiles' own window switcher."),
     ("Pano geçmişi", "Clipboard history"),
     ("Kendi pano geçmişi (deneysel)", "Own clipboard history (experimental)"),
     ("Win+V'ye basınca Windows'unki yerine rustyfiles'ın kendi pano geçmişi açılır. Geçmiş yalnızca bellekte tutulur, kapanınca silinir. Parolalar için kopyalanmasını istemeyen programların işaretine uyulur.", "Win+V opens rustyfiles' own clipboard history instead of Windows'. The history is kept in memory only and is gone when rustyfiles closes. Programs that ask not to be recorded (password managers) are respected."),

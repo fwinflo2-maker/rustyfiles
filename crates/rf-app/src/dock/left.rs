@@ -388,8 +388,10 @@ impl LeftIsland {
     fn wanted_length(&self, cx: &App) -> f32 {
         if !super::host::vertical(cx) { return self.width(); }
         let search = plan::shown_search(self.search).is_some();
+        let task_view = plan::task_view();
         2.0 * plan::SIDE_PAD + plan::LOGO
             + if search { plan::LOGO_GAP + plan::SEARCH_BUTTON } else { 0.0 }
+            + if task_view { plan::LOGO_GAP + plan::TASK_VIEW_BUTTON } else { 0.0 }
             + if self.weather.is_some() { plan::WEATHER_GAP + 36.0 } else { 0.0 }
             + pins_extra(self.pins_n)
     }
@@ -535,6 +537,16 @@ pub(super) fn press_start(mon: MonId, cx: &mut App) {
         super::panel::toggle_start_on(mon, cx);
     } else {
         rf_win::dock::triggers::start_menu();
+    }
+}
+
+/// What a click on the Task View button does (issue 3343): in shell mode (no Explorer to answer Win+Tab) opens rustyfiles' own
+/// window switcher preview; beside Explorer sends Win+Tab to open Windows' Task View and virtual desktops.
+fn press_task_view(cx: &mut App) {
+    if crate::shell::live::current() == Some(rf_win::shellhost::ShellMode::Shell) {
+        crate::shell::switcher::open_preview(cx);
+    } else {
+        rf_win::dock::triggers::task_view();
     }
 }
 
@@ -751,6 +763,34 @@ impl Render for LeftIsland {
                 }))
             }));
 
+        // Optional Task View button beside Start/search (issue 3343).
+        let show_task_view = plan::task_view();
+        let task_view_btn = show_task_view.then(|| {
+            h_flex()
+                .id("dock-task-view")
+                .when(!vertical && (show_logo || shown.is_some()), |d| d.ml(px(plan::LOGO_GAP * k)))
+                .when(vertical, |d| d.mt(px(plan::LOGO_GAP * k)))
+                .w(px(plan::TASK_VIEW_BUTTON * k))
+                .h(px(plan::TASK_VIEW_BUTTON * k))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(pal.field_fill().hsla())
+                .cursor_pointer()
+                .hover(move |s| s.bg(pressed))
+                .active(move |s| s.bg(plate))
+                .child(Icon::new(L::Layers).size(px(plan::FIELD_ICON * k)).flex_shrink_0().text_color(secondary))
+                .on_click(move |ev, _, cx| {
+                    if is_left_click(ev) {
+                        press_task_view(cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Right, cx.listener(|me, _, _, cx| {
+                    cx.stop_propagation();
+                    me.open_glass_menu(cx);
+                }))
+        });
+
         // the picture at the left of the temperature and, when the display has room, the condition in words under it
         let words = if vertical { None } else { self.condition_text() };
         let weather = self.weather.map(|o| {
@@ -878,7 +918,7 @@ impl Render for LeftIsland {
             // the desktop, or the Start panel, whose classic apps are dragged as their shortcut files). The island lights up under it.
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))
             .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| super::own_pins::pin_left_paths(paths.paths().to_vec(), cx)))
-            .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(weather).children(launchers))
+            .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(task_view_btn).children(weather).children(launchers))
     }
 }
 
