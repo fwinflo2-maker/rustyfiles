@@ -16273,12 +16273,6 @@
   "en": "The command bar stays while Home is open, its buttons greyed out: in dual pane the lists no longer move when you switch panes"
  },
  {
-  "id": "881fa961",
-  "key": "Takvim adresi (iCal)",
-  "tr": "Takvim adresi (iCal)",
-  "en": "Calendar address (iCal)"
- },
- {
   "id": "e8e8f707",
   "key": "Ayarlanmadı: takvimde etkinlik gösterilmez",
   "tr": "Ayarlanmadı: takvimde etkinlik gösterilmez",
@@ -16289,12 +16283,6 @@
   "key": "Ayarlandı: etkinlikleri saatin panelinde",
   "tr": "Ayarlandı: etkinlikleri saatin panelinde",
   "en": "Set: its events are in the clock's panel"
- },
- {
-  "id": "a27364ef",
-  "key": "Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır.",
-  "tr": "Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır.",
-  "en": "In Google Calendar: the calendar's settings › \"Secret address in iCal format\". Outlook's and Apple's published calendar links work too. The events are only read, nothing is signed in to, and the address stays on this PC."
  },
  {
   "id": "60495ab7",
@@ -18759,22 +18747,10 @@
   "en": "SFTP server is waiting for an answer"
  },
  {
-  "id": "ad49d1f1",
-  "key": "This SFTP folder can only be browsed",
-  "tr": "This SFTP folder can only be browsed",
-  "en": "This SFTP folder can only be browsed"
- },
- {
   "id": "674b5b77",
   "key": "Properties are not shown for items on an SFTP server yet.",
   "tr": "Properties are not shown for items on an SFTP server yet.",
   "en": "Properties are not shown for items on an SFTP server yet."
- },
- {
-  "id": "640041bb",
-  "key": "Opening, copying and changing files on an SFTP server come in a later version.",
-  "tr": "Opening, copying and changing files on an SFTP server come in a later version.",
-  "en": "Opening, copying and changing files on an SFTP server come in a later version."
  },
  {
   "id": "4ab5abe4",
@@ -19151,6 +19127,43 @@
   "en": "The format a picture from the clipboard is saved in when it is pasted as a file. PNG is lossless; JPG and WebP give smaller files."
  },
  {
+  "id": "c936217a",
+  "key": "Listeden klasörler…",
+  "tr": "Listeden klasörler…",
+  "en": "Folders from a list…"
+ },
+ {
+  "id": "dfc2bcda",
+  "key": "Listeden klasörler",
+  "tr": "Listeden klasörler",
+  "en": "Folders from a list"
+ },
+ {
+  "id": "78d0f939",
+  "key": "Yeni klasörler",
+  "tr": "Yeni klasörler",
+  "en": "New folders",
+  "note": "A menu entry: make several new folders at once"
+ },
+ {
+  "id": "3b79a490",
+  "key": "Her satıra bir klasör adı yazın.",
+  "tr": "Her satıra bir klasör adı yazın.",
+  "en": "Type one folder name on each line."
+ },
+ {
+  "id": "937dc488",
+  "key": "Her satıra bir ad",
+  "tr": "Her satıra bir ad",
+  "en": "One name on each line"
+ },
+ {
+  "id": "1b376a11",
+  "key": "Klasörler burada oluşturulur: {dir}",
+  "tr": "Klasörler burada oluşturulur: {dir}",
+  "en": "The folders are made in: {dir}"
+ },
+ {
   "id": "002c57f7",
   "key": "Dosya Gezgini'nde aç",
   "tr": "Dosya Gezgini'nde aç",
@@ -19160,7 +19173,8 @@
   "id": "bdea8024",
   "key": "Dosya yaşı",
   "tr": "Dosya yaşı",
-  "en": "File age"
+  "en": "File age",
+  "note": "How old a file is (time since it was last changed)"
  },
  {
   "id": "81fcd002",
@@ -19172,13 +19186,15 @@
   "id": "4dbadcfa",
   "key": "Tüm satır",
   "tr": "Tüm satır",
-  "en": "Whole row"
+  "en": "Whole row",
+  "note": "A choice for the heat map: colour the whole row of the list"
  },
  {
   "id": "616d6c9f",
   "key": "Yaş sütunu",
   "tr": "Yaş sütunu",
-  "en": "Age column"
+  "en": "Age column",
+  "note": "A column that shows how old each file is"
  },
  {
   "id": "00649965",
@@ -19190,7 +19206,8 @@
   "id": "bc385a38",
   "key": "Adı kopyala",
   "tr": "Adı kopyala",
-  "en": "Copy name"
+  "en": "Copy name",
+  "note": "A command: copy the file's name to the clipboard"
  },
  {
   "id": "60c2c76b",
@@ -19208,7 +19225,8 @@
   "id": "c3e37457",
   "key": "arşiv parçası",
   "tr": "arşiv parçası",
-  "en": "archive part"
+  "en": "archive part",
+  "note": "A file type, after the format name: \"7Z archive part\" (one file of a split archive)"
  },
  {
   "id": "c54fe035",
@@ -19232,7 +19250,8 @@
   "id": "11768a86",
   "key": "Karşılaştır",
   "tr": "Karşılaştır",
-  "en": "Compare"
+  "en": "Compare",
+  "note": "A command: compare two files side by side"
  },
  {
   "id": "0d506277",
@@ -19259,6 +19278,12 @@
   "en": "Toggle single-click to open"
  },
  {
+  "id": "4ee3ce45",
+  "key": "Performans bilgisi",
+  "tr": "Performans bilgisi",
+  "en": "Performance information"
+ },
+ {
   "id": "63c270a7",
   "key": "Dock çıkmadan önce kenarda bekle",
   "tr": "Dock çıkmadan önce kenarda bekle",
@@ -19280,7 +19305,8 @@
   "id": "6adf1524",
   "key": "Ekran görüntüleri",
   "tr": "Ekran görüntüleri",
-  "en": "Screenshots"
+  "en": "Screenshots",
+  "note": "A section title: pictures of an add-on"
  },
  {
   "id": "4b7ca93c",
@@ -19317,6 +19343,24 @@
   "key": "Aç düğmesiyle ya da Başlat menüsünden başlatılır. Kuruluyken rustyfiles'ın terminal seçiminde de yer alır: \"Terminalde aç\" komutu klasörü inalterm'de açabilir.",
   "tr": "Aç düğmesiyle ya da Başlat menüsünden başlatılır. Kuruluyken rustyfiles'ın terminal seçiminde de yer alır: \"Terminalde aç\" komutu klasörü inalterm'de açabilir.",
   "en": "It is started with the Open button or from the Start menu. While installed it is also among rustyfiles' terminal choices: \"Open in terminal\" can open the folder in inalterm."
+ },
+ {
+  "id": "3b35045a",
+  "key": "Takvim adresleri (iCal)",
+  "tr": "Takvim adresleri (iCal)",
+  "en": "Calendar addresses (iCal)"
+ },
+ {
+  "id": "5c981007",
+  "key": "Ayarlandı: {n} takvim, etkinlikleri saatin panelinde",
+  "tr": "Ayarlandı: {n} takvim, etkinlikleri saatin panelinde",
+  "en": "Set: {n} calendars, their events are in the clock's panel"
+ },
+ {
+  "id": "3f9f3f7d",
+  "key": "Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır. Birden fazla takvim için her satıra bir adres yazın; etkinlikler aynı panelde birleştirilir.",
+  "tr": "Google Takvim'de: takvimin ayarları › \"iCal biçimindeki gizli adres\". Outlook ve Apple takvimlerinin yayımlanmış bağlantıları da olur. Etkinlikler yalnızca okunur, oturum açılmaz; adres bu bilgisayarda kalır. Birden fazla takvim için her satıra bir adres yazın; etkinlikler aynı panelde birleştirilir.",
+  "en": "In Google Calendar: the calendar's settings › \"Secret address in iCal format\". Outlook's and Apple's published calendar links work too. The events are only read, nothing is signed in to, and the addresses stay on this PC. For more than one calendar, write one address per line; their events are merged in the same panel."
  },
  {
   "id": "a0d3a96b",
@@ -19364,7 +19408,8 @@
   "id": "5c23ee60",
   "key": "Quick jump",
   "tr": "Quick jump",
-  "en": "Quick jump"
+  "en": "Quick jump",
+  "note": "A command: jump quickly to a folder by typing its name"
  },
  {
   "id": "c22d8dc6",
@@ -19400,7 +19445,8 @@
   "id": "ded347ea",
   "key": "Explorer",
   "tr": "Explorer",
-  "en": "Explorer"
+  "en": "Explorer",
+  "note": "Windows' File Explorer, as the name of a look the folders can be given"
  },
  {
   "id": "a3a44a39",
@@ -19412,7 +19458,8 @@
   "id": "50e888fe",
   "key": "Recent",
   "tr": "Recent",
-  "en": "Recent"
+  "en": "Recent",
+  "note": "A section title: things used recently"
  },
  {
   "id": "59646ae4",
@@ -19472,7 +19519,8 @@
   "id": "92512ffb",
   "key": "Kurulu",
   "tr": "Kurulu",
-  "en": "Installed"
+  "en": "Installed",
+  "note": "A filter in the add-on store: the add-ons that are installed"
  },
  {
   "id": "d4169737",
@@ -19496,7 +19544,8 @@
   "id": "d22c4b6b",
   "key": "Temalar",
   "tr": "Temalar",
-  "en": "Themes"
+  "en": "Themes",
+  "note": "Colour themes of the program"
  },
  {
   "id": "995b8f7a",
@@ -19508,7 +19557,8 @@
   "id": "7e073654",
   "key": "Aydınlık",
   "tr": "Aydınlık",
-  "en": "Light"
+  "en": "Light",
+  "note": "The light colour theme (bright), not light in weight"
  },
  {
   "id": "1e13d20b",
@@ -19532,7 +19582,8 @@
   "id": "f732ed51",
   "key": "Uygulanıyor",
   "tr": "Uygulanıyor",
-  "en": "In use"
+  "en": "In use",
+  "note": "A badge on a theme: this is the theme applied now"
  },
  {
   "id": "45604bbd",
@@ -19616,7 +19667,8 @@
   "id": "17f2ce19",
   "key": "Boşalt",
   "tr": "Boşalt",
-  "en": "Empty"
+  "en": "Empty",
+  "note": "A button (a verb): empty the Recycle Bin"
  },
  {
   "id": "ec5f6cf5",
@@ -19799,6 +19851,31 @@
   "en": "The rest of the row acts as empty space. A selection box must touch the name or icon to select the item."
  },
  {
+  "id": "1b875715",
+  "key": "Özel…",
+  "tr": "Özel…",
+  "en": "Custom…",
+  "note": "A choice in a list: type a value of your own"
+ },
+ {
+  "id": "24039f27",
+  "key": "Windows Terminal bağımsız değişkenleri",
+  "tr": "Windows Terminal bağımsız değişkenleri",
+  "en": "Windows Terminal arguments"
+ },
+ {
+  "id": "e5e9bcd1",
+  "key": "{folder}, açılacak klasördür. Sekmeleri ve bölmeleri \";\" ile ayırın. Boş bırakırsanız varsayılan profil kullanılır.",
+  "tr": "{folder}, açılacak klasördür. Sekmeleri ve bölmeleri \";\" ile ayırın. Boş bırakırsanız varsayılan profil kullanılır.",
+  "en": "{folder} is the folder to open. Separate tabs and panes with \";\". Leave empty to use the default profile."
+ },
+ {
+  "id": "9a14da5d",
+  "key": "{folder} yalnızca çalıştırılacak programdan önce, -d ya da --startingDirectory değeri olarak kullanılabilir. O program klasör için . kullanabilir.",
+  "tr": "{folder} yalnızca çalıştırılacak programdan önce, -d ya da --startingDirectory değeri olarak kullanılabilir. O program klasör için . kullanabilir.",
+  "en": "{folder} can only be the value of -d or --startingDirectory, before any program to run. That program can use . for the folder."
+ },
+ {
   "id": "b888d157",
   "key": "Ayar dosyası okunamadı",
   "tr": "Ayar dosyası okunamadı",
@@ -19844,7 +19921,8 @@
   "id": "2ec0b29f",
   "key": "Sor",
   "tr": "Sor",
-  "en": "Ask"
+  "en": "Ask",
+  "note": "A choice in a list: ask me every time"
  },
  {
   "id": "8a7cc669",
@@ -19910,13 +19988,15 @@
   "id": "4122b168",
   "key": "Parçalar",
   "tr": "Parçalar",
-  "en": "Parts"
+  "en": "Parts",
+  "note": "The parts of an archive that was split into several files"
  },
  {
   "id": "ec3c4d50",
   "key": "Kayıt yeri",
   "tr": "Kayıt yeri",
-  "en": "Saved in"
+  "en": "Saved in",
+  "note": "A label followed by a folder path: where the new archive is saved"
  },
  {
   "id": "5b591444",
@@ -19958,25 +20038,29 @@
   "id": "0c8bdb8d",
   "key": "Devamı",
   "tr": "Devamı",
-  "en": "More"
+  "en": "More",
+  "note": "A link at the end of a shortened description: show the rest of it"
  },
  {
   "id": "dcbc0884",
   "key": "Daha az",
   "tr": "Daha az",
-  "en": "Less"
+  "en": "Less",
+  "note": "A link at the end of a long description: shorten it again"
  },
  {
   "id": "b659dbdf",
   "key": "Birim etiketi",
   "tr": "Birim etiketi",
-  "en": "Volume label"
+  "en": "Volume label",
+  "note": "A disk volume's name (its label)"
  },
  {
   "id": "dba491fc",
   "key": "Etiket yok",
   "tr": "Etiket yok",
-  "en": "No label"
+  "en": "No label",
+  "note": "Placeholder in the volume label field: the disk has no label"
  },
  {
   "id": "90ca31b7",
@@ -20060,13 +20144,15 @@
   "id": "18ab3d7a",
   "key": "{n} işlem",
   "tr": "{n} işlem",
-  "en": "{n} processes"
+  "en": "{n} processes",
+  "note": "A count of running programs (processes)"
  },
  {
   "id": "eaf105c7",
   "key": "Highlight",
   "tr": "Highlight",
-  "en": "Highlight"
+  "en": "Highlight",
+  "note": "A choice for the Dock icon under the pointer: light it up instead of making it bigger"
  },
  {
   "id": "c5729f83",
@@ -20175,6 +20261,24 @@
   "key": "Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.",
   "tr": "Orta adanın sonuna bir Görev Yöneticisi simgesi eklenir.",
   "en": "A Task Manager icon is added to the end of the middle island."
+ },
+ {
+  "id": "a27804ae",
+  "key": "Son kullanılan uygulamalar",
+  "tr": "Son kullanılan uygulamalar",
+  "en": "Recent apps"
+ },
+ {
+  "id": "3c709cfb",
+  "key": "Son kullanılıp kapatılan en çok üç uygulama, çalışan uygulamalardan sonra kendi çizgisinin ardında durur; bir tıkla yeniden açılır. Sabitlenmiş ya da çalışan uygulamalar burada tekrarlanmaz. Hangi uygulamaların çalıştığı yalnızca bu bilgisayarda, bu anahtar açıkken tutulur.",
+  "tr": "Son kullanılıp kapatılan en çok üç uygulama, çalışan uygulamalardan sonra kendi çizgisinin ardında durur; bir tıkla yeniden açılır. Sabitlenmiş ya da çalışan uygulamalar burada tekrarlanmaz. Hangi uygulamaların çalıştığı yalnızca bu bilgisayarda, bu anahtar açıkken tutulur.",
+  "en": "Up to three apps you used last and closed stand after the running apps, behind a line of their own; one click opens them again. Pinned and running apps are not repeated there. Which apps ran is kept on this PC only, and only while this is on."
+ },
+ {
+  "id": "9cc3e868",
+  "key": "rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın.",
+  "tr": "rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın.",
+  "en": "rustyfiles is the Windows shell in this session. The Dock stays on because turning it off would leave no taskbar. Turn shell mode off and sign in again to use Explorer instead."
  },
  {
   "id": "0ccfaf32",
@@ -20288,7 +20392,8 @@
   "id": "be7371a5",
   "key": "Doluluk",
   "tr": "Doluluk",
-  "en": "Percent full"
+  "en": "Percent full",
+  "note": "A column title: how full the disk is, in percent"
  },
  {
   "id": "f7af7669",
@@ -20307,6 +20412,36 @@
   "key": "HyperMouse",
   "tr": "HyperMouse",
   "en": "HyperMouse"
+ },
+ {
+  "id": "b5be8a8f",
+  "key": "Moving on the SFTP server",
+  "tr": "Moving on the SFTP server",
+  "en": "Moving on the SFTP server"
+ },
+ {
+  "id": "de4be678",
+  "key": "Not copied, left on the server:",
+  "tr": "Not copied, left on the server:",
+  "en": "Not copied, left on the server:"
+ },
+ {
+  "id": "0ad4ace8",
+  "key": "Not copied:",
+  "tr": "Not copied:",
+  "en": "Not copied:"
+ },
+ {
+  "id": "b940729a",
+  "key": "{name}: this name cannot be used on Windows",
+  "tr": "{name}: this name cannot be used on Windows",
+  "en": "{name}: this name cannot be used on Windows"
+ },
+ {
+  "id": "bc75b4d8",
+  "key": "{name}: an item of this name is already copied (Windows does not tell names apart by case)",
+  "tr": "{name}: an item of this name is already copied (Windows does not tell names apart by case)",
+  "en": "{name}: an item of this name is already copied (Windows does not tell names apart by case)"
  },
  {
   "id": "7c74d74c",
@@ -20540,13 +20675,15 @@
   "id": "aebdc637",
   "key": "Yol",
   "tr": "Yol",
-  "en": "Path"
+  "en": "Path",
+  "note": "A file's path (its folder location), a column title"
  },
  {
   "id": "00f94df1",
   "key": "Açılma",
   "tr": "Açılma",
-  "en": "Opened"
+  "en": "Opened",
+  "note": "A column title: the date the item was last opened"
  },
  {
   "id": "a2061800",
@@ -20642,13 +20779,15 @@
   "id": "6aae2d2c",
   "key": "İz uzunluğu",
   "tr": "İz uzunluğu",
-  "en": "Trail length"
+  "en": "Trail length",
+  "note": "How long the pointer's motion trail is"
  },
  {
   "id": "b861bbb7",
   "key": "Başlangıç hızı",
   "tr": "Başlangıç hızı",
-  "en": "Start speed"
+  "en": "Start speed",
+  "note": "The pointer speed at which the cursor trail starts to show"
  },
  {
   "id": "e92b0f15",
@@ -20690,7 +20829,8 @@
   "id": "4c816225",
   "key": "Float",
   "tr": "Float",
-  "en": "Float"
+  "en": "Float",
+  "note": "A choice for the preview pane: it floats over the file list instead of standing beside it"
  },
  {
   "id": "8f27d690",
@@ -20762,13 +20902,15 @@
   "id": "8320a5bf",
   "key": "Zorla durdur",
   "tr": "Zorla durdur",
-  "en": "Force stop"
+  "en": "Force stop",
+  "note": "A button: stop the running operation by force"
  },
  {
   "id": "f6332964",
   "key": "Bağlantı kesildi",
   "tr": "Bağlantı kesildi",
-  "en": "Disconnected"
+  "en": "Disconnected",
+  "note": "A notice title: the device or server was disconnected"
  },
  {
   "id": "bd58215e",
@@ -20825,21 +20967,15 @@
   "en": "Choose a shortcut"
  },
  {
-  "id": "5e98f72b",
-  "key": "Pil azaldı",
-  "tr": "Pil azaldı",
-  "en": "Low battery"
+  "id": "c161746a",
+  "key": "Yeniden başlat ve kapat sormadan çalışsın",
+  "tr": "Yeniden başlat ve kapat sormadan çalışsın",
+  "en": "Restart and shut down without asking first"
  },
  {
-  "id": "d7cba96d",
-  "key": "Pilde",
-  "tr": "Pilde",
-  "en": "On battery"
- },
- {
-  "id": "7f2df6be",
-  "key": "Çıkarılabilir",
-  "tr": "Çıkarılabilir",
-  "en": "Removable"
+  "id": "6c03d733",
+  "key": "Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır",
+  "tr": "Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır",
+  "en": "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"
  }
 ]
