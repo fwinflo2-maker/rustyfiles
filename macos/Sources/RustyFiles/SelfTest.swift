@@ -108,6 +108,13 @@ enum SelfTest {
         var crc = CRC32()
         crc.update(Data("123456789".utf8))
         check(crc.value == 0xCBF4_3926, "CRC32 gives the standard check value")
+        check(PropertiesWindow.mode(0, giving: 6, shift: 6, folder: true) == 0o700
+                && PropertiesWindow.mode(0o700, giving: 2, shift: 3, folder: true) == 0o730
+                && PropertiesWindow.mode(0o755, giving: 0, shift: 0, folder: true) == 0o750,
+              "a folder given any access lets the items in it be reached, one given none does not")
+        check(PropertiesWindow.mode(0o644, giving: 6, shift: 3, folder: false) == 0o664
+                && PropertiesWindow.mode(0o755, giving: 4, shift: 6, folder: false) == 0o555,
+              "a file keeps its run bit when its access changes")
         check(PropertiesWindow.normalizedHash(" 0xAB-CD:ef 12 ") == "abcdef12", "a pasted hash is compared without spaces, dashes and 0x")
         let sample = """
             <!DOCTYPE NETSCAPE-Bookmark-file-1>
