@@ -299,6 +299,7 @@ enum SelfTest {
                 let note = b.appendingPathComponent("folder/inner/note.txt")
                 Transfer(.move, [note], into: b).start(window: nil) { made in
                     check(fm.fileExists(atPath: b.appendingPathComponent("note.txt").path) && !fm.fileExists(atPath: note.path), "move puts it in its new place")
+                    check(StatusCenter.shared.cards.first?.amounts.total == String(localized: "1 item"), "a move on one disk counts items, not bytes")
                     um.undo()
                     check(fm.fileExists(atPath: note.path) && !fm.fileExists(atPath: b.appendingPathComponent("note.txt").path), "undo move puts it back")
                     // 6. Trash and back
@@ -352,6 +353,11 @@ enum SelfTest {
                         try? fm.createDirectory(at: c, withIntermediateDirectories: true)
                         let paused = Transfer(.copy, [a.appendingPathComponent("big.bin")], into: c)
                         paused.paused = true
+                        // the folder's one file (5 bytes) is cloned, the next item can't be read
+                        let shut = root.appendingPathComponent("shut.txt")
+                        fm.createFile(atPath: shut.path, contents: Data("shut".utf8), attributes: [.posixPermissions: 0])
+                        Transfer(.copy, [a.appendingPathComponent("folder"), shut], into: c).start(window: nil) { _ in }
+                        let failed = StatusCenter.shared.cards.first
                         paused.start(window: nil) { made in
                             check(made.count == 1 && fm.fileExists(atPath: c.appendingPathComponent("big.bin").path), "a resumed copy finishes")
                             // 11. dragged out of an archive: to another app (a promise) and within the app
@@ -383,6 +389,7 @@ enum SelfTest {
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                             check(!fm.fileExists(atPath: c.appendingPathComponent("big.bin").path), "a paused copy writes nothing")
+                            check(failed?.done == 5, "a cloned file counts as arrived")
                             paused.paused = false
                         }
                     }
@@ -472,9 +479,15 @@ enum SelfTest {
             var back: [URL] = []
             Transfer(.copy, [volume.appendingPathComponent("links")], into: root).start(window: nil) { back = $0 }
             if let was { d.set(was, forKey: "verifyCopies") } else { d.removeObject(forKey: "verifyCopies") }
+            // (more than the image holds: copyfile deletes the file it could not finish)
+            let huge = root.appendingPathComponent("huge.bin")
+            try? Data(repeating: 7, count: 25_000_000).write(to: huge)
+            Transfer(.copy, [huge], into: volume).start(window: nil) { _ in }
+            let full = StatusCenter.shared.cards.first
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(back.count == 1 && fm.fileExists(atPath: src.appendingPathComponent("f.txt").path),
                       "a checked copy of a folder holding a link to nothing goes through")
+                check(full?.state != .running && full?.done == 0, "a file that did not fit has not arrived")
                 _ = hdiutil(["detach", volume.path])
                 done()
             }
