@@ -556,14 +556,40 @@ pub(crate) fn toggle_show_desktop() {
 }
 
 fn toggle_show_desktop_once(driver: &mut rf_win::desktop::showdesktop::Driver<rf_win::desktop::showdesktop::SystemOps>) {
+    use rf_core::desktop::cover::showdesktop::Action;
     // Keep toggles on one worker: Explorer's operation and ours both invert desktop state, so overlapping requests can undo each
     // other out of order (issue 1811).
-    let driver_busy = driver.showing();
+    // Over Explorer's own desktop (no cover of ours): the toggle is decided from what is on the screen, in the driver, but
+    // carried out by Explorer's Minimize All and its undo. Explorer's own ToggleDesktop decides from its remembered state,
+    // which goes stale when windows are minimized or restored by other means, and then the first click brought every window
+    // back instead of showing the desktop (a user report, 2026-12-18). Minimize All is not a toggle, and the undo is asked
+    // for only when our own last click did the minimizing and nothing changed since. A program with no minimize box stays up
+    // through Minimize All, where ToggleDesktop put the desktop above it (issue 1811); it does not block the restore click.
+    let driver_busy = driver.showing() && !driver.explorer_batch();
     if !driver_busy && !rf_win::desktop::cover::has_covers() && rf_win::desktop::showdesktop::explorer_running() {
-        match rf_win::desktop::showdesktop::explorer_toggle_desktop() {
-            Ok(()) => return,
-            Err(e) => log::info!("show desktop: Explorer's did not answer ({e}), ours instead"),
+        let action = driver.decide_toggle_show_desktop();
+        // (the flag is only peeked here: taking it on the minimize click would clear it before the restore click could ask
+        // Explorer for the undo; it is cleared once the batch is restored or carried out by us instead)
+        let asked = match &action {
+            Action::Minimize { windows, .. } if !windows.is_empty() => Some(rf_win::desktop::showdesktop::explorer_minimize_all()),
+            Action::Restore { windows, .. } if !windows.is_empty() && driver.explorer_batch() => Some(rf_win::desktop::showdesktop::explorer_undo_minimize_all()),
+            Action::Restore { windows, .. } if !windows.is_empty() => None,
+            _ => return,
+        };
+        match asked {
+            Some(Ok(())) => {
+                if matches!(action, Action::Restore { .. }) {
+                    driver.clear_explorer_batch();
+                }
+            }
+            Some(Err(e)) => {
+                log::info!("show desktop: Explorer's did not answer ({e}), ours instead");
+                driver.clear_explorer_batch();
+                driver.apply(action);
+            }
+            None => driver.apply(action),
         }
+        return;
     }
     driver.toggle_show_desktop();
 }
