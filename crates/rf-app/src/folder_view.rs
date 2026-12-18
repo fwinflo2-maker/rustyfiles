@@ -152,8 +152,8 @@ pub enum GridStyle {
     Photos,
 }
 
-/// What the Photos layout was made for: the view's generation, the width and the target row height in px, the known shapes.
-type PhotoKey = (u64, i32, i32, u32);
+/// What the Photos layout was made for: the view's generation, the width and the target row height in px, the known shapes, and RTL direction.
+type PhotoKey = (u64, i32, i32, u32, bool);
 
 /// The Recent list on Home: which items its created-at filter keeps. The list itself is a feed, not a folder, so it has no
 /// column headers; these are the two filters the user asked for (created and size).
@@ -350,30 +350,39 @@ pub(crate) fn item_tip_card(
     git: Option<rf_win::git::FileState>,
     p: &Palette,
 ) -> AnyElement {
+    let rtl = crate::i18n::is_rtl();
     // the name uses the same right to left display helper as the rows so a Persian name keeps its extension on the right (issue 3528)
     let title = h_flex()
+        .when(rtl, |d| d.flex_row_reverse())
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(entry.shown())));
+        .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(entry.shown())));
     let Some(path) = path else {
         return title.into_any_element();
     };
     let line = |label: SharedString, value: AnyElement| {
+        let shown_label: SharedString = if rtl { crate::rtl::ui_text(&label).into() } else { label };
         h_flex()
+            .when(rtl, |d| d.flex_row_reverse())
             .items_start()
             .gap_3()
-            .child(div().w(px(TIP_LABEL_W)).flex_shrink_0().text_color(p.text_tertiary).child(label))
-            .child(div().flex_1().min_w_0().text_color(p.text_secondary).child(value))
+            .child(div().w(px(TIP_LABEL_W)).flex_shrink_0().when(rtl, |d| d.text_right()).text_color(p.text_tertiary).child(shown_label))
+            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).text_color(p.text_secondary).child(value))
     };
     let mut table = v_flex().gap(px(4.)).text_xs().line_height(px(16.));
     for (label, value) in crate::preview::item_property_rows(path, entry, folder_size, media) {
-        table = table.child(line(label.into(), div().child(value).into_any_element()));
+        let shown_val = if rtl {
+            if crate::rtl::has_rtl(&value) { crate::rtl::ui_text(&value) } else { crate::rtl::ltr_isolate(&value) }
+        } else {
+            value
+        };
+        table = table.child(line(label.into(), div().when(rtl, |d| d.text_right()).child(shown_val).into_any_element()));
     }
     if let Some(state) = git {
         let (letter, color) = git_style(state);
         let badge = div().px(px(5.)).rounded(px(3.)).bg(color.opacity(0.16)).text_color(color).font_weight(FontWeight::SEMIBOLD).child(letter);
-        table = table.child(line("Git".into(), h_flex().gap_2().child(badge).child(git_label(state)).into_any_element()));
+        table = table.child(line("Git".into(), h_flex().when(rtl, |d| d.flex_row_reverse()).gap_2().child(badge).child(crate::rtl::ui_text(git_label(state))).into_any_element()));
     }
     // the card fills the hover window's content box, which is the window's width less its padding and border (22 px): with its own
     // 220 px minimum it stood 22 px wider than a 220 px window and the window cut the end of a wrapped name off (issue 3121)
@@ -1591,6 +1600,8 @@ pub struct FolderView {
     part_tick: bool,
     /// The List filled column by column: each column's left edge and width as drawn last (content coordinates).
     list_cols: Vec<(f32, f32)>,
+    /// Tracks the last `(view_gen, rtl)` for which column-first List positioned its initial scroll edge.
+    list_rtl_scrolled: Option<(u64, bool)>,
     /// The column widths measured from the names, and what they were measured for (see `list_column_widths`).
     list_widths: Option<(u64, Vec<f32>)>,
     /// The List's Size stop (Settings' `list_item_width`, read when the List is drawn) and the width of its items that follows from it.
@@ -2127,6 +2138,7 @@ impl FolderView {
             parts_shown: std::cell::Cell::new(false),
             part_tick: false,
             list_cols: Vec::new(),
+            list_rtl_scrolled: None,
             list_widths: None,
             list_size: 1,
             list_tile_w: LIST_WIDTHS[1],
@@ -2747,6 +2759,7 @@ impl FolderView {
             let e = &self.entries[ei as usize];
             let is_dir = e.is_dir();
             let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+            let rtl = crate::i18n::is_rtl();
             // the rename box, as in the Details rows (issue 319: the columns drew none, so F2 seemed to do nothing while the keys
             // went to a box that was not on the screen)
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
@@ -2759,8 +2772,8 @@ impl FolderView {
                     .flex_1()
                     .min_w_0()
                     .h(px(24.))
-                    .ml(px(-RENAME_INSET))
-                    .mr(px(-(RENAME_INSET + 2.)))
+                    .when(!rtl, |d| d.ml(px(-RENAME_INSET)).mr(px(-(RENAME_INSET + 2.))))
+                    .when(rtl, |d| d.mr(px(-RENAME_INSET)).ml(px(-(RENAME_INSET + 2.))))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -2792,6 +2805,7 @@ impl FolderView {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
+                    .when(rtl, |d| d.text_right())
                     .when(dim, |d| d.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                     .child(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())))
@@ -2800,6 +2814,7 @@ impl FolderView {
             out.push(
                 h_flex()
                     .id(("crow", vi))
+                    .when(rtl, |d| d.flex_row_reverse())
                     // as a Details row (see `render_rows`)
                     .role(Role::ListBoxOption)
                     .aria_label(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())))
@@ -2832,7 +2847,7 @@ impl FolderView {
                     ), self.part_frac(ei))).when_some(self.path_of(ei).and_then(|p| crate::tags::first_color(&p, cx)), |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                     .child(name_el)
                     .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
-                    .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_tertiary)))
+                    .when(is_dir, |d| d.child(Icon::new(if rtl { L::ChevronLeft } else { L::ChevronRight }).size(px(12.)).text_color(p.text_tertiary)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_mouse_down(vi, ev, window, cx)),
@@ -2892,10 +2907,11 @@ impl FolderView {
             self.col_view_w = self.content_width;
             self.col_reveal = true;
         }
+        let rtl = crate::i18n::is_rtl();
+        let n_cols = ancestors.len() + 1 + usize::from(next_dir.is_some());
         if std::mem::take(&mut self.col_reveal) {
-            let n_cols = ancestors.len() + 1 + usize::from(next_dir.is_some());
-            let over = (COL_W * n_cols as f32 - self.content_width).max(px(0.));
-            self.col_scroll.set_offset(point(-over, px(0.)));
+            let x = columns_reveal_x(n_cols, f32::from(COL_W), f32::from(self.content_width), rtl);
+            self.col_scroll.set_offset(point(px(x), px(0.)));
         }
 
         let entity = cx.entity();
@@ -2904,42 +2920,57 @@ impl FolderView {
         // scroll of a box that scrolls only sideways, and the column and the strip both moved). Sideways: Shift+wheel, a tilt wheel, a
         // touchpad, or clicking into a column.
         strip.style().restrict_scroll_to_axis = Some(true);
-        for (k, (dir, on_path)) in ancestors.into_iter().enumerate() {
-            let list = self.column_cache.get(&dir).cloned();
-            let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
-            // Bring the highlighted child into view once its listing is loaded.
-            if let Some(l) = &list {
-                if self.col_scrolled.insert((dir.clone(), on_path.clone())) {
-                    if let Some(i) = l.iter().position(|e| *e.name == *on_path) {
-                        handle.scroll_to_item(i, ScrollStrategy::Center);
+        let ancestor_cols: Vec<AnyElement> = ancestors
+            .into_iter()
+            .enumerate()
+            .map(|(k, (dir, on_path))| {
+                let list = self.column_cache.get(&dir).cloned();
+                let handle = self.col_scrolls.entry(dir.clone()).or_insert_with(UniformListScrollHandle::new).clone();
+                // Bring the highlighted child into view once its listing is loaded.
+                if let Some(l) = &list {
+                    if self.col_scrolled.insert((dir.clone(), on_path.clone())) {
+                        if let Some(i) = l.iter().position(|e| *e.name == *on_path) {
+                            handle.scroll_to_item(i, ScrollStrategy::Center);
+                        }
                     }
                 }
-            }
-            strip = strip.child(static_column(("col-anc", k).into(), dir, list, Some(on_path), Some(handle), p, entity.clone()));
-        }
+                static_column(("col-anc", k).into(), dir, list, Some(on_path), Some(handle), p, entity.clone()).into_any_element()
+            })
+            .collect();
         let count = self.visible.len();
-        strip = strip.child(
-            div()
-                .w(COL_W)
-                .flex_shrink_0()
-                .h_full()
-                .border_r_1()
-                .border_color(p.divider)
-                .relative()
-                .child(
-                    uniform_list("col-cur", count, cx.processor(|this, range, window, cx| this.render_col_rows(range, window, cx)))
-                        .track_scroll(&self.scroll)
-                        .size_full()
-                        .p_1(),
-                )
-                // the thin scrollbar of the other layouts (issue 560)
-                .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
-        );
-        if let Some(nd) = next_dir {
+        let cur_col = div()
+            .w(COL_W)
+            .flex_shrink_0()
+            .h_full()
+            .when(!rtl, |d| d.border_r_1())
+            .when(rtl, |d| d.border_l_1())
+            .border_color(p.divider)
+            .relative()
+            .child(
+                uniform_list("col-cur", count, cx.processor(|this, range, window, cx| this.render_col_rows(range, window, cx)))
+                    .track_scroll(&self.scroll)
+                    .size_full()
+                    .p_1(),
+            )
+            // the thin scrollbar of the other layouts (issue 560)
+            .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode())))
+            .into_any_element();
+        let next_col = next_dir.map(|nd| {
             let list = self.column_cache.get(&nd).cloned();
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
-            strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
+            static_column("col-next".into(), nd, list, None, Some(handle), p, entity).into_any_element()
+        });
+        if rtl {
+            // In RTL, Ancestor 0 anchors to the right edge and deeper columns open toward the left; pushing them
+            // in visual left-to-right order keeps GPUI's horizontal scroll offset in `[-max, 0]` cleanly.
+            let slack = self.content_width - COL_W * (n_cols as f32);
+            if slack > px(0.) {
+                strip = strip.child(div().w(slack).flex_shrink_0());
+            }
+            strip = strip.children(next_col).child(cur_col).children(ancestor_cols.into_iter().rev());
+        } else {
+            strip = strip.children(ancestor_cols).child(cur_col).children(next_col);
         }
         // the columns pass the window's width with no bar to scroll through them (issue 3572)
         div()
@@ -4689,7 +4720,7 @@ impl FolderView {
                 cx.stop_propagation();
                 this.toggle_group(key.as_ref(), cx);
             }))
-            .child(Icon::new(if folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)))
+            .child(Icon::new(if folded { if crate::i18n::is_rtl() { L::ChevronLeft } else { L::ChevronRight } } else { L::ChevronDown }).size(px(12.)))
     }
 
     /// Only the arrow folds the group (issue 2353).
@@ -5159,9 +5190,10 @@ impl FolderView {
     /// The Photos layout for the width the list has now, made again when what it comes from changed (the listing, the width, the size,
     /// or a picture whose shape became known).
     fn photo_layout_now(&mut self) -> std::rc::Rc<photos::Layout> {
+        let rtl = crate::i18n::is_rtl();
         let width = (f32::from(self.content_width) - 12.).max(1.);
         let target = self.photo_target_h();
-        let key: PhotoKey = (self.view_gen, width as i32, target as i32, self.photo_aspect_gen);
+        let key: PhotoKey = (self.view_gen, width as i32, target as i32, self.photo_aspect_gen, rtl);
         if let Some((k, l)) = &self.photo_layout
             && *k == key
         {
@@ -5174,7 +5206,7 @@ impl FolderView {
             !e.is_dir() && matches!(icons::category(e), icons::Category::Image | icons::Category::Video)
         };
         let aspect = |vi: usize| aspects.get(&entries[visible[vi] as usize].name).copied().unwrap_or(1.);
-        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), is_pic, aspect, width.floor(), target));
+        let l = std::rc::Rc::new(photos::layout(&sections, self.visible.len(), is_pic, aspect, width.floor(), target, rtl));
         self.photo_layout = Some((key, l.clone()));
         l
     }
@@ -5800,28 +5832,28 @@ impl FolderView {
         if rows != before || view.size.height <= px(1.) {
             window.request_animation_frame();
         }
+        let rtl = crate::i18n::is_rtl();
+        let width = if view.size.width > px(1.) { f32::from(view.size.width) } else { f32::from(self.content_width) };
         let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
         let widths = self.list_column_widths(rows, ext, list_chrome(cx), window);
-        let mut x = LIST_PAD_LEFT;
-        self.list_cols = widths
-            .iter()
-            .map(|&w| {
-                let c = (x, w);
-                x += w + f32::from(GRID_GAP);
-                c
-            })
-            .collect();
+        let (col_rects, canvas_w) = list_col_rects(&widths, width, LIST_PAD_LEFT, f32::from(GRID_GAP), rtl);
+        self.list_cols = col_rects;
+        // Start scrolled to column 0 on the right edge when entering column-first List in RTL.
+        let rtl_key = (self.view_gen, rtl);
+        if self.list_rtl_scrolled != Some(rtl_key) {
+            self.list_rtl_scrolled = Some(rtl_key);
+            if rtl && canvas_w > width && self.list_reveal.is_none() {
+                base.set_offset(point(px(-(canvas_w - width)), px(0.)));
+            }
+        }
         // the item a Back came back to, now that the columns are this folder's (`list_reveal`)
         if let Some(name) = self.list_reveal.take()
             && let Some(vi) = self.visible.iter().position(|&i| *self.entries[i as usize].name == *name)
         {
             self.reveal_list_column(vi);
         }
-        let total = x + LIST_PAD_LEFT;
         let off = -f32::from(base.offset().x);
-        let width = if view.size.width > px(1.) { f32::from(view.size.width) } else { f32::from(self.content_width) };
-        let first = self.list_cols.partition_point(|&(x, w)| x + w < off);
-        let last = self.list_cols.partition_point(|&(x, _)| x <= off + width);
+        let visible_cols = list_visible_cols(&self.list_cols, off, width);
         let mut g = GridCellCtx {
             hover_select: cx.global::<crate::settings::Settings>().select_on_hover,
             p: Palette::for_window(window),
@@ -5840,14 +5872,14 @@ impl FolderView {
         // Settings → "Alternating row colors": every other line across all the columns, under them, from the left padding to the
         // last column's end or the view's right edge
         let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
-        let stripe_w = px(total.max(width) - 2. * LIST_PAD_LEFT);
+        let stripe_w = px((canvas_w - 2. * LIST_PAD_LEFT).max(0.));
         let stripes: Vec<Div> = (1..rows.min(count))
             .step_by(2)
             .filter(|_| alternating)
             .map(|line| list_stripe(&g.p, row_h).top(px(LIST_PAD_TOP) + row_h * line as f32).left(px(LIST_PAD_LEFT)).w(stripe_w))
             .collect();
-        let mut columns = Vec::with_capacity(last.saturating_sub(first));
-        for c in first..last {
+        let mut columns = Vec::with_capacity(visible_cols.len());
+        for c in visible_cols {
             let (cx0, cw) = self.list_cols[c];
             g.tile_w = px(cw);
             let mut col = v_flex().absolute().top(px(LIST_PAD_TOP)).left(px(cx0)).w(px(cw));
@@ -5874,12 +5906,12 @@ impl FolderView {
                 let base = this.scroll.0.borrow().base_handle.clone();
                 let most = base.max_offset().x;
                 let mut o = base.offset();
-                o.x = (o.x + d.y).clamp(-most, px(0.));
+                o.x = px(list_wheel_x(f32::from(o.x), f32::from(d.y), f32::from(most), crate::i18n::is_rtl()));
                 base.set_offset(o);
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(div().relative().h_full().w(px(total)).children(stripes).children(columns))
+            .child(div().relative().h_full().w(px(canvas_w)).children(stripes).children(columns))
             .into_any_element()
     }
 
@@ -5964,11 +5996,6 @@ impl FolderView {
         w
     }
 
-    /// The column of the List filled column by column under content x `x` (the nearest one).
-    fn list_col_at(&self, x: f32) -> usize {
-        self.list_cols.partition_point(|&(cx0, w)| cx0 + w < x).min(self.list_cols.len().saturating_sub(1))
-    }
-
     /// Brings the item at `vi` into view after the selection moved by anything but the arrow keys, which call
     /// [`Self::reveal_list_column`] themselves: the same sideways scroll in the List filled column by column, so an item at the
     /// edge has its whole outline, or a row scroll in the other layouts.
@@ -5987,7 +6014,7 @@ impl FolderView {
         let base = self.scroll.0.borrow().base_handle.clone();
         let width = f32::from(base.bounds().size.width);
         let Some(&(left, cw)) = self.list_cols.get(vi / rows) else { return };
-        let right = left + cw + f32::from(GRID_GAP) + LIST_PAD_LEFT;
+        let right = left + cw + LIST_PAD_LEFT;
         let mut o = base.offset();
         let off = -f32::from(o.x);
         if left - LIST_PAD_LEFT < off {
@@ -6033,10 +6060,12 @@ impl FolderView {
 
     /// A group's header line of the grouped Grid (and of Photos), `height` high.
     fn grid_header(&self, label: &SharedString, n: usize, row: usize, height: Pixels, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let rtl = crate::i18n::is_rtl();
         let key = label.to_string();
         let p = *p;
         h_flex()
             .id(("ggrp", row))
+            .when(rtl, |d| d.flex_row_reverse())
             .w_full()
             .h(height)
             .px_2()
@@ -6051,7 +6080,7 @@ impl FolderView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| this.select_group(&key, cx)))
             .child(self.group_arrow(label, cx))
-            .child(crate::i18n::td(label))
+            .child(crate::rtl::ui_text(&crate::i18n::td(label)))
             .child(div().text_color(p.text_tertiary).child(format!("{n}")))
             .child(div().flex_1().mb(px(6.)).h(px(1.)).bg(p.divider))
             .into_any_element()
@@ -6177,12 +6206,14 @@ impl FolderView {
             // in the ungrouped grid and goes up by one per line inside a group, so the shading does not move when the list scrolls.
             let (striped, hover) = list_line(&p, style == GridStyle::List && alternating, (start / cols) % 2 == 1);
             g.hover = hover;
+            let rtl = crate::i18n::is_rtl();
             let mut r = h_flex()
                 .relative()
                 .w_full()
                 .h(self.grid_row_h())
                 .gap(GRID_GAP)
                 .items_start()
+                .when(rtl, |d| d.flex_row_reverse())
                 .when(striped, |d| d.child(list_stripe(&p, row_h).top_0().left_0().right_0()));
             for c in 0..len {
                 let Some(cell) = self.grid_cell(start + c, part, &g, window, cx) else { break };
@@ -6478,11 +6509,12 @@ impl FolderView {
             f.push(format::datetime(e.modified_ms));
             f
         });
+        let rtl = crate::i18n::is_rtl();
         // Settings › "Size under the name" (discussion 529): a file's size, a folder's when it is known
         let size_line = (style == GridStyle::Tiles && !renaming_here && crate::settings::tile_size_line())
             .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
             .flatten()
-            .map(|s| div().w_full().text_xs().line_height(px(self.name_line)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
+            .map(|s| div().w_full().text_xs().line_height(px(self.name_line)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(if rtl { crate::rtl::ltr_isolate(&s) } else { s }));
         let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
         // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
         // the picture (issue 1889). Only a Photos picture, which fills its whole cell, keeps it in the corner (see `finish_cell`).
@@ -6490,7 +6522,7 @@ impl FolderView {
         let beside_name = |label: AnyElement, mark: Option<Stateful<Div>>| -> AnyElement {
             match mark {
                 // (the name's own width, so that the mark and the name are centred together under the picture)
-                Some(m) => h_flex().w_full().justify_center().items_start().child(m.mt(px(1.))).child(div().flex_shrink_1().min_w_0().child(label)).into_any_element(),
+                Some(m) => h_flex().when(rtl, |d| d.flex_row_reverse()).w_full().justify_center().items_start().child(m.mt(px(1.))).child(div().flex_shrink_1().min_w_0().child(label)).into_any_element(),
                 None => label,
             }
         };
@@ -6506,6 +6538,7 @@ impl FolderView {
             let inp = self.renaming.as_ref().map(|(_, i)| i.clone()).unwrap();
             let icon_box = if style == GridStyle::Cards { visual_px + px(4.) } else { visual_px };
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .px_2()
                 .map(|d| if style == GridStyle::Cards { d.gap_3() } else { d.gap_2() })
                 .items_center()
@@ -6515,10 +6548,14 @@ impl FolderView {
                 // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
                 // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
                 div()
+                    .capture_key_down({
+                        let input = inp.clone();
+                        cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
+                    })
                     .flex_1()
                     .h(px(24.))
-                    .ml(px(-RENAME_INSET))
-                    .mr(px(-(RENAME_INSET + 2.)))
+                    .when(!rtl, |d| d.ml(px(-RENAME_INSET)).mr(px(-(RENAME_INSET + 2.))))
+                    .when(rtl, |d| d.mr(px(-RENAME_INSET)).ml(px(-(RENAME_INSET + 2.))))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -6559,6 +6596,7 @@ impl FolderView {
                 .child(beside_name(label, mark))
                 .children(size_line),
             GridStyle::Cards => h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .px_2()
                 .gap_3()
                 .items_center()
@@ -6569,11 +6607,19 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
-                        .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
+                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
+                        .children(facts.unwrap_or_default().into_iter().map(|t| {
+                            let shown = if rtl {
+                                if crate::rtl::has_rtl(&t) { crate::rtl::ui_text(&t) } else { crate::rtl::ltr_isolate(&t) }
+                            } else {
+                                t
+                            };
+                            div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(shown)
+                        })),
                 )
                 .children(mark),
             GridStyle::List => h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .px_2()
                 .gap_2()
                 .items_center()
@@ -6587,11 +6633,12 @@ impl FolderView {
                     h_flex()
                         .flex_1()
                         .min_w_0()
+                        .when(rtl, |d| d.justify_end())
                         .text_size(list_text)
                         .whitespace_nowrap()
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(stem)))
+                        .child(div().min_w_0().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::display_text(stem)))
                         .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
                 })
                 .children(mark),
@@ -6700,8 +6747,14 @@ impl FolderView {
             .when(hand_cursor(cx.global::<crate::settings::Settings>().single_click, e.is_dir()), |d| d.cursor_pointer())
             .w(tile_w)
             .h(row_h - px(4.))
-            .when_some(corner_check, |d, c| d.relative().child(div().absolute().top(px(5.)).left(px(5.)).child(c)))
-            .when_some(compare_mark, |d, m| d.relative().child(div().absolute().top(px(5.)).right(px(5.)).child(m)))
+            .when_some(corner_check, |d, c| {
+                let rtl = crate::i18n::is_rtl();
+                d.relative().child(div().absolute().top(px(5.)).when(!rtl, |d| d.left(px(5.))).when(rtl, |d| d.right(px(5.))).child(c))
+            })
+            .when_some(compare_mark, |d, m| {
+                let rtl = crate::i18n::is_rtl();
+                d.relative().child(div().absolute().top(px(5.)).when(!rtl, |d| d.right(px(5.))).when(rtl, |d| d.left(px(5.))).child(m))
+            })
             .rounded(theme::RADIUS)
             // tiles: quiet fill + a thin accent outline (a pill would read as a crop)
             // (while it is renamed the text box's frame is the only one: two frames, one inside the other, discussion 610)
@@ -7449,19 +7502,18 @@ impl FolderView {
                     }
                 }
                 ViewMode::Grid => {
+                    let rtl = crate::i18n::is_rtl();
                     let (pt, pl) = (8.0, 6.0);
-                    let cw = f32::from(self.grid_tile_w() + GRID_GAP);
                     let rh = f32::from(self.grid_row_h());
                     let cols = self.grid_cols.max(1);
                     if self.list_rows > 0 {
                         // the List filled column by column: the rows and the columns the band touches
                         let rows = self.list_rows;
-                        let (pt, pl) = (LIST_PAD_TOP, LIST_PAD_LEFT);
-                        if y1 >= pt && x1 >= pl {
+                        let pt = LIST_PAD_TOP;
+                        if y1 >= pt {
                             let r0 = ((y0 - pt).max(0.0) / rh) as usize;
                             let r1 = (((y1 - pt) / rh) as usize).min(rows - 1);
-                            let (c0, c1) = (self.list_col_at(x0), self.list_col_at(x1));
-                            for c in c0..=c1 {
+                            for c in list_cols_touching(&self.list_cols, x0, x1) {
                                 for r in r0..=r1.max(r0) {
                                     if let Some(&ei) = self.visible.get(c * rows + r) {
                                         sel.insert(ei);
@@ -7477,33 +7529,33 @@ impl FolderView {
                                 sel.insert(ei);
                             }
                         }
-                    } else if self.grid_grouped() && y1 >= pt && x1 >= pl {
+                    } else if self.grid_grouped() && y1 >= pt {
                         // lines one slice high: every row of tiles a slice of the band touches
-                        let units = self.grid_units_now();
-                        let unit = f32::from(self.grid_slices().1);
-                        let u0 = ((y0 - pt).max(0.0) / unit) as usize;
-                        let u1 = (((y1 - pt) / unit) as usize).min(units.0.len().saturating_sub(1));
-                        let c0 = ((x0 - pl).max(0.0) / cw) as usize;
-                        let c1 = (((x1 - pl) / cw) as usize).min(cols - 1);
-                        for u in u0..=u1 {
-                            if let Some(GridUnit::Tiles { start, len, .. }) = units.0.get(u) {
-                                for c in c0..=c1.min(len - 1) {
-                                    if let Some(&ei) = self.visible.get(start + c) {
-                                        sel.insert(ei);
+                        if let Some((c0, c1)) = grid_marquee_cols(x0, x1, f32::from(self.content_width), pl, f32::from(self.grid_tile_w()), f32::from(GRID_GAP), cols, rtl) {
+                            let units = self.grid_units_now();
+                            let unit = f32::from(self.grid_slices().1);
+                            let u0 = ((y0 - pt).max(0.0) / unit) as usize;
+                            let u1 = (((y1 - pt) / unit) as usize).min(units.0.len().saturating_sub(1));
+                            for u in u0..=u1 {
+                                if let Some(GridUnit::Tiles { start, len, .. }) = units.0.get(u) {
+                                    for c in c0..=c1.min(len - 1) {
+                                        if let Some(&ei) = self.visible.get(start + c) {
+                                            sel.insert(ei);
+                                        }
                                     }
                                 }
                             }
                         }
-                    } else if y1 >= pt && x1 >= pl {
-                        let r0 = ((y0 - pt).max(0.0) / rh) as usize;
-                        let r1 = ((y1 - pt) / rh) as usize;
-                        let c0 = ((x0 - pl).max(0.0) / cw) as usize;
-                        let c1 = (((x1 - pl) / cw) as usize).min(cols - 1);
-                        for r in r0..=r1 {
-                            for c in c0..=c1 {
-                                let vi = r * cols + c;
-                                if vi < n {
-                                    sel.insert(self.visible[vi]);
+                    } else if y1 >= pt {
+                        if let Some((c0, c1)) = grid_marquee_cols(x0, x1, f32::from(self.content_width), pl, f32::from(self.grid_tile_w()), f32::from(GRID_GAP), cols, rtl) {
+                            let r0 = ((y0 - pt).max(0.0) / rh) as usize;
+                            let r1 = ((y1 - pt) / rh) as usize;
+                            for r in r0..=r1 {
+                                for c in c0..=c1 {
+                                    let vi = r * cols + c;
+                                    if vi < n {
+                                        sel.insert(self.visible[vi]);
+                                    }
                                 }
                             }
                         }
@@ -7560,6 +7612,7 @@ impl FolderView {
         Some(
             h_flex()
                 .id("parent-row")
+                .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
                 .flex_shrink_0()
                 .h(h)
                 .mx(px(6.))
@@ -7624,8 +7677,8 @@ impl FolderView {
             let delta = match ev.keystroke.key.as_str() {
                 "down" => Some(self.row_step()),
                 "up" => Some(-self.row_step()),
-                "left" if self.view_mode == ViewMode::Grid => Some(-self.side_step()),
-                "right" if self.view_mode == ViewMode::Grid => Some(self.side_step()),
+                "left" if self.view_mode == ViewMode::Grid => Some(horizontal_step(false, self.side_step(), crate::i18n::is_rtl())),
+                "right" if self.view_mode == ViewMode::Grid => Some(horizontal_step(true, self.side_step(), crate::i18n::is_rtl())),
                 "home" => Some(isize::MIN / 2),
                 "end" => Some(isize::MAX / 2),
                 "pagedown" => Some(PAGE_STEP),
@@ -9054,13 +9107,14 @@ impl FolderView {
     /// The Details list's sideways scrollbar, under the columns after Name, while they do not all fit (issues 342, 372). Its thumb is
     /// dragged; a click on the track puts the thumb's middle there. As the folder tree's (`sidebar_tree::tree_sideways_bar`).
     fn sideways_bar(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::workspace::sidebar_tree::{BAR_H, bar_thumb};
+        use crate::workspace::sidebar_tree::BAR_H;
+        let rtl = crate::i18n::is_rtl();
         let (used, shown) = self.sideways_room(cx);
         let most = (used - shown).max(0.);
         if most < 1. {
             return None;
         }
-        let (start, share) = bar_thumb(self.h_off.clamp(0., most), most, shown);
+        let (start, share) = sideways_thumb_left(self.h_off.clamp(0., most), most, shown, rtl);
         let (track, grab) = (self.hbar_track.clone(), self.hbar_grab.clone());
         let probe = canvas(
             {
@@ -9092,8 +9146,8 @@ impl FolderView {
             div()
                 .id("list-sideways-bar")
                 .absolute()
-                .left(px(10. + self.name_now(cx)))
-                .right(px(10. + self.gutter()))
+                .when(!rtl, |d| d.left(px(10. + self.name_now(cx))).right(px(10. + self.gutter())))
+                .when(rtl, |d| d.left(px(10. + self.gutter())).right(px(10. + self.name_now(cx))))
                 .bottom_0()
                 .h(px(BAR_H))
                 .occlude()
@@ -9123,7 +9177,7 @@ impl FolderView {
     fn slide_sideways_bar(&mut self, left: f32, track: f32, cx: &mut Context<Self>) {
         let (used, shown) = self.sideways_room(cx);
         let most = (used - shown).max(0.);
-        let to = crate::workspace::sidebar_tree::bar_slide(left, track, most, shown);
+        let to = sideways_slide_to(left, track, most, shown, crate::i18n::is_rtl());
         self.scroll_sideways_to(to, cx);
     }
 
@@ -9150,25 +9204,23 @@ impl FolderView {
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let rtl = crate::i18n::is_rtl();
         let drawn = self.drawn_widths(cx);
         let (w, cut) = (drawn.cols, drawn.cut);
         let search = self.is_search();
-        // The drag handle on a column's RIGHT edge sizes that column and moves the ones after it, as in Explorer (issue 135: "Dragging
-        // will adjust the width of the left column, while moving the ones to the right together. Double-clicking will auto adjust the
-        // left column width"). The Name column has one too (`NAME_COL`).
-        // (inside the column, with the line at its edge: the part of a handle that reached into the next column lay under that
-        // column's header, which takes the press)
+        // The drag handle on a column's trailing edge (right in LTR, left in RTL) sizes that column and moves the ones after it,
+        // as in Explorer (issue 135). The Name column has one too (`NAME_COL`).
         let handle = |ix: usize, cx: &mut Context<Self>| {
             div()
                 .id(("col-resize", ix))
                 .when(cut == Some(ix), |d| d.invisible())
                 .absolute()
-                .right_0()
+                .when(!rtl, |d| d.right_0().justify_end())
+                .when(rtl, |d| d.left_0().justify_start())
                 .top_0()
                 .h_full()
                 .w(px(8.))
                 .flex()
-                .justify_end()
                 .cursor_col_resize()
                 .child(div().w(px(1.)).h_full().bg(p.divider))
                 .on_mouse_down(
@@ -9184,8 +9236,8 @@ impl FolderView {
                             }
                             return;
                         }
-                        // from the first drag on, the Name column keeps its width and the columns stand from the left: a column that
-                        // grows then pushes the ones after it instead of eating into the names
+                        // from the first drag on, the Name column keeps its width and the columns stand from the leading edge:
+                        // a column that grows then pushes the ones after it instead of eating into the names
                         let name = this.name_now(cx).round();
                         if this.name_fixed(cx).is_none() {
                             this.name_live = Some(name);
@@ -9209,6 +9261,7 @@ impl FolderView {
         let plain = |id: &'static str, label: &'static str, width: f32| {
             h_flex()
                 .id(id)
+                .when(rtl, |d| d.flex_row_reverse())
                 .h_full()
                 .px_2()
                 .items_center()
@@ -9216,17 +9269,20 @@ impl FolderView {
                 .flex_shrink_0()
                 .overflow_hidden()
                 .text_color(p.text_secondary)
-                .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
+                .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(label)))
                 .relative()
         };
         let col = |id: &'static str, label: &'static str, key: SortKey, w: Option<Pixels>, right: bool, cx: &mut Context<Self>| {
             let place = self.header_sort_place(key);
             let active = place.is_some();
+            let explorer = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
             let mut d = h_flex()
                 .id(id)
+                .when(rtl, |d| d.flex_row_reverse())
                 .h_full()
-                .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(4.)).pr_2().gap_1())
-                .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
+                .when(explorer && !rtl, |d| d.pl(px(4.)).pr_2().gap_1())
+                .when(explorer && rtl, |d| d.pr(px(4.)).pl_2().gap_1())
+                .when(!explorer, |d| d.px_2().gap_2())
                 .items_center()
                 // Square, so the hover fills the cell to its edges.
                 .cursor_pointer()
@@ -9234,7 +9290,7 @@ impl FolderView {
                 .text_color(if active { p.text } else { p.text_secondary })
                 .when(right, |d| d.justify_end())
                 .overflow_hidden()
-                .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
+                .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(label)))
                 .when_some(place, |d, place| d.child(self.sort_mark(place, p)))
                 // (Shift: one more column in the sort, or flips the direction of one that is)
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -9247,27 +9303,29 @@ impl FolderView {
             d
         };
         h_flex()
+            .when(rtl, |d| d.flex_row_reverse())
             .h(px(if cx.global::<crate::settings::Settings>().windows_file_explorer_theme { 32. } else { 30. }))
-            .pl(px(10.))
-            .pr(px(10. + self.gutter()))
+            .when(!rtl, |d| d.pl(px(10.)).pr(px(10. + self.gutter())))
+            .when(rtl, |d| d.pl(px(10. + self.gutter())).pr(px(10.)))
             .overflow_hidden()
             .text_xs()
             .border_b_1()
             .border_color(p.divider)
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColumnResize>, _, cx| {
                 let Some((ix, sx, sw)) = this.col_drag else { return };
-                let dx = f32::from(e.event.position.x) - sx;
+                let cur_x = f32::from(e.event.position.x);
+                let rtl = crate::i18n::is_rtl();
                 // The columns after Name scroll sideways (issues 342, 372): a column may grow past the pane's edge, and the Name column
                 // may take the pane up to a strip of the others. Nothing is hidden any more for being too wide.
                 if ix == NAME_COL {
                     let most = f32::from(this.content_width) - 20. - this.gutter() - 60.;
-                    this.name_live = Some((sw + dx).clamp(120., most.max(120.)).round());
+                    this.name_live = Some(resized_col_width(sw, sx, cur_x, 120., most, rtl));
                 } else if ix == LOCATION_COL {
-                    this.location_live = Some((sw + dx).clamp(70., 1000.).round());
+                    this.location_live = Some(resized_col_width(sw, sx, cur_x, 70., 1000., rtl));
                     this.col_dragged |= 1 << ix;
                 } else {
                     let mut w = this.col_widths(cx);
-                    w[ix] = (sw + dx).clamp(70., 1000.).round();
+                    w[ix] = resized_col_width(sw, sx, cur_x, 70., 1000., rtl);
                     this.col_live = Some(w);
                     this.col_dragged |= 1 << ix;
                 }
@@ -9279,12 +9337,27 @@ impl FolderView {
             .child(
                 col("h-name", t!("Ad"), SortKey::Name, self.name_fixed(cx).map(px), false, cx)
                     .when(self.name_fixed(cx).is_none(), |d| d.min_w(px(180.)))
-                    .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(38.)))
+                    .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme && !rtl, |d| d.pl(px(38.)))
+                    .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme && rtl, |d| d.pr(px(38.)))
                     .relative()
                     .child(handle(NAME_COL, cx)),
             )
             // the columns after Name: clipped to what the pane shows and scrolled sideways as the rows are (issues 342, 372)
-            .child(div().h_full().flex().flex_shrink(1.).min_w_0().overflow_hidden().child(h_flex().h_full().flex_shrink_0().relative().left(px(-self.h_off))
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .when(rtl, |d| d.justify_end())
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .h_full()
+                            .flex_shrink_0()
+                            .relative()
+                            .when(!rtl, |d| d.left(px(-self.h_off)))
+                            .when(rtl, |d| d.flex_row_reverse().right(px(-self.h_off)))
             .children({
                 // in the order the user dragged them to; a header is picked up and dropped on another one to take its place
                 let mut cells: Vec<(ColKey, Stateful<Div>)> = Vec::new();
@@ -9327,7 +9400,7 @@ impl FolderView {
                     .map(|(key, cell)| {
                         let cell = cell
                             .on_drag(ColumnMove(key), |_, _, _, cx| cx.new(|_| ColumnGhost))
-                            .drag_over::<ColumnMove>(move |s, _, _, _| s.border_l_2().border_color(accent))
+                            .drag_over::<ColumnMove>(move |s, _, _, _| (if rtl { s.border_r_2() } else { s.border_l_2() }).border_color(accent))
                             .on_drop(cx.listener(move |this, m: &ColumnMove, _, cx| this.move_column(m.0, key, cx)));
                         (key, cell.into_any_element())
                     })
@@ -9562,6 +9635,7 @@ impl FolderView {
         let prop_ctx = self.props_row_ctx(cx);
         // the marks of a compared split tab (Shift+F2)
         let compare_marks = self.compare_marks(cx);
+        let rtl = crate::i18n::is_rtl();
         let mut shown: Option<(usize, usize)> = None;
         let mut out = Vec::with_capacity(range.len());
         for r in range {
@@ -9573,6 +9647,7 @@ impl FolderView {
                         out.push(
                             h_flex()
                                 .id(("grp", r))
+                                .when(rtl, |d| d.flex_row_reverse())
                                 .w_full()
                                 .h(row_h)
                                 .px_2()
@@ -9587,7 +9662,7 @@ impl FolderView {
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| this.select_group(&key, cx)))
                                 .child(self.group_arrow(&label, cx))
-                                .child(crate::i18n::td(&label))
+                                .child(crate::rtl::ui_text(&crate::i18n::td(&label)))
                                 .child(div().text_color(p.text_tertiary).child(format!("{n}")))
                                 .child(div().flex_1().h(px(1.)).bg(p.divider))
                                 .into_any_element(),
@@ -9641,7 +9716,17 @@ impl FolderView {
                     Some(st) => (git_label(st), git_style(st).1),
                     None => ("", p.text_secondary),
                 };
-                div().w(px(cw[5])).flex_shrink_0().px_2().flex().text_color(color).whitespace_nowrap().overflow_hidden().text_ellipsis().child(Self::held_text(label, cx))
+                div()
+                    .w(px(cw[5]))
+                    .flex_shrink_0()
+                    .px_2()
+                    .flex()
+                    .when(rtl, |d| d.justify_end().text_right())
+                    .text_color(color)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(Self::held_text(if rtl { crate::rtl::ui_text(label) } else { label.to_string() }, cx))
             });
             let git_badge = (!col_git).then_some(()).and(self.git.as_ref()).and_then(|g| {
                 let dir = self.parent_of(ei)?;
@@ -9672,16 +9757,17 @@ impl FolderView {
                 .map(|i| {
                     let text: String = match (i, commit) {
                         (_, None) => String::new(),
-                        (0, Some(c)) => c.message.clone(),
-                        (1, Some(c)) => c.author.clone(),
-                        (2, Some(c)) => format::datetime(c.time_ms),
-                        (_, Some(c)) => c.sha.clone(),
+                        (0, Some(c)) => if rtl { crate::rtl::display_text(&c.message) } else { c.message.clone() },
+                        (1, Some(c)) => if rtl { crate::rtl::display_text(&c.author) } else { c.author.clone() },
+                        (2, Some(c)) => format_datetime_rtl(format::datetime(c.time_ms), rtl),
+                        (_, Some(c)) => if rtl { crate::rtl::ltr_isolate(&c.sha) } else { c.sha.clone() },
                     };
                     let cell = div()
                         .w(px(cw[7 + i]))
                         .flex_shrink_0()
                         .px_2()
                         .flex()
+                        .when(rtl, |d| d.justify_end().text_right())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -9694,12 +9780,13 @@ impl FolderView {
             let tag_cell = col_tags.then(|| {
                 let store = &cx.global::<crate::tags::Tags>().0;
                 let ids: Vec<u32> = self.path_of(ei).map(|path| store.tags_of(&path).to_vec()).unwrap_or_default();
-                let mut cell = h_flex().w(px(cw[4])).flex_shrink_0().px_2().gap_1().items_center().overflow_hidden().text_color(p.text_secondary);
+                let mut cell = h_flex().when(rtl, |d| d.flex_row_reverse()).w(px(cw[4])).flex_shrink_0().px_2().gap_1().items_center().overflow_hidden().text_color(p.text_secondary);
                 for (i, id) in ids.iter().enumerate() {
                     if let Some(d) = store.def(*id) {
                         cell = cell.child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(crate::tags::color(d.color)));
                         if i == 0 {
-                            cell = cell.child(Self::held_text(crate::i18n::td(&d.name), cx));
+                            let label = crate::i18n::td(&d.name);
+                            cell = cell.child(Self::held_text(if rtl { crate::rtl::ui_text(&label) } else { label }, cx));
                         }
                     }
                 }
@@ -9733,6 +9820,7 @@ impl FolderView {
                     _ => None,
                 };
                 h_flex()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .w(px(cw[6]))
                     .flex_shrink_0()
                     .px_2()
@@ -9741,7 +9829,7 @@ impl FolderView {
                     .overflow_hidden()
                     .text_color(p.text_secondary)
                     .children(state.map(|(ic, color, _)| Icon::new(ic).size(px(14.)).text_color(color)))
-                    .children(state.map(|(_, _, label)| Self::held_text(label, cx)))
+                    .children(state.map(|(_, _, label)| Self::held_text(if rtl { crate::rtl::ui_text(label) } else { label.to_string() }, cx)))
             });
             let cloud_badge = if col_sync { None } else {
                 use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_ONLINE_ONLY, sync_rank};
@@ -9772,8 +9860,8 @@ impl FolderView {
                     .flex_1()
                     // (as tall as the row at the tightest size)
                     .h(row_h.min(px(24.)))
-                    .ml(px(-RENAME_INSET))
-                    .mr(px(-(RENAME_INSET + 2.)))
+                    .when(!rtl, |d| d.ml(px(-RENAME_INSET)).mr(px(-(RENAME_INSET + 2.))))
+                    .when(rtl, |d| d.mr(px(-RENAME_INSET)).ml(px(-(RENAME_INSET + 2.))))
                     .px(px(RENAME_INSET - 1.))
                     .rounded(px(4.))
                     .bg(p.card_bg)
@@ -9806,6 +9894,7 @@ impl FolderView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        .when(rtl, |d| d.text_right())
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                         .child(name.clone());
@@ -9815,6 +9904,7 @@ impl FolderView {
                     if arriving.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) {
                         // still being written into: an arrow that breathes beside the name, until the transfer is over
                         h_flex()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .min_w_0()
                             .flex_shrink(1.)
                             .gap_1p5()
@@ -9835,6 +9925,7 @@ impl FolderView {
             };
             let row = h_flex()
                 .id(("row", vi))
+                .when(rtl, |d| d.flex_row_reverse())
                 // For a screen reader the list is a ListBox and a row a ListBoxOption (UI Automation: List and ListItem, with the
                 // selection pattern, as Explorer's own list): the name is the row's label, what it is, its size and date follow as
                 // its description, and the row with the keyboard focus is the active descendant, so an arrow key is announced.
@@ -9847,10 +9938,9 @@ impl FolderView {
                 .group("rowgrp")
                 .h(row_h)
                 // With a Name column of a set width (the Explorer look, or a width the user dragged) the row ends where its columns
-                // end, as in Explorer: what is right of them is the list's empty space, where a double click goes up and a press
-                // draws a selection box. It ran the list's whole width, and with few columns there was almost no empty space left
-                // to press (issue 239).
-                .map(|d| if name_w.is_some() { d.self_start().max_w_full() } else { d.w_full() })
+                // end, as in Explorer: what is beyond them is the list's empty space, where a double click goes up and a press
+                // draws a selection box (issue 239).
+                .map(|d| if name_w.is_some() { if rtl { d.self_end().max_w_full() } else { d.self_start().max_w_full() } } else { d.w_full() })
                 .px(px(4.))
                 .rounded(theme::RADIUS_SM)
                 .items_center()
@@ -9906,12 +9996,14 @@ impl FolderView {
                 }))
                 .child(
                     h_flex()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .h_full()
                         .map(|d| match name_w {
                             Some(w) => d.w(px(w)).flex_shrink_0(),
                             None => d.flex_1().min_w(px(180.)),
                         })
-                        .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(22.)).pr_2().gap_1p5())
+                        .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme && !rtl, |d| d.pl(px(22.)).pr_2().gap_1p5())
+                        .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme && rtl, |d| d.pr(px(22.)).pl_2().gap_1p5())
                         .when(!cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.px_2().gap_2())
                         .items_center()
                         .overflow_hidden()
@@ -9951,7 +10043,23 @@ impl FolderView {
                         .children(cloud_badge),
                 )
                 // the columns after Name: clipped to what the pane shows and scrolled sideways together (issues 342, 372)
-                .child(div().h_full().flex().items_center().flex_shrink(1.).min_w_0().overflow_hidden().child(h_flex().h_full().items_center().flex_shrink_0().relative().left(px(-h_off))
+                .child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .when(rtl, |d| d.justify_end())
+                        .items_center()
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            h_flex()
+                                .h_full()
+                                .items_center()
+                                .flex_shrink_0()
+                                .relative()
+                                .when(!rtl, |d| d.left(px(-h_off)))
+                                .when(rtl, |d| d.flex_row_reverse().right(px(-h_off)))
                 .children({
                     // in the order of the headers (dragged by the user)
                     let mut cells: Vec<(ColKey, AnyElement)> = Vec::new();
@@ -9964,6 +10072,7 @@ impl FolderView {
                         // minutes rounded as Date modified's "22 min ago" is, so that the two agree
                         let changed = e.modified_ms.max(e.created_ms);
                         let badge = heat_minutes(changed, now).zip(heat_badge(changed, now, p.dark, p.liquid)).map(|(m, badge)| {
+                            let age = file_age::label(m.round() as u64);
                             h_flex()
                                 .w(age_badge_w)
                                 .max_w_full()
@@ -9977,7 +10086,7 @@ impl FolderView {
                                 .text_color(badge.text)
                                 .text_size(age_badge_text)
                                 .line_height(px(age_badge_h - 2.))
-                                .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(file_age::label(m.round() as u64)))
+                                .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(if rtl { crate::rtl::ltr_isolate(&age) } else { age }))
                         });
                         let cell = h_flex().w(px(cw[AGE_COL])).flex_shrink_0().px_2().items_center().justify_center().overflow_hidden().children(badge);
                         (ColKey::ModifiedAge, cell.into_any_element())
@@ -9988,11 +10097,12 @@ impl FolderView {
                         .flex_shrink_0()
                         .px_2()
                         .flex()
+                        .when(rtl, |d| d.justify_end().text_right())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(Self::held_text(format::datetime(e.modified_ms), cx))
+                        .child(Self::held_text(format_datetime_rtl(format::datetime(e.modified_ms), rtl), cx))
                         .into_any_element()
                     })));
                     cells.extend(show_created.then(|| (ColKey::Created, {
@@ -10001,11 +10111,12 @@ impl FolderView {
                         .flex_shrink_0()
                         .px_2()
                         .flex()
+                        .when(rtl, |d| d.justify_end().text_right())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(Self::held_text(format::datetime(e.created_ms), cx))
+                        .child(Self::held_text(format_datetime_rtl(format::datetime(e.created_ms), rtl), cx))
                         .into_any_element()
                     })));
                     cells.extend(show_type.then(|| (ColKey::Kind,
@@ -10014,18 +10125,33 @@ impl FolderView {
                         .flex_shrink_0()
                         .px_2()
                         .flex()
+                        .when(rtl, |d| d.justify_end().text_right())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
                         .child(Self::held_text(
-                            if search_mode { self.parent_of(ei).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() } else { icons::type_label(e) },
+                            if search_mode {
+                                let pth = self.parent_of(ei).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                                if rtl { crate::rtl::ltr_isolate(&pth) } else { pth }
+                            } else {
+                                let lbl = icons::type_label(e);
+                                if rtl { crate::rtl::ui_text(&lbl) } else { lbl }
+                            },
                             cx,
                         ))
                         .into_any_element(),
                     )));
                     if show_size {
-                    let cell = div().w(px(cw[3])).flex_shrink_0().px_2().flex().justify_end().whitespace_nowrap().overflow_hidden();
+                    let explorer = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+                    let cell = div()
+                        .w(px(cw[3]))
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .when(!rtl || explorer, |d| d.justify_end())
+                        .whitespace_nowrap()
+                        .overflow_hidden();
                     let cell = match calc_link {
                         // "Boyutu hesapla": measures just this folder (doesn't select the row)
                         Some(dir) => cell.child(
@@ -10037,7 +10163,7 @@ impl FolderView {
                                 .hover(|s| s.text_color(p.accent).underline())
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(t!("Boyutu hesapla"))
+                                .child(crate::rtl::ui_text(t!("Boyutu hesapla")))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -10048,7 +10174,8 @@ impl FolderView {
                         ),
                         None => {
                             let text = if !e.is_dir() { format::size(e.size) } else { dir_size.clone().unwrap_or_default() };
-                            cell.text_color(p.text_secondary).text_ellipsis().child(Self::held_text(text, cx))
+                            let shown_size = if rtl { crate::rtl::ltr_isolate(&text) } else { text };
+                            cell.text_color(p.text_secondary).text_ellipsis().child(Self::held_text(shown_size, cx))
                         }
                     };
                     cells.push((ColKey::Size, cell.into_any_element()));
@@ -10133,22 +10260,23 @@ impl FolderView {
                     .into_any_element()
             }
         } else {
+            let rtl = crate::i18n::is_rtl();
             let n_rows = if self.grouped() { self.rows.len() } else { count };
             list_body = true;
             uniform_list("rows", n_rows, cx.processor(|this, range, window, cx| this.render_rows(range, window, cx)))
                 .track_scroll(&self.scroll)
                 .flex_1()
                 .py_1()
-                .pl(px(6.))
-                .pr(px(6. + self.gutter()))
+                .when(!rtl, |d| d.pl(px(6.)).pr(px(6. + self.gutter())))
+                .when(rtl, |d| d.pl(px(6. + self.gutter())).pr(px(6.)))
                 .into_any_element()
         };
         // Keep Details column headers and scrollbars fixed in place while only the scrollable body slides and fades.
         let body = self.wrap_nav_anim(body, self.view_mode != ViewMode::Columns);
-        // Photos: the month and year of the top of the view float at the top right once the list has moved off its first header (the
-        // years along the scrollbar, as a label that follows the scroll: the scrollbar is the kit's and has no marks to hang them on)
+        // Photos: the month and year of the top of the view float at the trailing corner once the list has moved off its first header
         let photo_pill = (list_body && self.photos())
             .then(|| {
+                let rtl = crate::i18n::is_rtl();
                 let off = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
                 let layout = self.photo_layout_now();
                 let label = (off > 8. + photos::UNIT * 9.).then(|| layout.header_at(((off - 8.) / photos::UNIT) as usize).cloned()).flatten()?;
@@ -10156,7 +10284,8 @@ impl FolderView {
                     div()
                         .absolute()
                         .top(px(10.))
-                        .right(px(22.))
+                        .when(!rtl, |d| d.right(px(22.)))
+                        .when(rtl, |d| d.left(px(22.)))
                         .px_3()
                         .py_1()
                         .rounded_full()
@@ -10166,7 +10295,7 @@ impl FolderView {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text)
-                        .child(crate::i18n::td(&label)),
+                        .child(crate::rtl::ui_text(&crate::i18n::td(&label))),
                 )
             })
             .flatten();
@@ -10374,7 +10503,7 @@ impl FolderView {
                                             if v.view_mode != ViewMode::Details || v.sideways_most(cx) < 1. {
                                                 return false;
                                             }
-                                            let to = v.h_off - dx;
+                                            let to = if crate::i18n::is_rtl() { v.h_off + dx } else { v.h_off - dx };
                                             v.scroll_sideways_to(to, cx);
                                             true
                                         })
@@ -10785,7 +10914,8 @@ impl FolderView {
         if shown("quick") {
             nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect() });
         }
-        let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
+        let pinned_cols = tile_cols(avail, 140., 220., 12.);
+        let mut pinned_cards: Vec<AnyElement> = Vec::new();
         let labels = {
             let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::places::pin_title(f), f.path.as_path())).collect();
             crate::places::pin_labels(&named)
@@ -10807,7 +10937,7 @@ impl FolderView {
             let mut names = crate::icon_theme::special_folder_names(&f.path).to_vec();
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
             let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
-            pinned_grid = pinned_grid.child(
+            pinned_cards.push(
                 card(("pin", i).into())
                     .when(rtl, |d| d.items_end())
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
@@ -10822,9 +10952,11 @@ impl FolderView {
                             cx.stop_propagation();
                             cx.emit(FolderEvent::SidebarMenu(menu_path.clone()));
                         }),
-                    ),
+                    )
+                    .into_any_element(),
             );
         }
+        let pinned_grid = home_card_grid(pinned_cols, rtl, pinned_cards);
 
         // (the cards of each group: with the groups off they are all in the first)
         let split_drives = cx.global::<crate::settings::Settings>().home_split_drives;
@@ -10862,11 +10994,16 @@ impl FolderView {
             drive_roots[slot].push((root.clone(), true));
             if drives_list {
                 let full: SharedString = crate::places::drive_name(&d).into();
-                let tip = full.clone();
-                let sized = |text: String| h_flex().w(px(DL_SIZE)).flex_shrink_0().justify_end().whitespace_nowrap().child(text);
+                let shown_full: SharedString = if rtl { crate::rtl::ui_text(&full).into() } else { full.clone() };
+                let tip = full;
+                let sized = |text: String| {
+                    let s = if rtl { crate::rtl::ltr_isolate(&text) } else { text };
+                    h_flex().w(px(DL_SIZE)).flex_shrink_0().when(!rtl, |d| d.justify_end()).whitespace_nowrap().child(s)
+                };
                 drive_cards[slot].push(
                     h_flex()
                         .id(("drive", i))
+                        .when(rtl, |d| d.flex_row_reverse())
                         .h(px(36.))
                         .px_2()
                         .gap_3()
@@ -10879,6 +11016,7 @@ impl FolderView {
                         .hover(|s| s.bg(p.hover))
                         .child(
                             h_flex()
+                                .when(rtl, |d| d.flex_row_reverse())
                                 .w(px(DL_NAME))
                                 .min_w_0()
                                 .gap_2()
@@ -10888,11 +11026,12 @@ impl FolderView {
                                     div()
                                         .id(("drive-name", i))
                                         .min_w_0()
+                                        .when(rtl, |d| d.text_right())
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
                                         .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                                        .child(full),
+                                        .child(shown_full),
                                 ),
                         )
                         .child(
@@ -10900,12 +11039,14 @@ impl FolderView {
                                 .w(px(DL_BAR))
                                 .flex_shrink_0()
                                 .h(px(14.))
+                                .flex()
+                                .when(rtl, |d| d.justify_end())
                                 .bg(p.pressed)
                                 .child(div().h_full().bg(bar_color).w(relative(frac))),
                         )
                         .child(sized(if d.total > 0 { format::size(d.total) } else { String::new() }))
                         .child(sized(if d.total > 0 { format::size(d.free) } else { String::new() }).text_color(p.text_secondary))
-                        .child(div().w(px(DL_FS)).flex_shrink_0().pl_2().whitespace_nowrap().text_color(p.text_secondary).child(d.fs.clone()))
+                        .child(div().w(px(DL_FS)).flex_shrink_0().when(!rtl, |d| d.pl_2()).when(rtl, |d| d.pr_2().text_right()).whitespace_nowrap().text_color(p.text_secondary).child(d.fs.clone()))
                         // where the space goes, as its own tab, as on the card
                         .child(
                             div()
@@ -10917,7 +11058,7 @@ impl FolderView {
                                 .justify_center()
                                 .rounded(theme::RADIUS_SM)
                                 .hover(|s| s.bg(p.hover))
-                                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Disk kullanımını göster")).build(w, cx))
+                                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::rtl::ui_text(t!("Disk kullanımını göster"))).build(w, cx))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
                                     cx.emit(FolderEvent::OpenInNewTab(Location::DiskUsage(usage_root.clone())))
@@ -10973,6 +11114,8 @@ impl FolderView {
                                         div()
                                             .h(px(6.))
                                             .w_full()
+                                            .flex()
+                                            .when(rtl, |d| d.justify_end())
                                             .rounded_full()
                                             .bg(p.pressed)
                                             .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
@@ -11038,8 +11181,16 @@ impl FolderView {
                 if drives_list {
                     // one column, so the arrow keys go up and down the rows
                     nav.push(HomeGroup { cols: 1, items: roots });
-                    let head = |text: &'static str, w: f32, end: bool| h_flex().w(px(w)).flex_shrink_0().when(end, |d| d.justify_end()).whitespace_nowrap().child(text);
+                    let head = |text: &'static str, w: f32, end: bool| {
+                        h_flex()
+                            .w(px(w))
+                            .flex_shrink_0()
+                            .when((!rtl && end) || (rtl && !end), |d| d.justify_end())
+                            .whitespace_nowrap()
+                            .child(crate::rtl::ui_text(text))
+                    };
                     let header = h_flex()
+                        .when(rtl, |d| d.flex_row_reverse())
                         .h(px(28.))
                         .px_2()
                         .gap_3()
@@ -11048,45 +11199,57 @@ impl FolderView {
                         .text_color(p.text_secondary)
                         .border_b_1()
                         .border_color(p.border)
-                        .child(h_flex().w(px(DL_NAME)).min_w_0().child(t!("Ad")))
+                        .child(h_flex().w(px(DL_NAME)).min_w_0().when(rtl, |d| d.justify_end()).child(crate::rtl::ui_text(t!("Ad"))))
                         .child(head(t!("Doluluk"), DL_BAR, false))
                         .child(head(t!("Toplam boyut"), DL_SIZE, true))
                         .child(head(t!("Boş alan"), DL_SIZE, true))
-                        .child(head(t!("Dosya sistemi"), DL_FS, false).pl_2());
+                        .child(head(t!("Dosya sistemi"), DL_FS, false).when(!rtl, |d| d.pl_2()).when(rtl, |d| d.pr_2()));
                     // (as wide as its columns: the header's line stopped nowhere on a wide window)
                     let table_w = DL_NAME + DL_BAR + 2. * DL_SIZE + DL_FS + 24. + 5. * 12. + 16.;
-                    drive_sections.push(v_flex().gap_2().child(section(title)).child(v_flex().max_w(px(table_w)).gap_0p5().child(header).children(cards)).into_any_element());
+                    drive_sections.push(
+                        v_flex()
+                            .gap_2()
+                            .child(section(title))
+                            .child(v_flex().w_full().when(rtl, |d| d.items_end()).child(v_flex().w_full().max_w(px(table_w)).gap_0p5().child(header).children(cards)))
+                            .into_any_element(),
+                    );
                     continue;
                 }
-                nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: roots });
+                let dcols = tile_cols(avail, 240., 340., 12.);
+                nav.push(HomeGroup { cols: dcols as usize, items: roots });
                 drive_sections.push(
-                    v_flex().gap_4().child(section(title)).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(cards)).into_any_element(),
+                    v_flex().gap_4().child(section(title)).child(home_card_grid(dcols, rtl, cards)).into_any_element(),
                 );
             }
         }
 
         // phones and cameras (not drives): none connected = no group at all
         let has_devices = !devices.is_empty();
-        let mut device_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
+        let device_cols = tile_cols(avail, 240., 340., 12.);
+        let mut device_cards: Vec<AnyElement> = Vec::new();
         for (i, d) in devices.into_iter().enumerate() {
             let loc = Location::Shell { parsing: d.parsing.clone(), name: d.name.clone() };
-            device_grid = device_grid.child(
+            device_cards.push(
                 card(("device", i).into())
                     .child(
                         h_flex()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .gap_3()
                             .items_center()
                             .child(home_icon(pack_icon(cx, &["multimedia-player", "drive-removable-media"], 28.), L::Usb, 28., Some(p.text_secondary)))
-                            .child(div().flex_1().min_w_0().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(d.name)),
+                            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&d.name))),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(loc.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(loc.clone(), cx)))
+                    .into_any_element(),
             );
         }
+        let device_grid = home_card_grid(device_cols, rtl, device_cards);
 
-        let mut tag_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
+        let tag_cols = tile_cols(avail, 140., 220., 12.);
+        let mut tag_cards: Vec<AnyElement> = Vec::new();
         let has_tags = !tags.is_empty() && shown("tags");
         for (id, name, color, count) in tags {
-            tag_grid = tag_grid.child(
+            tag_cards.push(
                 card(("home-tag", id as usize).into())
                     .child(
                         h_flex()
@@ -11094,24 +11257,28 @@ impl FolderView {
                             .gap_2()
                             .items_center()
                             .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(crate::tags::color(color)))
-                            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::i18n::td(&name))),
+                            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::ui_text(&crate::i18n::td(&name)))),
                     )
-                    .child(div().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_secondary).child(crate::i18n::items(count)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Tag(id), cx))),
+                    .child(div().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_secondary).child(crate::rtl::ui_text(&crate::i18n::items(count))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Location::Tag(id), cx)))
+                    .into_any_element(),
             );
         }
+        let tag_grid = home_card_grid(tag_cols, rtl, tag_cards);
 
-        let mut network_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
+        let net_cols = tile_cols(avail, 240., 340., 12.);
+        let mut network_cards: Vec<AnyElement> = Vec::new();
         let has_network = !network.is_empty() && shown("network");
         if has_network {
-            nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect() });
+            nav.push(HomeGroup { cols: net_cols as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect() });
         }
         for (i, (name, target)) in network.into_iter().enumerate() {
             let shown_target = target.to_string_lossy().into_owned();
-            network_grid = network_grid.child(
+            network_cards.push(
                 card(("home-net", i).into())
                     .child(
                         h_flex()
+                            .when(rtl, |d| d.flex_row_reverse())
                             .gap_3()
                             .items_center()
                             .child(home_icon(pack_icon(cx, &["folder-network", "network-workgroup"], 28.), L::Network, 28., Some(p.text_secondary)))
@@ -11119,14 +11286,16 @@ impl FolderView {
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&name)))
-                                    .child(div().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown_target)),
+                                    .child(div().when(rtl, |d| d.text_right()).text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&name)))
+                                    .child(div().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(if rtl { crate::rtl::ltr_isolate(&shown_target) } else { shown_target })),
                             ),
                     )
                     .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx))),
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx)))
+                    .into_any_element(),
             );
         }
+        let network_grid = home_card_grid(net_cols, rtl, network_cards);
 
         let has_any_recent = !all_recent.is_empty() && shown("recent");
         let has_recent = !recent.is_empty() && shown("recent");
@@ -11193,6 +11362,7 @@ impl FolderView {
             recent_list = recent_list.child(
                 h_flex()
                     .id(("recent", i))
+                    .when(rtl, |d| d.flex_row_reverse())
                     .group("rowgrp")
                     .h(theme::ROW_H)
                     .px_2()
@@ -11234,37 +11404,39 @@ impl FolderView {
                         None if use_win => div().size(px(16.)).flex_shrink_0().into_any_element(),
                         picture => home_icon(picture, icons::icon_for(cat), 16., Some(theme::kind_color(cat, p.dark))),
                     })
-                    .child(div().w(px(260.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
+                    .child(div().w(px(260.)).flex_shrink_0().when(rtl, |d| d.text_right()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&shown)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .when(rtl, |d| d.text_right())
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_color(p.text_tertiary)
-                            .child(parent),
+                            .child(if rtl { crate::rtl::ltr_isolate(&parent) } else { parent }),
                     )
                     .child(
                         div()
                             .w(px(80.))
                             .flex_shrink_0()
-                            .text_right()
+                            .when(!rtl, |d| d.text_right())
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_color(p.text_secondary)
-                            .child(size_text),
+                            .child(if rtl { crate::rtl::ltr_isolate(&size_text) } else { size_text }),
                     )
                     .child(
                         div()
                             .w(px(time_w))
                             .flex_shrink_0()
+                            .when(rtl, |d| d.text_right())
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
                             .text_color(p.text_secondary)
-                            .child(time),
+                            .child(format_datetime_rtl(time, rtl)),
                     )
                     // dragged out like a row of the list
                     .on_mouse_down(MouseButton::Left, {
@@ -11384,7 +11556,7 @@ impl FolderView {
 
         // the two filters over the Recent feed: created within, and a size bucket. The feed is not a folder list, so these
         // are chips rather than column headers; both stay while the list is empty because of them.
-        let mut when_chips = h_flex().gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Tarih:")));
+        let mut when_chips = h_flex().when(rtl, |d| d.flex_row_reverse()).gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(crate::rtl::ui_text(t!("Tarih:"))));
         for (ix, when) in RecentWhen::ALL.into_iter().enumerate() {
             let on = self.recent_when == when;
             when_chips = when_chips.child(
@@ -11398,7 +11570,7 @@ impl FolderView {
                     .text_color(if on { p.text } else { p.text_secondary })
                     .when(on, |d| d.bg(p.selection))
                     .hover(|s| s.bg(p.hover))
-                    .child(when.label())
+                    .child(crate::rtl::ui_text(when.label()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.recent_when = when;
                         this.recent_selected.clear();
@@ -11406,7 +11578,7 @@ impl FolderView {
                     })),
             );
         }
-        let mut size_chips = h_flex().gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Boyut:")));
+        let mut size_chips = h_flex().when(rtl, |d| d.flex_row_reverse()).gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(crate::rtl::ui_text(t!("Boyut:"))));
         for (ix, size) in RecentSize::ALL.into_iter().enumerate() {
             let on = self.recent_size == size;
             size_chips = size_chips.child(
@@ -11420,7 +11592,7 @@ impl FolderView {
                     .text_color(if on { p.text } else { p.text_secondary })
                     .when(on, |d| d.bg(p.selection))
                     .hover(|s| s.bg(p.hover))
-                    .child(size.label())
+                    .child(crate::rtl::ui_text(size.label()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.recent_size = size;
                         this.recent_selected.clear();
@@ -11436,6 +11608,8 @@ impl FolderView {
             RecentSort::Opened => t!("Boyut").to_string(),
         };
         let recent_header = h_flex()
+            .when(rtl, |d| d.flex_row_reverse())
+            .w_full()
             .max_w(px(900.))
             .px_2()
             .gap_3()
@@ -11444,17 +11618,17 @@ impl FolderView {
             .text_color(p.text_secondary)
             .child(div().w(px(16.)))
             .child(div().w(px(16.)))
-            .child(div().w(px(260.)).child(t!("Ad")))
-            .child(div().flex_1().min_w_0().child(t!("Yol")))
+            .child(div().w(px(260.)).when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Ad"))))
+            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Yol"))))
             .child(
                 div()
                     .id("recent-size-sort")
                     .w(px(80.))
                     .flex_shrink_0()
-                    .text_right()
+                    .when(!rtl, |d| d.text_right())
                     .cursor_pointer()
                     .hover(|s| s.text_color(p.text))
-                    .child(size_label)
+                    .child(crate::rtl::ui_text(&size_label))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.recent_sort = match this.recent_sort {
                             RecentSort::Opened => RecentSort::SizeAsc,
@@ -11464,7 +11638,7 @@ impl FolderView {
                         cx.notify();
                     })),
             )
-            .child(div().w(px(time_w)).flex_shrink_0().child(t!("Açılma")));
+            .child(div().w(px(time_w)).flex_shrink_0().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Açılma"))));
 
         // the Home page measures its own width (the list's probe isn't drawn here)
         let this = cx.entity();
@@ -11513,106 +11687,114 @@ impl FolderView {
                     .when(has_tags, |d| d.child(div().h_2()).child(section(t!("Etiketler"))).child(tag_grid))
                     .when(recent_off_note, |d| {
                         d.child(div().h_2()).child(section(t!("Son kullanılanlar"))).child(
-                            div().max_w(px(900.)).text_sm().text_color(p.text_secondary).child(t!(
-                                "Windows son açılan öğeleri tutmuyor. Burada görmek için Windows Ayarları › Kişiselleştirme › Başlat'ta \"Son açılan öğeleri Başlat'ta, Atlama Listelerinde ve Dosya Gezgini'nde göster\" seçeneğini açın."
-                            )),
+                            v_flex().w_full().when(rtl, |d| d.items_end()).child(
+                                div().w_full().max_w(px(900.)).text_sm().text_color(p.text_secondary).when(rtl, |d| d.text_right()).child(crate::rtl::paragraph(crate::rtl::ui_text(t!(
+                                    "Windows son açılan öğeleri tutmuyor. Burada görmek için Windows Ayarları › Kişiselleştirme › Başlat'ta \"Son açılan öğeleri Başlat'ta, Atlama Listelerinde ve Dosya Gezgini'nde göster\" seçeneğini açın."
+                                )))),
+                            ),
                         )
                     })
                     .when(has_any_recent, |d| {
-                        d.child(div().h_2())
-                            .child(
-                                h_flex().max_w(px(900.)).items_center().gap_3().child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex_wrap()
-                                        .gap_3()
-                                        .items_center()
-                                        .child(section(t!("Son kullanılanlar")))
-                                        .child(when_chips)
-                                        .child(size_chips),
-                                )
+                        d.child(div().h_2()).child(
+                            v_flex()
+                                .w_full()
+                                .gap_4()
+                                .when(rtl, |d| d.items_end())
                                 .child(
-                                    div()
-                                        .id("recent-clear")
-                                        .flex_shrink_0()
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(theme::RADIUS_SM)
-                                        .text_xs()
-                                        .text_color(p.text_secondary)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(p.hover).text_color(p.text))
-                                        .tooltip(|w, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(t!("Listeyi boşaltır; Windows'un kendi son kullanılanlar listesine dokunulmaz")).build(w, cx)
-                                        })
-                                        .child(t!("Temizle"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-                                            crate::settings::update(cx, |s| {
-                                                s.recent_cleared_ms = now;
-                                                s.recent_hidden.clear();
-                                            });
-                                            this.recent_selected.clear();
-                                            cx.notify();
-                                        })),
-                                ),
-                            )
-                            .when(!self.recent_selected.is_empty(), |d| {
-                                d.child(
-                                    h_flex().max_w(px(900.)).gap_3().items_center()
-                                        .child(
-                                            div()
-                                                .id("recent-remove")
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded(theme::RADIUS_SM)
-                                                .text_xs()
-                                                .bg(p.accent)
-                                                .text_color(p.accent_text)
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(p.hover).text_color(p.text))
-                                                .child(t!("Listeden kaldır"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let items = selected_removals.clone();
-                                                    crate::settings::update(cx, |s| {
-                                                        for (path, used_ms) in items {
-                                                            s.recent_hidden
-                                                                .retain(|h| !(h.path.eq_ignore_ascii_case(&path) && h.used_ms == used_ms));
-                                                            s.recent_hidden.push(crate::settings::HiddenRecent { path, used_ms });
-                                                        }
-                                                        if s.recent_hidden.len() > 2000 {
-                                                            let extra = s.recent_hidden.len() - 2000;
-                                                            s.recent_hidden.drain(0..extra);
-                                                        }
-                                                    });
-                                                    this.recent_selected.clear();
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("recent-sel-clear")
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded(theme::RADIUS_SM)
-                                                .text_xs()
-                                                .text_color(p.text_secondary)
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(p.hover).text_color(p.text))
-                                                .child(t!("Seçimi temizle"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.recent_selected.clear();
-                                                    cx.notify();
-                                                })),
-                                        ),
+                                    h_flex().w_full().max_w(px(900.)).when(rtl, |d| d.flex_row_reverse()).items_center().gap_3().child(
+                                        h_flex()
+                                            .when(rtl, |d| d.flex_row_reverse())
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .gap_3()
+                                            .items_center()
+                                            .child(section(t!("Son kullanılanlar")))
+                                            .child(when_chips)
+                                            .child(size_chips),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("recent-clear")
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(theme::RADIUS_SM)
+                                            .text_xs()
+                                            .text_color(p.text_secondary)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(p.hover).text_color(p.text))
+                                            .tooltip(|w, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(crate::rtl::ui_text(t!("Listeyi boşaltır; Windows'un kendi son kullanılanlar listesine dokunulmaz"))).build(w, cx)
+                                            })
+                                            .child(crate::rtl::ui_text(t!("Temizle")))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+                                                crate::settings::update(cx, |s| {
+                                                    s.recent_cleared_ms = now;
+                                                    s.recent_hidden.clear();
+                                                });
+                                                this.recent_selected.clear();
+                                                cx.notify();
+                                            })),
+                                    ),
                                 )
-                            })
-                            .child(recent_header)
-                            .when(recent_filtered_out, |d| {
-                                d.child(div().max_w(px(900.)).text_sm().text_color(p.text_secondary).child(t!("Filtreye uyan öğe yok.")))
-                            })
-                            .when(has_recent, |d| d.child(recent_list))
+                                .when(!self.recent_selected.is_empty(), |d| {
+                                    d.child(
+                                        h_flex().w_full().max_w(px(900.)).when(rtl, |d| d.flex_row_reverse()).gap_3().items_center()
+                                            .child(
+                                                div()
+                                                    .id("recent-remove")
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded(theme::RADIUS_SM)
+                                                    .text_xs()
+                                                    .bg(p.accent)
+                                                    .text_color(p.accent_text)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(p.hover).text_color(p.text))
+                                                    .child(crate::rtl::ui_text(t!("Listeden kaldır")))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let items = selected_removals.clone();
+                                                        crate::settings::update(cx, |s| {
+                                                            for (path, used_ms) in items {
+                                                                s.recent_hidden
+                                                                    .retain(|h| !(h.path.eq_ignore_ascii_case(&path) && h.used_ms == used_ms));
+                                                                s.recent_hidden.push(crate::settings::HiddenRecent { path, used_ms });
+                                                            }
+                                                            if s.recent_hidden.len() > 2000 {
+                                                                let extra = s.recent_hidden.len() - 2000;
+                                                                s.recent_hidden.drain(0..extra);
+                                                            }
+                                                        });
+                                                        this.recent_selected.clear();
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("recent-sel-clear")
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded(theme::RADIUS_SM)
+                                                    .text_xs()
+                                                    .text_color(p.text_secondary)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(p.hover).text_color(p.text))
+                                                    .child(crate::rtl::ui_text(t!("Seçimi temizle")))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.recent_selected.clear();
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    )
+                                })
+                                .child(recent_header)
+                                .when(recent_filtered_out, |d| {
+                                    d.child(div().w_full().max_w(px(900.)).when(rtl, |d| d.text_right()).text_sm().text_color(p.text_secondary).child(crate::rtl::ui_text(t!("Filtreye uyan öğe yok."))))
+                                })
+                                .when(has_recent, |d| d.child(recent_list.w_full())),
+                        )
                     }),
             )
             .into_any_element()
@@ -12257,13 +12439,15 @@ fn static_column(
         dir.hash(&mut h);
         h.finish() as usize
     };
+    let rtl = crate::i18n::is_rtl();
     let body: AnyElement = match list {
-        None => div().p_3().text_xs().text_color(p.text_tertiary).child(t!("Yükleniyor…")).into_any_element(),
-        Some(list) if list.is_empty() => div().p_3().text_xs().text_color(p.text_tertiary).child(t!("Boş")).into_any_element(),
+        None => div().p_3().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_tertiary).child(crate::rtl::ui_text(t!("Yükleniyor…"))).into_any_element(),
+        Some(list) if list.is_empty() => div().p_3().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_tertiary).child(crate::rtl::ui_text(t!("Boş"))).into_any_element(),
         Some(list) => {
             let n = list.len();
             let pal = *p;
             uniform_list(id.clone(), n, move |range: std::ops::Range<usize>, _, cx: &mut App| {
+                let rtl = crate::i18n::is_rtl();
                 // the same name and icon as the current column's rows: hidden extensions stay hidden (issue 242) and the icons are
                 // the ones the list uses, not the app's own beside the system's (issues 225, 265)
                 let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
@@ -12286,6 +12470,7 @@ fn static_column(
                         let view = view.clone();
                         let row = h_flex()
                             .id(("scol", i))
+                            .when(rtl, |d| d.flex_row_reverse())
                             .w_full()
                             .h(px(28.))
                             .px_2()
@@ -12304,8 +12489,8 @@ fn static_column(
                                 Some(im) => img(im.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
                                 None => crate::settings::loading_icon(icons::icon_for(cat), px(16.), theme::kind_color(cat, pal.dark), is_dir),
                             })
-                            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&shown_name(e, ext))))
-                            .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(px(12.)).text_color(pal.text_tertiary)))
+                            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&shown_name(e, ext))))
+                            .when(is_dir, |d| d.child(Icon::new(if rtl { L::ChevronLeft } else { L::ChevronRight }).size(px(12.)).text_color(pal.text_tertiary)))
                             // the press is the row's: the list's background under the columns took it as a click on nothing and
                             // cleared the selection, which took this column away before the button came up, and the click was lost
                             // (issue 57: "If I click on one of the folders in the second column, it disappears")
@@ -12349,7 +12534,8 @@ fn static_column(
         .w(COL_W)
         .flex_shrink_0()
         .h_full()
-        .border_r_1()
+        .when(!rtl, |d| d.border_r_1())
+        .when(rtl, |d| d.border_l_1())
         .border_color(p.divider)
         // a press on the column's empty space is not the list's: the list's background took it as a click on nothing, cleared the
         // selection, and the column of the selected folder went away under the pointer (issue 140)
@@ -12513,6 +12699,7 @@ fn same_root(root: &Path, path: &Path) -> bool {
 }
 
 fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl IntoElement {
+    let rtl = crate::i18n::is_rtl();
     v_flex()
         .flex_1()
         .size_full()
@@ -12520,8 +12707,8 @@ fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl I
         .justify_center()
         .gap_2()
         .child(Icon::new(icon).size(px(40.)).text_color(p.text_tertiary))
-        .child(div().text_color(p.text_secondary).child(title))
-        .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(sub)))
+        .child(div().text_color(p.text_secondary).child(if rtl { crate::rtl::ui_text(&title) } else { title }))
+        .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).child(if rtl { crate::rtl::ui_text(sub) } else { sub.to_string() })))
 }
 
 /// Inline rename: how far the edit box reaches left and right of the name (its border plus
@@ -12774,36 +12961,52 @@ impl Render for FolderView {
             }))
             .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.move_cursor(this.row_step(), true, cx)))
             .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| this.move_cursor(-this.row_step(), true, cx)))
-            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| match this.view_mode {
-                _ if this.renaming.is_some() => {}
-                _ if matches!(this.location(), Location::Home) => {
-                    this.home_arrow(HomeMove::Left, cx);
-                }
-                ViewMode::Grid => this.key_move(-this.side_step(), cx),
-                ViewMode::Columns => this.up(cx),
-                ViewMode::Details => {}
-            }))
-            .on_action(cx.listener(|this, _: &SelectRight, _, cx| match this.view_mode {
-                _ if this.renaming.is_some() => {}
-                _ if matches!(this.location(), Location::Home) => {
-                    this.home_arrow(HomeMove::Right, cx);
-                }
-                ViewMode::Grid => this.key_move(this.side_step(), cx),
-                ViewMode::Columns => {
-                    if let Some(ei) = this.cursor_entry().filter(|&ei| this.entries[ei as usize].is_dir()) {
-                        this.open_entry(ei, cx);
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                let rtl = crate::i18n::is_rtl();
+                match this.view_mode {
+                    _ if this.renaming.is_some() => {}
+                    _ if matches!(this.location(), Location::Home) => {
+                        this.home_arrow(if rtl { HomeMove::Right } else { HomeMove::Left }, cx);
                     }
+                    ViewMode::Grid => this.key_move(horizontal_step(false, this.side_step(), rtl), cx),
+                    ViewMode::Columns => {
+                        if rtl {
+                            if let Some(ei) = this.cursor_entry().filter(|&ei| this.entries[ei as usize].is_dir()) {
+                                this.open_entry(ei, cx);
+                            }
+                        } else {
+                            this.up(cx);
+                        }
+                    }
+                    ViewMode::Details => {}
                 }
-                ViewMode::Details => {}
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                let rtl = crate::i18n::is_rtl();
+                match this.view_mode {
+                    _ if this.renaming.is_some() => {}
+                    _ if matches!(this.location(), Location::Home) => {
+                        this.home_arrow(if rtl { HomeMove::Left } else { HomeMove::Right }, cx);
+                    }
+                    ViewMode::Grid => this.key_move(horizontal_step(true, this.side_step(), rtl), cx),
+                    ViewMode::Columns => {
+                        if rtl {
+                            this.up(cx);
+                        } else if let Some(ei) = this.cursor_entry().filter(|&ei| this.entries[ei as usize].is_dir()) {
+                            this.open_entry(ei, cx);
+                        }
+                    }
+                    ViewMode::Details => {}
+                }
             }))
             .on_action(cx.listener(|this, _: &ExtendLeft, _, cx| {
                 if this.renaming.is_none() && this.view_mode == ViewMode::Grid {
-                    this.move_cursor(-this.side_step(), true, cx);
+                    this.move_cursor(horizontal_step(false, this.side_step(), crate::i18n::is_rtl()), true, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ExtendRight, _, cx| {
                 if this.renaming.is_none() && this.view_mode == ViewMode::Grid {
-                    this.move_cursor(this.side_step(), true, cx);
+                    this.move_cursor(horizontal_step(true, this.side_step(), crate::i18n::is_rtl()), true, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PageDown, _, cx| this.key_move(PAGE_STEP, cx)))
@@ -14963,5 +15166,207 @@ mod rtl_lines_tests {
         let stuck = rtl_lines("اب ابجدهوزحطيكلمنسعفص جد", px(100.), 4, &width);
         assert_eq!(stuck.len(), 2, "{stuck:?}");
         assert_eq!(stuck[0], "اب");
+    }
+}
+
+/// Formats a datetime cell value safely for RTL: Arabic relative dates keep RTL paragraph order via `ui_text`,
+/// while numeric timestamps stay LTR-isolated so digits and punctuation never scramble.
+fn format_datetime_rtl(s: String, rtl: bool) -> String {
+    if !rtl || s.is_empty() {
+        return s;
+    }
+    if crate::rtl::has_rtl(&s) {
+        crate::rtl::ui_text(&s)
+    } else {
+        crate::rtl::ltr_isolate(&s)
+    }
+}
+
+/// Equal-width card grid for Home sections that flows left-to-right in LTR and right-to-left (starting column 0
+/// on the right edge, including partial last rows) in RTL.
+fn home_card_grid(cols: u16, rtl: bool, cards: Vec<AnyElement>) -> Div {
+    let cols = (cols as usize).max(1);
+    let mut out = v_flex().w_full().gap_3();
+    let mut iter = cards.into_iter();
+    loop {
+        let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let pad = cols - chunk.len();
+        let mut row = h_flex().w_full().gap_3().items_stretch().when(rtl, |d| d.flex_row_reverse());
+        for card in chunk {
+            row = row.child(div().flex_1().min_w_0().child(card));
+        }
+        for _ in 0..pad {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        out = out.child(row);
+    }
+    out
+}
+
+/// Horizontal logical index delta for Left/Right arrow keys in grid layouts.
+fn horizontal_step(is_right_key: bool, side_step: isize, rtl: bool) -> isize {
+    if is_right_key ^ rtl { side_step } else { -side_step }
+}
+
+/// Logical column range `(c0, c1)` hit by a marquee horizontal span `[x0, x1]` in a row-first grid.
+/// In RTL, column 0 sits flush against `content_w - pad` on the right and flows leftward, leaving any unused slack on the left.
+fn grid_marquee_cols(x0: f32, x1: f32, content_w: f32, pad: f32, tile_w: f32, gap: f32, cols: usize, rtl: bool) -> Option<(usize, usize)> {
+    let pitch = tile_w + gap;
+    if cols == 0 || pitch <= 0.0 {
+        return None;
+    }
+    let (lo, hi) = if rtl {
+        let right_edge = content_w - pad;
+        (right_edge - x1, right_edge - x0)
+    } else {
+        (x0 - pad, x1 - pad)
+    };
+    let span = (cols - 1) as f32 * pitch + tile_w;
+    if hi < 0.0 || lo > span {
+        return None;
+    }
+    let c0 = (lo.max(0.0) / pitch) as usize;
+    let c1 = ((hi / pitch) as usize).min(cols - 1);
+    (c0 <= c1 && c0 < cols).then_some((c0, c1))
+}
+
+/// Computes `(left_x, width)` rects and total canvas width for column-first List view.
+/// In RTL, column 0 starts flush at the right edge of `canvas_w = total.max(view_w)` and subsequent columns flow leftward.
+fn list_col_rects(widths: &[f32], view_w: f32, pad: f32, gap: f32, rtl: bool) -> (Vec<(f32, f32)>, f32) {
+    let span: f32 = widths.iter().sum::<f32>() + gap * widths.len().saturating_sub(1) as f32;
+    let total = span + 2.0 * pad;
+    let canvas_w = total.max(view_w);
+    let rects = if rtl {
+        let mut right = canvas_w - pad;
+        widths
+            .iter()
+            .map(|&w| {
+                right -= w;
+                let c = (right, w);
+                right -= gap;
+                c
+            })
+            .collect()
+    } else {
+        let mut x = pad;
+        widths
+            .iter()
+            .map(|&w| {
+                let c = (x, w);
+                x += w + gap;
+                c
+            })
+            .collect()
+    };
+    (rects, canvas_w)
+}
+
+/// Logical column indices visible within horizontal viewport `[off, off + view_w]`. Works for both LTR (ascending) and RTL (descending) `cols`.
+fn list_visible_cols(cols: &[(f32, f32)], off: f32, view_w: f32) -> Vec<usize> {
+    cols.iter().enumerate().filter(|&(_, &(cx0, cw))| cx0 + cw >= off && cx0 <= off + view_w).map(|(i, _)| i).collect()
+}
+
+/// Logical column indices intersecting marquee horizontal span `[x0, x1]`. Works for both LTR and RTL `cols`.
+fn list_cols_touching(cols: &[(f32, f32)], x0: f32, x1: f32) -> Vec<usize> {
+    cols.iter().enumerate().filter(|&(_, &(cx0, cw))| cx0 <= x1 && cx0 + cw >= x0).map(|(i, _)| i).collect()
+}
+
+/// Horizontal scroll offset after a vertical mouse-wheel delta `dy` in column-first List view.
+fn list_wheel_x(ox: f32, dy: f32, most: f32, rtl: bool) -> f32 {
+    let next = if rtl { ox - dy } else { ox + dy };
+    next.clamp(-most.max(0.0), 0.0)
+}
+
+/// Horizontal scroll offset that reveals the newest/deepest column in Miller Columns view.
+fn columns_reveal_x(n_cols: usize, col_w: f32, view_w: f32, rtl: bool) -> f32 {
+    if rtl { 0.0 } else { -(col_w * n_cols as f32 - view_w).max(0.0) }
+}
+
+/// Resized column width from pointer drag; in RTL dragging left increases width.
+fn resized_col_width(start_w: f32, start_x: f32, cur_x: f32, min: f32, max: f32, rtl: bool) -> f32 {
+    let dx = if rtl { start_x - cur_x } else { cur_x - start_x };
+    (start_w + dx).clamp(min, max.max(min)).round()
+}
+
+/// Sideways scrollbar thumb `(left_fraction, width_fraction)`; in RTL `h_off = 0` places the thumb at the right end.
+fn sideways_thumb_left(h_off: f32, most: f32, shown: f32, rtl: bool) -> (f32, f32) {
+    let (start, share) = crate::workspace::sidebar_tree::bar_thumb(h_off, most, shown);
+    if rtl { ((1.0 - share - start).max(0.0), share) } else { (start, share) }
+}
+
+/// Converts a thumb left-edge offset `at` (in track pixels) into Details `h_off` (logical scroll from Name outward).
+fn sideways_slide_to(at: f32, track: f32, most: f32, shown: f32, rtl: bool) -> f32 {
+    use crate::workspace::sidebar_tree::{bar_slide, bar_thumb};
+    if rtl {
+        let (_, share) = bar_thumb(0.0, most, shown);
+        let travel = track * (1.0 - share);
+        bar_slide((travel - at).clamp(0.0, travel.max(0.0)), track, most, shown)
+    } else {
+        bar_slide(at, track, most, shown)
+    }
+}
+
+#[cfg(test)]
+mod rtl_layout_tests {
+    use super::{
+        columns_reveal_x, grid_marquee_cols, horizontal_step, list_col_rects, list_cols_touching, list_visible_cols,
+        list_wheel_x, resized_col_width, sideways_slide_to, sideways_thumb_left,
+    };
+
+    #[test]
+    fn horizontal_arrow_step_mirrors_in_rtl() {
+        assert_eq!(horizontal_step(false, 1, false), -1);
+        assert_eq!(horizontal_step(true, 1, false), 1);
+        assert_eq!(horizontal_step(false, 1, true), 1);
+        assert_eq!(horizontal_step(true, 1, true), -1);
+        assert_eq!(horizontal_step(false, 8, true), 8);
+        assert_eq!(horizontal_step(true, 8, true), -8);
+    }
+
+    #[test]
+    fn grid_marquee_hits_right_anchored_columns_and_ignores_left_slack_in_rtl() {
+        // 1000px view, pad 6 => right edge 994; 9 cols * 100 + 8 * 4 = 932 => 56px slack on left [6..62)
+        assert_eq!(grid_marquee_cols(900., 990., 1000., 6., 100., 4., 9, true), Some((0, 0)));
+        assert_eq!(grid_marquee_cols(795., 950., 1000., 6., 100., 4., 9, true), Some((0, 1)));
+        assert_eq!(grid_marquee_cols(65., 80., 1000., 6., 100., 4., 9, true), Some((8, 8)));
+        // Dragging purely in the left-side unused slack hits no columns.
+        assert_eq!(grid_marquee_cols(10., 50., 1000., 6., 100., 4., 9, true), None);
+        // LTR still starts col 0 at pad = 6.
+        assert_eq!(grid_marquee_cols(10., 50., 1000., 6., 100., 4., 9, false), Some((0, 0)));
+    }
+
+    #[test]
+    fn column_first_list_anchors_col_zero_on_right_in_rtl_with_matching_hit_and_wheel() {
+        let (rtl_cols, canvas_w) = list_col_rects(&[150., 200.], 800., 6., 4., true);
+        assert_eq!(canvas_w, 800.);
+        assert_eq!(rtl_cols, vec![(644., 150.), (440., 200.)]);
+        assert_eq!(list_cols_touching(&rtl_cols, 700., 750.), vec![0]);
+        assert_eq!(list_cols_touching(&rtl_cols, 500., 700.), vec![0, 1]);
+        assert_eq!(list_cols_touching(&rtl_cols, 10., 400.), Vec::<usize>::new());
+        assert_eq!(list_visible_cols(&rtl_cols, 600., 200.), vec![0, 1]);
+        // Wheel down (dy < 0) moves RTL offset rightward toward 0 (revealing further-left columns).
+        assert_eq!(list_wheel_x(-400., -60., 400., true), -340.);
+        assert_eq!(list_wheel_x(0., -60., 400., false), -60.);
+    }
+
+    #[test]
+    fn details_resize_sideways_bar_and_columns_reveal_mirror_in_rtl() {
+        // Dragging left (cur_x < start_x) grows a column in RTL and shrinks it in LTR.
+        assert_eq!(resized_col_width(200., 500., 460., 70., 1000., true), 240.);
+        assert_eq!(resized_col_width(200., 500., 460., 70., 1000., false), 160.);
+        // Sideways scrollbar starts on the right at h_off=0 in RTL and reaches left edge at h_off=most.
+        let (l0, share) = sideways_thumb_left(0., 200., 400., true);
+        assert!((l0 - (1.0 - share)).abs() < 1e-4);
+        assert!((sideways_thumb_left(200., 200., 400., true).0).abs() < 1e-4);
+        // Sliding to right end sets h_off = 0, sliding to left end sets h_off = most.
+        let travel = 300. * (1.0 - share);
+        assert!((sideways_slide_to(travel, 300., 200., 400., true) - 0.).abs() < 0.5);
+        assert!((sideways_slide_to(0., 300., 200., 400., true) - 200.).abs() < 0.5);
+        // Miller Columns reveals left edge (0) in RTL vs far right (-over) in LTR.
+        assert_eq!(columns_reveal_x(5, 220., 600., true), 0.);
+        assert_eq!(columns_reveal_x(5, 220., 600., false), -500.);
     }
 }

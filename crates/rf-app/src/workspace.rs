@@ -4492,8 +4492,10 @@ impl Workspace {
             self.filter_arrow_used = false;
             self.filter_input.update(cx, |s, cx| s.set_value(q, window, cx));
         }
+        let rtl = crate::i18n::is_rtl();
         Some(
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .px_4()
                 .py_2()
                 .gap_3()
@@ -4501,7 +4503,7 @@ impl Workspace {
                 .border_b_1()
                 .border_color(p.divider)
                 .child(Icon::new(L::Folder).size(px(16.)).text_color(crate::theme::kind_color(crate::icons::Category::Folder, true)))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Şunlara göre filtrele")))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(crate::rtl::ui_text(t!("Şunlara göre filtrele"))))
                 .child(
                     div()
                         .w(px(200.))
@@ -4972,16 +4974,17 @@ impl Workspace {
         if history.is_empty() {
             return None;
         }
+        let rtl = crate::i18n::is_rtl();
         let clear_sel = self.search_hist_sel == Some(history.len());
         let mut list = v_flex().absolute().top(px(38.)).left_0().right_0().py_1().rounded(theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg();
-        let row = |id: ElementId| h_flex().id(id).mx_1().px_2().h(px(28.)).gap_2().items_center().rounded(theme::RADIUS_SM).text_sm().hover(|s| s.bg(p.hover)).cursor_pointer();
+        let row = |id: ElementId| h_flex().id(id).when(rtl, |d| d.flex_row_reverse()).mx_1().px_2().h(px(28.)).gap_2().items_center().rounded(theme::RADIUS_SM).text_sm().hover(|s| s.bg(p.hover)).cursor_pointer();
         for (i, q) in history.into_iter().enumerate() {
             let query = q.clone();
             list = list.child(
                 row(("search-hist", i).into())
                     .when(self.search_hist_sel == Some(i), |d| d.bg(p.selection))
                     .child(Icon::new(L::Clock).size(px(14.)).text_color(p.text_secondary))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(q))
+                    .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(if rtl { crate::rtl::display_text(&q) } else { q }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -4998,7 +5001,7 @@ impl Workspace {
                 .when(clear_sel, |d| d.bg(p.selection))
                 .text_color(p.text_secondary)
                 .child(Icon::new(L::Trash).size(px(14.)))
-                .child(t!("Önceki aramaları temizle"))
+                .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(t!("Önceki aramaları temizle"))))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -5016,6 +5019,7 @@ impl Workspace {
         if !self.editing_address || self.addr_suggest.is_empty() {
             return None;
         }
+        let rtl = crate::i18n::is_rtl();
         let alias_mode = self.address.read(cx).value().trim_start().starts_with(crate::aliases::PREFIX);
         let mut list = v_flex()
             .absolute()
@@ -5031,9 +5035,11 @@ impl Workspace {
         for (i, path) in self.addr_suggest.iter().enumerate() {
             let sel = self.addr_sel == Some(i);
             let target = path.clone();
+            let shown_path = path.to_string_lossy().into_owned();
             list = list.child(
                 h_flex()
                     .id(("addr-sug", i))
+                    .when(rtl, |d| d.flex_row_reverse())
                     .mx_1()
                     .px_2()
                     .h(px(28.))
@@ -5048,7 +5054,7 @@ impl Workspace {
                     .children(alias_mode.then(|| crate::aliases::name_of(path)).flatten().map(|n| {
                         div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(format!("@{n}"))
                     }))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().when(alias_mode, |d| d.text_color(p.text_secondary)).child(path.to_string_lossy().into_owned()))
+                    .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).overflow_hidden().text_ellipsis().whitespace_nowrap().when(alias_mode, |d| d.text_color(p.text_secondary)).child(if rtl { crate::rtl::ltr_isolate(&shown_path) } else { shown_path }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {

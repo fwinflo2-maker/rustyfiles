@@ -128,8 +128,9 @@ pub(super) fn sections(rows: &[super::Row], count: usize) -> Vec<Section> {
 }
 
 /// The layout of `sections` for a view `width` wide: `is_pic` says which items are pictures, `aspect` gives a picture's shape
-/// (a square until its thumbnail's is known) and `target_h` is the height a row aims for. Pure.
-pub(super) fn layout(sections: &[Section], count: usize, is_pic: impl Fn(usize) -> bool, aspect: impl Fn(usize) -> f32, width: f32, target_h: f32) -> Layout {
+/// (a square until its thumbnail's is known) and `target_h` is the height a row aims for. When `rtl` is true, each row starts
+/// on the right edge (`width`) and flows right-to-left. Pure.
+pub(super) fn layout(sections: &[Section], count: usize, is_pic: impl Fn(usize) -> bool, aspect: impl Fn(usize) -> f32, width: f32, target_h: f32, rtl: bool) -> Layout {
     let mut lines: Vec<Line> = Vec::new();
     let mut total = 0;
     let mut order = Vec::with_capacity(count);
@@ -148,21 +149,41 @@ pub(super) fn layout(sections: &[Section], count: usize, is_pic: impl Fn(usize) 
             // the pitch in whole units; the picture is the pitch without the gap under it
             let units = (((row.height + GAP) / UNIT).round() as usize).max(3);
             let height = units as f32 * UNIT - GAP;
-            let mut x = 0.;
-            let items = (row.start..row.end)
-                .map(|i| {
-                    let w = aspects[i].clamp(0.2, 6.0) * row.height;
-                    let it = (pics[i], x, w);
-                    x += w + GAP;
-                    it
-                })
-                .collect();
+            let items = if rtl {
+                let mut right = width;
+                (row.start..row.end)
+                    .map(|i| {
+                        let w = aspects[i].clamp(0.2, 6.0) * row.height;
+                        right -= w;
+                        let x = right.max(0.);
+                        right -= GAP;
+                        (pics[i], x, w)
+                    })
+                    .collect()
+            } else {
+                let mut x = 0.;
+                (row.start..row.end)
+                    .map(|i| {
+                        let w = aspects[i].clamp(0.2, 6.0) * row.height;
+                        let it = (pics[i], x, w);
+                        x += w + GAP;
+                        it
+                    })
+                    .collect()
+            };
             order.extend(pics[row.start..row.end].iter().copied());
             push(LineKind::Pics { items, height }, units, &mut lines);
         }
         let per_row = (((width + GAP) / (OTHER_W + GAP)).floor() as usize).max(1);
         for chunk in others.chunks(per_row) {
-            let items = chunk.iter().enumerate().map(|(k, &vi)| (vi, k as f32 * (OTHER_W + GAP))).collect();
+            let items = chunk
+                .iter()
+                .enumerate()
+                .map(|(k, &vi)| {
+                    let x = if rtl { (width - OTHER_W - k as f32 * (OTHER_W + GAP)).max(0.) } else { k as f32 * (OTHER_W + GAP) };
+                    (vi, x)
+                })
+                .collect();
             order.extend(chunk.iter().copied());
             push(LineKind::Others { items }, (OTHER_PITCH / UNIT) as usize, &mut lines);
         }
@@ -316,7 +337,7 @@ mod tests {
             Section { header: Some(("A".into(), 3)), items: vec![0, 1, 2] },
             Section { header: Some(("B".into(), 3)), items: vec![3, 4, 5] },
         ];
-        let l = layout(&secs, 6, |vi| vi != 2 && vi != 5, |_| 1.5, 1000., 200.);
+        let l = layout(&secs, 6, |vi| vi != 2 && vi != 5, |_| 1.5, 1000., 200., false);
         (secs, l)
     }
 
@@ -325,7 +346,7 @@ mod tests {
         let (_, l) = sample();
         assert_eq!(l.order, vec![0, 1, 2, 3, 4, 5]);
         let (secs, _) = sample();
-        let l = layout(&secs, 6, |vi| vi != 0 && vi != 3, |_| 1.5, 1000., 200.);
+        let l = layout(&secs, 6, |vi| vi != 0 && vi != 3, |_| 1.5, 1000., 200., false);
         assert_eq!(l.order, vec![1, 2, 0, 4, 5, 3]);
         assert_eq!(l.pos_of[0], 2);
     }
@@ -368,5 +389,39 @@ mod tests {
         let hit = l.hit(0.0..(l.total as f32 * UNIT), 0.0..1.0);
         assert!(hit.contains(&0) && hit.contains(&2) && hit.contains(&3));
         assert!(!hit.contains(&1));
+    }
+
+    #[test]
+    fn rtl_layout_places_first_item_on_right_and_aligns_hit_and_vertical() {
+        let secs = vec![
+            Section { header: Some(("A".into(), 3)), items: vec![0, 1, 2] },
+            Section { header: Some(("B".into(), 3)), items: vec![3, 4, 5] },
+        ];
+        let l = layout(&secs, 6, |vi| vi != 2 && vi != 5, |_| 1.5, 1000., 200., true);
+        // Partial row of 2 pics (300px each) starts at x = 700 (right edge 1000), item 1 to its left at x = 396.
+        match &l.lines[1].kind {
+            LineKind::Pics { items, .. } => {
+                assert_eq!(items.len(), 2);
+                assert!((items[0].1 - 700.0).abs() < 0.5 && (items[0].2 - 300.0).abs() < 0.5);
+                assert!((items[1].1 - (700.0 - GAP - 300.0)).abs() < 0.5);
+            }
+            _ => panic!("expected Pics line"),
+        }
+        // Single non-pic "other" tile sits on the right edge (1000 - OTHER_W).
+        match &l.lines[2].kind {
+            LineKind::Others { items } => {
+                assert_eq!(items.len(), 1);
+                assert!((items[0].1 - (1000.0 - OTHER_W)).abs() < 0.5);
+            }
+            _ => panic!("expected Others line"),
+        }
+        // Marquee near the right edge hits items 0, 2, 3 (first item of each row), not 1 or 4.
+        let hit = l.hit(0.0..(l.total as f32 * UNIT), 995.0..1000.0);
+        assert!(hit.contains(&0) && hit.contains(&2) && hit.contains(&3));
+        assert!(!hit.contains(&1) && !hit.contains(&4));
+        // Vertical arrow from rightmost pic 0 lands on rightmost other 2, then rightmost pic 3.
+        assert_eq!(l.vertical(0, true), 2);
+        assert_eq!(l.vertical(2, true), 3);
+        assert_eq!(l.vertical(3, false), 2);
     }
 }

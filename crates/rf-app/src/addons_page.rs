@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use gpui_kit::component::input::InputState;
@@ -935,11 +936,12 @@ pub(crate) fn tile(p: &Palette) -> Div {
 
 /// Cards in rows of `cols` of equal width. A row that is not full gets empty places, so the last card keeps the width of the others.
 pub(crate) fn grid(cards: Vec<AnyElement>, cols: usize) -> AnyElement {
+    let rtl = crate::i18n::is_rtl();
     let cols = cols.max(1);
     let mut rows = v_flex().w_full().gap_3();
     let mut it = cards.into_iter().peekable();
     while it.peek().is_some() {
-        let mut row = h_flex().w_full().gap_3().items_stretch();
+        let mut row = h_flex().w_full().gap_3().items_stretch().when(rtl, |d| d.flex_row_reverse());
         for n in 0..cols {
             row = row.child(match it.next() {
                 Some(c) => v_flex().flex_1().min_w_0().child(c).into_any_element(),
@@ -963,13 +965,15 @@ pub(crate) fn columns(cx: &mut App) -> usize {
 
 /// A section's title, with the number of what it holds.
 pub(crate) fn heading(p: &Palette, title: &str, note: Option<String>) -> AnyElement {
+    let rtl = crate::i18n::is_rtl();
     h_flex()
+        .when(rtl, |d| d.flex_row_reverse())
         .pt_5()
         .pb_1()
         .gap_2()
         .items_baseline()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string()))
-        .children(note.map(|n| div().text_xs().text_color(p.text_secondary).child(n)))
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::ui_text(title)))
+        .children(note.map(|n| div().text_xs().text_color(p.text_secondary).child(if rtl { crate::rtl::ltr_isolate(&n) } else { n })))
         .into_any_element()
 }
 
@@ -985,8 +989,8 @@ pub(crate) fn notice(p: &Palette, icon: L, title: &str, body: Option<&str>, cont
         .border_1()
         .border_color(p.border)
         .child(Icon::new(icon).size(px(24.)).text_color(p.text_tertiary))
-        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(title.to_string()))
-        .children(body.map(|b| div().max_w(px(460.)).text_xs().text_center().text_color(p.text_secondary).child(b.to_string())))
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(crate::rtl::ui_text(title)))
+        .children(body.map(|b| div().max_w(px(460.)).text_xs().text_center().text_color(p.text_secondary).child(crate::rtl::ui_text(b))))
         .children(control.map(|c| div().pt_1().child(c)))
         .into_any_element()
 }
@@ -1114,7 +1118,8 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         return frame.into_any_element();
     }
 
-    let mut meta = h_flex().gap_x_3().gap_y_1().flex_wrap().items_center().text_xs().text_color(p.text_tertiary);
+    let rtl = crate::i18n::is_rtl();
+    let mut meta = h_flex().when(rtl, |d| d.flex_row_reverse()).gap_x_3().gap_y_1().flex_wrap().items_center().text_xs().text_color(p.text_tertiary);
     meta = meta.child(format!("v{}", info.version)).child(info.license.clone());
     if let Some(f) = info.file().filter(|f| f.size > 0) {
         meta = meta.child(format!("{:.1} MB", f.size as f64 / 1e6));
@@ -1148,7 +1153,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .gap_2()
                 .child(progress_bar(p, fraction))
                 .child(
-                    h_flex().gap_2().items_center().justify_between().child(div().text_sm().text_color(p.text_secondary).child(text)).child(action(
+                    h_flex().when(rtl, |d| d.flex_row_reverse()).gap_2().items_center().justify_between().child(div().text_sm().text_color(p.text_secondary).child(crate::rtl::ui_text(&text))).child(action(
                         SharedString::from(format!("addon-cancel-{id}")),
                         p,
                         t!("İptal"),
@@ -1159,7 +1164,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .into_any_element()
         }
         (None, Some(h)) => {
-            let mut row = h_flex().gap_2().flex_wrap().items_center();
+            let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).gap_2().flex_wrap().items_center();
             // a program of its own (HyperTask): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
             // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
             let program = (id != crate::hyperdownload::ID).then(|| addons::program(&id)).flatten();
@@ -1296,7 +1301,8 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
             if n == 0 { div().h_full().flex_shrink_0().w(relative(0.5)).bg(c) } else { div().h_full().flex_1().bg(c) }
         }));
 
-    let mut pills = h_flex().gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), short_author(info.author.as_deref()).as_deref()));
+    let rtl = crate::i18n::is_rtl();
+    let mut pills = h_flex().when(rtl, |d| d.flex_row_reverse()).gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), short_author(info.author.as_deref()).as_deref()));
     if applied {
         pills = pills.child(pill(p, Some(L::Check), t!("Uygulanıyor"), true));
     } else if have {
@@ -1305,10 +1311,10 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
 
     let id = info.id.clone();
     let footer: AnyElement = if busy {
-        div().text_sm().text_color(p.text_secondary).child(t!("Hazırlanıyor…")).into_any_element()
+        div().when(rtl, |d| d.text_right()).text_sm().text_color(p.text_secondary).child(crate::rtl::ui_text(t!("Hazırlanıyor…"))).into_any_element()
     } else if have {
         let (apply_id, remove_id) = (id.clone(), id.clone());
-        let mut row = h_flex().gap_2().flex_wrap().items_center();
+        let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).gap_2().flex_wrap().items_center();
         if !applied {
             row = row.child(action(SharedString::from(format!("theme-apply-{id}")), p, t!("Uygula"), true, move |_, cx| {
                 let n = apply_id.clone();
@@ -1318,7 +1324,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
         row.child(action(SharedString::from(format!("theme-remove-{id}")), p, t!("Kaldır"), false, move |_, cx| remove_theme(remove_id.clone(), cx))).into_any_element()
     } else {
         let i = info.clone();
-        h_flex().child(action(SharedString::from(format!("theme-install-{id}")), p, t!("Kur"), true, move |_, cx| install_theme(i.clone(), cx))).into_any_element()
+        h_flex().when(rtl, |d| d.flex_row_reverse()).child(action(SharedString::from(format!("theme-install-{id}")), p, t!("Kur"), true, move |_, cx| install_theme(i.clone(), cx))).into_any_element()
     };
 
     tile(p)
@@ -1457,13 +1463,16 @@ fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: Theme
                 cx.refresh_windows();
             })
     };
+    let rtl = crate::i18n::is_rtl();
     h_flex()
+        .when(rtl, |d| d.flex_row_reverse())
         .w_full()
         .flex_wrap()
         .gap_3()
         .items_center()
         .children(search.map(|e| {
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(32.))
                 .w(px(280.))
                 .max_w_full()
@@ -1479,6 +1488,7 @@ fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: Theme
         }))
         .child(
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .gap_1p5()
                 .child(chip("themes-all", t!("Tümü"), ThemeFilter::All))
                 .child(chip("themes-dark", t!("Koyu"), ThemeFilter::Dark))
@@ -1582,11 +1592,13 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).manifest.is_none() {
         load(cx);
     }
+    let rtl = crate::i18n::is_rtl();
     let mut out: Vec<AnyElement> = vec![
         v_flex()
+            .when(rtl, |d| d.items_end())
             .pb_1()
             // (the page's title, "Eklenti mağazası", is the Settings shell's own)
-            .child(div().max_w(px(640.)).text_sm().text_color(p.text_secondary).child(t!("Eklentiler rustyfiles'a ayrı programlar olarak eklenir: yalnızca siz kurunca indirilir, rustyfiles'ın listesindeki parmak iziyle (SHA-256) denetlenir ve istediğiniz zaman kaldırılır.")))
+            .child(div().max_w(px(640.)).when(rtl, |d| d.text_right()).text_sm().text_color(p.text_secondary).child(crate::rtl::paragraph(crate::rtl::ui_text(t!("Eklentiler rustyfiles'a ayrı programlar olarak eklenir: yalnızca siz kurunca indirilir, rustyfiles'ın listesindeki parmak iziyle (SHA-256) denetlenir ve istediğiniz zaman kaldırılır.")))))
             .into_any_element(),
     ];
     let st = state(cx);

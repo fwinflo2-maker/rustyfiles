@@ -46,10 +46,11 @@ impl StartView {
                 cells.push(div().size(px(mini)).flex().items_center().justify_center().child(self.app_picture(&app, mini, pal, cx)).into_any_element());
             }
         }
+        let rtl = crate::i18n::is_rtl();
         let mut rows = v_flex().gap(px(gap));
         let mut it = cells.into_iter();
         for _ in 0..2 {
-            let mut line = h_flex().gap(px(gap)).h(px(mini));
+            let mut line = h_flex().gap(px(gap)).h(px(mini)).when(rtl, |d| d.flex_row_reverse());
             for _ in 0..2 {
                 line = line.child(it.next().unwrap_or_else(|| div().size(px(mini)).into_any_element()));
             }
@@ -201,9 +202,10 @@ impl StartView {
         let grid_h = (rows as f32 * page::TILE_H).min(room);
         let h = FOLDER_HEAD + grid_h + 2.0 * FOLDER_PAD;
         let (x, y) = (((view_w - w) / 2.0).max(8.0), ((view_h - h) / 2.5).max(8.0));
+        let rtl = crate::i18n::is_rtl();
         let mut grid = v_flex().id("start-folder-apps").w_full().h(px(grid_h)).overflow_y_scroll();
         for line in folder.apps.chunks(FOLDER_COLS) {
-            let mut row = h_flex().h(px(page::TILE_H)).flex_shrink_0();
+            let mut row = h_flex().w_full().h(px(page::TILE_H)).flex_shrink_0().when(rtl, |d| d.flex_row_reverse());
             for &a in line {
                 let Some(app) = self.apps.get(a).cloned() else { continue };
                 let icon = self.app_picture(&app, page::TILE_ICON, pal, cx);
@@ -244,7 +246,6 @@ impl StartView {
             this.close_folder(cx);
         });
         let backdrop = div().id("start-folder-backdrop").absolute().inset_0().on_mouse_down(MouseButton::Left, close).on_mouse_down(MouseButton::Right, close_r);
-        let rtl = crate::i18n::is_rtl();
         let name_field = match input {
             Some(i) => div().w(px((w - 2.0 * FOLDER_PAD).min(260.0))).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::rtl::selection(&i, px(15.), crate::text_menu::input(&i).appearance(false))).into_any_element(),
             None => div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).when(rtl, |d| d.text_right()).child(folder.name.clone()).into_any_element(),

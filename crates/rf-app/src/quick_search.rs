@@ -1851,7 +1851,7 @@ impl Render for QuickSearch {
             let title: SharedString = match &item.target {
                 Target::Web { query } => crate::rtl::ui_text(&format!("\u{201c}{query}\u{201d} {}", t!("için webde ara"))).into(),
                 Target::Setting { .. } | Target::RecycleBin => crate::rtl::ui_text(&item.title).into(),
-                _ => item.title.clone().into(),
+                _ => crate::rtl::display_text(&item.title).into(),
             };
             let detail: SharedString = match &item.target {
                 Target::Path { .. } | Target::Url { .. } if rtl => crate::rtl::ltr_isolate(&item.detail).into(),

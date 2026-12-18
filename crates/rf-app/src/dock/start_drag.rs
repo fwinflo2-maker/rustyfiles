@@ -217,6 +217,20 @@ fn window_rect(hwnd: isize) -> Option<rf_win::dock::layout::Rect> {
     Some(rf_win::dock::layout::Rect::new(r.left, r.top, r.right, r.bottom))
 }
 
+/// Mirrors panel X coordinates inside the pinned grid in RTL so visual right-to-left tiles hit their logical slot indices.
+fn drag_panel_pos(pos: (f32, f32), scene: &Scene, rtl: bool) -> (f32, f32) {
+    if !rtl {
+        return pos;
+    }
+    if let Some(g) = scene.grid {
+        let w = g.cols as f32 * g.cell.0;
+        if pos.0 > g.origin.0 && pos.0 <= g.origin.0 + w {
+            return (g.origin.0 + w - (pos.0 - g.origin.0), pos.1);
+        }
+    }
+    pos
+}
+
 /// The top-level window at a screen point (device px), if any.
 fn window_at(at: Option<(i32, i32)>) -> Option<isize> {
     use windows::Win32::Foundation::POINT;
@@ -307,7 +321,9 @@ impl StartView {
         let b = self.drag.grid.get()?;
         let (first, count) = self.page_tiles();
         let local = rules::local_slot(slot, first, count)?;
-        Some(point(b.origin.x + px(CELL_W * (local % self.dims.cols) as f32), b.origin.y + px(page::TILE_H * (local / self.dims.cols) as f32)))
+        let col = local % self.dims.cols;
+        let vis_col = if crate::i18n::is_rtl() { self.dims.cols - 1 - col } else { col };
+        Some(point(b.origin.x + px(CELL_W * vis_col as f32), b.origin.y + px(page::TILE_H * (local / self.dims.cols) as f32)))
     }
 
     fn grid_box(&self) -> Option<Grid> {
@@ -523,7 +539,9 @@ impl StartView {
         let Some(c) = self.drag.carry.as_mut() else { return };
         c.pos = pos;
         c.last_event = Instant::now();
-        let at = rules::where_is((f32::from(pos.x), f32::from(pos.y)), screen, &scene);
+        let rtl = crate::i18n::is_rtl();
+        let logical_pos = drag_panel_pos((f32::from(pos.x), f32::from(pos.y)), &scene, rtl);
+        let at = rules::where_is(logical_pos, screen, &scene);
         let item = c.picked.item();
         let system_ok = c.shortcut.may_leave();
         let fb = rules::feedback(item, at, c.picked.slot(), system_ok);
@@ -534,7 +552,7 @@ impl StartView {
             (Item::Pinned | Item::Folder, Where::Grid(slot)) => Some(slot),
             _ => None,
         };
-        let middle = scene.grid.and_then(|g| g.middle_at((f32::from(pos.x), f32::from(pos.y))));
+        let middle = scene.grid.and_then(|g| g.middle_at(logical_pos));
         c.onto = match (item, middle, c.picked.slot().and_then(|s| rules::local_slot(s, c.first, c.count))) {
             (Item::Pinned, Some(cell), Some(from)) => {
                 let hole = c.over.map(|s| rules::clamped_local_slot(s, c.first, c.count));
@@ -620,7 +638,8 @@ impl StartView {
         crate::dock::drop_hint::set(false, cx);
         // (the release ends a drag: it is not a click on whatever lies under it)
         self.drag.click.drag_ended();
-        let at = rules::where_is((f32::from(ev.position.x), f32::from(ev.position.y)), screen, &scene);
+        let logical_pos = drag_panel_pos((f32::from(ev.position.x), f32::from(ev.position.y)), &scene, crate::i18n::is_rtl());
+        let at = rules::where_is(logical_pos, screen, &scene);
         // on the middle of another tile: into its folder
         if let (Some(onto), Some(from)) = (c.onto, c.picked.slot()) {
             self.commit_group(from, onto, cx);
@@ -908,5 +927,22 @@ mod tests {
         assert!(d.press.is_none());
         assert!(!d.click.allow(), "the release is not a click");
         assert!(d.click.allow());
+    }
+
+    #[test]
+    fn rtl_drag_pos_mirrors_inside_pinned_grid_only() {
+        use super::{Grid, Scene, drag_panel_pos};
+        let grid = Grid { origin: (24.0, 80.0), cell: (96.0, 96.0), cols: 6, rows: 3, first: 0, count: 12 };
+        let scene = Scene { viewport: (624.0, 500.0), grid: Some(grid), island: None, left: None };
+        // Rightmost tile (visual col 5, x in 504..600) mirrors to logical col 0 (x in 24..120).
+        let mirrored = drag_panel_pos((552.0, 110.0), &scene, true);
+        assert_eq!(mirrored, (72.0, 110.0));
+        assert_eq!(grid.slot_at(mirrored), Some(0));
+        assert_eq!(grid.middle_at(mirrored), Some(0));
+        // Outside the grid remains untouched so panel/island/outside detection stays intact.
+        assert_eq!(drag_panel_pos((10.0, 110.0), &scene, true), (10.0, 110.0));
+        assert_eq!(drag_panel_pos((700.0, 110.0), &scene, true), (700.0, 110.0));
+        // LTR passes through unchanged.
+        assert_eq!(drag_panel_pos((552.0, 110.0), &scene, false), (552.0, 110.0));
     }
 }

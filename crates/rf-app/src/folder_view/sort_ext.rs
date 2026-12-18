@@ -342,6 +342,7 @@ impl FolderView {
 
     /// A details header cell that sorts by `key` (the columns that did not sort before: tags, sync).
     pub(super) fn sortx_header(&self, id: &'static str, label: &'static str, width: f32, key: SortKey, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rtl = crate::i18n::is_rtl();
         let place = self.header_sort_place(key);
         let active = place.is_some();
         h_flex()
@@ -350,13 +351,14 @@ impl FolderView {
             .px_2()
             .gap_1()
             .items_center()
+            .when(rtl, |d| d.flex_row_reverse())
             .w(px(width))
             .flex_shrink_0()
             .overflow_hidden()
             .cursor_pointer()
             .hover(|s| s.bg(p.hover))
             .text_color(if active { p.text } else { p.text_secondary })
-            .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
+            .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(label)))
             .when_some(place, |d, place| d.child(self.sort_mark(place, p)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if ev.modifiers().shift { this.set_sort_added(key, cx) } else { this.set_sort(key, cx) }
@@ -379,6 +381,7 @@ impl FolderView {
         h_flex()
             .flex_shrink_0()
             .items_center()
+            .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
             .child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary))
             .when(!self.sort_then.is_empty(), |d| d.child(div().text_size(px(10.)).text_color(p.text_secondary).child(format!("{}", place.0 + 1))))
     }

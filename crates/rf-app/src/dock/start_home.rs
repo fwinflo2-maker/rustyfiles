@@ -310,11 +310,13 @@ impl StartView {
             if self.sliding(now) {
                 window.request_animation_frame();
             }
+            let cols_f = self.dims.cols as f32;
+            let vis_col = |col: f32| if rtl { (cols_f - 1.0 - col).max(0.0) } else { col };
             // held on the middle of another tile: that tile is marked (the app goes into its folder); else the cell it would land in
             if let Some((col, row)) = self.onto_cell() {
-                grid = grid.child(div().absolute().left(px(col * CELL_W + 6.0)).top(px(row * page::TILE_H + 4.0)).w(px(CELL_W - 12.0)).h(px(page::TILE_H - 8.0)).rounded(px(10.)).border_2().border_color(theme.accent).bg(hover));
+                grid = grid.child(div().absolute().left(px(vis_col(col) * CELL_W + 6.0)).top(px(row * page::TILE_H + 4.0)).w(px(CELL_W - 12.0)).h(px(page::TILE_H - 8.0)).rounded(px(10.)).border_2().border_color(theme.accent).bg(hover));
             } else if let Some((col, row)) = self.landing_cell() {
-                grid = grid.child(div().absolute().left(px(col * CELL_W)).top(px(row * page::TILE_H)).w(px(CELL_W)).h(px(page::TILE_H)).rounded(px(8.)).bg(hover));
+                grid = grid.child(div().absolute().left(px(vis_col(col) * CELL_W)).top(px(row * page::TILE_H)).w(px(CELL_W)).h(px(page::TILE_H)).rounded(px(8.)).bg(hover));
             }
             for (local, &i) in shown.iter().enumerate() {
                 if i == held {
@@ -322,11 +324,11 @@ impl StartView {
                 }
                 let (col, row) = self.slide_cell(local, now);
                 let Some(tile) = self.grid_tile(i, pal, theme, cx) else { continue };
-                grid = grid.child(tile.absolute().left(px(col * CELL_W)).top(px(row * page::TILE_H)));
+                grid = grid.child(tile.absolute().left(px(vis_col(col) * CELL_W)).top(px(row * page::TILE_H)));
             }
         } else {
             for row in shown.chunks(self.dims.cols) {
-                let mut line = h_flex().h(px(page::TILE_H)).flex_shrink_0();
+                let mut line = h_flex().w_full().h(px(page::TILE_H)).flex_shrink_0().when(rtl, |d| d.flex_row_reverse());
                 for &i in row {
                     let Some(tile) = self.grid_tile(i, pal, theme, cx) else { continue };
                     line = line.child(tile);
@@ -546,7 +548,7 @@ impl StartView {
         let cells = startlist::jump_index(&self.rows, self.turkish);
         let mut grid = v_flex().items_center().w_full().py(px(16.));
         for (line, items) in cells.chunks(INDEX_COLS).enumerate() {
-            let mut row = h_flex().w(px(44. * INDEX_COLS as f32)).flex_shrink_0();
+            let mut row = h_flex().w(px(44. * INDEX_COLS as f32)).flex_shrink_0().when(rtl, |d| d.flex_row_reverse());
             for (column, &(label, target)) in items.iter().enumerate() {
                 let i = line * INDEX_COLS + column;
                 let cell = div().id(("start-index-cell", i)).size(px(44.)).flex().items_center().justify_center().rounded(px(6.));

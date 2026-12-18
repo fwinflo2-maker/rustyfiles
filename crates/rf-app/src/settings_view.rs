@@ -2634,13 +2634,15 @@ fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
     let hidden = rf_win::drives::mask_of_letters(&s.hidden_drives);
     let by_explorer = rf_win::drives::policy_hidden();
     let present = rf_win::drives::drive_mask();
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let rtl = crate::i18n::is_rtl();
+    let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     for (i, letter) in rf_win::drives::letters_of_mask(present | hidden).into_iter().enumerate() {
         let bit = rf_win::drives::letter_bit(letter).unwrap_or(0);
         let (off, forced) = (hidden & bit != 0, by_explorer & bit != 0);
         row = row.child(
             h_flex()
                 .id(("drive-hide", i))
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(28.))
                 .px_2p5()
                 .gap_1p5()
@@ -2654,7 +2656,7 @@ fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.pressed))
                 .child(Icon::new(if off || forced { L::EyeOff } else { L::Eye }).size(px(14.)))
-                .child(format!("{letter}:"))
+                .child(crate::rtl::ltr_isolate(&format!("{letter}:")))
                 .on_click(move |_, _, cx| settings::update(cx, move |s| set_drive_hidden(s, letter, !off))),
         );
     }
@@ -2682,7 +2684,8 @@ fn more_hidden_row(p: &Palette, bar_hidden: &[String]) -> AnyElement {
         ("props", "Özellikler"),
         ("settings", "Ayarlar"),
     ];
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let rtl = crate::i18n::is_rtl();
+    let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     for (i, (key, label)) in MORE.into_iter().enumerate() {
         // the chips are drawn by hand, so the card builders never note them: note each command for the search (issue 3448)
         note_setting(crate::i18n::t(label), None);
@@ -2691,6 +2694,7 @@ fn more_hidden_row(p: &Palette, bar_hidden: &[String]) -> AnyElement {
         row = row.child(
             h_flex()
                 .id(("more-hide", i))
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(28.))
                 .px_2p5()
                 .gap_1p5()
@@ -2704,7 +2708,7 @@ fn more_hidden_row(p: &Palette, bar_hidden: &[String]) -> AnyElement {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.pressed))
                 .child(Icon::new(if off { L::EyeOff } else { L::Eye }).size(px(14.)))
-                .child(crate::i18n::t(label).to_string())
+                .child(crate::rtl::ui_text(crate::i18n::t(label)))
                 .on_click(move |_, _, cx| {
                     let name = name.clone();
                     settings::update(cx, move |s| {
@@ -2729,20 +2733,22 @@ fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
         }
     }
     all.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let rtl = crate::i18n::is_rtl();
+    let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     if all.is_empty() {
-        row = row.child(div().text_sm().text_color(p.text_tertiary).child(t!("Henüz bir menü açılmadı")));
+        row = row.child(div().text_sm().text_color(p.text_tertiary).child(crate::rtl::ui_text(t!("Henüz bir menü açılmadı"))));
     }
     for (i, (key, shown, origin)) in all.into_iter().enumerate() {
         let off = s.menu.hidden_commands.contains(&key);
         let tip: SharedString = match origin {
-            Some(CommandOrigin::NewMenu) => t!("Windows 11'in yeni menüsünden").into(),
-            Some(CommandOrigin::Classic) => t!("Klasik menüden").into(),
-            None => t!("Gizli").into(),
+            Some(CommandOrigin::NewMenu) => crate::rtl::ui_text(t!("Windows 11'in yeni menüsünden")).into(),
+            Some(CommandOrigin::Classic) => crate::rtl::ui_text(t!("Klasik menüden")).into(),
+            None => crate::rtl::ui_text(t!("Gizli")).into(),
         };
         row = row.child(
             h_flex()
                 .id(("cmd-hide", i))
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(28.))
                 .px_2p5()
                 .gap_1p5()
@@ -2757,7 +2763,7 @@ fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
                 .hover(|d| d.bg(p.pressed))
                 .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                 .child(Icon::new(if off { L::EyeOff } else { L::Eye }).size(px(14.)))
-                .child(div().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
+                .child(div().max_w(px(260.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(if rtl { crate::rtl::ui_text(&shown) } else { shown }))
                 .on_click(move |_, _, cx| {
                     let key = key.clone();
                     settings::update(cx, move |s| {
@@ -2781,13 +2787,15 @@ fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
 
 /// The cloud and WSL places hidden from the sidebar one by one (its menu: "Hide this place"): a click shows one again.
 fn hidden_places_card(p: &Palette, s: &Settings) -> AnyElement {
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let rtl = crate::i18n::is_rtl();
+    let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     for (i, path) in s.hidden_places.iter().enumerate() {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
         let key = path.clone();
         row = row.child(
             h_flex()
                 .id(("place-hide", i))
+                .when(rtl, |d| d.flex_row_reverse())
                 .h(px(28.))
                 .px_2p5()
                 .gap_1p5()
@@ -2801,7 +2809,7 @@ fn hidden_places_card(p: &Palette, s: &Settings) -> AnyElement {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.pressed))
                 .child(Icon::new(L::EyeOff).size(px(14.)))
-                .child(name)
+                .child(crate::rtl::display_text(&name))
                 .on_click(move |_, _, cx| {
                     let key = key.clone();
                     settings::update(cx, move |s| s.hidden_places.retain(|h| *h != key))
@@ -2844,10 +2852,11 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
             .hover(|d| d.bg(p.pressed))
             .child(label)
     };
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end().child(chip("accent-windows", t!("Windows'un rengi"), current.is_none(), p).on_click(|_, _, cx| settings::update(cx, |s| s.accent_color.clear())));
+    let rtl = crate::i18n::is_rtl();
+    let mut row = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end().child(chip("accent-windows", t!("Windows'un rengi"), current.is_none(), p).on_click(|_, _, cx| settings::update(cx, |s| s.accent_color.clear())));
     // the swatches as one block: on a narrow window they go down a line together, not one by one (Discord, 2026-12-01: "the accent
     // colour row wraps too much")
-    let mut swatches = h_flex().flex_shrink_0().gap_2().items_center();
+    let mut swatches = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_shrink_0().gap_2().items_center();
     for (i, c) in ACCENT_CHOICES.into_iter().enumerate() {
         let on = current == Some(c);
         swatches = swatches.child(
@@ -3850,10 +3859,11 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     .child(div().text_xs().text_color(pp.text_secondary).child(label))
                     .on_click(move |_, _, cx| settings::update(cx, |s| s.tint = color))
             };
-            let mut grid = div().px_4().py_3().flex().flex_wrap().gap_2();
-            grid = grid.child(tile(0, t!("Varsayılan").to_string(), None, tint.is_none()));
+            let rtl = crate::i18n::is_rtl();
+            let mut grid = div().px_4().py_3().flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_2();
+            grid = grid.child(tile(0, crate::rtl::ui_text(t!("Varsayılan")), None, tint.is_none()));
             for (i, (name, c)) in TINTS.iter().enumerate() {
-                grid = grid.child(tile(i + 1, crate::i18n::t(name).to_string(), Some(*c), tint == Some(*c)));
+                grid = grid.child(tile(i + 1, crate::rtl::ui_text(crate::i18n::t(name)), Some(*c), tint == Some(*c)));
             }
             vec![grid.into_any_element()]
         },
@@ -5306,19 +5316,23 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
 /// The shortcut editor's grid: every command with its keys.
 /// `capturing`: the command waiting for new keys. `user_keys`: the user's own keys of a command, in GPUI syntax.
 fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>, capturing: Option<&str>, user_keys: &dyn Fn(&str) -> Option<String>) -> Div {
+    let rtl = crate::i18n::is_rtl();
     let conflicts = crate::keymap_editor::conflicts(&entries, user_keys);
-    let mut grid = div().px_4().py_3().flex().flex_wrap().gap_x_6().gap_y_0p5();
+    let mut grid = div().px_4().py_3().flex().when(rtl, |d| d.flex_row_reverse()).flex_wrap().gap_x_6().gap_y_0p5();
     for (i, (label, keys, action)) in entries.into_iter().enumerate() {
         let custom = user_keys(&action);
         // another command has the same keys: both are marked, hovering says which
-        let clash = conflicts.get(&action).map(|other| format!("{} {}", t!("Aynı kısayol:"), crate::i18n::t(other)));
+        let clash = conflicts.get(&action).map(|other| crate::rtl::ui_text(&format!("{} {}", t!("Aynı kısayol:"), crate::i18n::t(other))));
         let waiting = capturing == Some(action.as_str());
         let shown: SharedString = if waiting {
-            t!("Tuşlara basın…").into()
+            crate::rtl::ui_text(t!("Tuşlara basın…")).into()
         } else if let Some(k) = &custom {
-            crate::keymap_editor::pretty(k).into()
+            let pretty = crate::keymap_editor::pretty(k);
+            if rtl { crate::rtl::ltr_isolate(&pretty).into() } else { pretty.into() }
         } else if keys.is_empty() {
             "—".into()
+        } else if rtl {
+            crate::rtl::ltr_isolate(keys).into()
         } else {
             keys.into()
         };
@@ -5331,6 +5345,7 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
         let reset_act = action.clone();
         let row = h_flex()
                 .id(("kb", i))
+                .when(rtl, |d| d.flex_row_reverse())
                 .w(px(380.))
                 .h(px(32.))
                 .px_2()
@@ -5345,10 +5360,11 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
                     crate::keymap_editor::start(act.clone(), cx);
                     window.refresh();
                 })
-                .child(named)
+                .child(div().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(named)))
                 .child(
                     h_flex()
                         .id(("kb-keys", i))
+                        .when(rtl, |d| d.flex_row_reverse())
                         .gap_1()
                         .items_center()
                         .child(
@@ -5592,6 +5608,7 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             t!("Düzenleyici"),
             Some(&ide_label),
             h_flex()
+                .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
                 .gap_2()
                 .flex_wrap()
                 .justify_end()
@@ -5646,6 +5663,7 @@ fn git_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         "Git",
         Some(&label),
         h_flex()
+            .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
             .gap_2()
             .flex_wrap()
             .justify_end()
@@ -5690,6 +5708,7 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
         t!("Metin düzenleyici (F4)"),
         Some(&label),
         h_flex()
+            .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
             .gap_2()
             .flex_wrap()
             .justify_end()
@@ -5740,6 +5759,7 @@ fn terminal_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         t!("Terminal"),
         Some(&label),
         h_flex()
+            .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
             .gap_2()
             .flex_wrap()
             .justify_end()

@@ -426,8 +426,9 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
     // take a switch that is on already for one they do not need (the user, 2026-12-11)
     let items: Vec<Item> = ITEMS.into_iter().filter(|i| i.offered(&n) && !(*i == Item::Background && s.run_in_background)).collect();
     let done = items.iter().filter(|i| i.is_on(s, &n)).count();
-    let cols = if width >= 900. { 2 } else { 1 };
-    let mut grid = div().grid().grid_cols(cols).gap_x_4().gap_y_1();
+    let rtl = crate::i18n::is_rtl();
+    let cols = if width >= 900. { 2usize } else { 1usize };
+    let mut cards: Vec<AnyElement> = Vec::with_capacity(items.len());
     for item in items.iter().copied() {
         let (icon, title, line) = item.texts();
         let on = item.is_on(s, &n);
@@ -439,23 +440,43 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
                 window.refresh();
             })
         };
-        grid = grid.child(
+        cards.push(
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .gap_3()
                 .py_1p5()
                 .items_center()
                 .min_w_0()
-                .child(Icon::new(icon).size(px(16.)).text_color(if on { p.accent } else { p.text_secondary }))
+                .child(Icon::new(icon).size(px(16.)).flex_shrink_0().text_color(if on { p.accent } else { p.text_secondary }))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().text_color(p.text).child(title))
-                        .child(div().text_xs().text_color(p.text_tertiary).child(line)),
+                        .child(div().when(rtl, |d| d.text_right()).text_sm().text_color(p.text).child(crate::rtl::ui_text(title)))
+                        .child(div().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_tertiary).child(crate::rtl::paragraph(crate::rtl::ui_text(line)))),
                 )
-                .child(control),
+                .child(control)
+                .into_any_element(),
         );
     }
+    let mut grid = v_flex().w_full().gap_1();
+    let mut iter = cards.into_iter();
+    loop {
+        let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        let pad = cols - chunk.len();
+        let mut row = h_flex().w_full().gap_4().items_center().when(rtl, |d| d.flex_row_reverse());
+        for c in chunk {
+            row = row.child(div().flex_1().min_w_0().child(c));
+        }
+        for _ in 0..pad {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        grid = grid.child(row);
+    }
+    let count_text = format!("{done} / {}", items.len());
     v_flex()
         .p_4()
         .gap_2()
@@ -465,11 +486,12 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
         .border_color(p.border)
         .child(
             h_flex()
+                .when(rtl, |d| d.flex_row_reverse())
                 .gap_2()
                 .items_center()
                 .child(Icon::new(L::Wand).size(px(16.)).text_color(p.accent))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t!("Hızlı kurulum")))
-                .child(div().text_xs().text_color(p.text_tertiary).child(format!("{done} / {}", items.len())))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::ui_text(t!("Hızlı kurulum"))))
+                .child(div().text_xs().text_color(p.text_tertiary).child(if rtl { crate::rtl::ltr_isolate(&count_text) } else { count_text }))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -478,14 +500,14 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
                         .rounded(theme::RADIUS_SM)
                         .cursor_pointer()
                         .hover(|st| st.bg(p.hover))
-                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kapat; Ayarlar › Genel'den yeniden açılır")).build(w, cx))
+                        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(crate::rtl::ui_text(t!("Kapat; Ayarlar › Genel'den yeniden açılır"))).build(w, cx))
                         .child(Icon::new(L::X).size(px(14.)).text_color(p.text_secondary))
                         .on_click(|_, _, cx| settings::update(cx, |s| s.quick_setup_closed = true)),
                 ),
         )
-        .child(div().text_xs().text_color(p.text_secondary).child(t!(
+        .child(div().when(rtl, |d| d.text_right()).text_xs().text_color(p.text_secondary).child(crate::rtl::paragraph(crate::rtl::ui_text(t!(
             "rustyfiles'tan en iyi şekilde yararlanmak için önerilenler. Hiçbiri siz açmadan açılmaz; hepsi Ayarlar'dan geri alınır."
-        )))
+        )))))
         .child(grid)
         .into_any_element()
 }
@@ -575,8 +597,10 @@ pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
                 settings::update(cx, |s| answered(tip, s, now));
             })
     };
+    let rtl = crate::i18n::is_rtl();
     Some(
         h_flex()
+            .when(rtl, |d| d.flex_row_reverse())
             .flex_shrink_0()
             .px_3()
             .py_1()
@@ -587,7 +611,7 @@ pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
             .text_xs()
             .text_color(p.text_secondary)
             .child(Icon::new(icon).size(px(12.)).text_color(p.accent))
-            .child(div().flex_1().min_w_0().child(text))
+            .child(div().flex_1().min_w_0().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(text)))
             .child(answer("tip-yes", yes, true))
             .child(answer("tip-no", t!("Hayır"), false))
             .into_any_element(),

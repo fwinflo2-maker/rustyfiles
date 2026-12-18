@@ -1154,8 +1154,9 @@ impl StartView {
                 }
                 let app = self.pin_cells.get(i).and_then(|&a| self.apps.get(a)).cloned()?;
                 let (col, row) = (i % self.dims.cols, (i % self.layout.per_page.max(1)) / self.dims.cols);
+                let vis_col = if crate::i18n::is_rtl() { self.dims.cols - 1 - col } else { col };
                 let top = RESULTS_TOP + page::HEAD_H;
-                Some((app, point(px(PAD + col as f32 * CELL_W + CELL_W / 2.0), px(top + row as f32 * page::TILE_H + page::TILE_H / 2.0))))
+                Some((app, point(px(PAD + vis_col as f32 * CELL_W + CELL_W / 2.0), px(top + row as f32 * page::TILE_H + page::TILE_H / 2.0))))
             }
             // (a recommended entry is a document: it has no app menu)
             (_, _, Some(Cursor::App(j))) => {
@@ -1551,7 +1552,9 @@ impl StartView {
             // left and right are the text field's, except while the cursor is in the pinned grid or the recommended entries
             "left" | "right" if !searching && self.page == Page::Home && self.spot.is_some() => {
                 cx.stop_propagation();
-                self.move_cursor(if key == "left" { Move::Left } else { Move::Right }, field_at(cx));
+                let rtl = crate::i18n::is_rtl();
+                let mv = if (key == "right") ^ rtl { Move::Right } else { Move::Left };
+                self.move_cursor(mv, field_at(cx));
                 cx.notify();
             }
             // (on a button of the bottom row Enter is the button's: it is clicked by the key's release)
@@ -1674,8 +1677,9 @@ impl StartView {
                 return true;
             }
             "tab" if shift => -1,
-            "tab" | "right" => 1,
-            "left" => -1,
+            "tab" => 1,
+            "right" => if crate::i18n::is_rtl() { -1 } else { 1 },
+            "left" => if crate::i18n::is_rtl() { 1 } else { -1 },
             "down" => INDEX_COLS as isize,
             "up" => -(INDEX_COLS as isize),
             _ => return false,

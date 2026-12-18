@@ -126,7 +126,7 @@ fn words_of(a: &Activity) -> (String, Option<String>, Option<f32>) {
         Activity::Volume { muted: true, .. } => (ui(t!("Sessiz")), None, Some(0.0)),
         Activity::Volume { level, .. } => (pct(*level), None, Some(*level)),
         Activity::Brightness { level } => (pct(*level), None, Some(*level)),
-        Activity::Headset { name, battery } => (name.clone(), battery.map(|b| crate::i18n::pct(f32::from(b))), None),
+        Activity::Headset { name, battery } => (crate::rtl::display_text(name), battery.map(|b| crate::i18n::pct(f32::from(b))), None),
         Activity::Power { plugged: true, percent, .. } => (ui(t!("Şarj oluyor")), percent.map(|p| crate::i18n::pct(f32::from(p))), None),
         Activity::Power { low: true, percent, .. } => (ui(t!("Pil azaldı")), percent.map(|p| crate::i18n::pct(f32::from(p))), None),
         Activity::Power { percent, .. } => (ui(t!("Pilde")), percent.map(|p| crate::i18n::pct(f32::from(p))), None),
@@ -135,7 +135,7 @@ fn words_of(a: &Activity) -> (String, Option<String>, Option<f32>) {
             let drive = format!("{label} ({letter}:)");
             (ui(t!("Çıkarılabilir")), Some(if rtl { crate::rtl::ltr_isolate(&drive) } else { drive }), None)
         }
-        Activity::Music { title, artist, .. } => (title.clone(), (!artist.is_empty()).then(|| artist.clone()), None),
+        Activity::Music { title, artist, .. } => (crate::rtl::display_text(title), (!artist.is_empty()).then(|| crate::rtl::display_text(artist)), None),
     }
 }
 

@@ -305,6 +305,7 @@ impl FolderView {
     /// The header cells of the property columns: a label, an arrow when the list is sorted by it, a handle on the RIGHT edge that
     /// sizes the column and moves the ones after it (as the other columns' do, issue 135), a click to sort.
     pub(super) fn props_header_cells(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let rtl = crate::i18n::is_rtl();
         let vis = self.props_visible(cx);
         let drawn = self.drawn_widths(cx).props;
         let accent = p.accent;
@@ -323,6 +324,7 @@ impl FolderView {
                     .px_2()
                     .gap_1()
                     .items_center()
+                    .when(rtl, |d| d.flex_row_reverse())
                     .w(px(drawn.get(n).copied().unwrap_or(f32::from(col.width))))
                     .flex_shrink_0()
                     .cursor_pointer()
@@ -330,12 +332,12 @@ impl FolderView {
                     .text_color(if sorted.is_some() { p.text } else { p.text_secondary })
                     .when(right, |d| d.justify_end())
                     .overflow_hidden()
-                    .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label_of(&col.name)))
+                    .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().when(rtl, |d| d.text_right()).child(crate::rtl::ui_text(&label_of(&col.name))))
                     .when(sorted.is_some(), |d| d.child(Icon::new(arrow).size(px(12.)).flex_shrink_0().text_color(p.text_secondary)))
                     .on_click(cx.listener(move |this, _, _, cx| this.props_header_click(&n2, cx)))
                     // picked up and dropped on another property column's header: it takes that one's place
                     .on_drag(PropMove(ix), |_, _, _, cx| cx.new(|_| ColumnGhost))
-                    .drag_over::<PropMove>(move |s, _, _, _| s.border_l_2().border_color(accent))
+                    .drag_over::<PropMove>(move |s, _, _, _| (if rtl { s.border_r_2() } else { s.border_l_2() }).border_color(accent))
                     .on_drop(cx.listener(move |this, m: &PropMove, _, cx| {
                         let from = m.0;
                         if from != ix {
@@ -351,12 +353,12 @@ impl FolderView {
                             .id(("prop-resize", ix))
                             .when(drawn.get(n).is_some_and(|&d| d < f32::from(col.width)), |d| d.invisible())
                             .absolute()
-                            .right_0()
+                            .when(!rtl, |d| d.right_0().justify_end())
+                            .when(rtl, |d| d.left_0().justify_start())
                             .top_0()
                             .h_full()
                             .w(px(8.))
                             .flex()
-                            .justify_end()
                             .cursor_col_resize()
                             .child(div().w(px(1.)).h_full().bg(p.divider))
                             .on_mouse_down(
@@ -402,7 +404,8 @@ impl FolderView {
         let (name0, spare0) = self.drag_room;
         let sw = f32::from(sw);
         let most = (sw + spare0 + (name0 - 180.).max(0.)).clamp(sw.min(600.), 600.);
-        let w = (sw + (f32::from(e.event.position.x) - sx)).clamp(70., most.max(70.)).round();
+        let dx = if crate::i18n::is_rtl() { sx - f32::from(e.event.position.x) } else { f32::from(e.event.position.x) - sx };
+        let w = (sw + dx).clamp(70., most.max(70.)).round();
         widths[ix] = w as u16;
         let past = (w - sw - spare0).max(0.);
         self.name_live = Some((name0 - past).max(180.).min(name0).round());
@@ -450,6 +453,7 @@ impl FolderView {
 
     /// The cells of one row: the text of each value that has arrived, nothing for the others.
     pub(super) fn props_cells(&self, ctx: &PropRowCtx, ei: u32, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
+        let rtl = crate::i18n::is_rtl();
         let e = &self.entries[ei as usize];
         // a folder has a value only in the Comment column from its note (issue 2038)
         let folder_note = ctx.cols.iter().any(|(name, _)| &**name == wp::COMMENT);
@@ -462,18 +466,22 @@ impl FolderView {
                     (Some(path), Some(g)) => g.get(path, e.size, e.modified_ms, name).map(|c| c.text.clone()).filter(|t| !t.is_empty()),
                     _ => None,
                 };
-                let right = kind_of(name) == PropKind::Number;
+                let numeric = kind_of(name) == PropKind::Number;
                 div()
                     .w(px(*width))
                     .flex_shrink_0()
                     .px_2()
                     .flex()
-                    .when(right, |d| d.justify_end())
+                    .when((!rtl && numeric) || (rtl && !numeric), |d| d.justify_end())
+                    .when(rtl && !numeric, |d| d.text_right())
                     .text_color(p.text_secondary)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .children(text.map(|t| Self::held_text(t.to_string(), cx)))
+                    .children(text.map(|t| {
+                        let s = if rtl && numeric { crate::rtl::ltr_isolate(&t) } else if rtl { crate::rtl::display_text(&t) } else { t.to_string() };
+                        Self::held_text(s, cx)
+                    }))
                     .into_any_element()
             })
             .collect()

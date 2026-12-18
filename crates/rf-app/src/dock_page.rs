@@ -1444,6 +1444,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::StartIcon(get, set) => {
             let has = !get(s).trim().is_empty();
             h_flex()
+                .when(crate::i18n::is_rtl(), |d| d.flex_row_reverse())
                 .gap_2()
                 .child(button(e.id, p, t!("Gözat"), move |_, cx| pick_start_icon(cx, set)))
                 .children(has.then(|| button("dock-start-icon-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
@@ -1456,7 +1457,8 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
 /// as the accent colour is (`settings_view::accent_card`).
 fn color_picker(p: &Palette, current: &str, set: fn(&mut Settings, String)) -> AnyElement {
     let chosen = rf_win::accent::parse_hex(current);
-    let mut swatches = h_flex().flex_shrink_0().gap_2().items_center();
+    let rtl = crate::i18n::is_rtl();
+    let mut swatches = h_flex().when(rtl, |d| d.flex_row_reverse()).flex_shrink_0().gap_2().items_center();
     for (i, c) in std::iter::once(0xFFFFFF).chain(crate::settings_view::ACCENT_CHOICES).enumerate() {
         swatches = swatches.child(
             div()
@@ -1473,6 +1475,7 @@ fn color_picker(p: &Palette, current: &str, set: fn(&mut Settings, String)) -> A
     }
     let shown = current.trim().to_string();
     h_flex()
+        .when(rtl, |d| d.flex_row_reverse())
         .flex_wrap()
         .gap_2()
         .items_center()
