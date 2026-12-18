@@ -23,6 +23,19 @@ DNS-SD over mDNS. Every device that is visible registers:
 A device with visibility "off" does not register and refuses incoming connections. A browser lists a device whose `vis` is
 `trusted` only if that device is in its own trusted list. Devices with another `proto` are ignored.
 
+### Tailscale discovery (optional)
+
+Tailscale does not forward mDNS multicast across peers. When Tailscale discovery is enabled, Ferry binds UDP port **45873**
+(falling back to an ephemeral port if it is already taken), asks the local `tailscale` CLI (`tailscale status --json`) for online
+peers in the tailnet, and sends a lightweight `probe` hello over QUIC to `<tailscale-ip>:45873`.
+
+- A device with visibility `off` refuses the connection.
+- A device with visibility `trusted` closes the connection without replying unless the probing peer's certificate fingerprint is
+  already in its trusted list (so untrusted devices on a shared tailnet cannot read its name or OS).
+- Otherwise the server replies with one `ProbeReply` frame:
+  `{ "proto": 1, "id": "<device id>", "name": "<name>", "os": "windows", "vis": "everyone"|"trusted", "link": "wifi:866" }`.
+- When the same device is seen on both LAN (mDNS) and Tailscale, it is listed once and local-network addresses are tried first.
+
 ## Identity
 
 Each device makes one key pair and a self-signed X.509 certificate on first start and keeps them. Its **fingerprint** is the
@@ -47,7 +60,7 @@ on the control stream are **frames**: a 4-byte big-endian length, then that many
     { "path": "App.app/Contents/Frameworks/Lib", "size": 0, "dir": false, "link": "Versions/Current/Lib" } ] } }
 ```
 
-`purpose.kind` is `send` (with `items`) or `pair`. The server closes the connection when `proto` differs or when `id` does not
+`purpose.kind` is `send` (with `items`), `pair`, `speed`, or `probe`. The server closes the connection when `proto` differs or when `id` does not
 match the client certificate.
 
 `items` lists every regular file, every **empty** folder (`dir: true`, `size: 0`) and every symbolic link (`link`: its target as

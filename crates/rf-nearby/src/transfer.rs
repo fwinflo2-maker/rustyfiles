@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, anyhow, bail};
 
-use crate::proto::{self, Answer, Done, FileHeader, Hello, Item, Outcome, PairConfirm, Purpose, SpeedReport};
+use crate::proto::{self, Answer, Done, FileHeader, Hello, Item, Outcome, PairConfirm, ProbeReply, Purpose, SpeedReport};
 use crate::{EstimateSource, Inner, Offer, SpeedResult, TransferResult, Visibility};
 
 /// Files sent at once, each on its own stream.
@@ -19,6 +19,8 @@ const BLOCK: usize = 4 << 20;
 /// How long the other side may take to say yes to an offer or a pairing code.
 const DECISION: Duration = Duration::from_secs(180);
 const CONNECT: Duration = Duration::from_secs(6);
+/// How long a Tailscale discovery probe waits for a peer to answer (allows Tailscale disco / DERP wakeup).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// The suffix of a file being received: renamed away only once its BLAKE3 matches.
 pub const PART: &str = ".ferrying";
 /// A transfer that moved less than this tells nothing about the speed.
@@ -288,6 +290,7 @@ pub async fn incoming(inner: Arc<Inner>, incoming: quinn::Incoming, before_hello
         }
         Purpose::Pair => pair(&inner, &conn, &mut ctl_send, &mut ctl_recv, &hello.id, &hello.name, &fp, false).await,
         Purpose::Speed => speed_serve(&inner, &conn, &mut ctl_send, &mut ctl_recv, &hello.id, &fp).await,
+        Purpose::Probe => probe_serve(&inner, &conn, &mut ctl_send, &fp).await,
     }
 }
 
@@ -942,6 +945,86 @@ async fn pair(
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
     inner.listener.paired(peer_id.to_string(), ok);
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------------------------------- probe (Tailscale)
+
+/// Probes a peer at `addrs` (typically a Tailscale IP on [`crate::TAILSCALE_PORT`]) to see if rustyfiles Ferry is listening and
+/// visible to this device. The peer's id is verified against the certificate it proves in the TLS handshake.
+pub async fn probe(inner: &Arc<Inner>, addrs: &[SocketAddr]) -> anyhow::Result<crate::discovery::Seen> {
+    let mut last = anyhow!("no address to probe");
+    for &addr in addrs {
+        match tokio::time::timeout(PROBE_TIMEOUT, probe_one(inner, addr)).await {
+            Ok(Ok(seen)) => return Ok(seen),
+            Ok(Err(e)) => last = e,
+            Err(_) => last = anyhow!("{addr} did not answer probe"),
+        }
+    }
+    Err(last)
+}
+
+async fn probe_one(inner: &Arc<Inner>, addr: SocketAddr) -> anyhow::Result<crate::discovery::Seen> {
+    let conn = inner.endpoint.connect_with(inner.client.clone(), addr, "rustyfiles")?.await?;
+    let fp = crate::tls::peer_fingerprint(&conn).ok_or_else(|| anyhow!("the device showed no certificate"))?;
+    let id = crate::identity::id_of(&fp);
+    if id == inner.me.id {
+        conn.close(0u32.into(), b"self");
+        bail!("probed self");
+    }
+    let (mut send, mut recv) = conn.open_bi().await?;
+    let hello = Hello { proto: proto::PROTOCOL, id: inner.me.id.clone(), name: inner.cfg.name.clone(), os: inner.cfg.os.clone(), purpose: Purpose::Probe };
+    proto::write_frame(&mut send, &hello).await?;
+    let _ = send.finish();
+    let reply: ProbeReply = proto::read_frame(&mut recv).await?;
+    let rtt = rtt_ms(&conn);
+    conn.close(0u32.into(), b"done");
+    anyhow::ensure!(reply.proto == proto::PROTOCOL && reply.id == id, "probe reply does not match certificate");
+    inner.note_rtt(&id, rtt);
+    let (link_kind, link_mbps) = reply.link.as_deref().map(crate::discovery::parse_link).unwrap_or_default();
+    Ok(crate::discovery::Seen {
+        id,
+        name: if reply.name.is_empty() { reply.id } else { reply.name },
+        os: reply.os,
+        proto: reply.proto,
+        vis: reply.vis,
+        addrs: vec![addr.ip()],
+        port: addr.port(),
+        link_kind,
+        link_mbps,
+    })
+}
+
+/// Answers a discovery probe: never writes to disk and never asks the user. When visibility is `Trusted`, only peers already in the
+/// trust store receive metadata, so untrusted machines on a shared tailnet cannot enumerate this device's name or OS.
+async fn probe_serve(inner: &Inner, conn: &quinn::Connection, send: &mut quinn::SendStream, fp: &str) -> anyhow::Result<()> {
+    let vis = match inner.visibility() {
+        Visibility::Off => {
+            conn.close(0u32.into(), b"not visible");
+            return Ok(());
+        }
+        Visibility::Trusted => {
+            if !inner.trusts(fp) {
+                conn.close(0u32.into(), b"not visible");
+                return Ok(());
+            }
+            "trusted"
+        }
+        Visibility::Everyone => "everyone",
+    };
+    let (kind, mbps) = inner.own_link();
+    let reply = ProbeReply {
+        proto: proto::PROTOCOL,
+        id: inner.me.id.clone(),
+        name: inner.cfg.name.clone(),
+        os: inner.cfg.os.clone(),
+        vis: vis.to_string(),
+        link: crate::discovery::link_text(kind, mbps),
+    };
+    proto::write_frame(send, &reply).await?;
+    let _ = send.finish();
+    // (the reply must arrive before the connection goes: the client closes it once it has read it)
+    let _ = tokio::time::timeout(Duration::from_secs(2), conn.closed()).await;
     Ok(())
 }
 

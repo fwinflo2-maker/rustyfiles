@@ -1385,6 +1385,35 @@ enum FerryPage {
                 detail: String(localized: "Files from devices you paired with go straight to the Received files folder; other devices are asked about every time."),
                 icon: "shield-check",
                 control: .toggle(get: { FerrySettings.autoAcceptTrusted }, set: { FerrySettings.autoAcceptTrusted = $0 })),
+            .card(
+                title: String(localized: "Discover over Tailscale"),
+                detail: String(localized: "Also find rustyfiles devices on your Tailscale network using UDP port 45873. Both devices need this turned on."),
+                icon: "globe",
+                control: .toggle(get: { FerrySettings.tailscale }, set: { FerrySettings.tailscale = $0 })),
+        ]
+        if FerrySettings.tailscale {
+            switch svc.tailscaleStatus {
+            case .notInstalled:
+                rows.append(.card(
+                    title: String(localized: "Tailscale was not found"),
+                    detail: String(localized: "Install and sign in to Tailscale to discover devices over your tailnet."),
+                    icon: "triangle-alert", control: .none))
+            case .notRunning(let state):
+                rows.append(.card(
+                    title: String(localized: "Tailscale is not connected"),
+                    detail: String(localized: "Connect Tailscale to discover devices over your tailnet.") + " (\(state))",
+                    icon: "triangle-alert", control: .none))
+            case .running, .disabled:
+                break
+            }
+            if let f = svc.ferry, f.port() != f.tailscalePort() {
+                rows.append(.card(
+                    title: String(localized: "Tailscale port 45873 is in use"),
+                    detail: String(localized: "Other Tailscale devices may not discover this Mac automatically until port 45873 is free."),
+                    icon: "triangle-alert", control: .none))
+            }
+        }
+        rows += [
             .section(String(localized: "Nearby devices")),
             .card(
                 title: String(localized: "Look again"),
@@ -1399,6 +1428,7 @@ enum FerryPage {
         }
         for peer in svc.peers {
             var detail = osName(peer.os) + (peer.trusted ? " · " + String(localized: "Trusted") : "")
+            if peer.tailscale { detail += " · Tailscale" }
             if let speed = speedText(peer) { detail += " · " + speed }
             let test = svc.measuring.contains(peer.id) ? String(localized: "Measuring…") : String(localized: "Test speed")
             var buttons: [(String, () -> Void)] = [(test, { svc.measureSpeed(peer) })]

@@ -3555,5 +3555,14 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    // Ferry Tailscale discovery: English in both places (Turkish left for the maintainer)
+    ("Discover over Tailscale", "Discover over Tailscale"),
+    ("Also find rustyfiles devices on your Tailscale network using UDP port 45873. Both devices need this turned on.", "Also find rustyfiles devices on your Tailscale network using UDP port 45873. Both devices need this turned on."),
+    ("Tailscale was not found", "Tailscale was not found"),
+    ("Install and sign in to Tailscale to discover devices over your tailnet.", "Install and sign in to Tailscale to discover devices over your tailnet."),
+    ("Tailscale is not connected", "Tailscale is not connected"),
+    ("Connect Tailscale to discover devices over your tailnet.", "Connect Tailscale to discover devices over your tailnet."),
+    ("Tailscale port 45873 is in use", "Tailscale port 45873 is in use"),
+    ("Other Tailscale devices may not discover this PC automatically until port 45873 is free.", "Other Tailscale devices may not discover this PC automatically until port 45873 is free."),
 ];
 
