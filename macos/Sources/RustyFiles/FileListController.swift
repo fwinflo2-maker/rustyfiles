@@ -1891,10 +1891,28 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         return inner + "/" + name
     }
 
-    /// Rewrites the archive off the main thread, then lists it again.
+    /// Rewrites the archive off the main thread, then lists it again. Asks for the password when `work` needs one: a ZIP is
+    /// listed without it, but files are added only with it.
     private func editArchive(_ work: @escaping @Sendable (Archive) throws -> Void) {
-        guard let a = archive?.archive else { return }
-        run { try work(a) } done: { [weak self] _ in self?.onRefresh?() }
+        guard let shown = archive else { return }
+        let file = shown.place.archive, first = shown.archive
+        run { () -> String? in
+            var a = first, password: String?
+            while true {
+                do {
+                    try work(a)
+                    return password
+                } catch ArchiveError.PasswordNeeded {
+                    let wrong = password != nil
+                    password = DispatchQueue.main.sync { MainActor.assumeIsolated { ArchiveStore.askPassword(for: file, in: nil, wrong: wrong) } }
+                    guard let password else { return nil }
+                    a = try Archive.open(path: file.path, password: password)
+                }
+            }
+        } done: { [weak self] password in
+            if let password { ArchiveStore.setPassword(password, for: file) }
+            self?.onRefresh?()
+        }
     }
 
     /// Files from the disk into the folder shown in the archive (paste, a drop, "Add files…").

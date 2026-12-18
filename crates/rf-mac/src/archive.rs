@@ -153,6 +153,10 @@ impl Archive {
     /// the main thread. Returns how many files went in.
     pub fn add(&self, sources: Vec<String>, inner_dir: String) -> Result<u64, ArchiveError> {
         let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        // a ZIP lists without its password; new files must not be stored unprotected or under another one
+        if rf_archive::needs_password(&self.path).unwrap_or(false) {
+            rf_archive::check_password(&self.path, &self.options()).map_err(ArchiveError::from_anyhow)?;
+        }
         let stats = rf_archive::add(&self.path, &sources, &norm(&inner_dir), &self.options(), &mut |_| {}, &|| false)
             .map_err(ArchiveError::from_anyhow)?;
         Ok(stats.added_files)
@@ -425,6 +429,28 @@ mod create_tests {
         // the names in a 7z are encrypted too: without them its one folder was put in a second one
         let sevenz = Archive::open(pack("l.7z", ArchiveFormat::SevenZ), Some("pw".into())).unwrap();
         assert_eq!(smart_extract_target(&sevenz, d.display().to_string())[1], d.join("src").display().to_string());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn add_to_a_locked_zip_needs_its_password() {
+        let d = std::env::temp_dir().join(format!("rf-mac-add-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/a.txt"), b"hello").unwrap();
+        std::fs::write(d.join("n.txt"), b"new").unwrap();
+        let src = vec![d.join("src").display().to_string()];
+        let zip = compress_archive(src, d.join("l.zip").display().to_string(), ArchiveFormat::Zip, 5, Some("pw".into()), None, None).unwrap();
+        let add = |password: Option<&str>| {
+            let a = Archive::open(zip.clone(), password.map(String::from)).unwrap();
+            a.add(vec![d.join("n.txt").display().to_string()], String::new())
+        };
+        assert!(matches!(add(None), Err(ArchiveError::PasswordNeeded)));
+        assert!(matches!(add(Some("nope")), Err(ArchiveError::PasswordNeeded)));
+        assert_eq!(add(Some("pw")).unwrap(), 1);
+        // (and the new file is encrypted)
+        let (closed, out) = (Archive::open(zip.clone(), None).unwrap(), d.join("out").display().to_string());
+        assert!(matches!(closed.extract(vec!["n.txt".into()], out), Err(ArchiveError::PasswordNeeded)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
