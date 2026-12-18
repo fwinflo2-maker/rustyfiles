@@ -39,8 +39,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LaptopMac
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -84,6 +84,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import uniffi.rf_android.FerryOffer
 import uniffi.rf_android.FerryPeer
@@ -100,8 +102,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotificationPermissionIfNeeded()
+        requestPermissionsIfNeeded()
         handleShareIntent(intent)
+
+        lifecycleScope.launch {
+            FerryController.exitRequested.collect { shouldExit ->
+                if (shouldExit) {
+                    finishAndRemoveTask()
+                }
+            }
+        }
 
         setContent {
             val darkTheme = isSystemInDarkTheme()
@@ -118,7 +128,7 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
+    private fun requestPermissionsIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 this,
@@ -126,6 +136,14 @@ class MainActivity : ComponentActivity() {
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) {
                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
         }
     }
@@ -614,7 +632,7 @@ private fun PeerCard(
                     onClick = onSend,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (hasPendingShare) "Send Shared" else "Send Files")
                 }
@@ -923,7 +941,11 @@ private fun SettingsDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("${peer.name} (${peer.os})", modifier = Modifier.weight(1f))
+                            val osLabel = peer.os.takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() }
+                            Text(
+                                text = if (osLabel != null) "${peer.name} ($osLabel)" else peer.name,
+                                modifier = Modifier.weight(1f),
+                            )
                             IconButton(onClick = { onForgetPeer(peer.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Forget")
                             }

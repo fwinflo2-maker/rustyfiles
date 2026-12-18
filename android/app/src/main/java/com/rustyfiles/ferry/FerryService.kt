@@ -7,8 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
+import kotlin.system.exitProcess
 
 class FerryService : Service() {
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -25,6 +28,7 @@ class FerryService : Service() {
             FerryController.shutdown()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+            Handler(Looper.getMainLooper()).postDelayed({ exitProcess(0) }, 150)
             return START_NOT_STICKY
         }
 
@@ -86,7 +90,7 @@ class FerryService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setOngoing(true)
             .setContentIntent(pendingOpen)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", pendingStop)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit", pendingStop)
             .build()
     }
 

@@ -63,6 +63,7 @@ object FerryController : FerryListener {
     private const val KEY_AUTO_ACCEPT = "auto_accept_trusted"
     private const val KEY_VISIBILITY = "visibility"
     private const val KEY_RECEIVED_FOLDER_URI = "received_folder_uri"
+    private const val KEY_PEER_OS_PREFIX = "peer_os_"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var appContext: Context
@@ -120,6 +121,9 @@ object FerryController : FerryListener {
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
+    private val _exitRequested = MutableStateFlow(false)
+    val exitRequested: StateFlow<Boolean> = _exitRequested.asStateFlow()
+
     fun init(context: Context) {
         appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -169,7 +173,7 @@ object FerryController : FerryListener {
             ferry = instance
             _deviceId.value = instance.id()
             _fingerprint.value = instance.fingerprint()
-            _trustedPeers.value = instance.trusted()
+            refreshTrustedPeers(instance)
             instance.setVisibility(vis)
             _visibility.value = instance.visibility()
             reportNetworkLink(instance)
@@ -247,6 +251,7 @@ object FerryController : FerryListener {
                 }
             }
         }
+        _exitRequested.value = true
     }
 
     fun setReceivedFolder(uri: Uri?) {
@@ -469,7 +474,7 @@ object FerryController : FerryListener {
         scope.launch {
             try {
                 ferry?.forget(peerId)
-                _trustedPeers.value = ferry?.trusted() ?: emptyList()
+                ferry?.let { refreshTrustedPeers(it) }
             } catch (e: Exception) {
                 _bannerMessage.value = "Could not forget device: ${e.message}"
             }
@@ -491,9 +496,29 @@ object FerryController : FerryListener {
 
     // --- FerryListener callbacks (called from Rust threads) ---
 
+    private fun refreshTrustedPeers(instance: Ferry) {
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val liveOs = _peers.value.associate { it.id to it.os }
+        _trustedPeers.value = instance.trusted().map { peer ->
+            val os = peer.os.takeIf { it.isNotBlank() }
+                ?: liveOs[peer.id]?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("$KEY_PEER_OS_PREFIX${peer.id}", null).orEmpty()
+            if (os.isNotBlank() && os != peer.os) peer.copy(os = os) else peer
+        }
+    }
+
     override fun peersChanged(peers: List<FerryPeer>) {
+        val editor = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        var changed = false
+        for (peer in peers) {
+            if (peer.os.isNotBlank()) {
+                editor.putString("$KEY_PEER_OS_PREFIX${peer.id}", peer.os)
+                changed = true
+            }
+        }
+        if (changed) editor.apply()
         _peers.value = peers
-        ferry?.let { _trustedPeers.value = it.trusted() }
+        ferry?.let { refreshTrustedPeers(it) }
     }
 
     override fun offer(offer: FerryOffer) {
@@ -577,7 +602,7 @@ object FerryController : FerryListener {
 
     override fun paired(peer: String, ok: Boolean) {
         _pairingPrompt.update { current -> if (current?.peerId == peer) null else current }
-        ferry?.let { _trustedPeers.value = it.trusted() }
+        ferry?.let { refreshTrustedPeers(it) }
         val peerName = _peers.value.firstOrNull { it.id == peer }?.name ?: peer
         _bannerMessage.value = if (ok) "Paired with $peerName" else "Pairing with $peerName was cancelled"
     }
@@ -732,14 +757,27 @@ object FerryController : FerryListener {
             }
         } else {
             @Suppress("DEPRECATION")
-            val downloadsDir = File(
+            val publicDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 subPath
-            ).apply { mkdirs() }
-            val target = File(downloadsDir, file.name)
-            file.copyTo(target, overwrite = true)
-            file.delete()
-            uris.add(Uri.fromFile(target))
+            )
+            val targetDir = if (publicDir.exists() || publicDir.mkdirs()) {
+                publicDir
+            } else {
+                File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), subPath).apply { mkdirs() }
+            }
+            val target = File(targetDir, file.name)
+            try {
+                file.copyTo(target, overwrite = true)
+                file.delete()
+                uris.add(Uri.fromFile(target))
+            } catch (_: Exception) {
+                val fallbackDir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), subPath).apply { mkdirs() }
+                val fallback = File(fallbackDir, file.name)
+                file.copyTo(fallback, overwrite = true)
+                file.delete()
+                uris.add(Uri.fromFile(fallback))
+            }
         }
     }
 }
