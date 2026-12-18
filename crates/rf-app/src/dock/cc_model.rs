@@ -8,6 +8,7 @@
 use gpui_kit::assets::IconName as L;
 use rf_win::sysstatus::audio::{AudioSnapshot, VolumeGlyph};
 use rf_win::sysstatus::bluetooth::{BluetoothSnapshot, Power};
+use rf_win::sysstatus::hotspot::{HotspotBand, HotspotConfig, HotspotError, HotspotSnapshot, HotspotState, HotspotSupport};
 use rf_win::sysstatus::inuse::InUse;
 use rf_win::sysstatus::toggles::PowerMode;
 use rf_win::sysstatus::media::{MediaSession, Timeline};
@@ -62,6 +63,7 @@ pub enum Tile {
     Wifi,
     Network,
     Bluetooth,
+    Hotspot,
     Battery,
 }
 
@@ -113,6 +115,7 @@ pub enum Detail {
     Wifi,
     Bluetooth,
     Network,
+    Hotspot,
 }
 
 impl Detail {
@@ -122,12 +125,21 @@ impl Detail {
     }
 }
 
+/// Inserts the Mobile Hotspot tile before the battery tile when the machine supports it (or policy blocks it).
+pub fn insert_hotspot(tiles: &mut Vec<Tile>, hotspot: Option<&HotspotSnapshot>) {
+    if hotspot.is_some_and(|h| h.available) && !tiles.contains(&Tile::Hotspot) {
+        let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
+        tiles.insert(at, Tile::Hotspot);
+    }
+}
+
 /// The detail a tile opens (the battery's has none: it opens Windows' page).
 pub fn detail_of(tile: Tile) -> Option<Detail> {
     match tile {
         Tile::Wifi => Some(Detail::Wifi),
         Tile::Bluetooth => Some(Detail::Bluetooth),
         Tile::Network => Some(Detail::Network),
+        Tile::Hotspot => Some(Detail::Hotspot),
         Tile::Battery => None,
     }
 }
@@ -397,6 +409,8 @@ pub fn detail_rows(d: Detail, audio: Option<&AudioSnapshot>, mic: Option<&AudioS
             _ => 2,
         },
         Detail::Network => net.map_or(0, |n| network_rows(n, Words { tr: |s| s, pct: |_| String::new() }).len()) + 1,
+        // (the hotspot's rows are counted from its config and edit mode: `hotspot_detail_rows`)
+        Detail::Hotspot => 0,
     }
 }
 
@@ -641,7 +655,7 @@ impl Quick {
 
 /// The parts of the panel that can be hidden (Settings > Dock), by their names in the settings' list. The quick buttons are hidden
 /// one by one with [`Quick::key`], or all at once with "quick".
-pub const PARTS: [&str; 10] = ["wifi", "bluetooth", "network", "battery", "quick", "inuse", "media", "sound", "mic", "brightness"];
+pub const PARTS: [&str; 11] = ["wifi", "bluetooth", "network", "hotspot", "battery", "quick", "inuse", "media", "sound", "mic", "brightness"];
 
 pub fn part_name(key: &str, w: Words) -> &'static str {
     (w.tr)(match key {
@@ -649,6 +663,7 @@ pub fn part_name(key: &str, w: Words) -> &'static str {
         "wifi" => return "Wi-Fi",
         "bluetooth" => return "Bluetooth",
         "network" => "Ağ",
+        "hotspot" => "Mobile Hotspot",
         "battery" => "Pil",
         "quick" => "Hızlı düğmeler",
         "inuse" => "Mikrofon ve kamera kullanımı",
@@ -780,6 +795,81 @@ pub fn wifi_tag(s: &WifiSnapshot) -> Option<String> {
 /// "Wi-Fi 6E", or "Wi-Fi" when no standard is known.
 pub fn wifi_title(s: &WifiSnapshot) -> String {
     wifi_tag(s).map_or_else(|| "Wi-Fi".into(), |t| format!("Wi-Fi {t}"))
+}
+
+/// The short label of a Mobile Hotspot Wi-Fi band.
+pub fn hotspot_band_label(band: HotspotBand, w: Words) -> &'static str {
+    match band {
+        HotspotBand::Auto => (w.tr)("Any"),
+        HotspotBand::TwoPointFourGhz => "2.4 GHz",
+        HotspotBand::FiveGhz => "5 GHz",
+        HotspotBand::SixGhz => "6 GHz",
+    }
+}
+
+/// Counts rows in the Mobile Hotspot detail card. Keeping the status row reserved and editing fields inline keeps the card height
+/// steady (no window resize or flicker when saving, switching bands, or opening Name/Password edit).
+pub fn hotspot_detail_rows(cfg: Option<&HotspotConfig>) -> usize {
+    let status = 1;
+    let body = match cfg {
+        None => 1, // loading or unavailable message
+        Some(c) => {
+            let creds = 2; // name + password (each edits inline on its own row)
+            let band = 1;
+            let power_saving = usize::from(c.power_saving.is_some());
+            let sources = if c.sources.is_empty() { 0 } else { 1 + c.sources.len() };
+            creds + band + power_saving + sources
+        }
+    };
+    status + body + 1 // +1 for "Hotspot settings" link
+}
+
+/// Formats connected device count (e.g. `"2 / 8"` when Windows reports a max).
+pub fn hotspot_clients_text(clients: u32, max_clients: u32) -> String {
+    if max_clients > 0 { format!("{clients} / {max_clients}") } else { clients.to_string() }
+}
+
+/// The translation key for a Mobile Hotspot failure shown in the tile's subtitle.
+pub fn hotspot_error_key(err: &HotspotError) -> &'static str {
+    match err {
+        HotspotError::NoInternet => "İnternet yok",
+        HotspotError::WiFiOff => "Wi-Fi kapalı",
+        HotspotError::BluetoothOff => "Bluetooth kapalı",
+        HotspotError::CellularOff => "Cellular is off",
+        HotspotError::RadioRestriction | HotspotError::PolicyBlocked => "Blocked by policy",
+        HotspotError::BandInterference => "Band interference",
+        HotspotError::InProgress => "Busy",
+        HotspotError::Unsupported => "Kullanılamıyor",
+        HotspotError::InvalidSsid => "Name must be 1 to 32 bytes",
+        HotspotError::InvalidPassphrase => "Şifre 8-63 karakter olmalı",
+        HotspotError::Other(_) => "Could not change",
+    }
+}
+
+/// The Mobile Hotspot tile: off, on (with client count when shared), transitioning, blocked by policy, or showing the last failure.
+pub fn hotspot_text(s: &HotspotSnapshot, pending: Option<bool>, err: Option<&HotspotError>, w: Words) -> TileText {
+    let tr = w.tr;
+    let is_on = s.state == HotspotState::On;
+    let (subtitle, active) = if let Some(err) = err {
+        (tr(hotspot_error_key(err)).to_string(), is_on)
+    } else if let Some(want) = pending {
+        (tr(if want { "Turning on…" } else { "Turning off…" }).to_string(), want)
+    } else {
+        match (s.support, s.state) {
+            (HotspotSupport::PolicyBlocked, _) => (tr("Blocked by policy").to_string(), false),
+            (HotspotSupport::Unsupported, _) => (tr("Kullanılamıyor").to_string(), false),
+            (HotspotSupport::Available, HotspotState::Transitioning) => (tr("Busy").to_string(), true),
+            (HotspotSupport::Available, HotspotState::On) => {
+                let sub = if s.clients > 0 { format!("{} · {}", tr("Açık"), s.clients) } else { tr("Açık").to_string() };
+                (sub, true)
+            }
+            (HotspotSupport::Available, HotspotState::Off) => {
+                let sub = if s.has_internet { tr("Kapalı") } else { tr("İnternet yok") };
+                (sub.to_string(), false)
+            }
+        }
+    };
+    TileText { title: tr("Mobile Hotspot").to_string(), subtitle, active }
 }
 
 /// The Bluetooth adapter's version, when Windows tells it: "5.4".
@@ -963,6 +1053,14 @@ pub fn volume_icon(g: VolumeGlyph) -> L {
         VolumeGlyph::Silent => L::Volume,
         VolumeGlyph::Low => L::Volume1,
         VolumeGlyph::High => L::Volume2,
+    }
+}
+
+pub fn hotspot_icon(s: &HotspotSnapshot, pending: Option<bool>) -> L {
+    if pending == Some(true) || (pending.is_none() && s.state == HotspotState::On) {
+        L::Radio
+    } else {
+        L::RadioOff
     }
 }
 
@@ -1151,7 +1249,66 @@ mod tests {
         assert_eq!(tiles(Some(&net(Link::Ethernet, Reach::Internet)), Some(&off), None, None), vec![Tile::Wifi, Tile::Network]);
         assert_eq!(tiles(Some(&net(Link::Other, Reach::Internet)), Some(&off), None, None), vec![Tile::Wifi, Tile::Network], "a VPN adapter is a connection of its own too");
         // which detail a tile opens
-        assert_eq!([Tile::Wifi, Tile::Bluetooth, Tile::Network, Tile::Battery].map(detail_of), [Some(Detail::Wifi), Some(Detail::Bluetooth), Some(Detail::Network), None]);
+        assert_eq!([Tile::Wifi, Tile::Bluetooth, Tile::Network, Tile::Hotspot, Tile::Battery].map(detail_of), [Some(Detail::Wifi), Some(Detail::Bluetooth), Some(Detail::Network), Some(Detail::Hotspot), None]);
+    }
+
+    #[test]
+    fn mobile_hotspot_tile_placement_text_and_errors() {
+        let on_hs = HotspotSnapshot { available: true, support: HotspotSupport::Available, state: HotspotState::On, has_internet: true, clients: 2, max_clients: 8, ssid: Some("Desk".into()), source_adapter_id: None };
+        let off_hs = HotspotSnapshot { available: true, support: HotspotSupport::Available, state: HotspotState::Off, has_internet: true, clients: 0, max_clients: 8, ssid: None, source_adapter_id: None };
+        let no_net = HotspotSnapshot { has_internet: false, ..off_hs.clone() };
+        let blocked = HotspotSnapshot { available: true, support: HotspotSupport::PolicyBlocked, state: HotspotState::Off, has_internet: true, clients: 0, max_clients: 8, ssid: None, source_adapter_id: None };
+        // inserted before Battery, skipped when unavailable or already present
+        let mut t = vec![Tile::Wifi, Tile::Bluetooth, Tile::Battery];
+        insert_hotspot(&mut t, Some(&HotspotSnapshot::default()));
+        assert_eq!(t, vec![Tile::Wifi, Tile::Bluetooth, Tile::Battery]);
+        insert_hotspot(&mut t, Some(&off_hs));
+        insert_hotspot(&mut t, Some(&off_hs));
+        assert_eq!(t, vec![Tile::Wifi, Tile::Bluetooth, Tile::Hotspot, Tile::Battery]);
+        let mut no_bat = vec![Tile::Wifi, Tile::Network];
+        insert_hotspot(&mut no_bat, Some(&off_hs));
+        assert_eq!(no_bat, vec![Tile::Wifi, Tile::Network, Tile::Hotspot]);
+        // text for each state
+        assert_eq!(hotspot_text(&off_hs, None, None, EN), TileText { title: "Mobile Hotspot".into(), subtitle: "Off".into(), active: false });
+        assert_eq!(hotspot_text(&on_hs, None, None, EN), TileText { title: "Mobile Hotspot".into(), subtitle: "On · 2".into(), active: true });
+        assert_eq!(hotspot_text(&HotspotSnapshot { clients: 0, ..on_hs.clone() }, None, None, EN).subtitle, "On");
+        assert_eq!(hotspot_text(&no_net, None, None, EN).subtitle, "No internet");
+        assert_eq!(hotspot_text(&blocked, None, None, EN), TileText { title: "Mobile Hotspot".into(), subtitle: "Blocked by policy".into(), active: false });
+        assert_eq!(hotspot_text(&off_hs, Some(true), None, EN), TileText { title: "Mobile Hotspot".into(), subtitle: "Turning on…".into(), active: true });
+        assert_eq!(hotspot_text(&on_hs, Some(false), None, EN), TileText { title: "Mobile Hotspot".into(), subtitle: "Turning off…".into(), active: false });
+        assert_eq!(hotspot_text(&off_hs, None, Some(&HotspotError::NoInternet), EN), TileText { title: "Mobile Hotspot".into(), subtitle: "No internet".into(), active: false });
+        assert_eq!(hotspot_text(&on_hs, None, Some(&HotspotError::WiFiOff), EN), TileText { title: "Mobile Hotspot".into(), subtitle: "Wi-Fi is off".into(), active: true });
+        assert_eq!(hotspot_text(&off_hs, None, Some(&HotspotError::Other("boom".into())), EN).subtitle, "Could not change");
+        let busy = HotspotSnapshot { state: HotspotState::Transitioning, ..off_hs.clone() };
+        assert_eq!(hotspot_text(&busy, None, None, EN), TileText { title: "Mobile Hotspot".into(), subtitle: "Busy".into(), active: true });
+        assert_eq!(hotspot_icon(&on_hs, None), L::Radio);
+        assert_eq!(hotspot_icon(&off_hs, None), L::RadioOff);
+        assert_eq!(hotspot_icon(&off_hs, Some(true)), L::Radio);
+        assert_eq!(hotspot_icon(&on_hs, Some(false)), L::RadioOff);
+        // detail helpers
+        assert!(!Detail::Hotspot.upwards());
+        assert_eq!(hotspot_band_label(HotspotBand::Auto, EN), "Any");
+        assert_eq!(hotspot_band_label(HotspotBand::TwoPointFourGhz, EN), "2.4 GHz");
+        assert_eq!(hotspot_band_label(HotspotBand::FiveGhz, EN), "5 GHz");
+        assert_eq!(hotspot_band_label(HotspotBand::SixGhz, EN), "6 GHz");
+        assert_eq!(hotspot_clients_text(2, 8), "2 / 8");
+        assert_eq!(hotspot_clients_text(2, 0), "2");
+        assert_eq!(hotspot_error_key(&HotspotError::InvalidSsid), "Name must be 1 to 32 bytes");
+        assert_eq!(hotspot_error_key(&HotspotError::InvalidPassphrase), "Şifre 8-63 karakter olmalı");
+        assert_eq!(hotspot_detail_rows(None), 3);
+        let cfg = HotspotConfig {
+            ssid: "Desk".into(),
+            passphrase: "password123".into(),
+            band: HotspotBand::FiveGhz,
+            supported_bands: vec![HotspotBand::Auto, HotspotBand::FiveGhz],
+            source_adapter_id: Some("{A}".into()),
+            source_name: Some("Ethernet".into()),
+            sources: vec![rf_win::sysstatus::hotspot::ShareSource { name: "Ethernet".into(), adapter_id: "{A}".into(), has_internet: true, is_wifi: false }],
+            max_clients: 8,
+            power_saving: None,
+        };
+        assert_eq!(hotspot_detail_rows(Some(&cfg)), 7);
+        assert_eq!(hotspot_detail_rows(Some(&HotspotConfig { power_saving: Some(true), ..cfg })), 8);
     }
 
     #[test]

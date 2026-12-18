@@ -154,6 +154,8 @@ windows = { version = "0.62", features = [
     # opening a file in a packaged app with its folder (rf-win neighbours.rs, issue 70)
     "System",
     "Networking_Connectivity",
+    # the dock's control centre: Windows Mobile Hotspot (rf-win sysstatus/hotspot.rs)
+    "Networking_NetworkOperators",
     "Devices_Radios",
     # the dock's weather from the PC's approximate position (rf-win weather_location.rs)
     "Devices_Geolocation",

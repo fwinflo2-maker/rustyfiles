@@ -73,17 +73,26 @@ use rf_win::sysstatus::audio;
 use rf_win::sysstatus::bluetooth::{self, BluetoothSnapshot};
 use rf_win::sysstatus::btaudio;
 use rf_win::sysstatus::brightness::{self, BrightnessSnapshot};
+use rf_win::sysstatus::hotspot::{self, HotspotBand, HotspotConfig, HotspotError, HotspotSnapshot, HotspotState, HotspotSupport};
 use rf_win::sysstatus::media::{self, Artwork, Media, MediaSnapshot, Transport};
 use rf_win::sysstatus::inuse::{self, InUse};
 use rf_win::sysstatus::network::{self, Link};
 use rf_win::sysstatus::power::{self, BatterySnapshot};
 use rf_win::sysstatus::radio::{self, Kind as RadioKind, Power as RadioPower};
 
-/// What a tile's round button turns on and off: a radio (Wi-Fi, Bluetooth), or the PC's wired card (`rf_win::ethernet`).
+/// What a tile's round button turns on and off: a radio (Wi-Fi, Bluetooth), the PC's wired card (`rf_win::ethernet`), or Mobile Hotspot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Switch {
     Radio(RadioKind),
     Wired,
+    Hotspot,
+}
+
+/// Which Mobile Hotspot credential row is currently being edited inline (one at a time, in place).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotspotEdit {
+    Name,
+    Password,
 }
 use rf_win::sysstatus::toggles::{self, PowerMode};
 use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
@@ -145,6 +154,12 @@ fn hidden(part: &str, cx: &App) -> bool {
 
 /// How long a network's row says "connecting" after it was chosen, when Windows never says it is connected.
 const JOIN_WAIT: Duration = Duration::from_secs(16);
+/// How long a Mobile Hotspot failure message stays in the tile's subtitle before reverting to its real state.
+const HOTSPOT_ERR_SHOW: Duration = Duration::from_secs(8);
+/// Delay before checking Mobile Hotspot again when Windows reports it is still transitioning.
+const HOTSPOT_SETTLE_POLL: Duration = Duration::from_millis(750);
+/// Delay before showing "Saving…" so fast Mobile Hotspot config updates don't flash the status text.
+const HOTSPOT_SAVING_DELAY: Duration = Duration::from_millis(400);
 /// How long a Bluetooth device's row says "connecting" or "disconnecting" after its sound was asked to.
 const BT_WAIT: Duration = Duration::from_secs(8);
 
@@ -247,6 +262,23 @@ pub struct CcView {
     /// tile's button asked for while Windows asks the user and `netsh` runs.
     wired: Vec<rf_win::ethernet::Adapter>,
     wired_ask: Option<bool>,
+    /// Mobile Hotspot state (read off the UI thread when the panel opens and after toggling), pending toggle direction, and last failure.
+    hotspot: Option<HotspotSnapshot>,
+    hotspot_ask: Option<bool>,
+    hotspot_err: Option<(HotspotError, Instant)>,
+    /// Editable Mobile Hotspot configuration (loaded only while `Detail::Hotspot` is open; cleared on close so passphrase isn't kept).
+    hotspot_cfg: Option<HotspotConfig>,
+    hotspot_source_id: Option<String>,
+    hotspot_edit: Option<HotspotEdit>,
+    hotspot_saving: bool,
+    hotspot_saving_since: Option<Instant>,
+    hotspot_pending_band: Option<HotspotBand>,
+    hotspot_show_pass: bool,
+    hotspot_edit_band: HotspotBand,
+    hotspot_ssid_input: Option<Entity<InputState>>,
+    hotspot_pass_input: Option<Entity<InputState>>,
+    hotspot_bad_ssid: bool,
+    hotspot_bad_pass: bool,
     /// The network the user chose to connect to, and when: its row says so until Windows has connected (or `JOIN_WAIT` is over).
     joining: Option<(String, Instant)>,
     /// The network whose password is being asked for (a row with a field under its own), the field, and whether what was typed
@@ -354,6 +386,21 @@ impl CcView {
             bt_ask: None,
             wired: Vec::new(),
             wired_ask: None,
+            hotspot: None,
+            hotspot_ask: None,
+            hotspot_err: None,
+            hotspot_cfg: None,
+            hotspot_source_id: None,
+            hotspot_edit: None,
+            hotspot_saving: false,
+            hotspot_saving_since: None,
+            hotspot_pending_band: None,
+            hotspot_show_pass: false,
+            hotspot_edit_band: HotspotBand::Auto,
+            hotspot_ssid_input: None,
+            hotspot_pass_input: None,
+            hotspot_bad_ssid: false,
+            hotspot_bad_pass: false,
             joining: None,
             wifi_asking: None,
             wifi_input: None,
@@ -408,6 +455,9 @@ impl CcView {
             let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
             tiles.insert(at, Tile::Network);
         }
+        if !hidden("hotspot", cx) {
+            cc_model::insert_hotspot(&mut tiles, self.hotspot.as_ref());
+        }
         tiles
     }
 
@@ -426,6 +476,443 @@ impl CcView {
                     cc.refit(cx);
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the Mobile Hotspot state off the interface's thread; the panel is laid out again when availability changed.
+    fn read_hotspot(&mut self, cx: &mut Context<Self>) {
+        let preferred = self.hotspot_source_id.clone();
+        cx.spawn(async move |this, cx| {
+            let snap = cx.background_spawn(async move { hotspot::read_with_source(preferred.as_deref()) }).await;
+            let _ = this.update(cx, |cc, cx| {
+                // Keep the toggle's pending direction undisturbed until the in-flight call finishes.
+                if cc.hotspot_ask.is_some() || cc.hotspot_saving {
+                    return;
+                }
+                let changed = cc.hotspot.as_ref() != Some(&snap);
+                let transitioning = snap.state == HotspotState::Transitioning;
+                cc.hotspot = Some(snap);
+                if changed {
+                    cc.refit(cx);
+                    cx.notify();
+                }
+                if transitioning && cc.shown {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(HOTSPOT_SETTLE_POLL).await;
+                        let _ = this.update(cx, |cc, cx| {
+                            if cc.shown {
+                                cc.read_hotspot(cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the editable Mobile Hotspot config off the UI thread (only while `Detail::Hotspot` is open).
+    fn read_hotspot_config(&mut self, cx: &mut Context<Self>) {
+        let preferred = self.hotspot_source_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async move { hotspot::read_config(preferred.as_deref()) }).await;
+            let _ = this.update(cx, |cc, cx| {
+                if !cc.is_open(Detail::Hotspot) {
+                    return;
+                }
+                match res {
+                    Ok(cfg) => {
+                        if cc.hotspot_edit.is_none() {
+                            cc.hotspot_edit_band = cfg.band;
+                        }
+                        if cc.hotspot_source_id.is_none() {
+                            cc.hotspot_source_id = cfg.source_adapter_id.clone();
+                        }
+                        cc.hotspot_cfg = Some(cfg);
+                    }
+                    Err(err) => {
+                        log::debug!("control centre: hotspot config could not be read: {err}");
+                        cc.hotspot_err = Some((err, Instant::now()));
+                        cc.redraw_in(HOTSPOT_ERR_SHOW + Duration::from_millis(100), cx);
+                    }
+                }
+                cc.refit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Clears sensitive hotspot config state when the detail menu or panel closes.
+    fn clear_hotspot_secret(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.hotspot_cfg = None;
+        self.hotspot_edit = None;
+        self.hotspot_pending_band = None;
+        self.hotspot_show_pass = false;
+        self.hotspot_bad_ssid = false;
+        self.hotspot_bad_pass = false;
+        if let Some(window) = window {
+            if let Some(input) = &self.hotspot_ssid_input {
+                input.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            if let Some(input) = &self.hotspot_pass_input {
+                input.update(cx, |s, cx| {
+                    s.set_masked(true, window, cx);
+                    s.set_value("", window, cx);
+                });
+            }
+        }
+    }
+
+    /// The Mobile Hotspot tile's button or header switch: asks Windows to start or stop tethering on a background thread.
+    fn press_hotspot(&mut self, cx: &mut Context<Self>) {
+        if !self.shown || self.closing || self.hotspot_ask.is_some() || self.hotspot_saving {
+            return;
+        }
+        let Some(snap) = self.hotspot.as_ref() else { return };
+        let Some(want) = hotspot::toggled(snap.state, snap.support) else { return };
+        let source = self.hotspot_source_id.clone();
+        self.hotspot_err = None;
+        self.hotspot_ask = Some(want);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx.background_spawn(async move { hotspot::set_blocking_with_source(want, source.as_deref()) }).await;
+            let _ = this.update(cx, |cc, cx| {
+                cc.hotspot_ask = None;
+                match outcome {
+                    Ok(updated) => {
+                        let transitioning = updated.state == HotspotState::Transitioning;
+                        cc.hotspot = Some(updated);
+                        if transitioning && cc.shown {
+                            cc.read_hotspot(cx);
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("control centre: mobile hotspot was not switched {}: {err}", if want { "on" } else { "off" });
+                        cc.hotspot_err = Some((err, Instant::now()));
+                        cc.redraw_in(HOTSPOT_ERR_SHOW + Duration::from_millis(100), cx);
+                        cc.read_hotspot(cx);
+                    }
+                }
+                cc.refit(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens inline editing for a single Mobile Hotspot field (name or password), leaving the other row untouched.
+    fn begin_hotspot_edit(&mut self, field: HotspotEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shown || self.closing || self.hotspot_saving || self.hotspot_ask.is_some() {
+            return;
+        }
+        let Some(cfg) = self.hotspot_cfg.clone() else { return };
+        self.hotspot_err = None;
+        match field {
+            HotspotEdit::Name => {
+                let input = match &self.hotspot_ssid_input {
+                    Some(input) => input.clone(),
+                    None => {
+                        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Network name")));
+                        self._subs.push(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                            InputEvent::PressEnter { .. } => this.save_hotspot_edit(window, cx),
+                            InputEvent::Change if this.hotspot_bad_ssid => {
+                                this.hotspot_bad_ssid = false;
+                                cx.notify();
+                            }
+                            _ => {}
+                        }));
+                        self.hotspot_ssid_input = Some(input.clone());
+                        input
+                    }
+                };
+                input.update(cx, |s, cx| {
+                    s.set_value(cfg.ssid, window, cx);
+                    s.focus(window, cx);
+                });
+            }
+            HotspotEdit::Password => {
+                let input = match &self.hotspot_pass_input {
+                    Some(input) => input.clone(),
+                    None => {
+                        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Password")).masked(true));
+                        self._subs.push(cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                            InputEvent::PressEnter { .. } => this.save_hotspot_edit(window, cx),
+                            InputEvent::Change if this.hotspot_bad_pass => {
+                                this.hotspot_bad_pass = false;
+                                cx.notify();
+                            }
+                            _ => {}
+                        }));
+                        self.hotspot_pass_input = Some(input.clone());
+                        input
+                    }
+                };
+                let show = self.hotspot_show_pass;
+                input.update(cx, |s, cx| {
+                    s.set_masked(!show, window, cx);
+                    s.set_value(cfg.passphrase, window, cx);
+                    s.focus(window, cx);
+                });
+            }
+        }
+        self.hotspot_edit_band = cfg.band;
+        self.hotspot_bad_ssid = false;
+        self.hotspot_bad_pass = false;
+        self.hotspot_edit = Some(field);
+        cx.notify();
+    }
+
+    /// Cancels inline hotspot editing and wipes the input fields.
+    fn cancel_hotspot_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hotspot_edit = None;
+        self.hotspot_bad_ssid = false;
+        self.hotspot_bad_pass = false;
+        if let Some(input) = &self.hotspot_ssid_input {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if let Some(input) = &self.hotspot_pass_input {
+            input.update(cx, |s, cx| {
+                s.set_masked(true, window, cx);
+                s.set_value("", window, cx);
+            });
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Validates and saves the edited hotspot field (plus any band changed during edit) on a background thread.
+    fn save_hotspot_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shown || self.closing || self.hotspot_saving || self.hotspot_ask.is_some() {
+            return;
+        }
+        let Some(field) = self.hotspot_edit else { return };
+        let Some(cfg) = self.hotspot_cfg.clone() else { return };
+        let (ssid, passphrase) = match field {
+            HotspotEdit::Name => {
+                let Some(input) = &self.hotspot_ssid_input else { return };
+                let ssid = input.read(cx).value().to_string();
+                self.hotspot_bad_ssid = !hotspot::valid_ssid(&ssid);
+                self.hotspot_bad_pass = false;
+                if self.hotspot_bad_ssid {
+                    cx.notify();
+                    return;
+                }
+                (ssid, cfg.passphrase.clone())
+            }
+            HotspotEdit::Password => {
+                let Some(input) = &self.hotspot_pass_input else { return };
+                let passphrase = input.read(cx).value().to_string();
+                self.hotspot_bad_pass = !hotspot::valid_passphrase(&passphrase);
+                self.hotspot_bad_ssid = false;
+                if self.hotspot_bad_pass {
+                    cx.notify();
+                    return;
+                }
+                (cfg.ssid.clone(), passphrase)
+            }
+        };
+        let band = self.hotspot_edit_band;
+        let source = self.hotspot_source_id.clone();
+        let prev_cfg = cfg.clone();
+        // Optimistically update the displayed name/password/band so closing the editor never flashes the old value.
+        if let Some(cur) = self.hotspot_cfg.as_mut() {
+            cur.ssid = ssid.clone();
+            cur.passphrase = passphrase.clone();
+            cur.band = band;
+        }
+        self.hotspot_err = None;
+        self.hotspot_saving = true;
+        self.hotspot_saving_since = Some(Instant::now());
+        self.hotspot_pending_band = Some(band);
+        self.hotspot_edit = None;
+        if let Some(input) = &self.hotspot_ssid_input {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if let Some(input) = &self.hotspot_pass_input {
+            input.update(cx, |s, cx| {
+                s.set_masked(true, window, cx);
+                s.set_value("", window, cx);
+            });
+        }
+        window.focus(&self.focus, cx);
+        self.redraw_in(HOTSPOT_SAVING_DELAY + Duration::from_millis(20), cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async move { hotspot::apply_config(source.as_deref(), &ssid, &passphrase, band) }).await;
+            let _ = this.update(cx, |cc, cx| {
+                cc.hotspot_saving = false;
+                cc.hotspot_saving_since = None;
+                cc.hotspot_pending_band = None;
+                match res {
+                    Ok((snap, cfg)) => {
+                        cc.hotspot = Some(snap);
+                        cc.hotspot_edit_band = cfg.band;
+                        if cc.is_open(Detail::Hotspot) {
+                            cc.hotspot_cfg = Some(cfg);
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("control centre: mobile hotspot settings were not saved: {err}");
+                        if cc.is_open(Detail::Hotspot) {
+                            cc.hotspot_cfg = Some(prev_cfg);
+                        }
+                        cc.hotspot_err = Some((err, Instant::now()));
+                        cc.redraw_in(HOTSPOT_ERR_SHOW + Duration::from_millis(100), cx);
+                        cc.read_hotspot(cx);
+                        if cc.is_open(Detail::Hotspot) {
+                            cc.read_hotspot_config(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Applies a Wi-Fi band right away (when not in edit mode), or selects it for the pending edit.
+    fn choose_hotspot_band(&mut self, band: HotspotBand, cx: &mut Context<Self>) {
+        if !self.shown || self.closing || self.hotspot_saving || self.hotspot_ask.is_some() {
+            return;
+        }
+        if self.hotspot_edit.is_some() {
+            self.hotspot_edit_band = band;
+            cx.notify();
+            return;
+        }
+        let Some(cfg) = self.hotspot_cfg.clone() else { return };
+        if cfg.band == band {
+            return;
+        }
+        let source = self.hotspot_source_id.clone();
+        let prev_cfg = cfg.clone();
+        // Optimistically update the displayed band while Windows applies it (no panel resize, no button/status flicker).
+        if let Some(cur) = self.hotspot_cfg.as_mut() {
+            cur.band = band;
+        }
+        self.hotspot_err = None;
+        self.hotspot_saving = true;
+        self.hotspot_saving_since = Some(Instant::now());
+        self.hotspot_pending_band = Some(band);
+        self.redraw_in(HOTSPOT_SAVING_DELAY + Duration::from_millis(20), cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async move { hotspot::apply_config(source.as_deref(), &cfg.ssid, &cfg.passphrase, band) }).await;
+            let _ = this.update(cx, |cc, cx| {
+                cc.hotspot_saving = false;
+                cc.hotspot_saving_since = None;
+                cc.hotspot_pending_band = None;
+                match res {
+                    Ok((snap, updated)) => {
+                        cc.hotspot = Some(snap);
+                        cc.hotspot_edit_band = updated.band;
+                        if cc.is_open(Detail::Hotspot) {
+                            cc.hotspot_cfg = Some(updated);
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("control centre: mobile hotspot band was not changed: {err}");
+                        if cc.is_open(Detail::Hotspot) {
+                            cc.hotspot_cfg = Some(prev_cfg);
+                        }
+                        cc.hotspot_err = Some((err, Instant::now()));
+                        cc.redraw_in(HOTSPOT_ERR_SHOW + Duration::from_millis(100), cx);
+                        cc.read_hotspot(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Toggles Windows' Mobile Hotspot power saving (auto-off when no devices are connected) optimistically with rollback on error.
+    fn toggle_hotspot_power_saving(&mut self, cx: &mut Context<Self>) {
+        if !self.shown || self.closing {
+            return;
+        }
+        let Some(cfg) = self.hotspot_cfg.as_mut() else { return };
+        let Some(was) = cfg.power_saving else { return };
+        let want = !was;
+        cfg.power_saving = Some(want);
+        self.hotspot_err = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async move { hotspot::set_power_saving(want) }).await;
+            let _ = this.update(cx, |cc, cx| {
+                match res {
+                    Ok(actual) => {
+                        if let Some(cur) = cc.hotspot_cfg.as_mut() {
+                            cur.power_saving = Some(actual);
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!("control centre: mobile hotspot power saving was not changed: {err}");
+                        if let Some(cur) = cc.hotspot_cfg.as_mut() {
+                            cur.power_saving = Some(was);
+                        }
+                        cc.hotspot_err = Some((err, Instant::now()));
+                        cc.redraw_in(HOTSPOT_ERR_SHOW + Duration::from_millis(100), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Switches which internet connection profile the hotspot shares. If currently on, restarts over the new connection.
+    fn choose_hotspot_source(&mut self, adapter_id: String, cx: &mut Context<Self>) {
+        if !self.shown || self.closing || self.hotspot_saving || self.hotspot_ask.is_some() {
+            return;
+        }
+        if self.hotspot_source_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&adapter_id)) {
+            return;
+        }
+        let was_on = self.hotspot.as_ref().is_some_and(|s| s.state == HotspotState::On);
+        let old_source = self.hotspot_source_id.clone();
+        self.hotspot_source_id = Some(adapter_id.clone());
+        self.hotspot_err = None;
+        if !was_on {
+            self.read_hotspot(cx);
+            self.read_hotspot_config(cx);
+            cx.notify();
+            return;
+        }
+        self.hotspot_saving = true;
+        self.hotspot_saving_since = Some(Instant::now());
+        self.redraw_in(HOTSPOT_SAVING_DELAY + Duration::from_millis(20), cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    let _ = hotspot::set_blocking_with_source(false, old_source.as_deref());
+                    hotspot::set_blocking_with_source(true, Some(&adapter_id))
+                })
+                .await;
+            let _ = this.update(cx, |cc, cx| {
+                cc.hotspot_saving = false;
+                cc.hotspot_saving_since = None;
+                match res {
+                    Ok(snap) => {
+                        cc.hotspot = Some(snap);
+                    }
+                    Err(err) => {
+                        log::warn!("control centre: mobile hotspot source was not switched: {err}");
+                        cc.hotspot_err = Some((err, Instant::now()));
+                        cc.redraw_in(HOTSPOT_ERR_SHOW + Duration::from_millis(100), cx);
+                    }
+                }
+                cc.read_hotspot(cx);
+                if cc.is_open(Detail::Hotspot) {
+                    cc.read_hotspot_config(cx);
+                }
+                cc.refit(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -495,10 +982,15 @@ impl CcView {
             // (the mixer's rows are the devices' sections, heads included)
             // (and the password's two rows in Wi-Fi's, while one is asked for)
             detail: self.detail_now().map(|d| {
-                let mixer = if d == Detail::Mixer { cc_model::mixer_rows(&self.mixer_apps()) } else { 0 };
-                // (two: the field, and "Connect automatically" under it)
-                let asking = 2 * usize::from(d == Detail::Wifi && self.wifi_asking.is_some());
-                (d, cc_model::detail_rows(d, audio.as_ref(), self.mic.as_ref(), wifi.as_ref(), bt.as_ref(), net.as_ref()) + mixer + asking)
+                let rows = if d == Detail::Hotspot {
+                    cc_model::hotspot_detail_rows(self.hotspot_cfg.as_ref())
+                } else {
+                    let mixer = if d == Detail::Mixer { cc_model::mixer_rows(&self.mixer_apps()) } else { 0 };
+                    // (two: the field, and "Connect automatically" under it)
+                    let asking = 2 * usize::from(d == Detail::Wifi && self.wifi_asking.is_some());
+                    cc_model::detail_rows(d, audio.as_ref(), self.mic.as_ref(), wifi.as_ref(), bt.as_ref(), net.as_ref()) + mixer + asking
+                };
+                (d, rows)
             }),
         }
     }
@@ -577,6 +1069,8 @@ impl CcView {
         self.wifi_ask = None;
         self.bt_ask = None;
         self.read_wired(cx);
+        self.hotspot_err = None;
+        self.read_hotspot(cx);
         self.joining = None;
         self.wifi_asking = None;
         self.wifi_bad = false;
@@ -633,7 +1127,8 @@ impl CcView {
     }
 
     /// The panel is being put away: ease out.
-    pub fn on_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_hotspot_secret(Some(window), cx);
         self.closing = true;
         self.anim = Some((Instant::now(), false));
         self.detail = None;
@@ -687,6 +1182,12 @@ impl CcView {
         // and the mixer is read when it opens out
         if self.is_open(Detail::Mixer) {
             self.read_mixer(cx);
+        }
+        // Mobile Hotspot config (including passphrase) is read only while its detail menu is open
+        if self.is_open(Detail::Hotspot) {
+            self.read_hotspot_config(cx);
+        } else {
+            self.clear_hotspot_secret(None, cx);
         }
         self.run_unfold(cx);
         self.refit(cx);
@@ -925,9 +1426,17 @@ impl CcView {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(WIFI_POLL).await;
-                let Ok(wifi) = this.update(cx, |me, cx| me.shown && matches!(sysstate::network(cx).map(|n| n.link), Some(Link::WiFi { .. }))) else { break };
+                let Ok((wifi, hotspot)) = this.update(cx, |me, cx| {
+                    (
+                        me.shown && matches!(sysstate::network(cx).map(|n| n.link), Some(Link::WiFi { .. })),
+                        me.shown && !hidden("hotspot", cx),
+                    )
+                }) else { break };
                 if wifi {
                     network::refresh();
+                }
+                if hotspot {
+                    let _ = this.update(cx, |me, cx| me.read_hotspot(cx));
                 }
             }
         });
@@ -1381,6 +1890,7 @@ impl CcView {
                     match kind {
                         Switch::Radio(kind) => this.press_radio(kind, cx),
                         Switch::Wired => this.press_wired(cx),
+                        Switch::Hotspot => this.press_hotspot(cx),
                     }
                 }))
             }
@@ -1453,6 +1963,13 @@ impl CcView {
                 Tile::Bluetooth => {
                     let b = self.bt_now().unwrap_or_default();
                     self.tile("cc-bluetooth", cc_model::bluetooth_icon(&b), cc_model::bluetooth_text(&b, words), None, look, act, Some(Switch::Radio(RadioKind::Bluetooth)), cx)
+                }
+                Tile::Hotspot => {
+                    let hs = self.hotspot.clone().unwrap_or_default();
+                    let err = self.hotspot_err.as_ref().filter(|(_, at)| at.elapsed() < HOTSPOT_ERR_SHOW).map(|(e, _)| e);
+                    let switch = (hs.support == HotspotSupport::Available && hs.state != HotspotState::Transitioning && self.hotspot_ask.is_none() && !self.hotspot_saving).then_some(Switch::Hotspot);
+                    let pending = if self.hotspot_saving { None } else { self.hotspot_ask };
+                    self.tile("cc-hotspot", cc_model::hotspot_icon(&hs, pending), cc_model::hotspot_text(&hs, pending, err, words), None, look, act, switch, cx)
                 }
                 Tile::Battery => {
                     let b = self.battery.unwrap_or_default();
@@ -2217,6 +2734,285 @@ impl CcView {
     }
 
     /// What is opened out, as one card of `height`: its head, and its rows, which scroll when they are more than fit.
+    /// Always-present status/error/validation line for the Mobile Hotspot detail panel (keeps panel height steady — zero flicker).
+    fn hotspot_status_line(&self, words: Words) -> String {
+        let tr = words.tr;
+        if self.hotspot_bad_ssid {
+            return tr("Name must be 1 to 32 bytes").to_string();
+        }
+        if self.hotspot_bad_pass {
+            return tr("Şifre 8-63 karakter olmalı").to_string();
+        }
+        if let Some((err, at)) = &self.hotspot_err
+            && at.elapsed() < HOTSPOT_ERR_SHOW
+        {
+            return tr(cc_model::hotspot_error_key(err)).to_string();
+        }
+        if self.hotspot_saving_since.is_some_and(|at| at.elapsed() >= HOTSPOT_SAVING_DELAY) {
+            return tr("Saving…").to_string();
+        }
+        if let Some(want) = self.hotspot_ask {
+            return tr(if want { "Turning on…" } else { "Turning off…" }).to_string();
+        }
+        let Some(hs) = self.hotspot.as_ref() else {
+            return tr("Kapalı").to_string();
+        };
+        match (hs.support, hs.state) {
+            (HotspotSupport::PolicyBlocked, _) => tr("Blocked by policy").to_string(),
+            (HotspotSupport::Unsupported, _) => tr("Kullanılamıyor").to_string(),
+            (HotspotSupport::Available, HotspotState::Transitioning) => tr("Busy").to_string(),
+            (HotspotSupport::Available, HotspotState::On) => {
+                format!("{} · {}", tr("Açık"), cc_model::hotspot_clients_text(hs.clients, hs.max_clients))
+            }
+            (HotspotSupport::Available, HotspotState::Off) if !hs.has_internet => tr("İnternet yok").to_string(),
+            (HotspotSupport::Available, HotspotState::Off) => tr("Kapalı").to_string(),
+        }
+    }
+
+    /// Mobile Hotspot detail panel: header switch, fixed status line, independent inline Name/Password edit, band pills, share-from selector, settings link.
+    fn detail_hotspot(&self, look: &Look, words: Words, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
+        let tr = words.tr;
+        let hs = self.hotspot.clone().unwrap_or_default();
+        let on = self.hotspot_ask.unwrap_or(hs.state == HotspotState::On);
+        let disabled = hs.support != HotspotSupport::Available || hs.state == HotspotState::Transitioning || self.hotspot_ask.is_some();
+        let me = cx.entity().downgrade();
+        let switch = crate::liquid::switch_track("cc-hotspot-switch".into(), &look.theme, on, disabled, move |_, cx| {
+            let _ = me.update(cx, |this, cx| this.press_hotspot(cx));
+        });
+        let head = h_flex()
+            .h(px(cc_model::DETAIL_HEAD_H))
+            .flex_shrink_0()
+            .px(px(8.))
+            .items_center()
+            .justify_between()
+            .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("Mobile Hotspot")))
+            .child(switch)
+            .into_any_element();
+
+        let secondary = look.pal.text_secondary().hsla();
+        let status_color = if self.hotspot_bad_ssid || self.hotspot_bad_pass || self.hotspot_err.as_ref().is_some_and(|(_, at)| at.elapsed() < HOTSPOT_ERR_SHOW) {
+            gpui_kit::rgb(0xE81123).into()
+        } else {
+            secondary
+        };
+        let mut rows = vec![
+            h_flex()
+                .h(px(cc_model::DETAIL_ROW_H))
+                .flex_shrink_0()
+                .px(px(8.))
+                .items_center()
+                .text_xs()
+                .text_color(status_color)
+                .child(self.hotspot_status_line(words))
+                .into_any_element(),
+        ];
+
+        match &self.hotspot_cfg {
+            None => {
+                rows.push(self.detail_line(tr("Loading…"), look));
+            }
+            Some(cfg) => {
+                // Keep buttons and row geometry identical during background saves so nothing disappears, shifts, or flickers;
+                // click handlers already guard against overlapping operations.
+
+                // Row 1: Network name (edits independently in place, keeping height constant)
+                if self.hotspot_edit == Some(HotspotEdit::Name)
+                    && let Some(input) = &self.hotspot_ssid_input
+                {
+                    let ssid_mark = if self.hotspot_bad_ssid { gpui_kit::rgb(0xE81123).into() } else { look.accent };
+                    let cancel_stop = self.stop("cc-hs-cancel", 0, cx);
+                    let save_stop = self.stop("cc-hs-save", 0, cx);
+                    let save_tip = if self.hotspot_bad_ssid { tr("Name must be 1 to 32 bytes") } else { tr("Save") };
+                    rows.push(
+                        h_flex()
+                            .h(px(cc_model::DETAIL_ROW_H))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .gap(px(6.))
+                            .items_center()
+                            .child(div().w(px(14.)).flex_shrink_0().child(Icon::new(L::Radio).size(px(14.)).text_color(look.pal.text().hsla())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(24.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(ssid_mark)
+                                    .bg(look.pal.hover_fill().hsla())
+                                    .text_sm()
+                                    .child(crate::text_menu::input(input).appearance(false)),
+                            )
+                            .child(self.round_button("cc-hs-cancel", L::X, 22.0, false, look, (Some(&cancel_stop), Some(tr("Cancel")))).on_click(cx.listener(|this, _, window, cx| this.cancel_hotspot_edit(window, cx))))
+                            .child(self.round_button("cc-hs-save", L::Check, 22.0, true, look, (Some(&save_stop), Some(save_tip))).on_click(cx.listener(|this, _, window, cx| this.save_hotspot_edit(window, cx))))
+                            .into_any_element(),
+                    );
+                } else {
+                    let edit_click: RowClick = Rc::new(|this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.begin_hotspot_edit(HotspotEdit::Name, window, cx));
+                    rows.push(self.detail_row(("cc-hs-ssid", 0), Some(L::Radio), cfg.ssid.clone(), Some(tr("Name").to_string()), Some(L::Pencil), look, Some(edit_click), cx));
+                }
+
+                // Row 2: Password (edits independently in place, keeping height constant)
+                if self.hotspot_edit == Some(HotspotEdit::Password)
+                    && let Some(input) = &self.hotspot_pass_input
+                {
+                    let pass_mark = if self.hotspot_bad_pass { gpui_kit::rgb(0xE81123).into() } else { look.accent };
+                    let eye = if self.hotspot_show_pass { L::EyeOff } else { L::Eye };
+                    let eye_tip = tr(if self.hotspot_show_pass { "Hide password" } else { "Show password" });
+                    let eye_stop = self.stop("cc-hs-eye", 0, cx);
+                    let cancel_stop = self.stop("cc-hs-cancel", 0, cx);
+                    let save_stop = self.stop("cc-hs-save", 0, cx);
+                    let save_tip = if self.hotspot_bad_pass { tr("Şifre 8-63 karakter olmalı") } else { tr("Save") };
+                    rows.push(
+                        h_flex()
+                            .h(px(cc_model::DETAIL_ROW_H))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .gap(px(5.))
+                            .items_center()
+                            .child(div().w(px(14.)).flex_shrink_0().child(Icon::new(L::Lock).size(px(14.)).text_color(look.pal.text().hsla())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(24.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(pass_mark)
+                                    .bg(look.pal.hover_fill().hsla())
+                                    .text_sm()
+                                    .child(crate::text_menu::input(input).appearance(false)),
+                            )
+                            .child(
+                                self.round_button("cc-hs-eye", eye, 22.0, false, look, (Some(&eye_stop), Some(eye_tip))).on_click(cx.listener(|this, _, window, cx| {
+                                    this.hotspot_show_pass = !this.hotspot_show_pass;
+                                    if let Some(input) = &this.hotspot_pass_input {
+                                        let show = this.hotspot_show_pass;
+                                        input.update(cx, |s, cx| s.set_masked(!show, window, cx));
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(self.round_button("cc-hs-cancel", L::X, 22.0, false, look, (Some(&cancel_stop), Some(tr("Cancel")))).on_click(cx.listener(|this, _, window, cx| this.cancel_hotspot_edit(window, cx))))
+                            .child(self.round_button("cc-hs-save", L::Check, 22.0, true, look, (Some(&save_stop), Some(save_tip))).on_click(cx.listener(|this, _, window, cx| this.save_hotspot_edit(window, cx))))
+                            .into_any_element(),
+                    );
+                } else {
+                    let pass_shown = if self.hotspot_show_pass {
+                        cfg.passphrase.clone()
+                    } else {
+                        "•".repeat(cfg.passphrase.chars().count().clamp(8, 16))
+                    };
+                    let eye = if self.hotspot_show_pass { L::EyeOff } else { L::Eye };
+                    let eye_tip = tr(if self.hotspot_show_pass { "Hide password" } else { "Show password" });
+                    let eye_stop = self.stop("cc-hs-eye-view", 0, cx);
+                    let edit_stop = self.stop("cc-hs-edit", 0, cx);
+                    rows.push(
+                        h_flex()
+                            .h(px(cc_model::DETAIL_ROW_H))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .items_center()
+                            .rounded(px(8.))
+                            .text_sm()
+                            .child(div().w(px(14.)).flex_shrink_0().child(Icon::new(L::Lock).size(px(14.)).text_color(look.pal.text().hsla())))
+                            .child(div().flex_1().min_w_0().truncate().child(pass_shown))
+                            .child(
+                                self.round_button("cc-hs-eye-view", eye, 22.0, false, look, (Some(&eye_stop), Some(eye_tip))).on_click(cx.listener(|this, _, _, cx| {
+                                    this.hotspot_show_pass = !this.hotspot_show_pass;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                self.round_button("cc-hs-edit", L::Pencil, 22.0, false, look, (Some(&edit_stop), Some(tr("Edit")))).on_click(cx.listener(|this, _, window, cx| this.begin_hotspot_edit(HotspotEdit::Password, window, cx))),
+                            )
+                            .into_any_element(),
+                    );
+                }
+
+                // Wi-Fi band selector pills (optimistically highlights chosen band with zero window resize)
+                let active_band = self.hotspot_pending_band.unwrap_or(if self.hotspot_edit.is_some() { self.hotspot_edit_band } else { cfg.band });
+                let (hover, pressed, accent) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla(), look.accent);
+                let mut band_row = h_flex()
+                    .h(px(cc_model::DETAIL_ROW_H))
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .items_center()
+                    .child(div().w(px(14.)).flex_shrink_0().child(Icon::new(L::Gauge).size(px(14.)).text_color(secondary)));
+                for (i, &band) in cfg.supported_bands.iter().enumerate() {
+                    let selected = band == active_band;
+                    band_row = band_row.child(
+                        div()
+                            .id(("cc-hs-band", i))
+                            .h(px(22.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(if selected { accent } else { transparent_black() })
+                            .bg(if selected { pressed } else { hover })
+                            .text_xs()
+                            .font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(if selected { look.pal.text().hsla() } else { secondary })
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pressed))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_hotspot_band(band, cx)))
+                            .child(cc_model::hotspot_band_label(band, words)),
+                    );
+                }
+                rows.push(band_row.into_any_element());
+
+                // Windows' "Power saving": automatically turn off when no devices are connected
+                if let Some(power_saving) = cfg.power_saving {
+                    let me = cx.entity().downgrade();
+                    let toggle = crate::liquid::switch_track("cc-hs-power-saving".into(), &look.theme, power_saving, false, move |_, cx| {
+                        let _ = me.update(cx, |this, cx| this.toggle_hotspot_power_saving(cx));
+                    });
+                    rows.push(
+                        h_flex()
+                            .id("cc-hs-power-saving-row")
+                            .h(px(cc_model::DETAIL_ROW_H))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .items_center()
+                            .text_sm()
+                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tr("Turn off automatically when no devices are connected")).build(w, cx))
+                            .child(div().w(px(14.)).flex_shrink_0().child(Icon::new(L::Leaf).size(px(14.)).text_color(look.pal.text().hsla())))
+                            .child(div().flex_1().min_w_0().truncate().child(tr("Power saving")))
+                            .child(toggle)
+                            .into_any_element(),
+                    );
+                }
+
+                // Share from connection profile selector
+                if !cfg.sources.is_empty() {
+                    rows.push(self.detail_line(tr("Share connection from"), look));
+                    let active_id = self.hotspot_source_id.as_deref().or(cfg.source_adapter_id.as_deref());
+                    for (i, src) in cfg.sources.iter().enumerate() {
+                        let selected = active_id.is_some_and(|id| id.eq_ignore_ascii_case(&src.adapter_id));
+                        let icon = if src.is_wifi { L::Wifi } else { L::EthernetPort };
+                        let note = (!src.has_internet).then(|| tr("İnternet yok").to_string());
+                        let adapter_id = src.adapter_id.clone();
+                        let click: RowClick = Rc::new(move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.choose_hotspot_source(adapter_id.clone(), cx));
+                        rows.push(self.detail_row(("cc-hs-src", i), Some(icon), src.name.clone(), note, selected.then_some(L::Check), look, Some(click), cx));
+                    }
+                }
+            }
+        }
+        rows.push(self.detail_link("cc-hs-settings", tr("Hotspot settings"), "ms-settings:network-mobilehotspot", look, cx));
+        (head, rows)
+    }
+
     fn render_detail(
         &self,
         kind: Detail,
@@ -2233,6 +3029,7 @@ impl CcView {
             Detail::Wifi => self.detail_wifi(look, cx),
             Detail::Bluetooth => self.detail_bluetooth(look, words, cx),
             Detail::Network => self.detail_network(look, words, cx),
+            Detail::Hotspot => self.detail_hotspot(look, words, cx),
         };
         self.card(look)
             .h(px(height))
@@ -2427,9 +3224,13 @@ impl Render for CcView {
             .text_color(look.pal.text().hsla())
             .text_size(px(13.))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| match ev.keystroke.key.as_str() {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| match ev.keystroke.key.as_str() {
                 "escape" => {
                     cx.stop_propagation();
+                    if this.hotspot_edit.is_some() {
+                        this.cancel_hotspot_edit(window, cx);
+                        return;
+                    }
                     cx.defer(|cx| super::panel::close(CloseCause::Escape, cx));
                 }
                 "tab" => {
