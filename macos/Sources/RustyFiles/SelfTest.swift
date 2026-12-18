@@ -93,6 +93,12 @@ enum SelfTest {
                   && !ItemDisplay.isPackageDirectory(named: custom, extraExtensions: []),
               "custom extensions supplement rather than alter the cached system result")
 
+        let display = ItemDisplay()
+        let unread = FileItem(
+            name: "a.txt", ext: "txt", isDir: false, size: 0, modifiedMs: 0, createdMs: 0, hidden: false, link: false, unread: true)
+        check(display.size(unread).isEmpty && Grouping.title(unread, by: .size, display: display) == String(localized: "Unknown"),
+              "a file whose size is unknown is not shown as an empty one")
+
         let tileItem = TileItem()
         tileItem.tile.hoverPoint = NSPoint(x: 10, y: 10)
         tileItem.tile.hovered = true

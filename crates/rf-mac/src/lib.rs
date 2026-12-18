@@ -89,6 +89,8 @@ pub struct FileItem {
     pub hidden: bool,
     /// A symbolic link (shown with the alias arrow).
     pub link: bool,
+    /// Its stat failed: the size and the dates are unknown, not 0.
+    pub unread: bool,
 }
 
 impl From<&Entry> for FileItem {
@@ -102,6 +104,7 @@ impl From<&Entry> for FileItem {
             created_ms: e.created_ms,
             hidden: e.is_hidden(),
             link: e.link,
+            unread: is_unread(e),
         }
     }
 }
@@ -164,11 +167,12 @@ impl Folder {
         };
         // A short list is read on this thread: while a search runs its walk keeps every thread of
         // the pool busy, and the first hits shown while it goes on would wait for the walk's end.
-        let found: Vec<(PathBuf, Entry)> = if paths.len() <= 2000 {
+        let mut found: Vec<(PathBuf, Entry)> = if paths.len() <= 2000 {
             paths.iter().filter_map(one).collect()
         } else {
             paths.par_iter().filter_map(one).collect()
         };
+        kinds_from_listing(found.iter_mut().map(|(dir, e)| (dir.as_path(), e)));
         let (homes, entries): (Vec<PathBuf>, Vec<Entry>) = found.into_iter().unzip();
         let folder = Folder {
             path: PathBuf::from(label), entries, order: RwLock::new(Vec::new()), homes, dir_sizes: Default::default(),
@@ -315,6 +319,12 @@ impl Folder {
         let size_of = |e: &Entry| if e.is_dir() { sizes.get(&*e.name).copied() } else { Some(e.size) };
         let cmp = |&a: &u32, &b: &u32| -> std::cmp::Ordering {
             let (ea, eb) = (&self.entries[a as usize], &self.entries[b as usize]);
+            // an unknown size goes last too
+            if matches!(column, SortColumn::Size) && is_unread(ea) != is_unread(eb)
+                && !(folders_first && ea.is_dir() != eb.is_dir())
+            {
+                return is_unread(ea).cmp(&is_unread(eb));
+            }
             if by_size && (ea.is_dir() || eb.is_dir()) {
                 if folders_first && ea.is_dir() != eb.is_dir() {
                     return if ea.is_dir() { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
@@ -640,6 +650,13 @@ mod typeahead_tests {
 /// `UF_HIDDEN` from `<sys/stat.h>`: hidden in Finder without a leading dot (`chflags hidden`).
 const UF_HIDDEN: u32 = 0x8000;
 
+/// Among an entry's attributes, above the ones Windows has: its stat failed.
+const UNREAD: u32 = 1 << 31;
+
+fn is_unread(e: &Entry) -> bool {
+    e.attrs & UNREAD != 0
+}
+
 fn list(dir: &Path) -> Result<Vec<Entry>, FsError> {
     let names: Vec<_> = fs::read_dir(dir)
         .map_err(|e| FsError::from_io(dir, e))?
@@ -647,13 +664,42 @@ fn list(dir: &Path) -> Result<Vec<Entry>, FsError> {
         .collect();
     // Each stat is its own system call; on a slow volume running them side by side is what
     // makes a big folder come up quickly.
-    Ok(names.par_iter().filter_map(|n| entry(dir, n)).collect())
+    let mut entries: Vec<Entry> = names.par_iter().filter_map(|n| entry(dir, n)).collect();
+    kinds_from_listing(entries.iter_mut().map(|e| (dir, e)));
+    Ok(entries)
+}
+
+/// Tells which of the items whose stat failed are folders or links, from one more listing of their folders.
+/// (Asking every listing for the kinds costs one more stat per item on a disk that leaves them out.)
+fn kinds_from_listing<'a>(items: impl Iterator<Item = (&'a Path, &'a mut Entry)>) {
+    let mut unread: std::collections::HashMap<&Path, std::collections::HashMap<String, &mut Entry>> = Default::default();
+    for (dir, e) in items.filter(|(_, e)| is_unread(e)) {
+        unread.entry(dir).or_default().insert(e.name.to_string(), e);
+    }
+    for (dir, mut by_name) in unread {
+        for d in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Some(e) = d.file_name().to_str().and_then(|n| by_name.remove(n)) else { continue };
+            let Ok(kind) = d.file_type() else { continue };
+            if kind.is_dir() {
+                *e = Entry::new(&e.name, EntryKind::Dir, 0, 0, 0, e.attrs | attrs::DIRECTORY);
+            }
+            e.link = kind.is_symlink();
+        }
+    }
 }
 
 fn entry(dir: &Path, name: &std::ffi::OsStr) -> Option<Entry> {
     let name_str = name.to_str()?;
     let full = dir.join(name);
-    let lmeta = fs::symlink_metadata(&full).ok()?;
+    let lmeta = match fs::symlink_metadata(&full) {
+        Ok(m) => m,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return None,
+        // a folder that can be read but not searched gives only names
+        Err(_) => {
+            let hidden = if name_str.starts_with('.') { attrs::HIDDEN } else { 0 };
+            return Some(Entry::new(name_str, EntryKind::File, 0, 0, 0, UNREAD | hidden));
+        }
+    };
     let link = lmeta.file_type().is_symlink();
     // A link to a folder opens like a folder, as in Finder; a broken link stays a file.
     let meta = if link { fs::metadata(&full).unwrap_or(lmeta.clone()) } else { lmeta.clone() };
@@ -772,6 +818,38 @@ mod tests {
         assert_eq!(f.child_path(0).unwrap(), a.join("one.txt").display().to_string());
         assert_eq!(f.child_path(1).unwrap(), b.join("two.txt").display().to_string());
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    #[test]
+    fn a_folder_that_gives_only_names_lists_them() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let d = tempfile_dir("names-only");
+        let shut = d.join("shut");
+        fs::create_dir_all(shut.join("sub.d")).unwrap();
+        fs::write(shut.join("b.txt"), b"12345").unwrap();
+        symlink("b.txt", shut.join("link")).unwrap();
+        fs::write(d.join("empty.txt"), b"").unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o444)).unwrap();
+        let opened = Folder::open(shut.display().to_string(), SortColumn::Name, true, true, false);
+        let paths = ["empty.txt", "shut/b.txt", "shut/sub.d", "nope.txt"].map(|n| d.join(n).display().to_string()).to_vec();
+        let found = Folder::gathered("rustyfiles:search".into(), paths, SortColumn::Size, true, false, false);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        let opened = opened.unwrap();
+        let rows: Vec<_> = (0..opened.count())
+            .map(|r| opened.item(r).unwrap())
+            .map(|i| format!("{} ext={} dir={} link={} unread={}", i.name, i.ext, i.is_dir, i.link, i.unread))
+            .collect();
+        assert_eq!(rows, [
+            "sub.d ext= dir=true link=false unread=true",
+            "b.txt ext=txt dir=false link=false unread=true",
+            "link ext= dir=false link=true unread=true",
+        ]);
+        assert_eq!(found.count(), 3);
+        for ascending in [true, false] {
+            found.arrange(SortColumn::Size, ascending, false, false, String::new(), None, true);
+            assert_eq!(found.item(0).unwrap().name, "empty.txt", "ascending: {ascending}");
+        }
     }
 
     #[test]

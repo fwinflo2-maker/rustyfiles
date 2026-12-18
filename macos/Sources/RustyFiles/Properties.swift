@@ -347,8 +347,8 @@ final class PropertiesWindow: NSWindowController, NSWindowDelegate {
         if folder {
             rows += [(String(localized: "Size"), sizeValue), (String(localized: "Size on disk"), diskValue), (String(localized: "Contents"), contentsValue)]
         } else {
-            sizeValue.stringValue = Self.long(UInt64(v?.fileSize ?? 0))
-            diskValue.stringValue = Self.long(UInt64(v?.totalFileAllocatedSize ?? 0))
+            sizeValue.stringValue = v.map { Self.long(UInt64($0.fileSize ?? 0)) } ?? "—"
+            diskValue.stringValue = v.map { Self.long(UInt64($0.totalFileAllocatedSize ?? 0)) } ?? "—"
             rows += [(String(localized: "Size"), sizeValue), (String(localized: "Size on disk"), diskValue)]
         }
         card(rows)
