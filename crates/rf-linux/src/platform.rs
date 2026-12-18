@@ -1964,7 +1964,15 @@ pub mod foldersize {
             let root = tree("sum");
             let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
             assert_eq!((s.bytes, s.files, s.dirs), (76_000, 3, 3));
-            assert!(s.allocated.is_some_and(|a| a >= s.bytes), "block sizes: {s:?}");
+            // What the files take on disk, as the filesystem itself reports it. Not compared with
+            // the byte count: a compressed ZFS dataset stores these repeated bytes in fewer blocks
+            // than their length (76000 bytes in 3072).
+            use std::os::unix::fs::MetadataExt as _;
+            let on_disk: u64 = ["x.bin", "a/y.bin", "a/b/z.bin"]
+                .iter()
+                .map(|f| std::fs::metadata(root.join(f)).unwrap().blocks() * 512)
+                .sum();
+            assert_eq!(s.allocated, Some(on_disk), "block sizes: {s:?}");
             std::fs::remove_dir_all(&root).unwrap();
         }
 
