@@ -471,6 +471,16 @@ pub mod cursor_blur {
     pub fn sync(_s: &crate::settings::Settings) {}
 }
 
+pub mod usage_widget {
+    use gpui_kit::*;
+    pub fn is_arg(_first: Option<&str>) -> bool { false }
+    pub fn run() -> i32 { 0 }
+    pub fn is_status_arg(_first: Option<&str>) -> bool { false }
+    pub fn run_status() -> i32 { 0 }
+    pub fn sync(_s: &crate::settings::Settings) {}
+    pub fn cards(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
+}
+
 pub mod seer {
     use std::path::{Path, PathBuf};
     pub fn toggle(_path: &Path) -> bool { false }

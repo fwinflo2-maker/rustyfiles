@@ -13,7 +13,7 @@ pub use linux_stubs::{dock, shell, video_thumb};
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
     glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
-    taskbar_preview, update_splash, video_thumb_helper,
+    taskbar_preview, update_splash, usage_widget, video_thumb_helper,
 };
 
 mod actions;
@@ -31,6 +31,8 @@ mod convert_video;
 mod convert_video_helper;
 #[cfg(windows)]
 mod cursor_blur;
+#[cfg(windows)]
+mod usage_widget;
 mod convert_documents;
 mod aliases;
 mod app_icon;
@@ -1145,6 +1147,15 @@ pub fn main() {
     // that clicks fall through; it reads its settings on stdin and ends with it
     if cursor_blur::is_arg(std::env::args().nth(1).as_deref()) {
         std::process::exit(cursor_blur::run());
+    }
+    // `--usage-widget`: the widget on the desktop that shows the Claude and Codex limits, nothing else (see usage_widget); like the one
+    // above it reads its settings on stdin and ends with it
+    if usage_widget::is_arg(std::env::args().nth(1).as_deref()) {
+        std::process::exit(usage_widget::run());
+    }
+    // `--claude-usage`: Claude Code's status line command, which is where the widget has Claude's limits from; it ends at once
+    if usage_widget::is_status_arg(std::env::args().nth(1).as_deref()) {
+        std::process::exit(usage_widget::run_status());
     }
     // `--state`: the running rustyfiles' open folders and selection as JSON, when the user has allowed it (issue 690; see state_api)
     if std::env::args().nth(1).as_deref() == Some("--state") {

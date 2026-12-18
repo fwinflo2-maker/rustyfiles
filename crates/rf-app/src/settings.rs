@@ -1465,6 +1465,18 @@ pub struct Settings {
     /// Shake to find, as on a Mac: the pointer grows while the mouse is shaken (the user, 2026-12-13: "it gets lost sometimes"). Its
     /// own switch, apart from the blur; drawn by the same helper. Off by default.
     pub cursor_shake: bool,
+    /// The usage widget: what is left of the Claude and Codex limits, on the desktop, drawn by a helper process (`usage_widget`). Off by
+    /// default. The rest are its choices: whose limits, which of the two, how they are drawn, and its colours (empty: the accent, the
+    /// theme's background) and size in percent.
+    pub usage_widget: bool,
+    pub usage_widget_source: rf_core::usage::Source,
+    pub usage_widget_limit: rf_core::usage::Which,
+    pub usage_widget_style: rf_core::usage::Style,
+    pub usage_widget_show_used: bool,
+    pub usage_widget_color: String,
+    pub usage_widget_background: rf_core::usage::Background,
+    pub usage_widget_background_color: String,
+    pub usage_widget_size: u8,
     /// UI font family; `None` = Segoe UI Variable / system.
     pub font: Option<String>,
     /// The text size of the file manager's windows, percent of the usual (87, 100 or 112). Issue 89: "For lower resolution screens,
@@ -2385,6 +2397,15 @@ impl Default for Settings {
             cursor_blur_speed: rf_win::cursor_blur::Params::default().min_speed,
             cursor_blur_hide: rf_win::cursor_blur::Params::default().hide,
             cursor_shake: false,
+            usage_widget: false,
+            usage_widget_source: Default::default(),
+            usage_widget_limit: Default::default(),
+            usage_widget_style: Default::default(),
+            usage_widget_show_used: false,
+            usage_widget_color: String::new(),
+            usage_widget_background: Default::default(),
+            usage_widget_background_color: String::new(),
+            usage_widget_size: 100,
             font: None,
             text_percent: 100,
             seasonal_decor: false,
@@ -3249,6 +3270,7 @@ impl Settings {
         crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
+        crate::usage_widget::sync(self);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(
             local_data_dir().map(|d| d.join("thumbcache")),

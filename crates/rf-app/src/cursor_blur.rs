@@ -38,8 +38,8 @@ pub fn run() -> i32 {
 /// This process is the file manager's first one, which owns the helper while the Dock is off (set in `main` before the settings load).
 pub static MAIN_OWNER: AtomicBool = AtomicBool::new(false);
 
-/// Whether this process owns the helper, for these settings.
-fn owner(s: &Settings) -> bool {
+/// Whether this process owns the helper, for these settings (the usage widget's too: `usage_widget`).
+pub(crate) fn owner(s: &Settings) -> bool {
     if crate::background::DOCK_PROCESS.load(Ordering::Relaxed) {
         // (the shell's own Dock runs with its switch on whatever the file says: dock::parts::hold_on_as_shell)
         return s.dock_enabled || std::env::var_os(rf_win::shellhost::ready::VAR).is_some();

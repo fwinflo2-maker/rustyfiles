@@ -432,6 +432,8 @@ back if something goes wrong, and uninstalling puts everything back.
   notice can copy the text of the picture, read by Windows' own OCR.
 - **HyperMouse** (off by default): the pointer's motion blurs, and the pointer grows
   when you shake the mouse.
+- **Usage widget** (off by default): what is left of your Claude and Codex limits, on the desktop, as
+  rings, bars or numbers.
 - **Brightness for every monitor.** Windows has a slider only for a laptop's own screen; the Dock's
   control centre has one for each monitor. External monitors are set over DDC/CI, which almost every
   desktop monitor of the last fifteen years speaks over DisplayPort, HDMI and DVI. If a monitor has

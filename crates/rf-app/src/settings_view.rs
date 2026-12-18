@@ -465,6 +465,7 @@ const SOURCES: &[(Page, &[Sub])] = &[
     (Page::Advanced, &[Sub::FilesArchives, Sub::GeneralBackup, Sub::GeneralStartup, Sub::GeneralOps, Sub::FilesCopy, Sub::FilesDelete, Sub::Performance, Sub::Integration, Sub::Admin, Sub::ContextMenu, Sub::Diagnostics, Sub::Developer]),
     (Page::Look, &[Sub::LookWindow, Sub::LookContent, Sub::LookTypes]),
     (Page::Dock, &[Sub::DockGeneral, Sub::DockLeft, Sub::DockMiddle, Sub::DockRight]),
+    (Page::Desktop, &[Sub::Desktop, Sub::Widgets]),
 ];
 
 /// The subs an old page gives rows to.
@@ -526,7 +527,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             // (the weather-from-position card is part of the page, directly under the weather city's row: `dock_page::page`)
             crate::dock_page::page(p, s, Some(size), Some(side), Some(opacity))
         }
-        Page::Desktop => crate::desktop_page::page(p, s),
+        Page::Desktop => desktop(p, s),
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
@@ -548,6 +549,14 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
         Page::Organizer => crate::organizer::page::page(p, cx),
         Page::About => about(p, cx),
     }
+}
+
+/// The desktop's page, and the widgets that stand on it (a sub-page of their own).
+fn desktop(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+    let mut v = crate::desktop_page::page(p, s);
+    part_at(v.len(), Sub::Widgets);
+    v.extend(crate::usage_widget::cards(p, s));
+    v
 }
 
 /// The message a second launch with `--settings=<page>` sends to the running copy: this, then the page's name.
