@@ -415,7 +415,9 @@ final class Transfer: @unchecked Sendable {
                     throw error
                 }
                 if cancelled {
-                    try? fm.removeItem(at: step.target)
+                    // Only what this copy wrote is deleted: by now the user may have put something into the new folder, or
+                    // another item may have its name (looked at last, because the walk can take a while).
+                    if !holdsOthers(step.target.path), wrote(step.target.path) { try? fm.removeItem(at: step.target) }
                     break
                 }
                 recordTouched(step.target.deletingLastPathComponent())
@@ -509,6 +511,24 @@ final class Transfer: @unchecked Sendable {
         return !cancelled
     }
 
+    /// What the running copy wrote (see `mark`): Stop deletes nothing else.
+    private var written: Set<String> = []
+
+    fileprivate func finished(_ path: String) {
+        if let mark = Self.mark(path) { written.insert(mark) }
+    }
+
+    private func wrote(_ path: String) -> Bool { Self.mark(path).map(written.contains) ?? false }
+
+    /// An item as it is now: its number on the disk, and for a file its size and date too, so that a changed one is another one.
+    /// (An empty file goes without the number, because exFAT and FAT32 give it another one later.)
+    private static func mark(_ path: String) -> String? {
+        var st = stat()
+        guard let id = identity(path), lstat(path, &st) == 0 else { return nil }
+        if st.st_mode & S_IFMT == S_IFDIR { return id }
+        return "\(st.st_size > 0 ? id : "")/\(st.st_size)/\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
+    }
+
     /// The first item copyfile could not copy (its path and why), set from the status callback (issue 712).
     fileprivate var failure: (path: String, code: Int32)?
 
@@ -525,6 +545,7 @@ final class Transfer: @unchecked Sendable {
 
     private func copy(_ src: URL, to dst: URL, card: StatusCenter.Card) throws {
         currentCard = card
+        written = []
         nextFile()
         failure = nil
         ours = nil
@@ -534,8 +555,9 @@ final class Transfer: @unchecked Sendable {
         copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CB), unsafeBitCast(transferCallback, to: UnsafeRawPointer.self))
         copyfile_state_set(state, UInt32(COPYFILE_STATE_STATUS_CTX), ctx)
         let flags = copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE | COPYFILE_NOFOLLOW_SRC)
-        // a limit means bytes are really written: no clone
-        let rc = copyfile(src.path, dst.path, state, limit > 0 ? flags & ~copyfile_flags_t(COPYFILE_CLONE) : flags)
+        // a limit means bytes are really written: no clone (which includes COPYFILE_EXCL: overwrite nothing)
+        let limited = flags & ~copyfile_flags_t(COPYFILE_CLONE) | copyfile_flags_t(COPYFILE_EXCL)
+        let rc = copyfile(src.path, dst.path, state, limit > 0 ? limited : flags)
         let code = errno
         // An item copyfile could not copy stops the whole copy (the callback says COPYFILE_QUIT): a move must never go on to remove a
         // source that has no whole copy (issue 712: a file it could not read was skipped, the move was "Done" and the file was gone).
@@ -595,6 +617,15 @@ final class Transfer: @unchecked Sendable {
         return true
     }
 
+    /// Whether something in a stopped copy was put there or changed by now (or can't be read).
+    private func holdsOthers(_ path: String) -> Bool {
+        var st = stat()
+        guard wrote(path), lstat(path, &st) == 0 else { return true }
+        guard st.st_mode & S_IFMT == S_IFDIR else { return false }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: path) else { return true }
+        return names.contains { holdsOthers(path + "/" + $0) }
+    }
+
     /// At most ten updates a second reach the card.
     private func report(_ card: StatusCenter.Card) {
         let now = Date()
@@ -630,6 +661,9 @@ private let transferCallback: @convention(c) (Int32, Int32, copyfile_state_t?, U
         transfer.made(String(cString: dst))
     }
     if what == COPYFILE_RECURSE_FILE && stage == COPYFILE_START { transfer.nextFile() }
+    if let dst, stage == COPYFILE_FINISH, what == COPYFILE_RECURSE_FILE || what == COPYFILE_RECURSE_DIR {
+        transfer.finished(String(cString: dst))
+    }
     // copyfile reports no progress for a clone
     if what == COPYFILE_RECURSE_FILE && stage == COPYFILE_FINISH, let state, let src {
         var cloned = false
@@ -642,7 +676,18 @@ private let transferCallback: @convention(c) (Int32, Int32, copyfile_state_t?, U
     if what == COPYFILE_COPY_DATA && stage == COPYFILE_PROGRESS, let state {
         var copied: off_t = 0
         copyfile_state_get(state, UInt32(COPYFILE_STATE_COPIED), &copied)
-        return transfer.progressed(UInt64(max(copied, 0))) ? COPYFILE_CONTINUE : COPYFILE_QUIT
+        if transfer.progressed(UInt64(max(copied, 0))) { return COPYFILE_CONTINUE }
+        guard let dst else { return COPYFILE_QUIT }
+        // copyfile now deletes what has this file's name. If that is another item by now, an empty name makes it delete nothing
+        // (nil is refused).
+        var fd: Int32 = -1
+        copyfile_state_get(state, UInt32(COPYFILE_STATE_DST_FD), &fd)
+        if Transfer.isOpen(String(cString: dst), as: fd) {
+            transfer.finished(String(cString: dst))
+        } else {
+            copyfile_state_set(state, UInt32(COPYFILE_STATE_DST_FILENAME), "")
+        }
+        return COPYFILE_QUIT
     }
     return COPYFILE_CONTINUE
 }

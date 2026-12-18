@@ -435,7 +435,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { searchText(root) { finish(root) } } } } } } } } } } }
+                                unreadable(root) { stopped(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { searchText(root) { finish(root) } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -541,6 +541,49 @@ enum SelfTest {
                     _ = hdiutil(["detach", volume.path])
                     done()
                 }
+            }
+        }
+    }
+
+    /// 12b. Stop deletes only what the copy wrote. While four copies of a folder run, another folder takes the name of
+    /// the first, and a file is put into the second. The fourth goes on, and finds another file where its next one goes.
+    private static func stopped(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("stop"), src = dir.appendingPathComponent("Photos"), files = ["1.bin", "2.bin"]
+        let to = ["taken", "shared", "plain", "next"].map { dir.appendingPathComponent($0 + "/Photos") }
+        let theirs = dir.appendingPathComponent("theirs/Photos"), twice = dir.appendingPathComponent("twice")
+        for d in [src, theirs, twice] + to.map({ $0.deletingLastPathComponent() }) {
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        for n in files {
+            try? Data(repeating: 7, count: 12_000_000).write(to: src.appendingPathComponent(n))
+            fm.createFile(atPath: theirs.appendingPathComponent(n).path, contents: Data("m".utf8))
+        }
+        func text(_ u: URL) -> String? { try? String(contentsOf: u, encoding: .utf8) }
+        // (with a speed limit the bytes are written, not cloned: each file takes a second and a half)
+        let limit = AppSettings.copyLimit
+        AppSettings.copyLimit = 8
+        let copies = to.map { Transfer(.copy, [src], into: $0.deletingLastPathComponent()) }
+        for c in copies { c.start(window: nil) { _ in } }
+        AppSettings.copyLimit = limit
+        Transfer(.copy, [theirs, src], into: twice).start(window: nil) { _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            check(to.allSatisfy { fm.fileExists(atPath: $0.path) }, "the copies are part-way")
+            check((try? fm.contentsOfDirectory(atPath: twice.appendingPathComponent("Photos").path).sorted()) == files,
+                  "a folder is not copied into another one of its name")
+            try? fm.moveItem(at: to[0], to: dir.appendingPathComponent("aside"))
+            try? fm.moveItem(at: theirs, to: to[0])
+            let mine = to[1].appendingPathComponent("mine.txt")
+            let next = files.map { to[3].appendingPathComponent($0) }.first { !fm.fileExists(atPath: $0.path) }
+            for u in [mine, next] { if let u { fm.createFile(atPath: u.path, contents: Data("m".utf8)) } }
+            for c in copies.dropLast() { c.cancelled = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                check(files.allSatisfy { text(to[0].appendingPathComponent($0)) == "m" },
+                      "Stop leaves another folder of the name alone")
+                check(fm.fileExists(atPath: mine.path), "Stop deletes nothing when something else is in the new folder")
+                check(!fm.fileExists(atPath: to[2].path), "Stop deletes a half copied folder")
+                check(next.flatMap(text) == "m", "a copy with a speed limit does not overwrite a file that is there by then")
+                done()
             }
         }
     }
