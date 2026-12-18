@@ -2,6 +2,8 @@
 //! rustyfiles'tan iletiler (`ipc::Msg`) ve isteğe bağlı sistem geneli klavye kancasıyla çalışır.
 //! rustyfiles'ın `settings.toml`'undan yalnız dil ve temayı okur, hiç yazmaz.
 
+#[cfg(target_os = "linux")]
+use crate::gpui_platform_windows;
 use gpui_kit::*;
 
 use super::config::LookSettings;
@@ -201,6 +203,7 @@ pub fn main() {
     // (not in the installation folder: see `rf_win::ownfolder`)
     rf_win::ownfolder::leave();
     crate::install_panic_log();
+    rf_win::fp_guard::install();
     rf_win::shell::suppress_critical_error_dialogs();
     rf_win::thumbs::keep_gdiplus_alive();
     // Into rustyfiles.log too, as the app's own lines (the file takes lines from several processes). WHY (issue 660): DirectLook has no

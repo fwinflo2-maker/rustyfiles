@@ -258,8 +258,10 @@ fn capsule(a: &Activity, cover: Option<std::sync::Arc<RenderImage>>, minimal: Op
         .items_center()
         .justify_center()
         .child(plate);
+    // (the end box keeps 36px as a floor for a percent value and grows to a wider word such as the muted word of #3421
+    // while the level bar gives up the room: a fixed 36px box wrapped that word onto two lines)
     row = match level {
-        Some(l) => row.child(level_line(l, None, ink)).child(div().w(px(36.)).flex_shrink_0().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
+        Some(l) => row.child(level_line(l, None, ink)).child(div().min_w(px(36.)).flex_shrink_0().whitespace_nowrap().text_right().font_weight(FontWeight::SEMIBOLD).child(main)),
         None => row.child(
             h_flex()
                 .when(rtl, |d| d.flex_row_reverse())
