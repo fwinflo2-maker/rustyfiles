@@ -13394,6 +13394,24 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &SelectCompareDifferences, window, cx| this.select_compare_differences(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleShelf, _, cx| this.toggle_shelf(cx)))
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
+            .on_action(cx.listener(|_, _: &TilingToggle, _, cx| {
+                crate::settings::update(cx, |s| s.tiling_enabled = !s.tiling_enabled);
+            }))
+            .on_action(cx.listener(|_, _: &TilingCycleLayout, _, cx| {
+                crate::tiling::dispatch(rf_core::tiling::WmCommand::CycleLayout { forward: true }, cx.global::<crate::settings::Settings>());
+            }))
+            .on_action(cx.listener(|_, _: &TilingToggleFloating, _, cx| {
+                crate::tiling::dispatch(rf_core::tiling::WmCommand::ToggleFloating, cx.global::<crate::settings::Settings>());
+            }))
+            .on_action(cx.listener(|_, _: &TilingToggleFullscreen, _, cx| {
+                crate::tiling::dispatch(rf_core::tiling::WmCommand::ToggleFullscreen, cx.global::<crate::settings::Settings>());
+            }))
+            .on_action(cx.listener(|_, _: &TilingToggleSplit, _, cx| {
+                crate::tiling::dispatch(rf_core::tiling::WmCommand::ToggleSplit, cx.global::<crate::settings::Settings>());
+            }))
+            .on_action(cx.listener(|_, _: &TilingRetile, _, cx| {
+                crate::tiling::dispatch(rf_core::tiling::WmCommand::Retile, cx.global::<crate::settings::Settings>());
+            }))
             .on_action(cx.listener(|this, _: &ToggleAlwaysOnTop, window, _| this.toggle_always_on_top(window)))
             .on_action(cx.listener(|this, _: &ToggleCompactOverlay, window, cx| this.toggle_compact(window, cx)))
             // Alt+F1 / Alt+F2: the list of drives for the left / right pane (see `drive_picker`)

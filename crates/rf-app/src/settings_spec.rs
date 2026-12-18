@@ -44,6 +44,7 @@ pub(crate) enum Page {
     DockTray,
     DockAltTab,
     DockDesktop,
+    DockTiling,
     FilesView,
     FilesLayout,
     FilesBehaviour,
@@ -89,12 +90,12 @@ pub(crate) enum Page {
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl Page {
-    pub(crate) const ALL: [Page; 60] = [
+    pub(crate) const ALL: [Page; 61] = [
         Page::Overview,
         Page::WindowsExplorer, Page::WindowsStartup, Page::WindowsDialogs,
         Page::AppearanceTheme, Page::AppearanceGlass, Page::AppearanceText, Page::AppearanceWindow, Page::AppearanceBars,
         Page::AppearanceSidebar, Page::AppearanceHome, Page::AppearanceDecorations,
-        Page::Dock, Page::DockLook, Page::DockStart, Page::DockApps, Page::DockTray, Page::DockAltTab, Page::DockDesktop,
+        Page::Dock, Page::DockLook, Page::DockStart, Page::DockApps, Page::DockTray, Page::DockAltTab, Page::DockDesktop, Page::DockTiling,
         Page::FilesView, Page::FilesLayout, Page::FilesBehaviour, Page::FilesDelete, Page::FilesCopy, Page::FilesArchives,
         Page::FilesSizes, Page::FilesTags, Page::FilesAliases, Page::FilesTypes,
         Page::TabsOpening, Page::Tabs, Page::DualPane,
@@ -132,6 +133,7 @@ impl Page {
             Page::DockTray => "dock/tray",
             Page::DockAltTab => "dock/alttab",
             Page::DockDesktop => "dock/desktop",
+            Page::DockTiling => "dock/tiling",
             Page::FilesView => "files/view",
             Page::FilesLayout => "files/layout",
             Page::FilesBehaviour => "files/behaviour",
@@ -493,6 +495,26 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("desktop_icon_network", Some(DockDesktop), Top),
     p("desktop_icon_recycle_bin", Some(DockDesktop), Top),
     p("desktop_icon_control_panel", Some(DockDesktop), Top),
+    // Auto-Tiling Window Manager (off by default)
+    p("tiling_enabled", Some(DockTiling), Hero),
+    p("tiling_layout", Some(DockTiling), Child),
+    p("tiling_inner_gap", Some(DockTiling), Child),
+    p("tiling_outer_gap", Some(DockTiling), Child),
+    p("tiling_smart_gaps", Some(DockTiling), Child),
+    p("tiling_master_percent", Some(DockTiling), Child),
+    p("tiling_min_width", Some(DockTiling), Child),
+    p("tiling_min_height", Some(DockTiling), Child),
+    p("tiling_workspace_count", Some(DockTiling), Child),
+    p("tiling_per_monitor_workspaces", Some(DockTiling), Child),
+    p("tiling_focus_follows_cursor", Some(DockTiling), Child),
+    p("tiling_cursor_follows_focus", Some(DockTiling), Child),
+    p("tiling_respect_fullscreen", Some(DockTiling), Child),
+    p("tiling_active_border", Some(DockTiling), Child),
+    p("tiling_active_border_color", Some(DockTiling), Child),
+    p("tiling_persist_layouts", Some(DockTiling), Child),
+    p("tiling_hotkeys_enabled", Some(DockTiling), Child),
+    p("tiling_rules", Some(DockTiling), Child),
+    p("tiling_keybindings", Some(DockTiling), Child),
     // 1.4 files/view
     p("show_extensions", Some(FilesView), Top),
     p("hide_shortcut_extensions", Some(FilesView), Child),

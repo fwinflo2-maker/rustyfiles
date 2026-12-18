@@ -158,6 +158,7 @@ pub mod rotate;
 pub mod thumb_disk;
 mod thumb_limit;
 pub mod thumbs;
+pub mod tiling;
 pub mod tray;
 pub mod tray_wire;
 pub mod trayhost;

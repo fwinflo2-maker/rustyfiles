@@ -148,6 +148,11 @@ fn commands() -> Vec<Cmd> {
         cmd!("Birlikte aç…", "", L::AppWindow, OpenWith),
         cmd!("Özellikler", "Alt+Enter", L::Info, Properties),
         cmd!("Sağ tık menüsü", "Shift+F10", L::Menu, ShowContextMenu),
+        cmd!("Otomatik pencere döşemeyi aç/kapat", "", L::LayoutGrid, TilingToggle),
+        cmd!("Döşeme düzenini değiştir", "", L::Columns2, TilingCycleLayout),
+        cmd!("Yüzer / döşeli pencereyi değiştir", "", L::PictureInPicture2, TilingToggleFloating),
+        cmd!("Döşeme bölme yönünü çevir", "", L::Rows2, TilingToggleSplit),
+        cmd!("Pencereleri yeniden döşe", "", L::RotateCw, TilingRetile),
     ]
 }
 
