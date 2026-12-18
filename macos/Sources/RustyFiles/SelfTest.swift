@@ -481,7 +481,7 @@ enum SelfTest {
 
     /// 12. what can't be copied stops the copy, and a move to another disk keeps its source
     /// (issue 712): a folder holding a file nobody may read, copied, then moved onto an exFAT
-    /// disk image; readable again, the move goes through.
+    /// disk image; readable again, the move goes through. Undo takes back what was done before.
     private static func unreadable(_ root: URL, then done: @escaping () -> Void) {
         let fm = FileManager.default
         let src = root.appendingPathComponent("locked"), to = root.appendingPathComponent("e")
@@ -491,10 +491,31 @@ enum SelfTest {
         fm.createFile(atPath: src.appendingPathComponent("a.txt").path, contents: Data("a".utf8))
         fm.createFile(atPath: secret.path, contents: Data("s".utf8), attributes: [.posixPermissions: 0])
         func readable() { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret.path) }
+        func names(_ dir: URL) -> [String] {
+            ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        }
+        let whole = root.appendingPathComponent("whole"), twin = root.appendingPathComponent("twin/whole")
+        for d in [whole, twin] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let um = FileUndo.shared.manager
+        um.removeAllActions()
         var copied = false
-        Transfer(.copy, [src], into: to).start(window: nil) { _ in copied = true }
+        for items in [[whole, twin], [src], [secret]] {
+            Transfer(.copy, items, into: to).start(window: nil) { _ in copied = true }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             check(!copied, "a copy that can't read a file does not finish as done")
+            check(names(to.appendingPathComponent("whole")).isEmpty, "a folder is not copied into another one of its name")
+            // the user gives the name of the incomplete copy to another folder
+            let theirs = to.appendingPathComponent("locked")
+            try? fm.removeItem(at: theirs)
+            try? fm.createDirectory(at: theirs, withIntermediateDirectories: true)
+            for _ in 1...2 { um.undo() }
+            check(names(to) == ["locked"], "undo takes back what a failed copy made, and nothing else")
+            check(!um.canUndo, "a copy that made nothing leaves nothing to undo")
+            // (out of the Trash again)
+            for _ in 1...2 { um.redo() }
+            check(names(to) == ["locked", "whole"], "redo brings back what a failed copy made")
+            um.removeAllActions()
             let image = root.appendingPathComponent("disk.dmg"), volume = root.appendingPathComponent("volume")
             guard hdiutil(["create", "-size", "8m", "-fs", "ExFAT", "-volname", "RFTEST", image.path]),
                   hdiutil(["attach", "-nobrowse", "-mountpoint", volume.path, image.path]) else {
@@ -503,9 +524,12 @@ enum SelfTest {
                 return done()
             }
             var moved = false
-            Transfer(.move, [src], into: volume).start(window: nil) { _ in moved = true }
+            Transfer(.move, [whole, src], into: volume).start(window: nil) { _ in moved = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(!moved && fm.fileExists(atPath: secret.path), "a move to another disk that can't copy a file keeps its source")
+                check(names(volume) == ["locked", "whole"], "a move to another disk that fails keeps what it moved")
+                um.undo()
+                check(names(volume).isEmpty && fm.fileExists(atPath: whole.path), "undo takes back a move that failed")
                 readable()
                 try? fm.removeItem(at: volume.appendingPathComponent("locked"))
                 var made: [URL] = []
