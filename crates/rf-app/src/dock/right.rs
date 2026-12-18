@@ -67,8 +67,20 @@ pub struct RightIsland {
     tip_on: Option<OwnTip>,
     /// The icons of the IMEs the button has shown, by text service (`rf_win::inputlang::ImeTool::clsid`): read once each, on a worker.
     ime_icons: std::collections::HashMap<String, Option<std::sync::Arc<RenderImage>>>,
-    /// A part of a wheel notch turned over the volume symbol and not used yet (a touchpad turns in small parts).
+    /// A part of a wheel notch turned over the island (the volume symbol, or with `dock_scroll_volume_overall` its glass) and not used
+    /// yet (a touchpad turns in small parts).
     vol_rest: f32,
+    /// The overall level the wheel last set, drawn in a slider around the volume symbol for a moment (issue 3770).
+    vol_slider: Option<VolSlider>,
+    /// Counts the showings of the level slider: the timer that ends one ends only its own.
+    vol_slider_serial: u64,
+}
+
+/// The level in the slider around the volume symbol: the level after the wheel, and which showing it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct VolSlider {
+    volume: f32,
+    serial: u64,
 }
 
 /// A button held on one of the island's own buttons, from the press to the release.
@@ -111,6 +123,17 @@ const LANG_EVERY: Duration = Duration::from_millis(350);
 const LANG_IDLE: Duration = Duration::from_secs(5);
 /// The longest the worker looks without telling the island anything (the island may be gone: then the looking ends).
 const LANG_ROUND: Duration = Duration::from_secs(10);
+
+/// How long the level ring stays around the volume symbol after the wheel turned the overall volume (issue 3770).
+const VOL_RING_FOR: Duration = Duration::from_millis(1300);
+/// The level ring around the volume symbol: the rectangle's half side, its corner radius and the width of its line, dock units. It
+/// stands 34 units square on the 32-unit symbol, 37 units across at the outside of its line — inside the 48-unit glass across, 2.5
+/// to 5 units clear of the buttons beside it, the separator and the glass edge (issue 3770).
+const RING_HALF: f32 = 17.0;
+const RING_R: f32 = 9.5;
+const RING_LINE: f32 = 3.0;
+/// The canvas the ring is drawn on: the ring, its line, and a little room (dock units).
+const RING_BOX: f32 = 40.0;
 
 impl RightIsland {
     pub fn new(glass: Rc<RefCell<IslandGlass>>, mon: MonId, lines: ClockLines, content: Content, cx: &mut Context<Self>) -> Self {
@@ -160,7 +183,7 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, vol_slider: None, vol_slider_serial: 0, tip_on: None, ime_icons: Default::default() };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island
@@ -993,17 +1016,14 @@ impl RightIsland {
     /// The wheel was turned over the volume symbol: the system's volume goes 2 % up or down a notch, as over Windows' own symbol (issue
     /// 136). An upward turn lifts the mute so the level can grow (issue 3420). A downward turn leaves the mute as it is.
     fn volume_scrolled(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        let lines = match ev.delta {
-            ScrollDelta::Lines(p) => if p.y != 0.0 { p.y } else { p.x },
-            ScrollDelta::Pixels(p) => f32::from(p.y) / 16.0,
-            // (a wheel set to one screen at a time: a page is one notch)
-        };
-        let notches = rf_win::appvolume::take_notches(&mut self.vol_rest, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()));
+        let notches = wheel_notches(&mut self.vol_rest, ev);
+        // the wheel over the symbol is the symbol's: it never also reaches the island's glass below, so a notch is one step (issue 3770)
+        cx.stop_propagation();
         if notches == 0 {
             return;
         }
         let Some((after, muted)) = turn_system_volume(notches) else { return };
-        cx.stop_propagation();
+        self.volume_shown(after, cx);
         // the tip above the symbol says the new level at once (the snapshot may not have it yet)
         if self.tip_on == Some(OwnTip::Status(Status::Volume))
             && let Some(mut anchor) = self.own_anchor(OwnTip::Status(Status::Volume), cx)
@@ -1017,12 +1037,96 @@ impl RightIsland {
             });
         }
     }
+
+    /// The overall volume was turned by the wheel — over the symbol itself, or anywhere over the dock with `dock_scroll_volume_overall`
+    /// (issue 3770): a rectangle slider opens around the volume symbol, its line filling up to the new level, until [`VOL_RING_FOR`]
+    /// after the last turn.
+    pub(super) fn volume_shown(&mut self, volume: f32, cx: &mut Context<Self>) {
+        self.vol_slider_serial += 1;
+        let serial = self.vol_slider_serial;
+        self.vol_slider = Some(VolSlider { volume, serial });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VOL_RING_FOR).await;
+            let _ = this.update(cx, |me, cx| {
+                if me.vol_slider.is_some_and(|s| s.serial == serial) {
+                    me.vol_slider = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+/// The overall volume was turned by the wheel over another island's glass or over an app's icon: the primary monitor's volume symbol
+/// (the volume symbol is the primary monitor's) shows the new level in a slider around it for a moment (issue 3770).
+pub(super) fn show_volume(volume: f32, cx: &mut App) {
+    if let Some(r) = super::host::right_island_on(MonId::HOME, cx) {
+        r.update(cx, |me, cx| me.volume_shown(volume, cx));
+    }
+}
+
+/// Where the level ring stands around the volume symbol: `button` is the symbol's box in dock units from the island's glass corner
+/// (along the island, across it, its width, its height), `along_len` and `cross_len` the island's length along its edge and its
+/// thickness; the ring's canvas is [`RING_BOX`] square, centred on the symbol and kept inside the glass. Comes back as the (along,
+/// across) of its top-left corner (dock units).
+fn ring_place(button: [f32; 4], along_len: f32, cross_len: f32) -> (f32, f32) {
+    let along = (button[0] + button[2] / 2.0 - RING_BOX / 2.0).clamp(0.0, (along_len - RING_BOX).max(0.0));
+    // (the controls are worked out for the usual height: in a taller island they stand centred, lower by half the difference)
+    let down = (cross_len - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
+    let cross = (down + button[1] + button[3] / 2.0 - RING_BOX / 2.0).clamp(0.0, (cross_len - RING_BOX).max(0.0));
+    (along, cross)
+}
+
+/// The length of the level ring's outline around the volume symbol (dock units).
+fn ring_len() -> f32 {
+    8.0 * (RING_HALF - RING_R) + std::f32::consts::TAU * RING_R
+}
+
+/// A point on the level ring's outline: `t` is the way round from the top centre, clockwise, 0.0 at the start and 1.0 back there
+/// (dock units from the ring's centre). The straights run along the sides; the corners turn on circles of radius [`RING_R`].
+fn ring_point(t: f32) -> (f32, f32) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let a = RING_HALF - RING_R;
+    let q = FRAC_PI_2 * RING_R;
+    let turn = |cx: f32, cy: f32, from: f32, s: f32| -> (f32, f32) {
+        let ang = from + s / RING_R;
+        (cx + RING_R * ang.cos(), cy + RING_R * ang.sin())
+    };
+    let mut s = t.clamp(0.0, 1.0) * ring_len();
+    if s <= a { return (s, -RING_HALF); }
+    s -= a;
+    if s <= q { return turn(a, -a, -FRAC_PI_2, s); }
+    s -= q;
+    if s <= 2.0 * a { return (RING_HALF, -a + s); }
+    s -= 2.0 * a;
+    if s <= q { return turn(a, a, 0.0, s); }
+    s -= q;
+    if s <= 2.0 * a { return (a - s, RING_HALF); }
+    s -= 2.0 * a;
+    if s <= q { return turn(-a, a, FRAC_PI_2, s); }
+    s -= q;
+    if s <= 2.0 * a { return (-RING_HALF, a - s); }
+    s -= 2.0 * a;
+    if s <= q { return turn(-a, -a, PI, s); }
+    s -= q;
+    (-a + s, -RING_HALF)
+}
+
+/// Points along the level ring's outline from the top centre clockwise up to the fraction `to` of the way round (dock units from its
+/// centre): about one every 2 units, both ends included.
+fn ring_outline(to: f32) -> Vec<(f32, f32)> {
+    let to = to.clamp(0.0, 1.0);
+    let steps = ((ring_len() * to) / 2.0).ceil().max(1.0) as usize;
+    (0..=steps).map(|i| ring_point(to * i as f32 / steps as f32)).collect()
 }
 
 /// Turns the system's volume by `notches` of the wheel: 2 % a notch from the level Windows reports, and an upward turn lifts the mute
-/// so the level can grow (issue 3420). The new level and whether it is muted come back for the tip or the icon to show at once (the
-/// snapshot may not have it yet); `None` when there is no sound device to turn. The volume symbol of the right island and, with
-/// `dock_scroll_volume_overall`, the wheel over a dock icon both turn the system by this one rule (issue 3604).
+/// so the level can grow (issue 3420). The new level and whether it is muted come back for the tip, the icon or the slider to show at
+/// once (the snapshot may not have it yet); `None` when there is no sound device to turn. The volume symbol of the right island and,
+/// with `dock_scroll_volume_overall`, the wheel over the dock (its icons and its glass) all turn the system by this one rule (issues
+/// 3604, 3770).
 pub(super) fn turn_system_volume(notches: i32) -> Option<(f32, bool)> {
     let now = rf_win::sysstatus::audio::snapshot().filter(|s| s.available)?;
     let after = volume_after_notches(now.volume, notches);
@@ -1034,6 +1138,40 @@ pub(super) fn turn_system_volume(notches: i32) -> Option<(f32, bool)> {
         rf_win::sysstatus::audio::set_muted(false);
     }
     Some((after, now.muted && !unmute))
+}
+
+/// The wheel's whole notches for a scroll event over the dock: from the event's delta (lines, or pixels as a touchpad gives them; a
+/// wheel set to one screen at a time reports pages, one notch each), with the part of a notch not yet used kept in `rest`.
+pub(super) fn wheel_notches(rest: &mut f32, ev: &ScrollEvent) -> i32 {
+    let lines = match ev.delta {
+        ScrollDelta::Lines(p) => if p.y != 0.0 { p.y } else { p.x },
+        ScrollDelta::Pixels(p) => f32::from(p.y) / 16.0,
+        // (a wheel set to one screen at a time: a page is one notch)
+    };
+    rf_win::appvolume::take_notches(rest, rf_win::appvolume::notches_of_lines(lines, rf_win::appvolume::wheel_lines()))
+}
+
+/// Whether the wheel over the dock's own glass turns the overall volume: the switch that makes the wheel over an app's icon turn it
+/// (issue 3604), so with it on the whole dock is the volume surface and not only the icons (issue 3770). Off, the glass turns nothing:
+/// an app's own level needs its icon.
+fn glass_turns_overall(s: Option<&crate::settings::Settings>) -> bool {
+    s.is_some_and(|s| s.dock_scroll_volume_overall)
+}
+
+/// The wheel was turned over the dock's glass, not over a control that handles the wheel itself (an icon, a symbol, a slider): with
+/// the overall switch on, the system's volume goes a step up or down for each notch (issue 3770), as over the volume symbol; the new
+/// level comes back for the caller to show in a slider around the volume symbol (`show_volume` — the right island's own glass calls
+/// `volume_shown` on itself instead, as a view cannot be updated while it is being updated). Off, or without a whole notch yet or a
+/// sound device, `None`. `rest` keeps this window's part of a notch not yet used.
+pub(super) fn glass_scrolled(rest: &mut f32, ev: &ScrollEvent, cx: &mut App) -> Option<f32> {
+    if !glass_turns_overall(cx.try_global::<crate::settings::Settings>()) {
+        return None;
+    }
+    let notches = wheel_notches(rest, ev);
+    if notches == 0 {
+        return None;
+    }
+    turn_system_volume(notches).map(|(volume, _)| volume)
 }
 
 /// The volume symbol's tip: its name and the level ("Ses: 42 %"), or that it is muted.
@@ -1231,8 +1369,24 @@ impl Render for RightIsland {
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
         let snow = (grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
             .then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
+        // the overall level the wheel has just set: a slider around the volume symbol (issue 3770). The volume symbol is the primary
+        // monitor's island's; the ring stands where the symbol is in the row (`controls` mirrors the row's order and distances as
+        // `right_controls` does)
+        let ring = self.vol_slider.filter(|_| home && buttons.contains(&Status::Volume)).and_then(|s| {
+            let cells = super::tray_strip::shape(cx).map_or(0, |t| t.visible + usize::from(t.chevron));
+            let ix = cells + buttons.iter().position(|b| *b == Status::Volume)?;
+            let button = *self.controls(cx).get(ix)?;
+            Some((s.volume, ring_place(button, self.wanted_width(cx), super::host::side_height_on(self.mon, cx))))
+        });
         super::host::island_box(pal, fallback, k)
             .children(snow)
+            // the wheel over the island's glass, away from the volume symbol (which handles the wheel over it itself): with the overall
+            // switch on, the system's volume, the whole dock being the volume surface (issue 3770)
+            .on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| {
+                if let Some(volume) = glass_scrolled(&mut me.vol_rest, ev, cx) {
+                    me.volume_shown(volume, cx);
+                }
+            }))
             // a right click: the island's menu for what is under the pointer (`island_menu`; Shift+Right-click always opens the full
             // glass menu; the controls are told from the glass by their boxes, `empty.rs::right_controls`, which mirror the row below
             // in its order and distances: tray strip, the island's own buttons, separator, clock, bell; change one, change both)
@@ -1279,7 +1433,62 @@ impl Render for RightIsland {
                             })
                             .child(show_desktop_strip(pal, k, vertical)),
                     )
-                }),
+                })
+            // the level the wheel has just set on the overall volume: a rectangle slider around the volume symbol, above the row
+            // (issue 3770): the rounded rectangle's line is the track, and it fills clockwise up to the level; the symbol stays where it
+            // is and its neighbours do not move. Drawn through a canvas (`PathBuilder`, as the convert ring is)
+            .when_some(ring, |d, (volume, (along, cross))| {
+                let accent: Hsla = gpui_kit::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
+                let painter = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let (cx0, cy0) = (
+                            f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0,
+                            f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0,
+                        );
+                        let outline = |to: f32| -> Vec<Point<Pixels>> {
+                            ring_outline(to).into_iter().map(|(x, y)| point(px(cx0 + x * k), px(cy0 + y * k))).collect()
+                        };
+                        let mut track = PathBuilder::stroke(px(RING_LINE * k));
+                        track.add_polygon(&outline(1.0), true);
+                        if let Ok(path) = track.build() {
+                            window.paint_path(path, gpui::hsla(0., 0., 1., 0.20));
+                        }
+                        let level = volume.clamp(0.0, 1.0);
+                        if level > 0.0 {
+                            let mut fill = PathBuilder::stroke(px(RING_LINE * k));
+                            fill.add_polygon(&outline(level), false);
+                            if let Ok(path) = fill.build() {
+                                window.paint_path(path, accent);
+                            }
+                            // round ends: a dot at the top centre and one where the fill stops
+                            for (x, y) in [ring_point(0.0), ring_point(level)] {
+                                let mut dot = PathBuilder::fill();
+                                let half = RING_LINE / 2.0;
+                                let circle: Vec<Point<Pixels>> = (0..12)
+                                    .map(|i| {
+                                        let ang = std::f32::consts::TAU * i as f32 / 12.0;
+                                        point(px(cx0 + (x + ang.cos() * half) * k), px(cy0 + (y + ang.sin() * half) * k))
+                                    })
+                                    .collect();
+                                dot.add_polygon(&circle, true);
+                                if let Ok(path) = dot.build() {
+                                    window.paint_path(path, accent);
+                                }
+                            }
+                        }
+                    },
+                );
+                d.child(
+                    div()
+                        .absolute()
+                        .when(!vertical, |d| d.left(px(along * k)).top(px(cross * k)))
+                        .when(vertical, |d| d.top(px(along * k)).left(px(cross * k)))
+                        .w(px(RING_BOX * k))
+                        .h(px(RING_BOX * k))
+                        .child(painter.size_full()),
+                )
+            }),
         )
     }
 }
@@ -1318,6 +1527,52 @@ mod tests {
         assert!(!super::wheel_unmutes(true, -1, 0.38), "a downward turn leaves the mute as it is");
         assert!(!super::wheel_unmutes(true, 1, 0.0));
         assert!(!super::wheel_unmutes(false, 1, 0.42));
+    }
+
+    /// The whole dock is a volume surface with the overall switch on, not only the icons (issue 3770): off, the glass turns nothing;
+    /// on, it turns the overall volume, with or without the app-volume switch.
+    #[test]
+    fn the_dock_glass_turns_the_overall_volume_only_with_the_switch_on() {
+        use crate::settings::Settings;
+        assert!(!super::glass_turns_overall(None), "no settings: the glass turns nothing");
+        assert!(!super::glass_turns_overall(Some(&Settings::default())), "default: the glass turns nothing");
+        let overall = Settings { dock_scroll_volume_overall: true, ..Default::default() };
+        assert!(super::glass_turns_overall(Some(&overall)), "the overall switch on: the glass turns the overall volume");
+        let overall_only = Settings { dock_scroll_volume: false, dock_scroll_volume_overall: true, ..Default::default() };
+        assert!(super::glass_turns_overall(Some(&overall_only)), "the overall switch alone turns the glass");
+    }
+
+    /// The level ring around the volume symbol stands centred on the symbol, inside the glass, and runs clockwise from the top centre:
+    /// a quarter of the way round is on the right side, half way at the bottom, three quarters on the left (issue 3770).
+    #[test]
+    fn the_level_ring_stands_around_the_volume_symbol_and_runs_clockwise_from_the_top() {
+        // a 32-unit symbol 100 units along a 300-unit island, in the usual 48-unit thickness
+        let button = [100.0, 8.0, 32.0, 32.0];
+        assert_eq!(super::ring_place(button, 300.0, 48.0), (100.0 + 16.0 - super::RING_BOX / 2.0, 4.0), "centred on the symbol, 4 units inside the glass across");
+        // against the start of the island the ring is kept in the glass, not hung out of it; against the far end too
+        assert_eq!(super::ring_place([4.0, 8.0, 32.0, 32.0], 300.0, 48.0), (0.0, 4.0));
+        assert_eq!(super::ring_place([280.0, 8.0, 32.0, 32.0], 300.0, 48.0), (300.0 - super::RING_BOX, 4.0));
+        // in a taller island the row stands centred, and the ring with the symbol
+        assert_eq!(super::ring_place(button, 300.0, 64.0), (100.0 + 16.0 - super::RING_BOX / 2.0, 12.0));
+        // the outline starts at the top centre and goes clockwise
+        let (x, y) = super::ring_point(0.0);
+        assert!(x.abs() < 0.001 && (y + super::RING_HALF).abs() < 0.001, "starts at the top centre");
+        let (x, y) = super::ring_point(0.25);
+        assert!(x > 16.0 && y.abs() < 0.6, "a quarter round is on the right side: {x}, {y}");
+        let (x, y) = super::ring_point(0.5);
+        assert!(x.abs() < 0.6 && y > 16.0, "half way round is on the bottom: {x}, {y}");
+        let (x, y) = super::ring_point(0.75);
+        assert!(x < -16.0 && y.abs() < 0.6, "three quarters round is on the left side: {x}, {y}");
+        let (x, y) = super::ring_point(1.0);
+        assert!(x.abs() < 0.05 && (y + super::RING_HALF).abs() < 0.05, "back at the top centre after the full turn");
+        // the outline's points run on without a jump, and a level of 40 % fills two fifths of the way round
+        let pts = super::ring_outline(1.0);
+        assert!(pts.len() > 60);
+        for w in pts.windows(2) {
+            let d = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+            assert!(d < 2.6, "no jump between points along the outline: {d}");
+        }
+        assert_eq!(super::ring_outline(0.4).len(), 25, "about one point every 2 units from 0.0 to 0.4 of the way round");
     }
 
     #[test]

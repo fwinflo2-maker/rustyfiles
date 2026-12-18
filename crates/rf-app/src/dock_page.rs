@@ -613,8 +613,8 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::Volume2,
-            t!("Simge üzerinde kaydırarak sistemin sesini ayarla"),
-            Some(t!("Açıkken bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek o uygulamanın sesi yerine sistemin sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Kapalıyken uygulamanın kendi sesi değişir.")),
+            t!("Dock üzerinde kaydırarak sistemin sesini ayarla"),
+            Some(t!("Açıkken Dock'un herhangi bir yerinde fare tekerleğini çevirmek sistemin sesini açar ya da kısar — yalnızca uygulama simgelerinin üzerinde değil; tekerlek çevrilirken ses simgesinin çevresinde bir dikdörtgen kaydırıcı açılır, düzeyi gösterir ve sonra kaybolur. Kapalıyken tekerlek yalnızca uygulama simgesinin kendi sesini değiştirir.")),
             Control::Switch(|s| s.dock_scroll_volume_overall, |s, v| s.dock_scroll_volume_overall = v),
         ),
         e(
