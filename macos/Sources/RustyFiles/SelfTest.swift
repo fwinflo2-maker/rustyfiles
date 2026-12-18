@@ -379,6 +379,7 @@ enum SelfTest {
                             ArchivePromises.shared.filePromiseProvider(promise, writePromiseTo: out.appendingPathComponent("note.txt")) { promiseError = $0 }
                             check(promiseError == nil && (try? String(contentsOf: out.appendingPathComponent("note.txt"), encoding: .utf8)) == "hello",
                                   "a member dragged to another app is written there")
+                            lockedArchive(root)
                             ArchiveDrag.current = .init(archive: arc, inner: ["inner"])
                             ArchiveDrag.drop(into: d, window: nil)
                             ArchiveDrag.current = nil
@@ -396,6 +397,24 @@ enum SelfTest {
                 }
             }
         }
+    }
+
+    /// A ZIP lists without its password: a member needs it (here one given before, so that no question is shown).
+    private static func lockedArchive(_ root: URL) {
+        let zip = root.appendingPathComponent("locked.zip"), out = root.appendingPathComponent("unlocked.txt")
+        let file = root.appendingPathComponent("secret.txt")
+        try? Data("secret".utf8).write(to: file)
+        _ = try? compressArchive(sources: [file.path], dest: zip.path, format: .zip, level: 5, password: "test", volumeSize: nil, dictSize: nil)
+        guard let arc = try? Archive.open(path: zip.path, password: nil) else { return check(false, "a locked zip lists without its password") }
+        var quiet: Error?
+        do { _ = try ArchiveStore.unlocked(arc, asks: false) { try $0.extractAll(dest: root.path) } } catch { quiet = error }
+        check((quiet as? CocoaError)?.code == .userCancelled, "the preview of a locked member ends without a question")
+        ArchiveStore.setPassword("test", for: zip)
+        let promise = ArchiveDrag.provider(arc, inner: "secret.txt", isDir: false)
+        ArchivePromises.shared.filePromiseProvider(promise, writePromiseTo: out) { _ in }
+        check((try? String(contentsOf: out, encoding: .utf8)) == "secret", "a member of a locked zip is written with the password given for it")
+        let n = try? ArchiveStore.unlocked(zip) { try $0.extractAll(dest: root.appendingPathComponent("locked-all").path) }
+        check(n == 1, "a locked zip is extracted with the password given for it")
     }
 
     /// Runs hdiutil (a test disk image: another volume, so moves copy and then delete).

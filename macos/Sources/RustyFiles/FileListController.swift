@@ -1328,13 +1328,20 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Writes the selected members of the archive into a scratch folder, then hands their
     /// new files to `done` (to open, preview or copy them).
     /// `preview`: a copy the user did not ask for (Quick Look), which stops at a size limit.
-    private func extractSelected(from archive: ArchiveView, preview: Bool = false, done: @escaping ([URL]) -> Void) {
+    /// `asks`: for a password; without it, a locked archive has no preview.
+    private func extractSelected(from archive: ArchiveView, preview: Bool = false, asks: Bool = true, done: @escaping ([URL]) -> Void) {
         let inner = selectedInner(archive)
         guard !inner.isEmpty else { return }
         let a = archive.archive
         run {
             let dest = ArchiveStore.scratchFolder()
-            _ = try preview ? a.extractForPreview(innerPaths: inner, dest: dest.path) : a.extract(innerPaths: inner, dest: dest.path)
+            do {
+                _ = try ArchiveStore.unlocked(a, asks: asks) {
+                    try preview ? $0.extractForPreview(innerPaths: inner, dest: dest.path) : $0.extract(innerPaths: inner, dest: dest.path)
+                }
+            } catch CocoaError.userCancelled where preview {
+                return []
+            }
             return inner.map { dest.appendingPathComponent($0) }
         } done: { done($0) }
     }
@@ -1344,18 +1351,19 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func extractArchive(_ archive: ArchiveView, to dest: URL, onlySelected: Bool) {
         let inner = onlySelected ? selectedInner(archive) : []
         let a = archive.archive
-        run { _ = try a.extract(innerPaths: inner, dest: dest.path) } done: { [weak self] in self?.onOpenFolder?(dest) }
+        run { _ = try ArchiveStore.unlocked(a) { try $0.extract(innerPaths: inner, dest: dest.path) } } done: { [weak self] in self?.onOpenFolder?(dest) }
     }
 
     /// "Extract here" for an archive file in a folder: as on Windows, into a new folder named
     /// after it unless everything in it is under one folder already.
     private func extractHere(_ file: URL) {
-        let path = file.path, into = file.deletingLastPathComponent().path
+        let into = file.deletingLastPathComponent().path
         run {
-            let target = smartExtractTarget(archive: path, into: into)
-            let a = try Archive.open(path: path, password: nil)
-            _ = try a.extractAll(dest: target[0])
-            return target[1]
+            try ArchiveStore.unlocked(file) { a in
+                let target = smartExtractTarget(archive: a, into: into)
+                _ = try a.extractAll(dest: target[0])
+                return target[1]
+            }
         } done: { [weak self] shown in self?.reloadSelecting([URL(fileURLWithPath: shown).lastPathComponent]) }
     }
 
@@ -1476,6 +1484,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             await MainActor.run { [weak self] in
                 switch result {
                 case .success(let v): done(v)
+                case .failure(CocoaError.userCancelled): break
                 case .failure(let e): self?.onError?(e.localizedDescription)
                 }
             }
@@ -1852,7 +1861,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             let a = archive.archive
             run {
                 let dest = ArchiveStore.scratchFolder()
-                _ = try a.extract(innerPaths: inner, dest: dest.path)
+                _ = try ArchiveStore.unlocked(a) { try $0.extract(innerPaths: inner, dest: dest.path) }
                 return inner.map { dest.appendingPathComponent($0) }
             } done: { urls in urls.forEach { NSWorkspace.shared.open($0) } }
             return
@@ -2225,7 +2234,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         m.add(String(localized: "Extract here"), "folder-down") {
             run {
                 try urls.map { u in
-                    _ = try Archive.open(path: u.path, password: nil).extractAll(dest: u.deletingLastPathComponent().path)
+                    _ = try ArchiveStore.unlocked(u) { try $0.extractAll(dest: u.deletingLastPathComponent().path) }
                     return u.lastPathComponent
                 }
             }
@@ -2233,9 +2242,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         m.add(String(localized: "Extract smartly"), "zap") {
             run {
                 try urls.map { u in
-                    let target = smartExtractTarget(archive: u.path, into: u.deletingLastPathComponent().path)
-                    _ = try Archive.open(path: u.path, password: nil).extractAll(dest: target[0])
-                    return URL(fileURLWithPath: target[1]).lastPathComponent
+                    try ArchiveStore.unlocked(u) { a in
+                        let target = smartExtractTarget(archive: a, into: u.deletingLastPathComponent().path)
+                        _ = try a.extractAll(dest: target[0])
+                        return URL(fileURLWithPath: target[1]).lastPathComponent
+                    }
                 }
             }
         }
@@ -2246,7 +2257,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             run {
                 try urls.map { u in
                     let dest = FileOps.unique(u.deletingPathExtension().lastPathComponent, ext: "", in: u.deletingLastPathComponent())
-                    _ = try Archive.open(path: u.path, password: nil).extractAll(dest: dest.path)
+                    _ = try ArchiveStore.unlocked(u) { try $0.extractAll(dest: dest.path) }
                     return dest.lastPathComponent
                 }
             }
@@ -2254,7 +2265,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         m.add(String(localized: "Extract to…"), "folder-search") { [weak self] in
             self?.chooseAndExtract { dest in
                 self?.run {
-                    for u in urls { _ = try Archive.open(path: u.path, password: nil).extractAll(dest: dest.path) }
+                    for u in urls { _ = try ArchiveStore.unlocked(u) { try $0.extractAll(dest: dest.path) } }
                 } done: { self?.onOpenFolder?(dest) }
             }
         }
@@ -2647,12 +2658,15 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     // MARK: Quick Look
 
     private var previewURLs: [URL] = []
+    /// Quick Look was just opened in an archive: its first preview asks for a password, those of the next rows don't.
+    private var previewAsks = false
 
     func toggleQuickLook() {
         guard let panel = QLPreviewPanel.shared() else { return }
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
         } else {
+            previewAsks = archive != nil
             panel.makeKeyAndOrderFront(nil)
         }
     }
@@ -2662,8 +2676,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             previewURLs = []
             guard QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible, panel.dataSource === self
             else { return }
-            let wanted = selectedInner(archive)
-            extractSelected(from: archive, preview: true) { [weak self] urls in
+            let wanted = selectedInner(archive), asks = previewAsks
+            if !wanted.isEmpty { previewAsks = false }
+            extractSelected(from: archive, preview: true, asks: asks) { [weak self] urls in
                 guard let self, self.archive.map({ self.selectedInner($0) }) == wanted else { return }
                 self.previewURLs = urls
                 panel.reloadData()
