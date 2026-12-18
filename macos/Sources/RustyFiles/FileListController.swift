@@ -1979,7 +1979,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         b.add(String(localized: "Copy"), "copy") { Clipboard.put([u], cut: false) }
         b.add(String(localized: "Copy path"), "clipboard-copy") { MenuActions.copyPaths([u]) }
         b.separator()
-        b.add(String(localized: "Move to Trash"), "trash") { [weak self] in self?.trash([u]) }
+        b.add(String(localized: "Move to Trash"), "trash") { [weak self] in
+            if AppSettings.confirmDelete == .always, !Self.confirmTrash([u]) { return }
+            self?.trash([u])
+        }
         b.add(String(localized: "Properties"), "wrench") { PropertiesWindow.show([u]) }
         return b.done()
     }
