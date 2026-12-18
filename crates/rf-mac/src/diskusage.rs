@@ -236,9 +236,12 @@ impl Walk {
         };
         let mut files = Vec::new();
         let mut dirs = Vec::new();
+        let mut shut = false;
         for e in rd.flatten() {
             if self.cancelled.load(Ordering::Relaxed) { return node; }
-            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+            let m = std::fs::symlink_metadata(e.path());
+            shut |= matches!(&m, Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied);
+            let Ok(m) = m else { continue };
             let n = e.file_name().to_string_lossy().into_owned();
             if m.is_dir() {
                 // a folder still in the cloud is not walked: that would download it
@@ -251,6 +254,10 @@ impl Walk {
                 self.bytes.fetch_add(size, Ordering::Relaxed);
                 files.push(Node { name: n, size, files: 1, is_dir: false, is_rest: false, children: Vec::new() });
             }
+        }
+        // (without search permission a folder gives its names but not its items)
+        if shut {
+            self.unreadable.fetch_add(1, Ordering::Relaxed);
         }
         let sub: Vec<Node> = dirs.par_iter().map(|(p, n)| self.dir(p, n.clone())).collect();
         node.size = files.iter().map(|f| f.size).sum::<u64>() + sub.iter().map(|d| d.size).sum::<u64>();
@@ -328,6 +335,10 @@ mod tests {
         std::fs::write(d.join("a/one.bin"), vec![1u8; 200_000]).unwrap();
         std::fs::hard_link(d.join("a/one.bin"), d.join("b/same.bin")).unwrap();
         std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        // gives its names, not its items: it counts once, however many it holds
+        std::fs::create_dir_all(d.join("names/sub")).unwrap();
+        std::fs::write(d.join("names/c.bin"), b"hi").unwrap();
+        std::fs::set_permissions(d.join("names"), std::fs::Permissions::from_mode(0o444)).unwrap();
         let single = std::fs::metadata(d.join("a/one.bin")).unwrap().blocks() * 512;
         let s = DiskScan::start(d.display().to_string());
         while !s.is_done() {
@@ -335,8 +346,9 @@ mod tests {
         }
         let root = s.item(vec![]).unwrap();
         std::fs::set_permissions(d.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(d.join("names"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(root.size, single);
-        assert_eq!(s.unreadable(), 1);
+        assert_eq!(s.unreadable(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
