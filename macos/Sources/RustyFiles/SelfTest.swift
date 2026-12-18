@@ -98,6 +98,12 @@ enum SelfTest {
             name: "a.txt", ext: "txt", isDir: false, size: 0, modifiedMs: 0, createdMs: 0, hidden: false, link: false, unread: true)
         check(display.size(unread).isEmpty && Grouping.title(unread, by: .size, display: display) == String(localized: "Unknown"),
               "a file whose size is unknown is not shown as an empty one")
+        let sealed = root.appendingPathComponent("sealed")
+        try? fm.createDirectory(at: sealed, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sealed.path)
+        let sealedText = PreviewPane.containsText(sealed)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sealed.path)
+        check(sealedText == String(localized: "Unknown"), "the preview pane does not say 0 items for a folder that can't be listed")
 
         let tileItem = TileItem()
         tileItem.tile.hoverPoint = NSPoint(x: 10, y: 10)
