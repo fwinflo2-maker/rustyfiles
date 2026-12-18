@@ -1,0 +1,47 @@
+# The Flatpak of rustyfiles for Linux (issues 2 and 3204). Build and install it with packaging/flatpak/build.sh,
+# which first writes cargo-sources.json: the crates of Cargo.lock, so the build itself needs no network.
+id: com.rustyfiles.linux
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: rustyfiles
+finish-args:
+  # the window: Wayland only (no X11 socket: the Flatpak is for Wayland desktops)
+  - --socket=wayland
+  # GPUI draws with Vulkan
+  - --device=dri
+  # a file manager works on the user's files and drives, wherever they are
+  - --filesystem=host
+  # the desktop's applications (/usr/share/applications), read for the app list and Open with
+  - --filesystem=host-os:ro
+  # Ferry (sending files on the local network) and the downloads
+  - --share=network
+  # the desktop's programs (terminal, applications, notify-send, xdg-mime, udisksctl) run outside the sandbox,
+  # through flatpak-spawn --host
+  - --talk-name=org.freedesktop.Flatpak
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/rustyfiles/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: rustyfiles
+    buildsystem: simple
+    build-commands:
+      - sh packaging/flatpak/cargo-vendor-fixups.sh
+      - cargo build --release --locked --offline -p rf-app --bin rustyfiles --bin directlook
+      - install -Dm755 target/release/rustyfiles target/release/directlook -t /app/bin
+      - install -Dm644 crates/rf-app/assets/rustyfiles.svg /app/share/icons/hicolor/scalable/apps/com.rustyfiles.linux.svg
+      - install -Dm644 crates/rf-app/assets/rustyfiles.png /app/share/icons/hicolor/256x256/apps/com.rustyfiles.linux.png
+      - install -Dm644 packaging/flatpak/com.rustyfiles.linux.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/com.rustyfiles.linux.metainfo.xml -t /app/share/metainfo
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - .flatpak-builder
+      - cargo-sources.json
