@@ -526,6 +526,14 @@ pub fn scale_at_screen(x: i32, y: i32) -> f32 {
     }
 }
 
+/// Hides a window immediately (ShowWindow SW_HIDE). Used during quit so the user sees
+/// instant feedback while indexer shutdown runs invisibly in the background.
+pub fn hide(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    unsafe { let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE); }
+}
+
 /// Raises `hwnd` to the top of the Z-order without activating it or stealing keyboard/mouse capture.
 pub fn raise_no_activate(hwnd: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
