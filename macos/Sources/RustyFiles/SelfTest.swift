@@ -327,9 +327,24 @@ enum SelfTest {
                     let plan = Organizer.plan(Organizer.json([rule]), only: nil)
                     check(plan?.steps.count == 2, "organizer plans the two pictures (\(plan?.steps.count ?? -1))")
                     if let plan { Organizer.execute(plan, quiet: true) }
+                    // 9b. what can't go to the Trash is said, and only what went there can be undone
+                    let shut = root.appendingPathComponent("read-only"), loose = root.appendingPathComponent("loose.txt")
+                    let keep = shut.appendingPathComponent("keep.txt")
+                    try? fm.createDirectory(at: shut, withIntermediateDirectories: true)
+                    for u in [keep, loose] { fm.createFile(atPath: u.path, contents: Data("x".utf8)) }
+                    try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shut.path)
+                    let r = FileOps.trashKeepingNoTrash([loose, keep])
+                    check(r.moved.map(\.to) == [loose], "what went to the Trash before an error can still be undone")
+                    let trashList = FileListController()
+                    var said = ""
+                    trashList.onError = { said = $0 }
+                    trashList.trash([keep])
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                         check(fm.fileExists(atPath: inbox.appendingPathComponent("Pictures/one.jpg").path), "organizer moved the pictures")
                         check(fm.fileExists(atPath: inbox.appendingPathComponent("note.txt").path), "organizer left the text file")
+                        check(said.contains("keep.txt"), "a file that can't go to the Trash is said (\(said))")
+                        check(um.undoMenuItemTitle.contains(String(localized: "Organize")), "a failed Move to Trash leaves nothing to undo")
+                        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path)
                         um.undo()
                         check(fm.fileExists(atPath: inbox.appendingPathComponent("one.jpg").path), "undo puts the pictures back")
                         // 10. a paused copy writes nothing until it is resumed (issue 322)

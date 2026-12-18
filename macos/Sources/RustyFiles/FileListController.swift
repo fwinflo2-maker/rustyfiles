@@ -811,6 +811,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             diskView = v
             v.onShowInFolder = { [weak self] u in self?.onShowInFolder?(u) }
             v.onOpenInNewTab = { [weak self] u in self?.onOpenInNewTab?(u) }
+            v.onTrash = { [weak self, weak v] u in self?.trash([u]) { _ in v?.restart() } }
             card.addSubview(v)
         }
         v.onRescan = onRescan
@@ -1452,11 +1453,19 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // the row after the last one goes away keeps the cursor near where it was
         let next = (selectedRows.last ?? 0) + 1
         let after = folder.flatMap { f in next < Int(f.count()) ? f.item(row: UInt32(next))?.name : nil }
-        run { try FileOps.trashKeepingNoTrash(urls) } done: { [weak self] r in
-            if !r.moved.isEmpty { FileUndo.shared.record(.moves(r.moved), title: String(localized: "Move to Trash")) }
-            self?.reloadSelecting(after.map { [$0] } ?? [])
+        trash(urls) { [weak self] _ in self?.reloadSelecting(after.map { [$0] } ?? []) }
+    }
+
+    /// Moves `urls` to the Trash and shows an error. `then` runs with what was moved, and with nothing after deleting for good.
+    func trash(_ urls: [URL], then: @escaping ([(from: URL, to: URL)]) -> Void = { _ in }) {
+        run { FileOps.trashKeepingNoTrash(urls) } done: { [weak self] r in
+            if !r.moved.isEmpty {
+                FileUndo.shared.record(.moves(r.moved), title: String(localized: "Move to Trash"))
+                then(r.moved)
+            }
+            if let e = r.error { self?.onError?(e.localizedDescription) }
             // on a volume without a Trash (an SMB share): offered for deleting for good, as Finder does
-            if !r.noTrash.isEmpty { self?.offerDeleteForGood(r.noTrash) }
+            if !r.noTrash.isEmpty { self?.offerDeleteForGood(r.noTrash) { then([]) } }
         }
     }
 
@@ -1943,14 +1952,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         b.add(String(localized: "Copy"), "copy") { Clipboard.put([u], cut: false) }
         b.add(String(localized: "Copy path"), "clipboard-copy") { MenuActions.copyPaths([u]) }
         b.separator()
-        b.add(String(localized: "Move to Trash"), "trash") {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let pairs = (try? FileOps.trash([u])) ?? []
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash")) }
-                }
-            }
-        }
+        b.add(String(localized: "Move to Trash"), "trash") { [weak self] in self?.trash([u]) }
         b.add(String(localized: "Properties"), "wrench") { PropertiesWindow.show([u]) }
         return b.done()
     }
@@ -1978,7 +1980,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     /// Items that could not go to the Trash because their volume has none (issue 1312).
-    private func offerDeleteForGood(_ urls: [URL]) {
+    private func offerDeleteForGood(_ urls: [URL], then: @escaping () -> Void) {
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = urls.count == 1
@@ -1988,7 +1990,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         a.addButton(withTitle: String(localized: "Delete Immediately"))
         a.addButton(withTitle: String(localized: "Cancel"))
         let go = { [weak self] in
-            self?.run { try TrashBin.delete(urls) } done: { [weak self] in self?.reloadSelecting([]) }
+            self?.run { try TrashBin.delete(urls) } done: { [weak self] in
+                self?.reloadSelecting([])
+                then()
+            }
         }
         if let w = card.window {
             a.beginSheetModal(for: w) { if $0 == .alertFirstButtonReturn { go() } }

@@ -115,6 +115,7 @@ final class SidebarView: FlippedView {
     var onOpenInNewTab: ((URL) -> Void)?
     var onOpenInNewWindow: ((URL) -> Void)?
     var onDiskUsage: ((URL) -> Void)?
+    var onTrash: (([URL]) -> Void)?
 
     /// The menu of a folder in the sidebar, which the address bar's segments show too (issue
     /// 331): open here / in a new tab / in a new window, pin, copy the path, Terminal,
@@ -491,15 +492,7 @@ final class SidebarListView: HoverView {
             return true
         }
         if items[i].kind == .trash {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let pairs = (try? FileOps.trash(urls)) ?? []
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash"))
-                        FileOps.notifyChanged(pairs.flatMap { [$0.from.deletingLastPathComponent(), $0.to.deletingLastPathComponent()] })
-                    }
-                }
-            }
+            owner?.onTrash?(urls)
             return true
         }
         Transfer(FileListController.dropKind(sender, urls, into: dest), urls, into: dest).start(window: window) { _ in }
