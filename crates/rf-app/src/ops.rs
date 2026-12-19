@@ -371,16 +371,24 @@ impl FolderView {
         self.library_save.as_ref().filter(|(f, _)| f == file).map(|(_, d)| d.clone())
     }
 
-    /// A shell folder (a phone…) is read-only here: says so and returns true.
+    /// A shell folder (a phone…) or the first read-only ADB version is read-only here: says so and returns true.
     pub(crate) fn shell_read_only(&self, cx: &mut Context<Self>) -> bool {
         let shell = matches!(self.location(), rf_core::Location::Shell { .. });
         if shell {
             crate::shell_view::read_only_notice(cx);
         }
-        shell
+        let adb = self.location().path().is_some_and(rf_win::adb::is_adb);
+        if adb {
+            crate::shell_view::adb_read_only_notice(cx);
+        }
+        shell || adb
     }
 
     pub fn copy_to_clipboard(&mut self, kind: Transfer, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.location().path().is_some_and(rf_win::adb::is_adb) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         if matches!(self.location(), rf_core::Location::Shell { .. }) {
             // items of a phone: copied out with the shell's engine; a cut deletes them from the device once they were pasted
             crate::shell_view::copy_items(cx, self.selection_shell(), kind == rf_win::fileops::Transfer::Move);
@@ -421,7 +429,7 @@ impl FolderView {
     /// notice. The usual reason a delete or a move says another program uses a file; asked here, the program is named (a Discord
     /// request, 2026-11-28).
     pub fn show_lockers(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        if paths.is_empty() || paths.iter().all(|p| rf_win::ftp::is_remote(p)) {
             return;
         }
         cx.spawn_in(window, async move |_, cx| {
@@ -471,10 +479,14 @@ impl FolderView {
     /// Files' "Rotate left / right" on the selected images (JPEG: orientation tag only, others
     /// rotated losslessly through WIC). The list reloads; new thumbnails follow the new mtime.
     pub fn rotate_selection(&mut self, clockwise: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.location().path().is_some_and(rf_win::adb::is_adb) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         let paths: Vec<PathBuf> = self
             .selection_paths()
             .into_iter()
-            .filter(|p| rf_win::rotate::can_rotate(p) && crate::archive_view::split(p).is_none())
+            .filter(|p| !rf_win::ftp::is_remote(p) && rf_win::rotate::can_rotate(p) && crate::archive_view::split(p).is_none())
             .collect();
         if paths.is_empty() {
             return;
@@ -681,6 +693,10 @@ impl FolderView {
     }
 
     pub(crate) fn paste_to(&mut self, dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) {
+        if rf_win::adb::is_adb(&dir) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         // a copy from a phone still pulling its files (issue 475): the paste waits for it (the Status Center shows that copy going on)
         // and then goes on by itself
         if crate::shell_view::device_copy_pending() {
@@ -697,6 +713,10 @@ impl FolderView {
     }
 
     fn paste_now(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        if rf_win::adb::is_adb(&dir) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         // GetClipboardData can block on a slow source app (delayed rendering).
         let (tx, rx) = oneshot::channel();
         rf_win::sta::run_clipboard(move |owner| {
@@ -890,6 +910,10 @@ impl FolderView {
     pub fn delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::settings::DeletePref;
         if paths.is_empty() {
+            return;
+        }
+        if rf_win::adb::is_adb(&paths[0]) {
+            crate::shell_view::adb_read_only_notice(cx);
             return;
         }
         if rf_win::ftp::is_remote(&paths[0]) {
@@ -1125,6 +1149,9 @@ impl FolderView {
     /// "Create folder with selection": a new folder here, the selected items moved into it,
     /// then rename the folder inline.
     pub fn folder_with_selection(&mut self, items: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.shell_read_only(cx) {
+            return;
+        }
         let Some(dir) = self.current_dir() else { return };
         if items.is_empty() {
             return;
@@ -1164,6 +1191,12 @@ impl FolderView {
     /// "Flatten folder": every file in the subfolders of `dir` moves up into `dir` (unique
     /// names on collisions), then the emptied subfolders are removed. Asks first.
     pub fn flatten_folder(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if rf_win::ftp::is_remote(&dir) {
+            if rf_win::adb::is_adb(&dir) {
+                crate::shell_view::adb_read_only_notice(cx);
+            }
+            return;
+        }
         let name = rf_core::history::display_name(&dir);
         crate::prompt::show(
             t!("Klasör düzleştirilsin mi?"),
@@ -1662,8 +1695,12 @@ impl FolderView {
     }
 
     /// Starts an OLE drag of the selection (to Explorer, the desktop, another tab…).
-    pub fn start_drag_out(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    pub fn start_drag_out(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let items = self.selection_paths();
+        if items.first().is_some_and(|p| rf_win::adb::is_adb(p)) {
+            crate::shell_view::adb_read_only_notice(cx);
+            return;
+        }
         // Members of an archive: Windows' own ZIP folder would hand them over as virtual files, which our windows (and many programs)
         // cannot take, so a drop on the sidebar did nothing. Up to a size they are extracted first and dragged as real files, as WinRAR
         // and 7-Zip do; dropping them anywhere then copies them there.
@@ -1924,6 +1961,8 @@ impl FolderView {
     }
 
     pub fn pin(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+        // Normalise `adb://SER` -> `adb://SER/sdcard` so pinned devices match the active tab's cleaned location (issue 1677).
+        let dir = if rf_win::adb::is_adb(&dir) { rf_core::history::clean_path(&dir) } else { dir };
         // (issue 2027: a pin left every listing on Loading for good; these lines say how far it got)
         log::debug!("pin: {}", dir.display());
         let current: Vec<PathBuf> = self.places_pinned_paths(cx);
@@ -2018,6 +2057,13 @@ impl FolderView {
     /// first so the chooser is given a real file (issue 2995).
     pub fn open_with(&self, cx: &mut App) {
         if let Some(p) = self.selection_paths().into_iter().next() {
+            if rf_win::adb::is_adb(&p) {
+                crate::shell_view::adb_read_only_notice(cx);
+                return;
+            }
+            if rf_win::ftp::is_remote(&p) {
+                return;
+            }
             crate::archive_view::with_real_items(cx, vec![p], move |real| {
                 if let Some(p) = real.into_iter().next() {
                     rf_win::sta::run(move |_| {

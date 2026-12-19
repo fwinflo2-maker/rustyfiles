@@ -51,6 +51,7 @@ impl Render for BookmarkDrag {
         let icon: AnyElement = match (&self.picture, self.folder, &self.target) {
             (Some(picture), _, _) => img(picture.clone()).size(px(16.)).flex_shrink_0().into_any_element(),
             (None, true, _) => Icon::new(L::Folder).size(px(16.)).text_color(theme::kind_color(crate::icons::Category::Folder, p.dark)).into_any_element(),
+            (None, false, Some(t)) if rf_win::adb::is_adb_str(t) => Icon::new(L::Usb).size(px(16.)).text_color(p.accent).into_any_element(),
             (None, false, Some(t)) if bookmarks::local_path(t).is_none() => Icon::new(L::Globe).size(px(16.)).text_color(p.text_secondary).into_any_element(),
             _ => div().size(px(16.)).into_any_element(),
         };
@@ -281,6 +282,7 @@ impl Workspace {
                     Some(picture) => (img(picture.clone()).size(px(16.)).flex_shrink_0().into_any_element(), Some(picture)),
                     None => (Icon::new(L::Folder).size(px(16.)).text_color(folder_color).into_any_element(), None),
                 },
+                None if rf_win::adb::is_adb_str(target) => (Icon::new(L::Usb).size(px(16.)).text_color(p.accent).into_any_element(), None),
                 None => (Icon::new(L::Globe).size(px(16.)).text_color(p.text_secondary).into_any_element(), None),
             },
         }
@@ -499,6 +501,14 @@ impl Workspace {
                     log::warn!("bookmark: {e:#}");
                 }
             }
+            None if rf_win::adb::is_adb_str(target) => {
+                let loc = Location::Path(PathBuf::from(target.trim()));
+                if let Some(shift) = new_tab {
+                    self.open_tab_as_set(loc, shift, window, cx);
+                } else {
+                    self.active_tab().clone().update(cx, |v, cx| v.navigate(loc, cx));
+                }
+            }
             None => {
                 if let Err(e) = rf_win::shell::open(Path::new(target)) {
                     log::warn!("bookmark: {e:#}");
@@ -521,7 +531,7 @@ impl Workspace {
                 v.push(Item::action(t!("Aç"), icon(L::SquareArrowOutUpRight), move |w, cx| {
                     let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, None, w, cx));
                 }));
-                if bookmarks::local_path(target).is_some() {
+                if bookmarks::local_path(target).is_some() || rf_win::adb::is_adb_str(target) {
                     let (m, t) = (me.clone(), target.clone());
                     v.push(Item::action(t!("Yeni sekmede aç"), icon(L::Plus), move |w, cx| {
                         let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, Some(false), w, cx));
@@ -694,7 +704,13 @@ fn bookmark_items(me: WeakEntity<Workspace>, list: &[Bookmark]) -> Vec<Item> {
         .map(|b| match b {
             Bookmark::Link { name, target } => {
                 let (m, t) = (me.clone(), target.clone());
-                let icon = if bookmarks::local_path(target).is_some() { MenuIcon::Lucide(L::Folder) } else { MenuIcon::Lucide(L::Globe) };
+                let icon = if bookmarks::local_path(target).is_some() {
+                    MenuIcon::Lucide(L::Folder)
+                } else if rf_win::adb::is_adb_str(target) {
+                    MenuIcon::Lucide(L::Usb)
+                } else {
+                    MenuIcon::Lucide(L::Globe)
+                };
                 Item::action(name.clone(), icon, move |w, cx| {
                     let _ = m.update(cx, |ws, cx| ws.open_bookmark(&t, None, w, cx));
                 })

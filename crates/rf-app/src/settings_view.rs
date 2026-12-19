@@ -5562,7 +5562,38 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("git-integration", p, s.git_integration, |s, v| s.git_integration = v),
         ),
         git_card(p, s, cx),
+        card(
+            p,
+            L::Usb,
+            t!("Browse Android devices over ADB (adb://)"),
+            Some(t!("Lists and opens files on Android devices through the local ADB server (127.0.0.1:5037) at adb://. While off, rustyfiles never connects to ADB or starts adb. Starting adb leaves the ADB server running in the background after rustyfiles closes.")),
+            sw("adb-enabled", p, s.adb_enabled, |s, v| s.adb_enabled = v),
+        ),
+        adb_card(p, s),
     ]
+}
+
+/// Optional `adb` executable (`Settings::adb_path`) used only when `adb_enabled` is on and `127.0.0.1:5037` is not running yet.
+/// Never starts `adb` while drawing Settings (issue 1677).
+fn adb_card(p: &Palette, s: &Settings) -> AnyElement {
+    let label = if s.adb_path.is_empty() {
+        t!("Automatic: adb on PATH (started only when needed)").to_string()
+    } else {
+        s.adb_path.clone()
+    };
+    card(
+        p,
+        L::SquareTerminal,
+        "ADB",
+        Some(&label),
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .justify_end()
+            .child(button("adb-browse", p, t!("Gözat"), |window, cx| pick_into(window, cx, t!("Select ADB program"), PickTarget::Adb)))
+            .child(button("adb-reset", p, t!("Otomatik"), |_, cx| settings::update(cx, |s| s.adb_path.clear())))
+            .into_any_element(),
+    )
 }
 
 /// The program every Git command runs: `git` from the PATH, or any one through "Browse" (another Git, `wslgit.exe`), with the version
@@ -7041,6 +7072,7 @@ enum PickTarget {
     TextEditor,
     Git,
     QuickLook,
+    Adb,
 }
 
 /// Shows a notice on the window the user clicked in. The file dialog belongs to the shell thread and its hidden owner so by the
@@ -7077,6 +7109,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
         PickTarget::TextEditor => 5,
         PickTarget::Git => 6,
         PickTarget::QuickLook => 7,
+        PickTarget::Adb => 8,
     };
     rf_win::sta::run(move |owner| {
         use rf_win::dialogs::{Pick, pick};
@@ -7085,7 +7118,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
         }
         let r = match kind {
             0 => pick(owner, &title, Pick::File { filters: &f(&images) }),
-            1 | 4 | 5 | 6 => pick(owner, &title, Pick::File { filters: &f(&exe) }),
+            1 | 4 | 5 | 6 | 8 => pick(owner, &title, Pick::File { filters: &f(&exe) }),
             7 => pick(owner, &title, Pick::File { filters: &[("QuickLook", "QuickLook.exe")] }),
             2 => pick(owner, &title, Pick::Save { filters: &f(&toml), default_name: "rustyfiles-ayarlar.toml" }),
             _ => pick(owner, &title, Pick::File { filters: &f(&toml) }),
@@ -7111,6 +7144,7 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
                 rf_win::git_program::forget(&program);
                 settings::update(cx, |s| s.git_path = program)
             }
+            8 => settings::update(cx, |s| s.adb_path = path.display().to_string()),
             2 => {
                 let s = cx.global::<Settings>().clone();
                 // (the Open / Save dialog choice is in the registry, and profile paths name this PC's folders: issue 432)
@@ -7213,6 +7247,8 @@ fn pick_into(window: &mut Window, cx: &mut App, title: &str, target: PickTarget)
 /// What the import question calls a key of [`crate::settings_transfer::PROGRAM_KEYS`].
 fn program_key_name(key: &str) -> &'static str {
     match key {
+        "adb_enabled" => t!("Browse Android devices over ADB (adb://)"),
+        "adb_path" => t!("ADB program"),
         "git_path" => t!("Git programı"),
         "ide_path" => t!("Kod düzenleyici"),
         "terminal_path" => t!("Terminal"),

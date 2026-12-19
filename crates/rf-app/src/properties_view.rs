@@ -113,6 +113,13 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: Lock
         });
         return;
     }
+    // Windows' own file calls refuse `adb://` addresses (os error 123) and would offer local attribute boxes (issue 1677).
+    if paths.iter().any(|p| rf_win::adb::is_adb(p)) {
+        crate::status_center::start(cx, t!("Özellikler").to_string(), |_| {
+            Err(anyhow::anyhow!(t!("Properties are not shown for items on an ADB device yet.")))
+        });
+        return;
+    }
     let key = same_items(&paths);
     if let Some(open) = open_window_for(&key, locked, cx) {
         if open.update(cx, |_, window, _| window.activate_window()).is_ok() {

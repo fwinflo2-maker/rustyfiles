@@ -25,6 +25,13 @@ impl Bookmark {
 
     /// The bookmark of a folder or file of this PC, under its own name.
     pub fn for_path(path: &Path) -> Self {
+        if rf_core::adb::is_adb(path) {
+            let clean = rf_core::history::clean_path(path);
+            return Bookmark::Link {
+                name: rf_core::history::display_name(&clean),
+                target: clean.to_string_lossy().into_owned(),
+            };
+        }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
         Bookmark::Link { name, target: path.to_string_lossy().into_owned() }
     }
@@ -381,5 +388,21 @@ mod tests {
         let items = parse_html(SAMPLE);
         assert_eq!(parse_html(&to_html(&items)), items);
         assert!(to_html(&items).contains("file:///D:/Projects/My%20Folder"));
+    }
+
+    #[test]
+    fn adb_bookmarks_use_clean_urls_and_display_names() {
+        assert_eq!(
+            Bookmark::for_path(std::path::Path::new("adb://")),
+            Bookmark::Link { name: "ADB".into(), target: "adb://".into() }
+        );
+        assert_eq!(
+            Bookmark::for_path(std::path::Path::new("adb://SER1")),
+            Bookmark::Link { name: "sdcard".into(), target: "adb://SER1/sdcard".into() }
+        );
+        assert_eq!(
+            Bookmark::for_path(std::path::Path::new("adb://SER1/")),
+            Bookmark::Link { name: "SER1".into(), target: "adb://SER1/".into() }
+        );
     }
 }

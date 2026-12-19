@@ -623,7 +623,7 @@ pub mod ftp {
         s.starts_with("ftp://") || s.starts_with("ftps://")
     }
     pub fn is_remote(p: &Path) -> bool {
-        is_ftp(p) || crate::sftp::is_sftp(p)
+        is_ftp(p) || crate::sftp::is_sftp(p) || crate::adb::is_adb(p)
     }
     pub fn list(_url: &str) -> anyhow::Result<Vec<rf_core::Entry>> { anyhow::bail!("FTP not enabled yet") }
     pub fn download(_url: &str, _dest: &Path) -> anyhow::Result<()> { anyhow::bail!("FTP not enabled yet") }
@@ -1962,4 +1962,32 @@ pub mod remote {
     }
     pub fn upload(local: &Path, dir_url: &str) -> std::io::Result<()> { if is_sftp(dir_url) { sftp::upload(local, dir_url) } else { Err(unsupported()) } }
     pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> { if is_sftp(dir_url) { sftp::upload_tree(local, dir_url) } else { Err(unsupported()) } }
+}
+
+pub mod adb {
+    use std::path::{Path, PathBuf};
+
+    pub fn configure(_enabled: bool, _program: &str) {}
+    pub fn is_enabled() -> bool { false }
+    pub fn is_adb(p: &Path) -> bool { rf_core::adb::is_adb(p) }
+    pub fn is_adb_str(s: &str) -> bool { rf_core::adb::is_adb_str(s) }
+    pub fn list(_url: &str) -> std::io::Result<Vec<rf_core::Entry>> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "ADB is not implemented on Linux yet"))
+    }
+    pub fn download(_url: &str, _dest: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "ADB is not implemented on Linux yet"))
+    }
+    pub fn download_with_progress(
+        _url: &str,
+        _dest: &Path,
+        _is_cancelled: &dyn Fn() -> bool,
+        _on_progress: &mut dyn FnMut(u64, u64),
+    ) -> std::io::Result<rf_core::adb::DownloadOutcome> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "ADB is not implemented on Linux yet"))
+    }
+    pub fn temp_open_path(_raw: &str) -> std::io::Result<PathBuf> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "ADB is not implemented on Linux yet"))
+    }
+    pub fn cleanup_own_temp_dirs() {}
+    pub fn cleanup_stale_temp_dirs() {}
 }

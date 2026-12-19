@@ -3573,5 +3573,18 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    // ADB (issue 1677): English in both places, the Turkish is for the maintainer
+    ("Browse Android devices over ADB (adb://)", "Browse Android devices over ADB (adb://)"),
+    ("Lists and opens files on Android devices through the local ADB server (127.0.0.1:5037) at adb://. While off, rustyfiles never connects to ADB or starts adb. Starting adb leaves the ADB server running in the background after rustyfiles closes.", "Lists and opens files on Android devices through the local ADB server (127.0.0.1:5037) at adb://. While off, rustyfiles never connects to ADB or starts adb. Starting adb leaves the ADB server running in the background after rustyfiles closes."),
+    ("Automatic: adb on PATH (started only when needed)", "Automatic: adb on PATH (started only when needed)"),
+    ("Select ADB program", "Select ADB program"),
+    ("ADB program", "ADB program"),
+    ("ADB browsing is off. Turn it on in Settings › Advanced › Developer tools.", "ADB browsing is off. Turn it on in Settings › Advanced › Developer tools."),
+    ("Could not connect to the ADB server on 127.0.0.1:5037, and adb was not found. Start adb or choose adb.exe in Settings › Advanced › Developer tools.", "Could not connect to the ADB server on 127.0.0.1:5037, and adb was not found. Start adb or choose adb.exe in Settings › Advanced › Developer tools."),
+    ("Allow USB debugging on the Android device ({serial} is unauthorized)", "Allow USB debugging on the Android device ({serial} is unauthorized)"),
+    ("invalid ADB address", "invalid ADB address"),
+    ("This ADB folder is read-only for now", "This ADB folder is read-only for now"),
+    ("Copying and changing files over ADB come in a later version.", "Copying and changing files over ADB come in a later version."),
+    ("Properties are not shown for items on an ADB device yet.", "Properties are not shown for items on an ADB device yet."),
 ];
 

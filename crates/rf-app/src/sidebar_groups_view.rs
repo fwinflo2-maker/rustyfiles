@@ -48,7 +48,8 @@ impl Workspace {
                 let loc = Location::Path(path.clone());
                 let active = *cur == loc;
                 active_shown |= active;
-                let row = self.sidebar_item(("sb-grp-row", gi * 10_000 + j).into(), L::Folder, p.accent, title.clone(), loc, active, false, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+                let icon = if rf_win::adb::is_adb(path) { L::Usb } else { L::Folder };
+                let row = self.sidebar_item(("sb-grp-row", gi * 10_000 + j).into(), icon, p.accent, title.clone(), loc, active, false, None, p, cx, crate::icon_theme::FOLDER_NAMES);
                 col = col.child(self.group_row(gi * 10_000 + j, j, &g.name, path, title, row, p, cx));
             }
         }

@@ -1771,6 +1771,11 @@ pub struct Settings {
     /// Git status in the list (the column, the mark after a name, the commit columns) inside repositories (on). Off: no Git command
     /// is run for the list at all (Discussion 734: a Downloads folder inside a repository showed marks its owner never wanted).
     pub git_integration: bool,
+    /// Browse Android devices over the local ADB server (`127.0.0.1:5037`) at `adb://` (off by default, issue 1677).
+    /// While off, rustyfiles never connects to `127.0.0.1:5037` or starts `adb`.
+    pub adb_enabled: bool,
+    /// Optional `adb` executable used to start the local ADB server on demand when `adb_enabled` is on; empty: `adb` on the PATH.
+    pub adb_path: String,
 
     // ---- Advanced
     pub show_flatten: bool,
@@ -2519,6 +2524,8 @@ impl Default for Settings {
             text_editor_path: String::new(),
             git_path: String::new(),
             git_integration: true,
+            adb_enabled: false,
+            adb_path: String::new(),
             show_flatten: false,
             space_quicklook: false,
             quicklook_path: String::new(),
@@ -3250,6 +3257,7 @@ impl Settings {
         rf_win::openrules::set_open_alone(self.open_packaged_alone);
         rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile, argument_list(&self.terminal_arguments));
         rf_win::git_program::set(&self.git_path);
+        rf_win::adb::configure(self.adb_enabled, &self.adb_path);
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
         // (a text that is no colour is no colour: Windows' accent)
         rf_win::accent::set_override(rf_win::accent::parse_hex(&self.accent_color));

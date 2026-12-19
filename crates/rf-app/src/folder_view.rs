@@ -2390,6 +2390,12 @@ impl FolderView {
     /// "Bağlantıdan indir…": asks for a link (one on the clipboard is filled in) and downloads it into this folder with HyperDownload.
     pub fn download_from_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Location::Path(dir) = self.location().clone() else { return };
+        if rf_win::ftp::is_remote(&dir) {
+            if rf_win::adb::is_adb(&dir) {
+                crate::shell_view::adb_read_only_notice(cx);
+            }
+            return;
+        }
         crate::hyperdownload::ask_link(dir, window, cx);
     }
 
@@ -2440,6 +2446,7 @@ impl FolderView {
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
+            Location::Path(p) if rf_win::adb::is_adb(p) => L::Usb,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
             // the archive itself or a folder inside it (name check only: no disk access here, not even for a `.001` name)
             Location::Path(p) if crate::archive_view::is_browsable_path_by_name(p) => L::FileArchive,
@@ -2752,16 +2759,22 @@ impl FolderView {
         let d2 = dir.clone();
         let work = cx.background_spawn(async move {
             let mut v = Vec::new();
-            // a folder inside an archive is not on disk: its column lists the archive entries as the main list does (issue 3006:
-            // switching to the Columns layout inside an archive left the side columns empty and the files seemed to disappear)
-            match crate::archive_view::split(&d2) {
-                Some((archive, inner)) => {
-                    if crate::archive_view::password_gate(&archive).is_none() {
-                        v = crate::archive_view::list_inside(&archive, &inner).unwrap_or_default();
-                    }
+            if rf_win::ftp::is_remote(&d2) {
+                if let Ok(es) = list_remote(&d2.to_string_lossy()) {
+                    v = es;
                 }
-                None => {
-                    let _ = rf_win::list_dir(&d2, 4096, &|| false, &mut |b| v.extend(b));
+            } else {
+                // a folder inside an archive is not on disk: its column lists the archive entries as the main list does (issue 3006:
+                // switching to the Columns layout inside an archive left the side columns empty and the files seemed to disappear)
+                match crate::archive_view::split(&d2) {
+                    Some((archive, inner)) => {
+                        if crate::archive_view::password_gate(&archive).is_none() {
+                            v = crate::archive_view::list_inside(&archive, &inner).unwrap_or_default();
+                        }
+                    }
+                    None => {
+                        let _ = rf_win::list_dir(&d2, 4096, &|| false, &mut |b| v.extend(b));
+                    }
                 }
             }
             v.retain(|e| shown.accepts(e));
@@ -2930,7 +2943,12 @@ impl FolderView {
         if let Some(c) = &cur {
             self.col_root = Some(dirs.first().unwrap_or(c).clone());
         }
-        let next_dir = self.cursor_entry().filter(|&ei| self.entries[ei as usize].is_dir()).and_then(|ei| self.path_of(ei));
+        let next_dir = self
+            .cursor_entry()
+            .filter(|&ei| self.entries[ei as usize].is_dir())
+            .and_then(|ei| self.path_of(ei))
+            // `adb://SER` lists `/sdcard`; keep the cleaned folder URL so clicks in the next column target `/sdcard/<name>` (issue 1677).
+            .map(|p| if rf_win::adb::is_adb(&p) { rf_core::history::clean_path(&p) } else { p });
         for (d, _) in &ancestors {
             self.ensure_column(d.clone(), cx);
         }
@@ -3057,7 +3075,14 @@ impl FolderView {
     /// A drive that could not be read because BitLocker keeps it locked: Windows' own unlock window opens, as from Explorer, and
     /// the folder is read again once the drive is open (Discussion 711).
     fn offer_bitlocker_unlock(&mut self, cx: &mut Context<Self>) {
-        let Some(letter) = self.location().path().and_then(|p| p.to_str()).and_then(|p| p.chars().next()).filter(|c| c.is_ascii_alphabetic())
+        // Only local drive-letter paths (`X:...`) can be BitLocker-locked; remote URLs like `adb://` start with an ASCII letter too (issue 1677).
+        let Some(letter) = self
+            .location()
+            .path()
+            .filter(|p| !rf_win::ftp::is_remote(p))
+            .and_then(|p| p.to_str())
+            .and_then(|s| (s.as_bytes().get(1) == Some(&b':')).then(|| s.as_bytes()[0] as char))
+            .filter(|c| c.is_ascii_alphabetic())
         else {
             return;
         };
@@ -3144,7 +3169,7 @@ impl FolderView {
 
     fn refresh_git(&mut self, cx: &mut Context<Self>) {
         self.git_last = Some(Instant::now());
-        let Some(dir) = self.location().path().map(|p| p.to_path_buf()).filter(|_| !self.is_search() && cx.global::<crate::settings::Settings>().git_integration) else {
+        let Some(dir) = self.location().path().filter(|p| !rf_win::ftp::is_remote(p)).map(|p| p.to_path_buf()).filter(|_| !self.is_search() && cx.global::<crate::settings::Settings>().git_integration) else {
             self.git = None;
             return;
         };
@@ -3363,6 +3388,9 @@ impl FolderView {
     /// slow to answer cannot hold the window: until the answer comes the folders show under their real names.
     fn warm_labels(&self, cx: &mut Context<Self>) {
         let (Location::Path(path) | Location::Search { root: path, .. }) = self.location() else { return };
+        if rf_win::ftp::is_remote(path) {
+            return;
+        }
         let paths = crate::nav_touch::label_paths(path);
         if paths.iter().all(|p| rf_win::localized::is_known(p)) {
             return;
@@ -3536,7 +3564,7 @@ impl FolderView {
         }
         let Some(path) = self.location().path().map(|p| p.to_path_buf()) else { return };
         if rf_win::ftp::is_remote(&path) {
-            return; // no change notifications over FTP; F5 refreshes
+            return; // no change notifications over remote URLs; F5 refreshes
         }
         let (tx, mut rx) = mpsc::unbounded::<Option<Vec<(String, Option<Entry>)>>>();
         // a plain folder is patched with what changed; inside an archive it is listed again
@@ -3865,12 +3893,13 @@ impl FolderView {
         let generation = self.generation;
         let cancel = self.cancel.clone();
         let (tx, mut rx) = mpsc::unbounded::<Msg>();
-        if rf_win::ftp::is_ftp(&path) {
+        if !self.is_search() && rf_win::ftp::is_remote(&path) {
+            // (for SFTP, an error may be a question for the user: the server's key, or a password; see the Done below)
             let url = path.to_string_lossy().into_owned();
             std::thread::Builder::new()
-                .name("rf-ftp".into())
+                .name("rf-remote".into())
                 .spawn(move || {
-                    let r = rf_win::ftp::list(&url).map(|es| {
+                    let r = list_remote(&url).map(|es| {
                         let n = es.len();
                         let _ = tx.unbounded_send(Msg::Batch(es));
                         n
@@ -3878,21 +3907,7 @@ impl FolderView {
                     let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
                 })
                 .ok();
-        } else if rf_win::sftp::is_sftp(&path) {
-            // (an error may be a question for the user: the server's key, or a password; see the Done below)
-            let url = path.to_string_lossy().into_owned();
-            std::thread::Builder::new()
-                .name("rf-sftp-list".into())
-                .spawn(move || {
-                    let r = rf_win::sftp::list(&url).map(|es| {
-                        let n = es.len();
-                        let _ = tx.unbounded_send(Msg::Batch(es));
-                        n
-                    });
-                    let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
-                })
-                .ok();
-        } else if let Some(server) = rf_win::network::server_root(&path) {
+        } else if !self.is_search() && let Some(server) = rf_win::network::server_root(&path) {
             std::thread::Builder::new()
                 .name("rf-shares".into())
                 .spawn(move || {
@@ -3909,6 +3924,13 @@ impl FolderView {
                 })
                 .ok();
         } else if let Location::Search { root, query } = self.location().clone() {
+            // Recursive search on remote URLs (`adb://`, `ftp://`) is not supported yet; finish cleanly instead of
+            // listing the folder unfiltered or waiting on Windows Search / local disk walks (issue 1677).
+            if rf_win::ftp::is_remote(&root) {
+                self.loading = false;
+                cx.notify();
+                return;
+            }
             let include_hidden = self.filter.show_hidden;
             let use_index = cx.global::<crate::settings::Settings>().search_index;
             let max_results = cx.global::<crate::settings::Settings>().search_max_results.max(1);
@@ -4656,7 +4678,7 @@ impl FolderView {
     fn read_windows_tags(&mut self, cx: &mut Context<Self>) {
         const READ_ONLY: u32 = 0x1;
         const SYSTEM: u32 = 0x4;
-        if self.group != GroupBy::Tag {
+        if self.group != GroupBy::Tag || self.location().path().is_some_and(rf_win::ftp::is_remote) {
             return;
         }
         let dirs: Vec<PathBuf> = (0..self.entries.len() as u32)
@@ -6292,7 +6314,7 @@ impl FolderView {
         // (a folder's size for a card, and for a tile with the size line on)
         let card_dir_size: Option<String> = ((style == GridStyle::Cards || (style == GridStyle::Tiles && crate::settings::tile_size_line()))
             && self.entries[ei as usize].is_dir()
-            && !self.location().path().is_some_and(crate::archive_view::is_browsable_path))
+            && !self.location().path().is_some_and(|p| crate::archive_view::is_browsable_path(p) || rf_win::ftp::is_remote(p)))
         .then(|| self.path_of(ei))
         .flatten()
         .and_then(|path| {
@@ -7275,7 +7297,7 @@ impl FolderView {
     /// the folder that was clicked looked chosen while Delete took the first item inside it. The columns keep their places
     /// (`column_ancestors`) and the list starts where that column was scrolled to, so the item stays under the pointer.
     fn pick_in_column(&mut self, dir: PathBuf, name: String, is_dir: bool, cx: &mut Context<Self>) {
-        self.col_pick = Some(ColPick { target: dir.join(&name), is_dir, at: Instant::now() });
+        self.col_pick = Some(ColPick { target: join_child(&dir, &name), is_dir, at: Instant::now() });
         self.first_click = None;
         self.col_carry = self.col_scrolls.get(&dir).map(|h| h.0.borrow().base_handle.offset().y);
         self.set_reselect(name);
@@ -7295,7 +7317,7 @@ impl FolderView {
             self.clear_reselect();
             self.col_carry = None;
             self.navigate(Location::Path(pick.target), cx);
-        } else if !is_lnk(&pick.target) {
+        } else if rf_win::ftp::is_remote(&pick.target) || !is_lnk(&pick.target) {
             // The first click made this column current. Photos needs its order just as in the main list (issue 2098).
             open_in_background_sorted(pick.target, self.sort.key, self.sort.dir == SortDir::Asc, cx);
         } else {
@@ -7313,7 +7335,7 @@ impl FolderView {
         } else if hand_cursor(cx.global::<crate::settings::Settings>().single_click, is_dir) {
             // Settings → "Open items with a single click": a folder opens, as it does in the list
             self.col_pick = None;
-            self.navigate(Location::Path(dir.join(name)), cx);
+            self.navigate(Location::Path(join_child(&dir, &name)), cx);
         } else {
             self.pick_in_column(dir, name, is_dir, cx);
         }
@@ -7775,7 +7797,7 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.type_to_search, s.type_to_filter)
         };
-        let in_shell = matches!(self.location(), Location::Shell { .. });
+        let in_shell = matches!(self.location(), Location::Shell { .. }) || self.location().path().is_some_and(rf_win::ftp::is_remote);
         if !ch.is_empty()
             && let Some(search) = typing_starts_search(to_search, to_filter, self.location().path().is_some(), in_shell, self.picking)
         {
@@ -8012,7 +8034,7 @@ impl FolderView {
         if self.sort.key != SortKey::Size || !(self.folder_sizes_here(cx) || cx.global::<crate::settings::Settings>().folder_sizes_everything) {
             return;
         }
-        if self.location().path().is_some_and(crate::archive_view::is_browsable_path) {
+        if self.location().path().is_some_and(|p| crate::archive_view::is_browsable_path(p) || rf_win::ftp::is_remote(p)) {
             return;
         }
         let dirs: Vec<PathBuf> = (0..self.entries.len()).filter(|&i| self.entries[i].is_dir()).filter_map(|i| self.path_of(i as u32)).collect();
@@ -8027,13 +8049,17 @@ impl FolderView {
         cx.global::<crate::settings::Settings>().calculate_folder_sizes && self.sizes_allowed_on_this_place(cx)
     }
 
-    /// The network half of `folder_sizes_here`: false on a network drive with "folder sizes on network" off.
+    /// The network half of `folder_sizes_here`: false on a network drive with "folder sizes on network" off, and never on remote URLs
+    /// whose items Win32 cannot walk (issue 1677).
     fn sizes_allowed_on_this_place(&self, cx: &App) -> bool {
+        let Some(dir) = self.location().path() else { return true };
+        if rf_win::ftp::is_remote(dir) {
+            return false;
+        }
         let s = cx.global::<crate::settings::Settings>();
         if s.folder_sizes_on_network {
             return true;
         }
-        let Some(dir) = self.location().path() else { return true };
         let mut memo = self.net_place.borrow_mut();
         match &*memo {
             Some((d, net)) if d.as_path() == dir => !*net,
@@ -8232,7 +8258,7 @@ impl FolderView {
                 return Some(renamed);
             }
         }
-        Some(dir.join(name))
+        Some(join_child(dir, name))
     }
 
     pub(crate) fn places_pinned_paths(&self, cx: &App) -> Vec<PathBuf> {
@@ -8852,6 +8878,7 @@ impl FolderView {
         // somewhere opened as a folder instead)
         let browse = !e.is_dir()
             && !self.picking
+            && !rf_win::ftp::is_remote(&path)
             && cx.global::<crate::settings::Settings>().browse_archives
             && crate::archive_view::is_browsable(first.as_deref().unwrap_or(&path))
             && !crate::archive_view::runs_as_program(&path);
@@ -8870,7 +8897,7 @@ impl FolderView {
             } else {
                 self.navigate(Location::Path(path), cx);
             }
-        } else if !self.picking && is_library_file(&path) {
+        } else if !self.picking && !rf_win::ftp::is_remote(&path) && is_library_file(&path) {
             // A `.library-ms` file listed in a folder (the Libraries folder under AppData opened by hand) opens as the library, here
             // (issue 3280: it went to the shell, which opens Windows' own window, and with the sidebar's libraries off nothing here did).
             let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -8880,12 +8907,12 @@ impl FolderView {
             } else {
                 self.navigate(at, cx);
             }
-        } else if self.picking && is_lnk(&path) {
+        } else if self.picking && !rf_win::ftp::is_remote(&path) && is_lnk(&path) {
             // a shortcut to a folder opens the folder in the dialog, one to a file is picked as before (issue 1298)
             self.open_shortcut(path, cx);
         } else if self.picking {
             cx.emit(FolderEvent::Picked(vec![path]));
-        } else if is_lnk(&path) {
+        } else if !rf_win::ftp::is_remote(&path) && is_lnk(&path) {
             self.open_shortcut(path, cx);
         } else if crate::workspace::opens_in_look(&path, cx) {
             // Settings → DirectLook → "Open pictures in DirectLook": the picture shows in the preview window instead of going to
@@ -8962,8 +8989,8 @@ impl FolderView {
                             // extracted together, one Status Center entry
                             in_archive.push(p);
                         } else if rf_win::ftp::is_remote(&p) {
-                            // (an SFTP item is refused there with the read-only notice; given to the shell, its address would open
-                            // whatever program claims sftp:// links)
+                            // (a remote item downloads to a temp copy instead of being handed to the shell, which would open
+                            // whatever program claims its URI scheme)
                             open_in_background(p, cx);
                         } else {
                             plain.push(p);
@@ -9669,8 +9696,8 @@ impl FolderView {
         let a11y = window.is_a11y_active();
         // (with the style "column" the age has a column of its own and the rows stay plain)
         let heat_now = (prefs.heatmap && !heat_column(prefs)).then(now_ms);
-        // folders inside an archive have no size of their own to measure
-        let measurable = !self.location().path().is_some_and(crate::archive_view::is_browsable_path);
+        // folders inside an archive or on a remote share/device have no local size to walk
+        let measurable = !self.location().path().is_some_and(|p| crate::archive_view::is_browsable_path(p) || rf_win::ftp::is_remote(p));
         let folder_sizes = self.folder_sizes_here(cx) || prefs.folder_sizes_everything;
         let on_disk = prefs.folder_size_on_disk;
         let vis = self.visible_cols(cx);
@@ -10964,7 +10991,9 @@ impl FolderView {
             let menu_path = f.path.clone();
             // the sidebar asks the shell for every pinned folder when its "Windows icons" switch is on, so a folder given a Windows
             // icon (imageres.dll, shell32.dll) showed it there and a drawn glyph here (Discord, 2026-12-16: "Different icons in sidebar and quick access")
-            let shell_icon = if windows_file_explorer_theme || sidebar_windows_icons {
+            let shell_icon = if rf_win::ftp::is_remote(&path) {
+                None
+            } else if windows_file_explorer_theme || sidebar_windows_icons {
                 self.images.update(cx, |images, cx| {
                     images.shell_icon_ui(&path.to_string_lossy(), 28, cx)
                 })
@@ -12578,14 +12607,33 @@ const COL_ANCESTORS_MOST: usize = 6;
 /// root, the two folders above the list's.
 fn column_ancestors(cur: &Path, root: Option<&Path>) -> Vec<PathBuf> {
     // (the parent first)
-    let chain: Vec<&Path> = cur.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).collect();
+    let chain: Vec<PathBuf> = if rf_core::adb::is_adb(cur) {
+        let mut out = Vec::new();
+        let mut cursor = cur.to_string_lossy().into_owned();
+        while let Some(Some(parent)) = rf_core::adb::adb_parent_url(&cursor) {
+            out.push(PathBuf::from(&parent));
+            cursor = parent;
+        }
+        out
+    } else {
+        cur.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).collect()
+    };
     let usual = chain.len().min(2);
     let keep = match root {
         Some(r) if r == cur => 0,
-        Some(r) => chain.iter().position(|p| *p == r).filter(|&i| i < COL_ANCESTORS_MOST).map_or(usual, |i| i + 1),
+        Some(r) => chain.iter().position(|p| p.as_path() == r).filter(|&i| i < COL_ANCESTORS_MOST).map_or(usual, |i| i + 1),
         None => usual,
     };
-    chain[..keep].iter().rev().map(|p| p.to_path_buf()).collect()
+    chain[..keep].iter().rev().cloned().collect()
+}
+
+/// Joins `name` onto `dir`, keeping forward slashes for `adb://` URLs instead of Windows backslashes (issue 1677).
+fn join_child(dir: &Path, name: &str) -> PathBuf {
+    if rf_win::adb::is_adb(dir) {
+        let s = dir.to_string_lossy();
+        return PathBuf::from(if s.ends_with('/') { format!("{s}{name}") } else { format!("{s}/{name}") });
+    }
+    dir.join(name)
 }
 
 /// A read-only column (ancestor or next folder) in the columns view.
@@ -12635,7 +12683,7 @@ fn static_column(
                         let shell_icon = view.update(cx, |v, cx| v.images.update(cx, |c, cx| c.row_picture(&dir, e, previews, cx)));
                         let on = highlight.as_deref() == Some(&*e.name);
                         let cat = view.update(cx, |v, cx| v.images.update(cx, |c, cx| c.entry_category(&dir, e, cx)));
-                        let target = dir.join(&*e.name);
+                        let target = join_child(&dir, &e.name);
                         let drop_path = target.clone();
                         let is_dir = e.is_dir();
                         let view = view.clone();
@@ -12970,12 +13018,112 @@ pub(crate) fn open_in_background(path: PathBuf, cx: &mut App) {
     open_in_background_sorted(path, SortKey::Name, true, cx)
 }
 
+/// Lists a remote folder (`adb://`, `sftp://`, or `ftp://`) off the UI thread (issue 1677).
+pub(crate) fn list_remote(url: &str) -> anyhow::Result<Vec<Entry>> {
+    if rf_win::adb::is_adb_str(url) {
+        rf_win::adb::list(url).map_err(Into::into)
+    } else if rf_win::sftp::is_sftp(std::path::Path::new(url)) {
+        rf_win::sftp::list(url).map_err(Into::into)
+    } else {
+        rf_win::ftp::list(url).map_err(Into::into)
+    }
+}
+
+/// Maps an ADB download's `(done, total)` byte report to `(done, shown_total, permille)` for Status Center.
+/// Returns `None` when `total == 0` (e.g. SYNC v1 symlink downloads where `STAT` uses `lstat`).
+/// Keeps `permille` below 1000 while chunks arrive so `status_center` preserves its 50 ms throttle even if
+/// a file grows or SYNC v1 wraps >= 4 GiB (issue 1677).
+fn adb_progress_step(done: u64, total: u64) -> Option<(u64, u64, u32)> {
+    if total == 0 {
+        return None;
+    }
+    let shown_total = done.max(total);
+    let permille = ((u128::from(done.min(total)) * 1000 / u128::from(total)) as u32).min(999);
+    Some((done, shown_total, permille))
+}
+
 /// [`open_in_background`] for a file of a list sorted this way: an app that walks the file's folder (Photos) walks it in this order.
 pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: bool, cx: &mut App) {
     // (the name test first: it costs nothing, and `exists` on a place that has to wake up holds the UI thread)
     if !rf_win::ftp::is_remote(&path) && crate::nav_touch::may_hold_archive(&path) && !path.exists() && crate::archive_view::split(&path).is_some() {
         // an item inside an archive: extract just it (Status Center), open the real file
         crate::archive_view::open_items(cx, vec![path]);
+        return;
+    }
+    // ADB: download through Status Center so large files report byte progress, can be cancelled,
+    // and an unplug mid-download surfaces the error (issue 1677).
+    if rf_win::adb::is_adb(&path) {
+        let raw = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = format!("{} {raw}", t!("Aç"));
+        crate::status_center::start(cx, title, move |t| {
+            let local = rf_win::adb::temp_open_path(&raw)?;
+            let cancel = t.cancel.clone();
+            let mut reported_name = false;
+            let outcome = rf_win::adb::download_with_progress(
+                &path.to_string_lossy(),
+                &local,
+                &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
+                &mut |done, total| {
+                    while t.paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                    let current = if !reported_name {
+                        reported_name = true;
+                        Some(raw.clone())
+                    } else {
+                        None
+                    };
+                    if let Some((shown_done, shown_total, permille)) = adb_progress_step(done, total) {
+                        t.bytes.set(shown_done, shown_total);
+                        (t.on_progress)(1000, permille, current);
+                    } else {
+                        if done > 0 {
+                            t.bytes.set(done, 0);
+                        }
+                        if current.is_some() {
+                            (t.on_progress)(0, 0, current);
+                        }
+                    }
+                },
+            );
+            match outcome {
+                Ok(rf_core::adb::DownloadOutcome::Completed(written)) => {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        if let Some(parent) = local.parent() {
+                            let _ = std::fs::remove_dir_all(parent);
+                        }
+                        return Ok(false);
+                    }
+                    if written > 0 {
+                        t.bytes.set(written, written);
+                    }
+                    if let Err(e) = rf_win::openrules::open_in_order(&local, key, ascending) {
+                        if let Some(parent) = local.parent() {
+                            let _ = std::fs::remove_dir_all(parent);
+                        }
+                        return Err(e.into());
+                    }
+                    Ok(true)
+                }
+                Ok(rf_core::adb::DownloadOutcome::Cancelled) => {
+                    if let Some(parent) = local.parent() {
+                        let _ = std::fs::remove_dir_all(parent);
+                    }
+                    Ok(false)
+                }
+                Err(e) => {
+                    if let Some(parent) = local.parent() {
+                        let _ = std::fs::remove_dir_all(parent);
+                    }
+                    Err(e.into())
+                }
+            }
+        });
         return;
     }
     std::thread::spawn(move || {
@@ -13286,6 +13434,9 @@ impl Render for FolderView {
                 }
             }))
             .on_action(cx.listener(|this, _: &RenameItem, window, cx| {
+                if this.shell_read_only(cx) {
+                    return;
+                }
                 if this.selected.len() > 1 {
                     // in place, when the setting says so and it can be (issue 435); the bulk rename window otherwise
                     let in_place = cx.global::<crate::settings::Settings>().rename_several_in_place;
@@ -13313,6 +13464,13 @@ impl Render for FolderView {
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom(1, cx)))
             .on_action(cx.listener(|this, _: &AddToShelf, _, cx| {
                 let paths = this.selection_paths();
+                if paths.iter().any(|p| rf_win::adb::is_adb(p)) {
+                    crate::shell_view::adb_read_only_notice(cx);
+                    return;
+                }
+                if paths.iter().any(|p| rf_win::ftp::is_remote(p)) {
+                    return;
+                }
                 if !paths.is_empty() {
                     cx.emit(FolderEvent::AddToShelf(paths));
                 }
@@ -14121,6 +14279,34 @@ mod column_tests {
         assert_eq!(dirs("C:/1/2/3/4/5/6", Some("C:/")).len(), 6);
         assert_eq!(dirs("C:/1/2/3/4/5/6/7", Some("C:/")), paths(&["C:/1/2/3/4/5", "C:/1/2/3/4/5/6"]));
     }
+
+    #[test]
+    fn adb_column_ancestors_walk_valid_urls() {
+        assert_eq!(dirs("adb://SER/sdcard/DCIM", None), paths(&["adb://SER/", "adb://SER/sdcard"]));
+        assert_eq!(dirs("adb://SER/sdcard", None), paths(&["adb://", "adb://SER/"]));
+        assert_eq!(dirs("adb://SER/", None), paths(&["adb://"]));
+        assert_eq!(dirs("adb://", None), paths(&[]));
+        assert_eq!(dirs("adb://SER/sdcard/DCIM", Some("adb://")), paths(&["adb://", "adb://SER/", "adb://SER/sdcard"]));
+        assert_eq!(super::join_child(Path::new("adb://"), "SER"), PathBuf::from("adb://SER"));
+        assert_eq!(super::join_child(Path::new("adb://SER/"), "sdcard"), PathBuf::from("adb://SER/sdcard"));
+        assert_eq!(super::join_child(Path::new("adb://SER/sdcard"), "DCIM"), PathBuf::from("adb://SER/sdcard/DCIM"));
+    }
+
+    #[test]
+    fn remote_files_are_not_valid_drop_handlers_and_adb_progress_handles_unknown_and_growing_totals() {
+        let local = vec![PathBuf::from(r"C:\Temp\doc.txt")];
+        assert!(!super::valid_item_drop(&local, Path::new("adb://SER/sdcard/tool.exe"), false));
+        assert!(!super::valid_item_drop(&local, Path::new("ftp://example.com/run.bat"), false));
+        assert!(!super::valid_item_drop(&local, Path::new("sftp://example.com/app.lnk"), false));
+        assert!(super::valid_item_drop(&local, Path::new(r"C:\Tools\app.exe"), false));
+        assert!(super::valid_item_drop(&local, Path::new("adb://SER/sdcard/DCIM"), true));
+
+        assert_eq!(super::adb_progress_step(0, 0), None);
+        assert_eq!(super::adb_progress_step(32_768, 0), None);
+        assert_eq!(super::adb_progress_step(500, 1000), Some((500, 1000, 500)));
+        assert_eq!(super::adb_progress_step(1000, 1000), Some((1000, 1000, 999)));
+        assert_eq!(super::adb_progress_step(5_000_000_000, 1_000_000_000), Some((5_000_000_000, 5_000_000_000, 999)));
+    }
 }
 
 #[cfg(test)]
@@ -14468,6 +14654,9 @@ mod same_type_tests {
 /// `spring`: the view that opens the folder when files rest on it (`spring_load`, Settings); `None` where a folder row is not a place
 /// to go to (the Miller columns, where a folder is a selection of its column).
 fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palette, spring: Option<WeakEntity<FolderView>>) -> Stateful<Div> {
+    if !is_dir && rf_win::ftp::is_remote(&target) {
+        return row;
+    }
     let program = !is_dir && crate::program_launch::accepts_program(&target);
     if !is_dir && !program && !crate::program_launch::takes_drops(&target) {
         return row;
@@ -14524,7 +14713,7 @@ fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) 
     !sources.is_empty() && if is_dir {
         !rf_win::dnd::is_invalid_drop(sources, target)
     } else {
-        !sources.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
+        !rf_win::ftp::is_remote(target) && !sources.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
     }
 }
 
