@@ -102,3 +102,19 @@ jobs:
           shared-key: linux-app
       - name: Check rf-app
         run: cargo check --locked -p rf-app --target x86_64-unknown-linux-gnu
+
+  # Issue 3141: prints crate count and duplicate versions against the PR base branch so dependency growth is visible.
+  deps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Dependency report
+        shell: bash
+        run: |
+          if [ -n "${{ github.base_ref }}" ]; then
+            python3 scripts/deps_report.py --base "origin/${{ github.base_ref }}"
+          else
+            python3 scripts/deps_report.py
+          fi
