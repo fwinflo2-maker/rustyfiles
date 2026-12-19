@@ -276,7 +276,7 @@ pub mod apps {
         Direct::Nothing
     }
     pub fn direct_way_of(_app: &App) -> Direct { Direct::Nothing }
-    pub fn launch_directly_for_probe(_app: &App) -> anyhow::Result<()> { anyhow::bail!("not implemented on Linux yet") }
+    pub fn launch_directly_for_probe(app: &App) -> anyhow::Result<()> { launch(app) }
 
     /// The folders applications' `.desktop` entries are read from: the user's first, then the system's (XDG Base Directory).
     fn data_dirs() -> Vec<PathBuf> {
@@ -1253,7 +1253,28 @@ pub mod fileactions {
         if worked { Ok(()) } else { Err(first_error.unwrap_or_else(|| anyhow::anyhow!("the wallpaper was not set"))) }
     }
 
-    pub fn install_font_for_user(_path: &Path) -> anyhow::Result<PathBuf> { anyhow::bail!("not implemented on Linux yet") }
+    /// Installs a font for the current user: copies it into the XDG user fonts folder
+    /// (`$XDG_DATA_HOME/fonts`, usually `~/.local/share/fonts`) and refreshes fontconfig when
+    /// `fc-cache` is available. Returns where the font was put.
+    pub fn install_font_for_user(path: &Path) -> anyhow::Result<PathBuf> {
+        anyhow::ensure!(path.is_file(), "{} is not a font file", path.display());
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+            .ok_or_else(|| anyhow::anyhow!("neither XDG_DATA_HOME nor HOME is set"))?;
+        let dir = base.join("fonts");
+        std::fs::create_dir_all(&dir)?;
+        let name = path.file_name().ok_or_else(|| anyhow::anyhow!("invalid file name"))?;
+        let dest = dir.join(name);
+        if !dest.exists() {
+            std::fs::copy(path, &dest)?;
+        }
+        if crate::on_path("fc-cache") {
+            let _ = std::process::Command::new("fc-cache").arg("-f").arg(&dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        }
+        Ok(dest)
+    }
 
     #[cfg(test)]
     mod wallpaper_tests {
@@ -1465,8 +1486,11 @@ pub mod fileops {
     }
 
     pub fn set_dialog_owner(_hwnd: isize) {}
-    pub fn shell_copy(_sources: &[PathBuf], _dest_dir: &Path, _flags: u32) -> anyhow::Result<()> {
-        anyhow::bail!("not implemented on Linux yet")
+    pub fn shell_copy(sources: &[PathBuf], dest_dir: &Path, _flags: u32) -> anyhow::Result<()> {
+        anyhow::ensure!(dest_dir.is_dir(), "{} is not a folder", dest_dir.display());
+        let tracker = quiet();
+        crate::ops::transfer(Transfer::Copy, sources, dest_dir, &tracker)?;
+        Ok(())
     }
     fn quiet() -> Tracker { Tracker::new(Box::new(|_, _, _| {}), Arc::new(AtomicBool::new(false))) }
     pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path) -> anyhow::Result<bool> {
@@ -1562,8 +1586,11 @@ pub mod fileops {
         std::fs::create_dir(&p)?;
         Ok(p)
     }
-    pub fn new_folder_in_shell(_parsing: &str, _name: &str) -> anyhow::Result<bool> {
-        anyhow::bail!("shell folders are not implemented on Linux yet")
+    pub fn new_folder_in_shell(parsing: &str, name: &str) -> anyhow::Result<bool> {
+        let dir = Path::new(parsing);
+        anyhow::ensure!(dir.is_dir(), "{} is not a folder", dir.display());
+        new_folder(dir, name)?;
+        Ok(true)
     }
     pub fn new_text_file(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
         let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
@@ -3676,7 +3703,10 @@ pub mod look {
     }
 
     pub mod decode {
+        use std::io::{Cursor, Read, Seek, SeekFrom};
         use std::path::Path;
+        use anyhow::{Context, anyhow};
+        use image::{AnimationDecoder, DynamicImage, ImageDecoder, RgbaImage};
         use crate::thumbs::Bgra;
 
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3697,24 +3727,629 @@ pub mod look {
             pub height: u32,
         }
 
-        pub fn is_raw(_ext: &str) -> bool { false }
-        pub fn decode_raw_preview(_path: &Path, _max_side: u32) -> Option<Decoded> { None }
-        pub fn dimensions(_path: &Path) -> Option<(u32, u32)> { None }
-        pub fn decode_full(_path: &Path, _max_side: u32) -> anyhow::Result<Decoded> {
-            anyhow::bail!("image decode not implemented on Linux yet")
+        const RAW_EXTENSIONS: &[&str] =
+            &["arw", "cr2", "cr3", "crw", "dng", "erf", "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f"];
+
+        pub fn is_raw(ext: &str) -> bool {
+            RAW_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
         }
-        pub fn decode_picture(_path: &Path, _max_side: u32) -> anyhow::Result<Decoded> {
-            anyhow::bail!("image decode not implemented on Linux yet")
+
+        fn to_bgra(img: RgbaImage) -> Bgra {
+            let (width, height) = img.dimensions();
+            let mut data = img.into_raw();
+            for px in data.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            Bgra { width, height, data }
         }
-        pub fn decode_raw_detail(
-            _path: &Path,
-            _max_side: u32,
-            _preview_orientation: u8,
-            _preview_size: (u32, u32),
+
+        fn fit(w: u32, h: u32, max_side: u32) -> (u32, u32) {
+            let m = w.max(h);
+            if m <= max_side || m == 0 {
+                return (w, h);
+            }
+            let s = max_side as f64 / m as f64;
+            (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1))
+        }
+
+        fn shrink(img: RgbaImage, max_side: u32) -> RgbaImage {
+            let (w, h) = img.dimensions();
+            let (nw, nh) = fit(w, h, max_side);
+            if (nw, nh) == (w, h) { img } else { image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle) }
+        }
+
+        fn orient(img: DynamicImage, o: u8) -> DynamicImage {
+            match o {
+                2 => img.fliph(),
+                3 => img.rotate180(),
+                4 => img.flipv(),
+                5 => img.rotate90().fliph(),
+                6 => img.rotate90(),
+                7 => img.rotate270().fliph(),
+                8 => img.rotate270(),
+                _ => img,
+            }
+        }
+
+        /// The fields we know how to name in an EXIF note, keyed by TIFF tag.
+        fn tag_name(tag: u16) -> Option<&'static str> {
+            Some(match tag {
+                0x010e => "ImageDescription",
+                0x010f => "Make",
+                0x0110 => "Model",
+                0x0112 => "Orientation",
+                0x011a => "XResolution",
+                0x011b => "YResolution",
+                0x0128 => "ResolutionUnit",
+                0x0131 => "Software",
+                0x0132 => "DateTime",
+                0x013b => "Artist",
+                0x8298 => "Copyright",
+                0x829a => "ExposureTime",
+                0x829d => "FNumber",
+                0x8822 => "ExposureProgram",
+                0x8827 => "ISOSpeedRatings",
+                0x9000 => "ExifVersion",
+                0x9003 => "DateTimeOriginal",
+                0x9004 => "DateTimeDigitized",
+                0x9201 => "ShutterSpeedValue",
+                0x9202 => "ApertureValue",
+                0x9204 => "ExposureBiasValue",
+                0x9207 => "MeteringMode",
+                0x9208 => "LightSource",
+                0x9209 => "Flash",
+                0x920a => "FocalLength",
+                0x9286 => "UserComment",
+                0xa001 => "ColorSpace",
+                0xa002 => "PixelXDimension",
+                0xa003 => "PixelYDimension",
+                0xa405 => "FocalLengthIn35mmFilm",
+                0xa434 => "LensModel",
+                _ => return None,
+            })
+        }
+
+        struct Tiff<'a> {
+            d: &'a [u8],
+            little: bool,
+        }
+
+        impl Tiff<'_> {
+            fn u16(&self, at: usize) -> Option<u16> {
+                let b: [u8; 2] = self.d.get(at..at.checked_add(2)?)?.try_into().ok()?;
+                Some(if self.little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) })
+            }
+            fn u32(&self, at: usize) -> Option<u32> {
+                let b: [u8; 4] = self.d.get(at..at.checked_add(4)?)?.try_into().ok()?;
+                Some(if self.little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) })
+            }
+            fn entry(&self, ifd: usize, index: usize) -> Option<usize> {
+                let n = self.u16(ifd)? as usize;
+                (index < n).then(|| ifd + 2 + index * 12)
+            }
+            fn value_bytes(&self, e: usize, kind: u16, count: usize) -> Option<&[u8]> {
+                let size: usize = match kind {
+                    1 | 2 | 6 | 7 => 1,
+                    3 | 8 => 2,
+                    4 | 9 | 11 | 13 => 4,
+                    5 | 10 | 12 => 8,
+                    _ => return None,
+                };
+                let len = size.checked_mul(count)?;
+                if len <= 4 {
+                    self.d.get(e + 8..e + 8 + len)
+                } else {
+                    let at = self.u32(e + 8)? as usize;
+                    self.d.get(at..at.checked_add(len)?)
+                }
+            }
+            fn value(&self, e: usize, kind: u16, count: usize) -> Option<String> {
+                let b = self.value_bytes(e, kind, count)?;
+                let first = |n: usize| b.get(..n);
+                match kind {
+                    2 => {
+                        let s = String::from_utf8_lossy(b).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
+                        (!s.is_empty()).then_some(s)
+                    }
+                    3 => {
+                        let v = if self.little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
+                        Some(v.to_string())
+                    }
+                    4 | 13 => {
+                        let v = if self.little { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) };
+                        Some(v.to_string())
+                    }
+                    5 | 10 => {
+                        let (n, d) = if kind == 5 {
+                            let n = if self.little { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) };
+                            let d = if self.little { u32::from_le_bytes([b[4], b[5], b[6], b[7]]) } else { u32::from_be_bytes([b[4], b[5], b[6], b[7]]) };
+                            (n as i64, d as i64)
+                        } else {
+                            let n = if self.little { i32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { i32::from_be_bytes([b[0], b[1], b[2], b[3]]) };
+                            let d = if self.little { i32::from_le_bytes([b[4], b[5], b[6], b[7]]) } else { i32::from_be_bytes([b[4], b[5], b[6], b[7]]) };
+                            (n as i64, d as i64)
+                        };
+                        if d == 0 {
+                            None
+                        } else if d == 1 {
+                            Some(n.to_string())
+                        } else {
+                            Some(format!("{}", n as f64 / d as f64))
+                        }
+                    }
+                    7 => {
+                        let s = String::from_utf8_lossy(b).trim_matches('\0').to_string();
+                        (!s.is_empty()).then_some(s)
+                    }
+                    1 => Some(b[0].to_string()),
+                    6 => Some((b[0] as i8).to_string()),
+                    8 => {
+                        let v = if self.little { i16::from_le_bytes([b[0], b[1]]) } else { i16::from_be_bytes([b[0], b[1]]) };
+                        Some(v.to_string())
+                    }
+                    9 => {
+                        let v = if self.little { i32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { i32::from_be_bytes([b[0], b[1], b[2], b[3]]) };
+                        Some(v.to_string())
+                    }
+                    11 => {
+                        let v = if self.little { f32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { f32::from_be_bytes([b[0], b[1], b[2], b[3]]) };
+                        Some(format!("{v}"))
+                    }
+                    12 => {
+                        let v = if self.little { f64::from_le_bytes(b[..8].try_into().ok()?) } else { f64::from_be_bytes(b[..8].try_into().ok()?) };
+                        Some(format!("{v}"))
+                    }
+                    _ => None,
+                }
+            }
+            fn field(&self, ifd: usize, tag: u16) -> Option<(usize, u16, usize)> {
+                let n = self.u16(ifd)? as usize;
+                for i in 0..n {
+                    let e = ifd + 2 + i * 12;
+                    if self.u16(e)? == tag {
+                        return Some((e, self.u16(e + 2)?, self.u32(e + 4)? as usize));
+                    }
+                }
+                None
+            }
+        }
+
+        fn exif_fields(raw: &[u8], default_orientation: u8) -> (u8, Vec<(String, String)>) {
+            let raw = raw.strip_prefix(b"Exif\0\0").unwrap_or(raw);
+            let little = match raw.get(..4) {
+                Some(b"II*\0") => true,
+                Some(b"MM\0*") => false,
+                _ => return (default_orientation, Vec::new()),
+            };
+            let t = Tiff { d: raw, little };
+            let Some(ifd0) = t.u32(4).map(|v| v as usize) else { return (default_orientation, Vec::new()) };
+            let mut orientation = default_orientation;
+            let mut fields = Vec::new();
+            let read_ifd = |ifd: usize, fields: &mut Vec<(String, String)>, orientation: &mut u8| {
+                let Some(n) = t.u16(ifd).map(|v| v as usize) else { return };
+                for i in 0..n.min(256) {
+                    let Some(e) = t.entry(ifd, i) else { break };
+                    let Some(tag) = t.u16(e) else { continue };
+                    let Some(kind) = t.u16(e + 2) else { continue };
+                    let Some(count) = t.u32(e + 4).map(|v| v as usize) else { continue };
+                    if tag == 0x8769 {
+                        continue;
+                    }
+                    let Some(name) = tag_name(tag) else { continue };
+                    if name == "UserComment" {
+                        continue;
+                    }
+                    let Some(value) = t.value(e, kind, count) else { continue };
+                    if tag == 0x0112 {
+                        if let Ok(v) = value.parse::<u16>() {
+                            *orientation = v.clamp(1, 8) as u8;
+                        }
+                    }
+                    if !value.is_empty() && value.len() < 200 && !fields.iter().any(|(k, _)| k == name) {
+                        fields.push((name.to_string(), value));
+                    }
+                }
+            };
+            read_ifd(ifd0, &mut fields, &mut orientation);
+            if let Some((e, _, _)) = t.field(ifd0, 0x8769)
+                && let Some(exif_ifd) = t.u32(e + 8)
+            {
+                read_ifd(exif_ifd as usize, &mut fields, &mut orientation);
+            }
+            (orientation, fields)
+        }
+
+        const MAX_FRAMES: usize = 4096;
+        const MAX_FRAME_BYTES: usize = 768 << 20;
+
+        fn decode_limits() -> image::Limits {
+            image::Limits::default()
+        }
+
+        fn frames_of<'a>(frames: image::Frames<'a>, max_side: u32) -> anyhow::Result<Vec<(Bgra, u32)>> {
+            let mut out = Vec::new();
+            let mut kept = 0usize;
+            for f in frames {
+                let f = f?;
+                let (n, d) = f.delay().numer_denom_ms();
+                let ms = if d == 0 { 100 } else { (n / d).max(20) };
+                let frame = to_bgra(shrink(f.into_buffer(), max_side));
+                kept = kept.saturating_add(frame.data.len());
+                out.push((frame, ms));
+                if out.len() >= MAX_FRAMES || kept >= MAX_FRAME_BYTES {
+                    break;
+                }
+            }
+            Ok(out)
+        }
+
+        fn animated(bytes: &[u8], format: image::ImageFormat, max_side: u32) -> Option<Vec<(Bgra, u32)>> {
+            use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
+            let frames = match format {
+                image::ImageFormat::Gif => {
+                    let mut d = GifDecoder::new(Cursor::new(bytes)).ok()?;
+                    d.set_limits(decode_limits()).ok()?;
+                    frames_of(d.into_frames(), max_side).ok()?
+                }
+                image::ImageFormat::Png => {
+                    let d = PngDecoder::with_limits(Cursor::new(bytes), decode_limits()).ok()?;
+                    if !d.is_apng().ok()? {
+                        return None;
+                    }
+                    frames_of(d.apng().ok()?.into_frames(), max_side).ok()?
+                }
+                image::ImageFormat::WebP => {
+                    let mut d = WebPDecoder::new(Cursor::new(bytes)).ok()?;
+                    if !d.has_animation() {
+                        return None;
+                    }
+                    d.set_limits(decode_limits()).ok()?;
+                    frames_of(d.into_frames(), max_side).ok()?
+                }
+                _ => return None,
+            };
+            (frames.len() > 1).then_some(frames)
+        }
+
+        fn with_image_crate(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
+            with_image_crate_oriented(bytes, max_side, 1, shrink)
+        }
+
+        fn with_image_crate_oriented(
+            bytes: &[u8],
+            max_side: u32,
+            default_orientation: u8,
+            resize: fn(RgbaImage, u32) -> RgbaImage,
         ) -> anyhow::Result<Decoded> {
-            anyhow::bail!("RAW decode not implemented on Linux yet")
+            with_image_crate_frames(bytes, max_side, default_orientation, resize, true)
         }
-        pub fn same_raw_aspect(_a: (u32, u32), _b: (u32, u32)) -> bool { true }
+
+        fn with_image_crate_frames(
+            bytes: &[u8],
+            max_side: u32,
+            default_orientation: u8,
+            resize: fn(RgbaImage, u32) -> RgbaImage,
+            animate: bool,
+        ) -> anyhow::Result<Decoded> {
+            let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+            reader.limits(decode_limits());
+            let format = reader.format().ok_or_else(|| anyhow!("unknown format"))?;
+            if animate && let Some(frames) = animated(bytes, format, max_side) {
+                let (width, height) = (frames[0].0.width, frames[0].0.height);
+                return Ok(Decoded { source: DecodedSource::Image, frames, orientation: 1, exif: Vec::new(), width, height });
+            }
+            let mut dec = reader.into_decoder()?;
+            let (orientation, exif) = dec.exif_metadata().ok().flatten().map(|r| exif_fields(&r, default_orientation)).unwrap_or((default_orientation, Vec::new()));
+            let img = orient(DynamicImage::from_decoder(dec)?, orientation);
+            let (width, height) = (img.width(), img.height());
+            Ok(Decoded { source: DecodedSource::Image, frames: vec![(to_bgra(resize(img.into_rgba8(), max_side)), 0)], orientation, exif, width, height })
+        }
+
+        fn read_at(file: &mut std::fs::File, offset: u64, bytes: &mut [u8]) -> std::io::Result<()> {
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(bytes)
+        }
+
+        fn tiff_previews(file: &mut std::fs::File, header: &[u8; 16]) -> Option<(Vec<(u32, u32)>, Option<u8>)> {
+            let little = match &header[..4] {
+                b"II\x2a\0" | b"II\x55\0" => true,
+                b"MM\0\x2a" => false,
+                _ => return None,
+            };
+            let word = |b: &[u8]| if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
+            let long = |b: &[u8]| {
+                let bytes = [b[0], b[1], b[2], b[3]];
+                if little { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) }
+            };
+            let mut directories = vec![long(&header[4..])];
+            let mut previews = Vec::new();
+            let mut orientation = None;
+            for index in 0..16 {
+                let Some(&offset) = directories.get(index) else { break };
+                if offset == 0 || directories[..index].contains(&offset) {
+                    continue;
+                }
+                let mut count = [0; 2];
+                if read_at(file, u64::from(offset), &mut count).is_err() {
+                    continue;
+                }
+                let count = usize::from(word(&count));
+                if count > 1024 {
+                    continue;
+                }
+                let mut entries = vec![0; count * 12 + 4];
+                if read_at(file, u64::from(offset) + 2, &mut entries).is_err() {
+                    continue;
+                }
+                let (mut jpeg, mut jpeg_len, mut strip, mut strip_len) = (0, 0, 0, 0);
+                let (mut compression, mut photometric) = (0, 0);
+                for entry in entries[..count * 12].chunks_exact(12) {
+                    let tag = word(entry);
+                    let kind = word(&entry[2..]);
+                    let len = long(&entry[4..]);
+                    let data = &entry[8..];
+                    if tag == 330 && matches!(kind, 4 | 13) && (2..=16).contains(&len) {
+                        let mut offsets = vec![0; len as usize * 4];
+                        if read_at(file, u64::from(long(data)), &mut offsets).is_ok() {
+                            directories.extend(offsets.chunks_exact(4).map(long));
+                        }
+                    } else if len == 1 {
+                        let value = match kind {
+                            3 => u32::from(word(data)),
+                            4 | 13 => long(data),
+                            _ => continue,
+                        };
+                        match tag {
+                            259 => compression = value,
+                            262 => photometric = value,
+                            273 => strip = value,
+                            274 if index == 0 && (1..=8).contains(&value) => orientation = Some(value as u8),
+                            279 => strip_len = value,
+                            330 => directories.push(value),
+                            513 => jpeg = value,
+                            514 => jpeg_len = value,
+                            _ => {}
+                        }
+                    }
+                }
+                if jpeg != 0 && jpeg_len != 0 {
+                    previews.push((jpeg, jpeg_len));
+                }
+                if matches!(compression, 6 | 7) && matches!(photometric, 2 | 6) && strip != 0 && strip_len != 0 {
+                    previews.push((strip, strip_len));
+                }
+                let next = long(&entries[count * 12..]);
+                if next != 0 {
+                    directories.push(next);
+                }
+            }
+            Some((previews, orientation))
+        }
+
+        fn raw_ranges(path: &Path) -> Option<(std::fs::File, Vec<(u32, u32)>, Option<u8>)> {
+            let mut file = std::fs::File::open(path).ok()?;
+            let mut header = [0; 16];
+            file.read_exact(&mut header).ok()?;
+            let (ranges, orientation) = if &header == b"FUJIFILMCCD-RAW " {
+                let mut range = [0; 8];
+                read_at(&mut file, 84, &mut range).ok()?;
+                (vec![(u32::from_be_bytes(range[..4].try_into().ok()?), u32::from_be_bytes(range[4..].try_into().ok()?))], None)
+            } else {
+                tiff_previews(&mut file, &header)?
+            };
+            Some((file, ranges, orientation))
+        }
+
+        pub fn decode_raw_preview(path: &Path, max_side: u32) -> Option<Decoded> {
+            let (mut file, ranges, raw_orientation) = raw_ranges(path)?;
+            let file_len = file.metadata().ok()?.len();
+            let mut candidates = Vec::new();
+            for (offset, len) in ranges {
+                if !(4..=32 * 1024 * 1024).contains(&len) || u64::from(offset) + u64::from(len) > file_len {
+                    continue;
+                }
+                let mut head = vec![0; (len as usize).min(128 * 1024)];
+                if read_at(&mut file, u64::from(offset), &mut head).is_err() || !head.starts_with(&[0xff, 0xd8, 0xff]) {
+                    continue;
+                }
+                let reader = image::ImageReader::with_format(Cursor::new(head), image::ImageFormat::Jpeg);
+                if let Ok((w, h)) = reader.into_dimensions() {
+                    if w.max(h) >= 1024 && u64::from(w) * u64::from(h) <= 100_000_000 {
+                        candidates.push((u64::from(w) * u64::from(h), offset, len));
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            for (_, offset, len) in candidates {
+                let mut bytes = vec![0; len as usize];
+                if read_at(&mut file, u64::from(offset), &mut bytes).is_ok() {
+                    if let Ok(mut decoded) = with_image_crate_oriented(&bytes, max_side, raw_orientation.unwrap_or(1), shrink) {
+                        decoded.source = DecodedSource::EmbeddedJpeg;
+                        return Some(decoded);
+                    }
+                }
+            }
+            None
+        }
+
+        pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if crate::design::is_design_ext(&ext) {
+                if let Some(img) = crate::design::preview(path) {
+                    return Some((img.width(), img.height()));
+                }
+            }
+            if ext == "svg" || ext == "svgz" {
+                return svg_dimensions(path);
+            }
+            if is_raw(&ext) {
+                let (mut file, ranges, orientation) = raw_ranges(path)?;
+                let file_len = file.metadata().ok()?.len();
+                let mut best: Option<(u64, u32, u32)> = None;
+                for (offset, len) in ranges {
+                    if !(4..=32 * 1024 * 1024).contains(&len) || u64::from(offset) + u64::from(len) > file_len {
+                        continue;
+                    }
+                    let mut head = vec![0; (len as usize).min(128 * 1024)];
+                    if read_at(&mut file, u64::from(offset), &mut head).is_err() || !head.starts_with(&[0xff, 0xd8, 0xff]) {
+                        continue;
+                    }
+                    let reader = image::ImageReader::with_format(Cursor::new(head), image::ImageFormat::Jpeg);
+                    if let Ok((w, h)) = reader.into_dimensions() {
+                        let area = u64::from(w) * u64::from(h);
+                        if best.is_none_or(|(a, _, _)| area > a) {
+                            best = Some((area, w, h));
+                        }
+                    }
+                }
+                if let Some((_, w, h)) = best {
+                    let o = orientation.unwrap_or(1);
+                    return Some(if (5..=8).contains(&o) { (h, w) } else { (w, h) });
+                }
+                let d = decode_raw_preview(path, 1)?;
+                return Some((d.width, d.height));
+            }
+            let r = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+            let mut d = r.into_decoder().ok()?;
+            let (w, h) = d.dimensions();
+            let o = d.exif_metadata().ok().flatten().map_or(1, |raw| exif_fields(&raw, 1).0);
+            Some(if (5..=8).contains(&o) { (h, w) } else { (w, h) })
+        }
+
+        fn svg_dimensions(path: &Path) -> Option<(u32, u32)> {
+            let bytes = std::fs::read(path).ok()?;
+            let text = String::from_utf8_lossy(&bytes[..bytes.len().min(8192)]);
+            let start = text.find("<svg")?;
+            let end = text[start..].find('>')? + start;
+            let tag = &text[start..end];
+            let attr = |name: &str| -> Option<f64> {
+                let at = tag.find(&format!("{name}="))? + name.len() + 1;
+                let rest = tag[at..].trim_start();
+                let quote = rest.chars().next()?;
+                if quote != '"' && quote != '\'' {
+                    return None;
+                }
+                let rest = &rest[1..];
+                let end = rest.find(quote)?;
+                let v = rest[..end].trim().trim_end_matches("px");
+                v.parse::<f64>().ok().filter(|v| *v > 0.0)
+            };
+            if let (Some(w), Some(h)) = (attr("width"), attr("height")) {
+                return Some((w.round() as u32, h.round() as u32));
+            }
+            if let Some(vb) = tag.find("viewBox=") {
+                let rest = tag[vb + 8..].trim_start();
+                let quote = rest.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let rest = &rest[1..];
+                    if let Some(end) = rest.find(quote) {
+                        let nums: Vec<f64> = rest[..end].split(|c: char| c.is_whitespace() || c == ',').filter_map(|s| s.parse().ok()).collect();
+                        if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+                            return Some((nums[2].round() as u32, nums[3].round() as u32));
+                        }
+                    }
+                }
+            }
+            None
+        }
+
+        fn raw_embedded_jpeg(bytes: &[u8], max_side: u32, raw_orientation: u8) -> anyhow::Result<Decoded> {
+            let mut candidates = Vec::new();
+            let mut i = 0;
+            while i + 3 < bytes.len() {
+                if bytes[i] == 0xFF && bytes[i + 1] == 0xD8 && bytes[i + 2] == 0xFF {
+                    let r = image::ImageReader::with_format(Cursor::new(&bytes[i..]), image::ImageFormat::Jpeg);
+                    if let Ok((w, h)) = r.into_dimensions() {
+                        candidates.push((std::cmp::Reverse(u64::from(w) * u64::from(h)), i));
+                    }
+                }
+                i += 1;
+            }
+            candidates.sort_unstable();
+            for (_, start) in candidates {
+                if let Ok(mut decoded) = with_image_crate_oriented(&bytes[start..], max_side, raw_orientation, shrink) {
+                    decoded.source = DecodedSource::EmbeddedJpeg;
+                    return Ok(decoded);
+                }
+            }
+            Err(anyhow!("no usable embedded JPEG"))
+        }
+
+        fn raw_container_orientation(path: &Path) -> Option<u8> {
+            let (_, _, orientation) = raw_ranges(path)?;
+            orientation
+        }
+
+        fn decode_full_with_orientation(
+            path: &Path,
+            max_side: u32,
+            raw_preview: Option<(u8, (u32, u32))>,
+            shell_fallback: Option<crate::thumbs::Kind>,
+        ) -> anyhow::Result<Decoded> {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if crate::design::is_design_ext(&ext) {
+                if let Some(img) = crate::design::preview(path) {
+                    let (width, height) = (img.width(), img.height());
+                    let frame = to_bgra(shrink(img, max_side));
+                    return Ok(Decoded { source: DecodedSource::Image, frames: vec![(frame, 0)], orientation: 1, exif: Vec::new(), width, height });
+                }
+            }
+            let raw = is_raw(&ext);
+            if raw {
+                let raw_orientation = raw_container_orientation(path).or(raw_preview.map(|(orientation, _)| orientation)).unwrap_or(1);
+                if let Ok(bytes) = std::fs::read(path)
+                    && let Ok(decoded) = raw_embedded_jpeg(&bytes, max_side, raw_orientation)
+                {
+                    return Ok(decoded);
+                }
+                if let Some(decoded) = decode_raw_preview(path, max_side) {
+                    return Ok(decoded);
+                }
+            }
+            let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+            if !raw {
+                if let Ok(d) = with_image_crate(&bytes, max_side) {
+                    return Ok(d);
+                }
+            }
+            if ext == "psd" || ext == "psb" || ext == "pdd" {
+                if let Some(bgra) = crate::psd_thumb::thumbnail(path, max_side) {
+                    let (width, height) = (bgra.width, bgra.height);
+                    return Ok(Decoded { source: DecodedSource::Image, frames: vec![(bgra, 0)], orientation: 1, exif: Vec::new(), width, height });
+                }
+            }
+            let Some(kind) = shell_fallback else {
+                return Err(anyhow!("no decodable detail image"));
+            };
+            let t = crate::thumbs::get_image(path, max_side.min(1024), kind)?;
+            let (width, height) = (t.width, t.height);
+            let source = if matches!(kind, crate::thumbs::Kind::ThumbnailOnly) { DecodedSource::ShellThumbnail } else { DecodedSource::ShellImage };
+            Ok(Decoded { source, frames: vec![(t, 0)], orientation: 1, exif: Vec::new(), width, height })
+        }
+
+        pub fn decode_full(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
+            decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::Thumbnail))
+        }
+
+        pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
+            decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::ThumbnailOnly))
+        }
+
+        pub fn decode_raw_detail(
+            path: &Path,
+            max_side: u32,
+            preview_orientation: u8,
+            preview_size: (u32, u32),
+        ) -> anyhow::Result<Decoded> {
+            decode_full_with_orientation(path, max_side, Some((preview_orientation, preview_size)), None)
+        }
+
+        pub fn same_raw_aspect((w, h): (u32, u32), (nw, nh): (u32, u32)) -> bool {
+            let a = u64::from(nw) * u64::from(h);
+            let b = u64::from(w) * u64::from(nh);
+            a != 0 && b != 0 && a.abs_diff(b) <= a.max(b) / 100
+        }
     }
 
     pub mod pdf {
@@ -3800,8 +4435,10 @@ pub mod openrules {
 pub mod organize {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use rf_core::organize::{FileFact, FileKind, ProtectedPaths, Step};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    use rf_core::organize::safety::{ProtectedPaths, is_partial_download};
+    use rf_core::organize::{Dest, FileFact, FileKind, Step, numbered_name};
 
     pub trait Recycler {
         fn can_recycle(&self, path: &Path) -> bool;
@@ -3815,16 +4452,33 @@ pub mod organize {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Why { Gone, NotAFile, Hidden, Partial, OutsideRoot, Link, InUse, TooYoung, NoRecycleBin, BinRefuses, Changed }
     impl Why {
-        pub fn text(self) -> &'static str { "" }
-        pub fn retry_later(self) -> bool { false }
+        pub fn text(self) -> &'static str {
+            match self {
+                Why::Gone => "Dosya artık yok",
+                Why::NotAFile => "Dosya değil",
+                Why::Hidden => "Gizli ya da sistem dosyası",
+                Why::Partial => "Henüz yazılıyor (kısmi indirme)",
+                Why::OutsideRoot => "İzlenen klasörün dışında",
+                Why::Link => "Bağlantı (sembolik) dosya",
+                Why::InUse => "Başka bir uygulama kullanıyor",
+                Why::TooYoung => "Az önce değişti: biraz beklenecek",
+                Why::NoRecycleBin => "Bu sürücüde Geri Dönüşüm Kutusu yok",
+                Why::BinRefuses => "Geri Dönüşüm Kutusu kapalı ya da bu dosya için fazla büyük",
+                Why::Changed => "Planlandıktan sonra değişti",
+            }
+        }
+        /// Worth trying again after a while.
+        pub fn retry_later(self) -> bool {
+            matches!(self, Why::InUse | Why::TooYoung | Why::Changed)
+        }
     }
 
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Skip { pub path: PathBuf, pub why: Why }
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Failure { pub path: PathBuf, pub message: String }
 
-    #[derive(Debug, Clone, Default)]
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct Record {
         pub token: u64,
         pub moves: Vec<(PathBuf, PathBuf)>,
@@ -3844,44 +4498,540 @@ pub mod organize {
         pub cancelled: bool,
     }
     impl Report {
-        pub fn retry_later(&self) -> Vec<PathBuf> { Vec::new() }
+        /// Files to look at again later (in use, changed a moment ago).
+        pub fn retry_later(&self) -> Vec<PathBuf> {
+            self.skipped.iter().filter(|s| s.why.retry_later()).map(|s| s.path.clone()).collect()
+        }
     }
 
-    #[derive(Debug, Clone)]
+    #[derive(Debug, Clone, Copy)]
     pub struct RunOptions { pub automatic: bool, pub cap: usize, pub now_ms: i64 }
     impl RunOptions {
         pub fn manual(now_ms: i64) -> Self { Self { automatic: false, cap: usize::MAX, now_ms } }
         pub fn automatic(now_ms: i64) -> Self { Self { automatic: true, cap: AUTO_CAP, now_ms } }
     }
 
-    pub struct ShellRecycler { pub tracker: Arc<crate::fileops::Tracker> }
-    impl Recycler for ShellRecycler {
-        fn can_recycle(&self, _path: &Path) -> bool { false }
-        fn recycle(&self, _paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
-            anyhow::bail!("not implemented on Linux yet")
+    /// Whether `path` is on a local file system (not NFS, SMB, AFS and the like): a network share
+    /// has no freedesktop trash we can safely rely on.
+    fn on_local_filesystem(path: &Path) -> bool {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let mut probe = path;
+        loop {
+            if let Ok(c) = CString::new(probe.as_os_str().as_bytes()) {
+                let mut v: libc::statfs = unsafe { std::mem::zeroed() };
+                if unsafe { libc::statfs(c.as_ptr(), &mut v) } == 0 {
+                    let ty = v.f_type as u64;
+                    return !matches!(ty, 0x6969 | 0xff534d42 | 0xfe534d42 | 0x73757245 | 0x5346414f | 0x65735546);
+                }
+            }
+            match probe.parent() {
+                Some(p) if p != probe && !p.as_os_str().is_empty() => probe = p,
+                _ => return true,
+            }
         }
     }
 
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct BinSettings { pub disabled: bool, pub max_bytes: Option<u64>, pub drive_bytes: u64 }
-    pub fn bin_accepts(_s: BinSettings, _size: u64) -> bool { false }
-    pub fn bin_settings(_path: &Path) -> BinSettings { BinSettings::default() }
-    pub fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> { crate::fileops::rename_no_replace(from, to) }
-    pub fn run(_steps: &[Step], _opts: &RunOptions, _recycler: &dyn Recycler, _progress: &dyn Fn(usize, usize, &str), _cancel: &AtomicBool) -> Report {
-        Report::default()
+    /// The shell's Recycle Bin, with the progress of a Status Center job.
+    pub struct ShellRecycler { pub tracker: Arc<crate::fileops::Tracker> }
+    impl Recycler for ShellRecycler {
+        fn can_recycle(&self, path: &Path) -> bool { on_local_filesystem(path) }
+        fn bin_takes(&self, path: &Path) -> bool {
+            bin_accepts(bin_settings(path), std::fs::metadata(path).map_or(0, |m| m.len()))
+        }
+        fn recycle(&self, paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
+            let before = self.tracker.results.lock().unwrap().len();
+            // `false`: to the trash, never permanently
+            crate::fileops::delete_tracked(paths, false, self.tracker.clone())?;
+            let results = self.tracker.results.lock().unwrap();
+            Ok(results[before.min(results.len())..].to_vec())
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct BinSettings {
+        pub disabled: bool,
+        pub max_bytes: Option<u64>,
+        pub drive_bytes: u64,
+    }
+
+    /// Would the bin take a file of this size? When the drive has no custom maximum the default
+    /// is about a tenth of the drive; a bigger file is not recycled either, to be safe.
+    pub fn bin_accepts(s: BinSettings, size: u64) -> bool {
+        if s.disabled {
+            return false;
+        }
+        match (s.max_bytes, s.drive_bytes) {
+            (Some(max), _) => size <= max,
+            (None, 0) => true,
+            (None, drive) => size <= drive / 10,
+        }
+    }
+
+    /// Reads the trash settings of the file system `path` is on (read only: nothing is written).
+    pub fn bin_settings(path: &Path) -> BinSettings {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let mut out = BinSettings::default();
+        let mut probe = path;
+        loop {
+            if let Ok(c) = CString::new(probe.as_os_str().as_bytes()) {
+                let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+                if unsafe { libc::statvfs(c.as_ptr(), &mut v) } == 0 {
+                    out.drive_bytes = (v.f_blocks as u64).saturating_mul(v.f_frsize as u64);
+                    break;
+                }
+            }
+            match probe.parent() {
+                Some(p) if p != probe && !p.as_os_str().is_empty() => probe = p,
+                _ => break,
+            }
+        }
+        out
+    }
+
+    static COPY_TOKENS: AtomicU64 = AtomicU64::new(1);
+
+    /// A move to another file system: copy to a `.part` name nobody else uses, rename that into
+    /// place without replacing anything, and only then remove the source.
+    pub(crate) fn copy_then_remove(from: &Path, to: &Path) -> std::io::Result<()> {
+        if exists(to) {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        let dir = to.parent().unwrap_or(Path::new(""));
+        let tmp = dir.join(format!(".rf-moving-{}-{}.part", std::process::id(), COPY_TOKENS.fetch_add(1, Ordering::Relaxed)));
+        if let Err(e) = std::fs::copy(from, &tmp) {
+            remove_own_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = move_no_replace(&tmp, to) {
+            remove_own_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = remove_source(from) {
+            remove_own_file(to);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn remove_source(from: &Path) -> std::io::Result<()> {
+        std::fs::remove_file(from)
+    }
+
+    fn remove_own_file(p: &Path) {
+        let _ = std::fs::remove_file(p);
+    }
+
+    fn remove_empty_dir(p: &Path) {
+        let _ = std::fs::remove_dir(p);
+    }
+
+    /// `std::fs::rename` replaces an existing target; this fails instead (and moves across file systems).
+    pub fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+        match crate::fileops::rename_no_replace(from, to) {
+            Ok(()) => Ok(()),
+            Err(e) if e.raw_os_error() == Some(libc::EXDEV) => copy_then_remove(from, to),
+            // a file system without RENAME_NOREPLACE (some FUSE ones): plain rename when nothing is there
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {
+                if exists(to) {
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                std::fs::rename(from, to)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn is_link_meta(m: &std::fs::Metadata) -> bool {
+        m.file_type().is_symlink()
+    }
+
+    /// Does this listing entry need a second look to be called a link?
+    fn entry_is_link(dir: &Path, e: &rf_core::Entry) -> bool {
+        e.is_symlink() && std::fs::symlink_metadata(dir.join(&*e.name)).map_or(true, |m| is_link_meta(&m))
+    }
+
+    /// A file another program is writing may fail to open for reading with ETXTBSY.
+    fn free_to_take(path: &Path) -> bool {
+        match std::fs::OpenOptions::new().read(true).open(path) {
+            Ok(_) => true,
+            Err(e) => e.raw_os_error() != Some(libc::ETXTBSY),
+        }
+    }
+
+    fn time_ms(t: std::io::Result<std::time::SystemTime>) -> i64 {
+        t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64)
+    }
+
+    fn hidden_name(name: &str) -> bool {
+        name.starts_with('.')
+    }
+
+    /// The checks every step passes just before it runs (the plan may be minutes old).
+    fn inspect(step: &Step, opts: &RunOptions) -> Result<(), Why> {
+        let src = &step.source;
+        let meta = std::fs::symlink_metadata(src).map_err(|_| Why::Gone)?;
+        if is_link_meta(&meta) {
+            return Err(Why::Link);
+        }
+        if meta.is_dir() {
+            return Err(Why::NotAFile);
+        }
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if hidden_name(&name) {
+            return Err(Why::Hidden);
+        }
+        if is_partial_download(&name) {
+            return Err(Why::Partial);
+        }
+        let parent = src.parent().unwrap_or(Path::new(""));
+        if !(parent == step.root || (step.subfolders && parent.starts_with(&step.root))) {
+            return Err(Why::OutsideRoot);
+        }
+        if let Some(why) = bad_ancestor(src, &step.root) {
+            return Err(why);
+        }
+        if step.modified_ms > 0 && (meta.len() != step.size || (time_ms(meta.modified()) - step.modified_ms).abs() > 1000) {
+            return Err(Why::Changed);
+        }
+        if !free_to_take(src) {
+            return Err(Why::InUse);
+        }
+        if opts.automatic {
+            let newest = time_ms(meta.modified()).max(time_ms(meta.created()));
+            if newest > 0 && opts.now_ms - newest < SETTLE_MS {
+                return Err(Why::TooYoung);
+            }
+        }
+        Ok(())
+    }
+
+    /// The folders from the file's own up to (not including) the watched folder: any that is
+    /// hidden or a link makes the file off limits.
+    fn bad_ancestor(src: &Path, root: &Path) -> Option<Why> {
+        let mut cur = src.parent();
+        while let Some(dir) = cur {
+            if dir == root || !dir.starts_with(root) {
+                break;
+            }
+            match std::fs::symlink_metadata(dir) {
+                Ok(m) => {
+                    if is_link_meta(&m) {
+                        return Some(Why::Link);
+                    }
+                    if dir.file_name().is_some_and(|n| hidden_name(&n.to_string_lossy())) {
+                        return Some(Why::Hidden);
+                    }
+                }
+                Err(_) => return Some(Why::Gone),
+            }
+            cur = dir.parent();
+        }
+        None
+    }
+
+    /// Creates `dir` and its missing parents; the ones that were missing go into `created`.
+    fn ensure_dir(dir: &Path, created: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        let mut missing = Vec::new();
+        let mut cur = dir;
+        loop {
+            match std::fs::symlink_metadata(cur) {
+                Ok(m) => {
+                    if !m.is_dir() && missing.is_empty() {
+                        return Err(std::io::Error::other("Hedef bir klasör değil, aynı adlı bir dosya var"));
+                    }
+                    break;
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                Err(_) => {
+                    missing.push(cur.to_path_buf());
+                    match cur.parent() {
+                        Some(p) if !p.as_os_str().is_empty() => cur = p,
+                        _ => break,
+                    }
+                }
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir)?;
+        created.extend(missing.into_iter().rev());
+        Ok(())
+    }
+
+    static TOKENS: AtomicU64 = AtomicU64::new(1);
+
+    /// Runs the steps. `progress(done, total, name)` is called before each one; `cancel` is looked
+    /// at between steps.
+    pub fn run(steps: &[Step], opts: &RunOptions, recycler: &dyn Recycler, progress: &dyn Fn(usize, usize, &str), cancel: &AtomicBool) -> Report {
+        let mut rep = Report { record: Record { token: TOKENS.fetch_add(1, Ordering::Relaxed), ..Record::default() }, ..Report::default() };
+        let take = steps.len().min(opts.cap);
+        rep.deferred_by_cap = steps.len() - take;
+        let mut bin: Vec<&Step> = Vec::new();
+        for (i, st) in steps[..take].iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                rep.cancelled = true;
+                break;
+            }
+            let name = st.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            progress(i, take, &name);
+            if let Err(why) = inspect(st, opts) {
+                rep.skipped.push(Skip { path: st.source.clone(), why });
+                continue;
+            }
+            match &st.dest {
+                Dest::Recycle => {
+                    if !recycler.can_recycle(&st.source) {
+                        rep.skipped.push(Skip { path: st.source.clone(), why: Why::NoRecycleBin });
+                    } else if !recycler.bin_takes(&st.source) {
+                        rep.skipped.push(Skip { path: st.source.clone(), why: Why::BinRefuses });
+                    } else {
+                        bin.push(st);
+                    }
+                }
+                Dest::Move(dest) => match do_move(&st.source, dest, &mut rep.record.created_dirs) {
+                    Ok(done) => rep.record.moves.push((st.source.clone(), done)),
+                    Err(e) => rep.failed.push(Failure { path: st.source.clone(), message: e }),
+                },
+            }
+        }
+        // The bin goes last, in one go, which can be long after the first check: every file is
+        // looked at once more right before it is sent.
+        let mut checked: Vec<&Step> = Vec::new();
+        if !rep.cancelled {
+            for st in bin {
+                match inspect(st, opts) {
+                    Ok(()) => checked.push(st),
+                    Err(why) => rep.skipped.push(Skip { path: st.source.clone(), why }),
+                }
+            }
+        }
+        let bin = checked;
+        if !bin.is_empty() && !rep.cancelled {
+            let paths: Vec<PathBuf> = bin.iter().map(|s| s.source.clone()).collect();
+            progress(take, take, "");
+            match recycler.recycle(&paths) {
+                Ok(pairs) => {
+                    for p in &paths {
+                        if !pairs.iter().any(|(orig, _)| orig == p) {
+                            rep.failed.push(Failure { path: p.clone(), message: "Geri Dönüşüm Kutusu'na gönderilemedi".to_string() });
+                        }
+                    }
+                    rep.record.recycled = pairs;
+                }
+                Err(e) => {
+                    for p in paths {
+                        rep.failed.push(Failure { path: p, message: format!("{e:#}") });
+                    }
+                }
+            }
+        }
+        progress(take, take, "");
+        rep
+    }
+
+    /// Moves one file; a name that turns out to be taken (someone else was faster than the plan)
+    /// gets a number. Returns the path it ended up at.
+    fn do_move(src: &Path, dest: &Path, created: &mut Vec<PathBuf>) -> Result<PathBuf, String> {
+        let made_before = created.len();
+        let r = move_into(src, dest, created);
+        if r.is_err() {
+            for d in created.drain(made_before..).rev() {
+                remove_empty_dir(&d);
+            }
+        }
+        r
+    }
+
+    fn move_into(src: &Path, dest: &Path, created: &mut Vec<PathBuf>) -> Result<PathBuf, String> {
+        if let Some(dir) = dest.parent() {
+            ensure_dir(dir, created).map_err(|e| format!("Hedef klasör oluşturulamadı: {e}"))?;
+        }
+        let dir = dest.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut target = dest.to_path_buf();
+        for n in 2..=60u32 {
+            match move_no_replace(src, &target) {
+                Ok(()) => return Ok(target),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => target = dir.join(numbered_name(&name, n)),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("Hedefte aynı ad bulundu".to_string())
     }
 
     #[derive(Debug, Clone, Default)]
     pub struct UndoReport { pub restored: usize, pub failed: Vec<Failure> }
-    pub fn undo_moves(_rec: &Record) -> UndoReport { UndoReport::default() }
-    pub fn redo_moves(_rec: &Record) -> UndoReport { UndoReport::default() }
-    pub fn scan(_root: &Path, _subfolders: bool, _classify: fn(&str) -> FileKind, _protected: &ProtectedPaths, _cancelled: &dyn Fn() -> bool) -> Vec<FileFact> {
-        Vec::new()
+
+    /// Puts the moved files back (newest first) and removes the folders the run made, when they are
+    /// empty again. A file that is gone, or whose old place has been taken, is left and listed.
+    pub fn undo_moves(rec: &Record) -> UndoReport {
+        let mut out = UndoReport::default();
+        for (from, to) in rec.moves.iter().rev() {
+            let fail = |out: &mut UndoReport, m: &'static str| out.failed.push(Failure { path: to.clone(), message: m.to_string() });
+            if std::fs::symlink_metadata(to).is_err() {
+                fail(&mut out, "Dosya artık yok");
+                continue;
+            }
+            if std::fs::symlink_metadata(from).is_ok() {
+                fail(&mut out, "Eski yeri başka bir dosya tutuyor");
+                continue;
+            }
+            if let Some(dir) = from.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            match move_no_replace(to, from) {
+                Ok(()) => out.restored += 1,
+                Err(e) => out.failed.push(Failure { path: to.clone(), message: e.to_string() }),
+            }
+        }
+        for d in rec.created_dirs.iter().rev() {
+            remove_empty_dir(d);
+        }
+        out
     }
-    pub fn facts_for_names(_dir: &Path, _names: &[String], _classify: fn(&str) -> FileKind) -> Vec<FileFact> { Vec::new() }
-    pub fn facts_for_paths(_paths: &[PathBuf], _classify: fn(&str) -> FileKind) -> Vec<FileFact> { Vec::new() }
-    pub fn folder_problem(_root: &Path) -> Option<String> { None }
-    pub fn exists(p: &Path) -> bool { p.exists() }
+
+    /// Does the moves of the record again (after an undo).
+    pub fn redo_moves(rec: &Record) -> UndoReport {
+        let mut out = UndoReport::default();
+        let mut created = Vec::new();
+        for (from, to) in &rec.moves {
+            if std::fs::symlink_metadata(from).is_err() || std::fs::symlink_metadata(to).is_ok() {
+                out.failed.push(Failure { path: from.clone(), message: "Dosya taşınamadı".to_string() });
+                continue;
+            }
+            let r = match to.parent() {
+                Some(dir) => ensure_dir(dir, &mut created).and_then(|_| move_no_replace(from, to)),
+                None => move_no_replace(from, to),
+            };
+            match r {
+                Ok(()) => out.restored += 1,
+                Err(e) => out.failed.push(Failure { path: from.clone(), message: e.to_string() }),
+            }
+        }
+        out
+    }
+
+    fn fact_of_entry(dir: &Path, e: &rf_core::Entry, classify: fn(&str) -> FileKind) -> FileFact {
+        let path = dir.join(&*e.name);
+        let mut f = FileFact::new(path, e.size, e.modified_ms, e.created_ms, classify(&e.ext));
+        f.hidden = e.is_hidden() || e.is_system();
+        f
+    }
+
+    /// Every file of `root` (and of the folders below it, with `subfolders`) as facts. Links to
+    /// folders are not entered; hidden folders and the app's own folders are skipped.
+    /// `cancelled` is polled between batches.
+    pub fn scan(root: &Path, subfolders: bool, classify: fn(&str) -> FileKind, protected: &ProtectedPaths, cancelled: &dyn Fn() -> bool) -> Vec<FileFact> {
+        let mut facts = Vec::new();
+        let mut stack: Vec<(PathBuf, u32)> = vec![(root.to_path_buf(), 0)];
+        while let Some((dir, depth)) = stack.pop() {
+            if cancelled() {
+                break;
+            }
+            let mut subdirs = Vec::new();
+            let r = crate::listing::list_dir(&dir, 4096, cancelled, &mut |batch| {
+                for e in batch {
+                    if e.is_dir() {
+                        if subfolders && depth < 24 && !e.is_hidden() && !e.is_system() && !entry_is_link(&dir, &e) {
+                            subdirs.push(dir.join(&*e.name));
+                        }
+                    } else if !entry_is_link(&dir, &e) {
+                        facts.push(fact_of_entry(&dir, &e, classify));
+                    }
+                }
+            });
+            if let Err(e) = r {
+                log::debug!("organize scan {}: {e}", dir.display());
+            }
+            for d in subdirs {
+                if !protected.is_app_file(&d) {
+                    stack.push((d, depth + 1));
+                }
+            }
+        }
+        facts
+    }
+
+    /// Facts for some names of one folder (what a folder watcher reported): one `stat` each, names
+    /// that are gone or are folders drop out. The cost does not depend on the folder's size.
+    pub fn facts_for_names(dir: &Path, names: &[String], classify: fn(&str) -> FileKind) -> Vec<FileFact> {
+        let mut out = Vec::new();
+        for n in names {
+            if let Ok(Some(e)) = crate::listing::stat_entry(dir, n)
+                && !e.is_dir()
+                && !entry_is_link(dir, &e)
+            {
+                out.push(fact_of_entry(dir, &e, classify));
+            }
+        }
+        out
+    }
+
+    /// The same for full paths (the watcher of a folder with its subfolders).
+    pub fn facts_for_paths(paths: &[PathBuf], classify: fn(&str) -> FileKind) -> Vec<FileFact> {
+        let mut out = Vec::new();
+        for p in paths {
+            let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
+            out.extend(facts_for_names(dir, &[name.to_string_lossy().into_owned()], classify));
+        }
+        out
+    }
+
+    /// Can the folder be opened to list its files? `None`: yes. Otherwise the reason from the system.
+    pub fn folder_problem(root: &Path) -> Option<String> {
+        std::fs::read_dir(root).err().map(|e| e.to_string())
+    }
+
+    /// Does something exist at `p` (a file, a folder, a broken link)?
+    pub fn exists(p: &Path) -> bool {
+        std::fs::symlink_metadata(p).is_ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bin_settings_and_acceptance() {
+            let on = BinSettings { disabled: false, max_bytes: Some(100 << 20), drive_bytes: 1 << 40 };
+            assert!(bin_accepts(on, 100 << 20));
+            assert!(!bin_accepts(on, (100 << 20) + 1));
+            assert!(!bin_accepts(BinSettings { disabled: true, ..on }, 1));
+            let dflt = BinSettings { disabled: false, max_bytes: None, drive_bytes: 1000 };
+            assert!(bin_accepts(dflt, 100) && !bin_accepts(dflt, 101));
+            assert!(bin_accepts(BinSettings::default(), u64::MAX));
+            let d = std::env::temp_dir();
+            assert!(bin_settings(&d).drive_bytes > 0);
+        }
+
+        #[test]
+        fn facts_and_scan_skip_hidden_and_links() {
+            let d = std::env::temp_dir().join(format!("rf-organize-linux-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(d.join("sub")).unwrap();
+            std::fs::write(d.join("a.txt"), b"a").unwrap();
+            std::fs::write(d.join(".hidden.txt"), b"h").unwrap();
+            std::fs::write(d.join("sub/b.txt"), b"b").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(d.join("a.txt"), d.join("link.txt")).unwrap();
+            let classify = |ext: &str| if ext == "txt" { FileKind::Document } else { FileKind::Other };
+            let flat = scan(&d, false, classify, &ProtectedPaths::default(), &|| false);
+            assert_eq!(flat.len(), 2, "{flat:?}");
+            let deep = scan(&d, true, classify, &ProtectedPaths::default(), &|| false);
+            let names: Vec<&str> = deep.iter().map(|f| f.name.as_str()).collect();
+            assert!(names.contains(&"a.txt") && names.contains(&"b.txt"));
+            // Hidden files stay in the facts (flagged hidden, so no rule takes them); links are left out.
+            assert!(deep.iter().any(|f| f.name == ".hidden.txt" && f.hidden));
+            assert!(!names.contains(&"link.txt"));
+            let some = facts_for_names(&d, &["a.txt".to_string(), "nope.txt".to_string(), "sub".to_string()], classify);
+            assert_eq!(some.len(), 1);
+            assert_eq!(some[0].name, "a.txt");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
 }
 
 pub mod osver {
@@ -3905,9 +5055,34 @@ pub mod pane_picture {
     use std::path::Path;
     use crate::thumbs::Bgra;
 
-    pub fn handles(_path: &Path) -> bool { false }
-    pub fn decode(_path: &Path, _max_side: u32) -> anyhow::Result<Bgra> {
-        anyhow::bail!("not implemented on Linux yet")
+    /// Extensions the `image` crate decodes with its own codecs; every other file goes through
+    /// the shell/thumbnailer path instead.
+    pub fn handles(path: &Path) -> bool {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "bmp" | "dib" | "gif" | "tif" | "tiff" | "webp")
+    }
+
+    /// The picture at `size` pixels on its long side (turned upright by its EXIF orientation),
+    /// straight-alpha BGRA. Never enlarges. Blocking: call on a worker thread.
+    pub fn decode(path: &Path, size: u32) -> anyhow::Result<Bgra> {
+        let img = crate::thumbnails::open_oriented(path)?;
+        let (w, h) = img.dimensions();
+        anyhow::ensure!(w > 0 && h > 0, "empty picture");
+        let fitted = crate::thumbnails::fit(img, size);
+        Ok(crate::thumbnails::to_bgra(&fitted))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn fitting_keeps_proportions_and_never_enlarges() {
+            assert_eq!(crate::thumbnails::fit(image::RgbaImage::new(1920, 1080), 384).dimensions(), (384, 216));
+            assert_eq!(crate::thumbnails::fit(image::RgbaImage::new(1080, 1920), 384).dimensions(), (216, 384));
+            assert_eq!(crate::thumbnails::fit(image::RgbaImage::new(100, 50), 384).dimensions(), (100, 50));
+            assert_eq!(crate::thumbnails::fit(image::RgbaImage::new(8000, 1), 384).dimensions(), (384, 1));
+        }
     }
 }
 
@@ -3944,11 +5119,375 @@ pub mod portable {
 pub mod props;
 
 pub mod psd_thumb {
+    use std::fs::File;
+    use std::io::{BufReader, Read, Seek, SeekFrom};
     use std::path::Path;
+
+    use image::RgbaImage;
+
     use crate::thumbs::Bgra;
 
-    pub fn handles(_path: &Path) -> bool { false }
-    pub fn thumbnail(_path: &Path, _size: u32) -> Option<Bgra> { None }
+    /// Most bytes of the image resources section read (they hold the thumbnail; a few hundred KB in practice, more with
+    /// big ICC profiles or paths).
+    const RESOURCES_MAX: u64 = 64 << 20;
+    /// Largest width × height accepted (PSB allows 300 000 × 300 000).
+    const PIXELS_MAX: u64 = 300_000 * 300_000;
+    /// Largest width and height each (the PSB format's own limit).
+    const SIDE_MAX: u32 = 300_000;
+    /// Most channels a file may have (Photoshop's own limit).
+    const CHANNELS_MAX: u16 = 56;
+
+    pub fn handles(path: &Path) -> bool {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        matches!(ext.as_str(), "psd" | "psb" | "pdd")
+    }
+
+    /// The file's picture, its long side at most `size` (never enlarged); `None` when it has none that can be read.
+    pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
+        let file = File::open(path).ok()?;
+        let img = read(file, size.max(16))?;
+        Some(crate::thumbnails::to_bgra(&crate::thumbnails::fit(img, size.max(16))))
+    }
+
+    struct Header {
+        psb: bool,
+        channels: u16,
+        height: u32,
+        width: u32,
+        depth: u16,
+        mode: u16,
+    }
+
+    fn be16(b: &[u8]) -> u16 {
+        u16::from_be_bytes([b[0], b[1]])
+    }
+
+    fn be32(b: &[u8]) -> u32 {
+        u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    fn read_u32(r: &mut impl Read) -> Option<u32> {
+        let mut b = [0u8; 4];
+        r.read_exact(&mut b).ok()?;
+        Some(u32::from_be_bytes(b))
+    }
+
+    fn read_u64(r: &mut impl Read) -> Option<u64> {
+        let mut b = [0u8; 8];
+        r.read_exact(&mut b).ok()?;
+        Some(u64::from_be_bytes(b))
+    }
+
+    fn read(file: File, size: u32) -> Option<RgbaImage> {
+        let mut r = BufReader::with_capacity(64 << 10, file);
+        let mut h = [0u8; 26];
+        r.read_exact(&mut h).ok()?;
+        if &h[0..4] != b"8BPS" {
+            return None;
+        }
+        let version = be16(&h[4..6]);
+        if version != 1 && version != 2 {
+            return None;
+        }
+        let hd = Header {
+            psb: version == 2,
+            channels: be16(&h[12..14]),
+            height: be32(&h[14..18]),
+            width: be32(&h[18..22]),
+            depth: be16(&h[22..24]),
+            mode: be16(&h[24..26]),
+        };
+        if hd.width == 0 || hd.height == 0 || hd.width > SIDE_MAX || hd.height > SIDE_MAX || hd.channels > CHANNELS_MAX || hd.width as u64 * hd.height as u64 > PIXELS_MAX {
+            return None;
+        }
+        // colour mode data
+        let len = read_u32(&mut r)? as i64;
+        r.seek_relative(len).ok()?;
+        // image resources
+        let len = read_u32(&mut r)? as u64;
+        let res = if len <= RESOURCES_MAX {
+            let mut v = vec![0u8; len as usize];
+            r.read_exact(&mut v).ok()?;
+            Some(v)
+        } else {
+            r.seek_relative(len as i64).ok()?;
+            None
+        };
+        let res = res.as_deref().map(resources).unwrap_or_default();
+        // layer and mask information
+        let len = if hd.psb { read_u64(&mut r)? } else { read_u32(&mut r)? as u64 };
+        r.seek_relative(i64::try_from(len).ok()?).ok()?;
+        if res.merged != Some(false) {
+            let start = r.stream_position().ok()?;
+            if let Some(img) = merged(r.get_mut(), start, &hd, size) {
+                return Some(img);
+            }
+        }
+        res.thumbnail
+    }
+
+    #[derive(Default)]
+    struct Resources {
+        /// Resource 1057's hasRealMergedData; `None` when the file has no version info.
+        merged: Option<bool>,
+        thumbnail: Option<RgbaImage>,
+    }
+
+    fn resources(mut b: &[u8]) -> Resources {
+        let mut out = Resources::default();
+        while b.len() >= 12 && &b[0..4] == b"8BIM" {
+            let id = be16(&b[4..6]);
+            // Pascal string name, padded to an even length (length byte included)
+            let name_len = b[6] as usize;
+            let mut at = 6 + ((name_len + 2) & !1);
+            if b.len() < at + 4 {
+                break;
+            }
+            let size = be32(&b[at..at + 4]) as usize;
+            at += 4;
+            let Some(data) = b.get(at..at + size) else { break };
+            match id {
+                1057 if data.len() >= 5 => out.merged = Some(data[4] != 0),
+                1036 | 1033 => {
+                    if let Some(img) = thumbnail_resource(data, id == 1033) {
+                        out.thumbnail = Some(img);
+                    }
+                }
+                _ => {}
+            }
+            let next = at + ((size + 1) & !1);
+            b = b.get(next..).unwrap_or(&[]);
+        }
+        out
+    }
+
+    /// Resource 1036 (1033: the same in Photoshop 4, its JPEG in BGR order): a 28-byte header, then a JFIF JPEG.
+    fn thumbnail_resource(d: &[u8], bgr: bool) -> Option<RgbaImage> {
+        if d.len() < 28 || be32(&d[0..4]) != 1 {
+            return None;
+        }
+        let mut img = image::load_from_memory_with_format(&d[28..], image::ImageFormat::Jpeg).ok()?.to_rgba8();
+        if bgr {
+            for px in img.pixels_mut() {
+                px.0.swap(0, 2);
+            }
+        }
+        Some(img)
+    }
+
+    /// The merged image, sampled down to about twice `size` (then resized smoothly to `size` by the caller).
+    fn merged(f: &mut File, start: u64, hd: &Header, size: u32) -> Option<RgbaImage> {
+        let bytes = match hd.depth {
+            8 => 1usize,
+            16 => 2,
+            _ => return None,
+        };
+        let planes: usize = match (hd.mode, hd.channels) {
+            (1, c) if c >= 1 => 1, // grayscale
+            (3, c) if c >= 3 => 3, // RGB
+            (4, c) if c >= 4 => 4, // CMYK
+            _ => return None,
+        };
+        let (w, h) = (hd.width as usize, hd.height as usize);
+        let step = (w.max(h) / (size as usize * 2)).max(1);
+        let (ow, oh) = (w.div_ceil(step), h.div_ceil(step));
+        let row_bytes = w * bytes;
+
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut c = [0u8; 2];
+        f.read_exact(&mut c).ok()?;
+        let compression = be16(&c);
+        let data_at = start + 2;
+        let channels = hd.channels as usize;
+        // (nothing read below can be longer than what is left of the file)
+        let left = f.metadata().ok()?.len().saturating_sub(data_at);
+        // where each (plane, row) starts and how long it is
+        let rows: Box<dyn Fn(usize, usize) -> (u64, usize)> = match compression {
+            0 => Box::new(move |p, y| (data_at + ((p * h + y) * row_bytes) as u64, row_bytes)),
+            1 => {
+                let entry = if hd.psb { 4 } else { 2 };
+                let count = channels.checked_mul(h)?;
+                let table_len = count.checked_mul(entry)?;
+                if table_len as u64 > left {
+                    return None;
+                }
+                let mut table = vec![0u8; table_len];
+                let mut br = BufReader::with_capacity(256 << 10, &mut *f);
+                br.read_exact(&mut table).ok()?;
+                let lens: Vec<u32> = table.chunks_exact(entry).map(|e| if entry == 4 { be32(e) } else { be16(e) as u32 }).collect();
+                let mut offsets = Vec::with_capacity(planes * h);
+                let mut at = data_at + table.len() as u64;
+                for &l in lens.iter().take(planes * h) {
+                    offsets.push(at);
+                    at += l as u64;
+                }
+                Box::new(move |p, y| (offsets[p * h + y], lens[p * h + y] as usize))
+            }
+            _ => return None,
+        };
+
+        let mut out = vec![0u8; ow * oh * planes];
+        let mut packed = Vec::new();
+        let mut row = vec![0u8; row_bytes];
+        for p in 0..planes {
+            for oy in 0..oh {
+                let y = oy * step;
+                let (at, len) = rows(p, y);
+                f.seek(SeekFrom::Start(at)).ok()?;
+                if compression == 0 {
+                    f.read_exact(&mut row).ok()?;
+                } else {
+                    if len as u64 > left {
+                        return None;
+                    }
+                    packed.resize(len, 0);
+                    f.read_exact(&mut packed).ok()?;
+                    unpack_bits(&packed, &mut row)?;
+                }
+                for ox in 0..ow {
+                    // high byte of a 16-bit sample (big-endian)
+                    out[(oy * ow + ox) * planes + p] = row[ox * step * bytes];
+                }
+            }
+        }
+
+        let mut img = RgbaImage::new(ow as u32, oh as u32);
+        for (px, s) in img.pixels_mut().zip(out.chunks_exact(planes)) {
+            px.0 = match planes {
+                1 => [s[0], s[0], s[0], 255],
+                3 => [s[0], s[1], s[2], 255],
+                // CMYK is stored inverted (255 = no ink): naive conversion without a profile
+                _ => {
+                    let k = s[3] as u32;
+                    [(s[0] as u32 * k / 255) as u8, (s[1] as u32 * k / 255) as u8, (s[2] as u32 * k / 255) as u8, 255]
+                }
+            };
+        }
+        Some(img)
+    }
+
+    /// PackBits: a header byte n, then n+1 literal bytes (n ≥ 0) or one byte repeated 1−n times (n < 0; −128 is a no-op).
+    fn unpack_bits(src: &[u8], dst: &mut [u8]) -> Option<()> {
+        let (mut i, mut o) = (0usize, 0usize);
+        while o < dst.len() && i < src.len() {
+            let n = src[i] as i8;
+            i += 1;
+            if n >= 0 {
+                let n = n as usize + 1;
+                let s = src.get(i..i + n)?;
+                let room = (dst.len() - o).min(n);
+                dst[o..o + room].copy_from_slice(&s[..room]);
+                i += n;
+                o += room;
+            } else if n != -128 {
+                let n = (1 - n as isize) as usize;
+                let v = *src.get(i)?;
+                i += 1;
+                let room = (dst.len() - o).min(n);
+                dst[o..o + room].fill(v);
+                o += room;
+            }
+        }
+        (o == dst.len()).then_some(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn packbits() {
+            // Apple's example: FE AA 02 80 00 2A FD AA 03 80 00 2A 22 F7 AA
+            let src = [0xFE, 0xAA, 0x02, 0x80, 0x00, 0x2A, 0xFD, 0xAA, 0x03, 0x80, 0x00, 0x2A, 0x22, 0xF7, 0xAA];
+            let want = [0xAA, 0xAA, 0xAA, 0x80, 0x00, 0x2A, 0xAA, 0xAA, 0xAA, 0xAA, 0x80, 0x00, 0x2A, 0x22, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA];
+            let mut dst = [0u8; 24];
+            assert!(unpack_bits(&src, &mut dst).is_some());
+            assert_eq!(dst, want);
+        }
+
+        /// A 3 × 2 RGB PSD, RLE, rows written as literals.
+        fn tiny_psd(merged_flag: Option<bool>) -> Vec<u8> {
+            let mut v = Vec::new();
+            v.extend_from_slice(b"8BPS");
+            v.extend_from_slice(&1u16.to_be_bytes());
+            v.extend_from_slice(&[0; 6]);
+            v.extend_from_slice(&3u16.to_be_bytes()); // channels
+            v.extend_from_slice(&2u32.to_be_bytes()); // height
+            v.extend_from_slice(&3u32.to_be_bytes()); // width
+            v.extend_from_slice(&8u16.to_be_bytes());
+            v.extend_from_slice(&3u16.to_be_bytes()); // RGB
+            v.extend_from_slice(&0u32.to_be_bytes()); // colour mode data
+            let mut res = Vec::new();
+            if let Some(m) = merged_flag {
+                res.extend_from_slice(b"8BIM");
+                res.extend_from_slice(&1057u16.to_be_bytes());
+                res.extend_from_slice(&[0, 0]); // empty name, padded
+                res.extend_from_slice(&6u32.to_be_bytes());
+                res.extend_from_slice(&[0, 0, 0, 1, m as u8, 0]);
+            }
+            v.extend_from_slice(&(res.len() as u32).to_be_bytes());
+            v.extend_from_slice(&res);
+            v.extend_from_slice(&0u32.to_be_bytes()); // layers
+            v.extend_from_slice(&1u16.to_be_bytes()); // RLE
+            let planes: [[[u8; 3]; 2]; 3] = [[[255, 0, 0], [10, 20, 30]], [[0, 255, 0], [40, 50, 60]], [[0, 0, 255], [70, 80, 90]]];
+            for _ in 0..6 {
+                v.extend_from_slice(&4u16.to_be_bytes());
+            }
+            for p in planes {
+                for row in p {
+                    v.push(2);
+                    v.extend_from_slice(&row);
+                }
+            }
+            v
+        }
+
+        fn decode(bytes: &[u8]) -> Option<RgbaImage> {
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("rf-psd-test-{}-{n}", std::process::id()));
+            std::fs::write(&dir, bytes).unwrap();
+            let r = read(File::open(&dir).unwrap(), 512);
+            let _ = std::fs::remove_file(&dir);
+            r
+        }
+
+        #[test]
+        fn a_header_asking_for_huge_buffers_is_refused() {
+            for (channels, height, width) in [(65_535u16, 1_000_000u32, 1u32), (56, 300_000, 300_000), (3, 1, 4_000_000_000)] {
+                let mut v = Vec::new();
+                v.extend_from_slice(b"8BPS");
+                v.extend_from_slice(&2u16.to_be_bytes());
+                v.extend_from_slice(&[0; 6]);
+                v.extend_from_slice(&channels.to_be_bytes());
+                v.extend_from_slice(&height.to_be_bytes());
+                v.extend_from_slice(&width.to_be_bytes());
+                v.extend_from_slice(&8u16.to_be_bytes());
+                v.extend_from_slice(&3u16.to_be_bytes());
+                v.extend_from_slice(&[0; 4]); // colour mode data
+                v.extend_from_slice(&[0; 4]); // image resources
+                v.extend_from_slice(&[0; 8]); // layers (PSB: 8 bytes)
+                v.extend_from_slice(&1u16.to_be_bytes()); // RLE
+                v.extend_from_slice(&[0; 16]);
+                assert!(decode(&v).is_none());
+            }
+        }
+
+        #[test]
+        fn merged_rle_rgb() {
+            let img = decode(&tiny_psd(Some(true))).unwrap();
+            assert_eq!(img.dimensions(), (3, 2));
+            assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+            assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
+            assert_eq!(img.get_pixel(2, 1).0, [30, 60, 90, 255]);
+        }
+
+        #[test]
+        fn no_real_merged_data_and_no_thumbnail() {
+            assert!(decode(&tiny_psd(Some(false))).is_none());
+            assert!(decode(&tiny_psd(None)).is_some());
+        }
+    }
 }
 
 pub mod recycle {
@@ -4026,9 +5565,29 @@ pub mod recycle {
         pub fn new(_keys: &[String]) -> Self { Self }
     }
     impl crate::organize::Recycler for ShellBin {
-        fn can_recycle(&self, _path: &Path) -> bool { false }
-        fn recycle(&self, _paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
-            anyhow::bail!("trash not implemented on Linux yet")
+        fn can_recycle(&self, _path: &Path) -> bool { Trash::from_env().is_some() }
+        fn recycle(&self, paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
+            let Some(t) = Trash::from_env() else { anyhow::bail!("no trash folder") };
+            t.ensure_dirs()?;
+            let results = t.trash(paths);
+            let mut out = Vec::new();
+            let mut first_err = None;
+            for (orig, res) in results {
+                match res {
+                    Ok(trashed) => out.push((orig, trashed)),
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+            }
+            if out.is_empty()
+                && let Some(e) = first_err
+            {
+                return Err(e.into());
+            }
+            Ok(out)
         }
     }
     impl rf_core::recycle_bin::BinBackend for ShellBin {
@@ -4391,12 +5950,140 @@ pub mod recycle {
 }
 
 pub mod rotate {
-    use std::path::Path;
+    use std::io::Cursor;
+    use std::path::{Path, PathBuf};
 
-    pub fn can_rotate(_p: &Path) -> bool { false }
-    pub fn next_orientation(cur: u16, _clockwise: bool) -> u16 { cur }
-    pub fn rotate(_path: &Path, _clockwise: bool) -> anyhow::Result<()> {
-        anyhow::bail!("rotate not implemented on Linux yet")
+    pub fn can_rotate(p: &Path) -> bool {
+        let e = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        matches!(e.as_str(), "jpg" | "jpeg" | "jfif" | "jpe" | "png" | "bmp" | "tif" | "tiff" | "gif" | "ico" | "webp")
+    }
+
+    /// Next EXIF orientation after a 90° turn (mirrored variants included).
+    pub fn next_orientation(cur: u16, clockwise: bool) -> u16 {
+        // 1 → 6 → 3 → 8 → 1 (plain); 2 → 7 → 4 → 5 → 2 (mirrored)
+        const CW: [(u16, u16); 8] = [(1, 6), (6, 3), (3, 8), (8, 1), (2, 7), (7, 4), (4, 5), (5, 2)];
+        let cur = if (1..=8).contains(&cur) { cur } else { 1 };
+        if clockwise {
+            CW.iter().find(|(a, _)| *a == cur).map_or(6, |(_, b)| *b)
+        } else {
+            CW.iter().find(|(_, b)| *b == cur).map_or(8, |(a, _)| *a)
+        }
+    }
+
+    fn format_of(path: &Path) -> Option<image::ImageFormat> {
+        let e = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        Some(match e.as_str() {
+            "jpg" | "jpeg" | "jfif" | "jpe" => image::ImageFormat::Jpeg,
+            "png" => image::ImageFormat::Png,
+            "bmp" => image::ImageFormat::Bmp,
+            "tif" | "tiff" => image::ImageFormat::Tiff,
+            "gif" => image::ImageFormat::Gif,
+            "ico" => image::ImageFormat::Ico,
+            "webp" => image::ImageFormat::WebP,
+            _ => return None,
+        })
+    }
+
+    /// Refuse multi-frame animations: rotating one frame of an animation would silently drop the rest.
+    fn ensure_single_frame(bytes: &[u8], format: image::ImageFormat) -> anyhow::Result<()> {
+        use image::AnimationDecoder;
+        let animated = match format {
+            image::ImageFormat::Gif => {
+                let d = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
+                d.into_frames().take(2).count() > 1
+            }
+            image::ImageFormat::Png => {
+                let d = image::codecs::png::PngDecoder::new(Cursor::new(bytes))?;
+                d.is_apng().unwrap_or(false)
+            }
+            image::ImageFormat::WebP => {
+                let d = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))?;
+                d.has_animation()
+            }
+            _ => false,
+        };
+        anyhow::ensure!(!animated, "Çok kareli (animasyonlu) resimler döndürülemez");
+        Ok(())
+    }
+
+    /// Rotates one image by 90° (clockwise or counter-clockwise), rewriting the same container format
+    /// through a temp file that replaces the original only once it is complete.
+    pub fn rotate(path: &Path, clockwise: bool) -> anyhow::Result<()> {
+        anyhow::ensure!(can_rotate(path), "Bu dosya türü döndürülemez");
+        let format = format_of(path).ok_or_else(|| anyhow::anyhow!("Bu dosya türü döndürülemez"))?;
+        let bytes = std::fs::read(path)?;
+        ensure_single_frame(&bytes, format)?;
+        let img = image::load_from_memory_with_format(&bytes, format)?;
+        let turned = if clockwise { img.rotate90() } else { img.rotate270() };
+        let tmp: PathBuf = {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".rf-rotate.tmp");
+            path.with_file_name(name)
+        };
+        let res = (|| -> anyhow::Result<()> {
+            turned.save_with_format(&tmp, format)?;
+            if let Ok(meta) = std::fs::metadata(path) {
+                let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            }
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn orientation_cycle() {
+            let mut o = 1;
+            for _ in 0..4 {
+                o = next_orientation(o, true);
+            }
+            assert_eq!(o, 1);
+            assert_eq!(next_orientation(1, true), 6);
+            assert_eq!(next_orientation(1, false), 8);
+            assert_eq!(next_orientation(next_orientation(5, true), false), 5);
+        }
+
+        /// A 3×2 BMP rotated clockwise becomes 2×3 with the pixels moved, written in place.
+        #[test]
+        fn rotates_bmp_pixels() {
+            let dir = std::env::temp_dir().join(format!("rf-rotate-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.join("t.bmp");
+            // 24-bit BMP, 3×2, bottom-up rows padded to 4 bytes; top-left pixel red, rest white
+            let (w, h) = (3u32, 2u32);
+            let row = ((w * 3 + 3) / 4) * 4;
+            let mut px = vec![255u8; (row * h) as usize];
+            let top = (row * (h - 1)) as usize;
+            px[top..top + 3].copy_from_slice(&[0, 0, 255]);
+            let mut f = Vec::new();
+            f.extend_from_slice(b"BM");
+            f.extend_from_slice(&(54 + px.len() as u32).to_le_bytes());
+            f.extend_from_slice(&[0; 4]);
+            f.extend_from_slice(&54u32.to_le_bytes());
+            f.extend_from_slice(&40u32.to_le_bytes());
+            f.extend_from_slice(&(w as i32).to_le_bytes());
+            f.extend_from_slice(&(h as i32).to_le_bytes());
+            f.extend_from_slice(&1u16.to_le_bytes());
+            f.extend_from_slice(&24u16.to_le_bytes());
+            f.extend_from_slice(&[0; 24]);
+            f.extend_from_slice(&px);
+            std::fs::write(&p, &f).unwrap();
+
+            rotate(&p, true).unwrap();
+            let out = std::fs::read(&p).unwrap();
+            let ow = i32::from_le_bytes(out[18..22].try_into().unwrap());
+            let oh = i32::from_le_bytes(out[22..26].try_into().unwrap()).abs();
+            assert_eq!((ow, oh), (2, 3));
+            assert!(!dir.join("t.bmp.rf-rotate.tmp").exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -4651,9 +6338,21 @@ pub mod shell {
         let args = opener[1..].iter().map(std::ffi::OsStr::new).chain(std::iter::once(path.as_os_str()));
         spawn_detached(Path::new(opener[0]), args, None)
     }
-    pub fn open_with(_path: &Path) -> anyhow::Result<()> { anyhow::bail!("open_with not implemented on Linux yet") }
-    pub fn open_with_dialog(_owner: isize, _path: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("open_with_dialog not implemented on Linux yet")
+    /// Opens a file with the program the desktop's "Open with" list puts first for its type; when
+    /// the desktop names none (or the file has no extension), falls back to the default opener.
+    /// Linux has no separate Open With chooser dialog we can show from here, so the context menu's
+    /// own list of handlers is the chooser.
+    pub fn open_with(path: &Path) -> anyhow::Result<()> {
+        let items = vec![path.to_path_buf()];
+        if let Some(ext) = crate::openwith::ext_for_items(&items)
+            && let Some(app) = crate::openwith::handlers(&ext).into_iter().next()
+        {
+            return crate::openwith::invoke(&ext, &app.id, &items);
+        }
+        open(path)
+    }
+    pub fn open_with_dialog(_owner: isize, path: &Path) -> anyhow::Result<()> {
+        open_with(path)
     }
     pub fn properties(_path: &Path) -> anyhow::Result<()> { Ok(()) }
     /// Starts a program with a command line of its own (split as a shell would, quotes kept together) in `dir`.
@@ -4737,8 +6436,26 @@ pub mod shell {
         });
         Ok(())
     }
-    pub fn open_terminal_admin(_dir: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("open_terminal_admin not implemented on Linux yet")
+    pub fn open_terminal_admin(dir: &Path) -> anyhow::Result<()> {
+        // pkexec asks the desktop's polkit agent for the user's password, then starts the terminal
+        // as root. There is no UAC equivalent we can call directly; without pkexec say so plainly.
+        anyhow::ensure!(crate::on_path("pkexec"), "pkexec is needed to open a terminal as administrator (install polkit)");
+        let wanted = std::env::var("TERMINAL").ok();
+        let installed = |p: &str| if p.contains('/') { Path::new(p).is_file() } else { crate::on_path(p) };
+        let program = terminal_program(wanted.as_deref(), &installed).ok_or_else(|| anyhow::anyhow!("no terminal found (set $TERMINAL)"))?;
+        let mut cmd = std::process::Command::new("pkexec");
+        cmd.arg(&program).args(terminal_args(&program, dir)).current_dir(dir);
+        // pkexec keeps only a few variables; pass the display through so the new terminal has a screen
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            if let Some(v) = std::env::var_os(key) {
+                cmd.env(key, v);
+            }
+        }
+        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("pkexec: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
     pub fn resolve_shell_path(_s: &str) -> Option<PathBuf> { None }
 

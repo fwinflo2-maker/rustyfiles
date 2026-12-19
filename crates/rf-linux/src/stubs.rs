@@ -1151,8 +1151,8 @@ pub mod sendto {
         crate::ops::transfer(crate::fileops::Transfer::Copy, paths, target, &tracker)?;
         Ok(())
     }
-    pub fn drop_on(_owner: isize, _target: &std::path::Path, _paths: &[PathBuf]) -> anyhow::Result<()> {
-        anyhow::bail!("drop_on not implemented on Linux yet")
+    pub fn drop_on(owner: isize, target: &std::path::Path, paths: &[PathBuf]) -> anyhow::Result<()> {
+        send(owner, target, paths)
     }
 
     #[cfg(test)]
