@@ -138,8 +138,9 @@ final class FileUndo: NSObject {
         FileOps.notifyChanged(op.affectedFolders + inverse.affectedFolders)
         let what = manager.isUndoing
             ? String(localized: "Not everything could be undone.") : String(localized: "Not everything could be redone.")
-        // (after the undo manager is done with this one)
-        DispatchQueue.main.async { MainActor.assumeIsolated { Self.tell(missed, title: what) } }
+        // (after the undo manager is done with this one; a block of the main queue would keep the
+        // lists from refreshing while the message is open)
+        RunLoop.main.perform { MainActor.assumeIsolated { Self.tell(missed, title: what) } }
     }
 
     /// Says which items an operation left as they were, and why.
