@@ -779,6 +779,7 @@ fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Track
         return (Outcome { cancelled: true, ..Default::default() }, None);
     }
     p.jobs = order(std::mem::take(&mut p.jobs));
+    note_plan_arriving(dest_dir, &p, tracker);
     let jr = journal_start(kind, rename, tracker.verify_mode(), sources, dest_dir, &p);
     let n = p.jobs.len();
     let out = run_jobs(p, tracker, threads, jr.as_ref().map(|j| (j, (0..n).collect::<Vec<_>>())), Vec::new());
@@ -809,6 +810,31 @@ fn short_of_room(need: u64, sources: &[PathBuf], dir: &Path) -> Option<u64> {
     let root = format!("{}\\", volume_key(dir));
     let shared = sources.iter().all(|s| same_volume(s, dir)) && crate::drives::label_and_fs_of(Path::new(&root)).is_some_and(|(_, fs)| fs == "ReFS");
     (!compressed && !shared).then_some(free)
+}
+
+/// Reports the plan's top-level destination paths to `tracker.arriving` (including collision renames and merged folders).
+fn note_plan_arriving(dest_dir: &Path, p: &Plan, tracker: &Tracker) {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |path: &Path| {
+        if let Some(top) = crate::fileops::top_under(dest_dir, path)
+            && seen.insert(key(&top))
+        {
+            out.push(top);
+        }
+    };
+    for d in &p.dirs {
+        push(d);
+    }
+    for j in &p.jobs {
+        push(&j.dst);
+    }
+    for w in &p.whole {
+        if let Some(name) = w.file_name() {
+            push(&dest_dir.join(name));
+        }
+    }
+    tracker.set_arriving(out);
 }
 
 /// Creates the plan's folders and runs its jobs (already ordered) on `threads` threads.
@@ -1049,6 +1075,7 @@ fn leftover_tracker(main: &Arc<Tracker>) -> Arc<Tracker> {
     let to = main.clone();
     let mut t = Tracker::new(Box::new(move |total, done, name| (to.on_progress)(total, done, name)), main.cancel.clone());
     t.paused = main.paused.clone();
+    t.arriving = main.arriving.clone();
     Arc::new(t)
 }
 
@@ -1303,6 +1330,7 @@ pub fn resume(journal: &Path, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
     let jr = Jr { w: Mutex::new((w, Instant::now())), path: journal.to_path_buf() };
     tracker.set_verify(l.info.verify);
     let threads = if l.rename { 4 } else { threads_for(&l.info.sources, &l.info.dest) };
+    note_plan_arriving(&l.info.dest, &p, &tracker);
     let out = run_jobs(p, &tracker, threads, Some((&jr, index)), already);
     let kind = if l.rename { Transfer::Move } else { l.info.kind };
     let r = finish(kind, &l.info.sources, &l.info.dest, &tracker, out);
@@ -2330,5 +2358,55 @@ mod tests {
         assert!(!same_readers(&mut ShortReader { data: &a, step: 7 }, &mut ShortReader { data: &b_diff, step: 13 }, &mut ba, &mut bb).unwrap());
         assert!(!same_readers(&mut ShortReader { data: &a, step: 7 }, &mut ShortReader { data: &a[..99], step: 13 }, &mut ba, &mut bb).unwrap());
         assert!(!same_readers(&mut ShortReader { data: &a[..99], step: 7 }, &mut ShortReader { data: &a, step: 13 }, &mut ba, &mut bb).unwrap());
+    }
+
+    #[test]
+    fn fastcopy_reports_exact_arriving_targets_for_normal_conflicts_and_merges() {
+        let base = base("fastcopy-arriving");
+        let (src, dst) = (base.join("src"), base.join("dst"));
+        std::fs::create_dir_all(src.join("Photos")).unwrap();
+        std::fs::write(src.join("Photos/a.jpg"), b"1").unwrap();
+        std::fs::create_dir_all(dst.join("New folder")).unwrap();
+
+        // normal copy tracks only the copied folder, not an unrelated sibling
+        let t = Arc::new(tracker());
+        assert!(transfer(Transfer::Copy, &[src.join("Photos")], &dst, t.clone()).unwrap());
+        let got: Vec<PathBuf> = t.arriving.lock().unwrap().clone();
+        assert_eq!(got, vec![dst.join("Photos")]);
+
+        // KeepBoth replaces the seeded colliding path with "x (2)"
+        std::fs::create_dir_all(src.join("x")).unwrap();
+        std::fs::write(src.join("x/1.txt"), b"new").unwrap();
+        std::fs::write(dst.join("x"), b"existing file").unwrap();
+        let t = Arc::new(answering(Resolve::KeepBoth));
+        t.set_arriving(vec![dst.join("x")]);
+        assert!(transfer(Transfer::Copy, &[src.join("x")], &dst, t.clone()).unwrap());
+        let got: Vec<PathBuf> = t.arriving.lock().unwrap().clone();
+        assert_eq!(got, vec![dst.join("x (2)")]);
+
+        // Resolve::As replaces the seeded colliding path with the chosen name
+        let t = Arc::new(answering(Resolve::As("custom".into())));
+        t.set_arriving(vec![dst.join("x")]);
+        assert!(transfer(Transfer::Copy, &[src.join("x")], &dst, t.clone()).unwrap());
+        let got: Vec<PathBuf> = t.arriving.lock().unwrap().clone();
+        assert_eq!(got, vec![dst.join("custom")]);
+
+        // Skip clears the seeded path
+        let t = Arc::new(answering(Resolve::Skip));
+        t.set_arriving(vec![dst.join("x")]);
+        assert!(transfer(Transfer::Copy, &[src.join("x")], &dst, t.clone()).unwrap());
+        assert!(t.arriving.lock().unwrap().is_empty());
+
+        // folder merge into a pre-existing directory still reports that directory
+        std::fs::create_dir_all(src.join("existing")).unwrap();
+        std::fs::write(src.join("existing/new.txt"), b"n").unwrap();
+        std::fs::create_dir_all(dst.join("existing")).unwrap();
+        std::fs::write(dst.join("existing/old.txt"), b"o").unwrap();
+        let t = Arc::new(tracker());
+        assert!(transfer(Transfer::Copy, &[src.join("existing")], &dst, t.clone()).unwrap());
+        let got: Vec<PathBuf> = t.arriving.lock().unwrap().clone();
+        assert_eq!(got, vec![dst.join("existing")]);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

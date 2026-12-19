@@ -1056,26 +1056,79 @@ fn paste_virtual_as(cx: &mut App, dest: std::path::PathBuf, clash: rf_win::vfile
 }
 
 /// `record = false` for undo/redo replays (they must not land on the undo stack again).
-/// The folders copies and moves are writing into right now, with when each began (see [`still_arriving`]) and the names of the
-/// items they bring (see [`arriving_names_in`]).
-#[allow(clippy::type_complexity)]
-static ARRIVING: std::sync::Mutex<Vec<(u64, std::path::PathBuf, std::time::SystemTime, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+/// One running transfer's destination and the exact paths it is writing (shared with its [`Tracker`]).
+struct ArrivingJob {
+    id: u64,
+    dest: std::path::PathBuf,
+    targets: Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+}
+
+static ARRIVING: std::sync::Mutex<Vec<ArrivingJob>> = std::sync::Mutex::new(Vec::new());
 static ARRIVING_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Holds a destination in [`ARRIVING`] for as long as its transfer runs.
 struct Arriving(u64);
 impl Arriving {
-    /// Holds `dest` for a transfer of `sources`: the items named as they are arrive in `dest`.
-    fn bringing(dest: &std::path::Path, sources: &[std::path::PathBuf]) -> Self {
+    /// Holds `dest` for a transfer of `sources`, sharing `targets` with the engine's tracker so collision renames replace the
+    /// seeded names. Same-folder copies (like "x" -> "x - Copy") are not seeded here: their source is not being written, and the
+    /// engine reports the created copy path instead.
+    fn bringing(dest: &std::path::Path, sources: &[std::path::PathBuf], targets: Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>) -> Self {
         let id = ARRIVING_NEXT.fetch_add(1, Ordering::Relaxed);
-        let names = sources.iter().filter_map(|s| s.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        ARRIVING.lock().unwrap().push((id, dest.to_path_buf(), std::time::SystemTime::now(), names));
+        {
+            let mut list = targets.lock().unwrap();
+            for s in sources {
+                if s.parent().is_some_and(|p| arriving_path_eq(p, dest)) {
+                    continue;
+                }
+                if let Some(name) = s.file_name() {
+                    let p = dest.join(name);
+                    if !list.iter().any(|x| arriving_path_eq(x, &p)) {
+                        list.push(p);
+                    }
+                }
+            }
+        }
+        ARRIVING.lock().unwrap().push(ArrivingJob { id, dest: dest.to_path_buf(), targets });
         Arriving(id)
     }
 }
 impl Drop for Arriving {
     fn drop(&mut self) {
-        ARRIVING.lock().unwrap().retain(|(id, _, _, _)| *id != self.0);
+        ARRIVING.lock().unwrap().retain(|j| j.id != self.0);
+    }
+}
+
+#[cfg(windows)]
+fn arriving_path_key(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    };
+    s.trim_end_matches('\\').to_lowercase()
+}
+
+fn arriving_path_eq(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        arriving_path_key(a) == arriving_path_key(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn arriving_path_inside(inner: &std::path::Path, outer: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let (i, o) = (arriving_path_key(inner), arriving_path_key(outer));
+        !o.is_empty() && (i == o || i.strip_prefix(&o).is_some_and(|rest| rest.starts_with('\\')))
+    }
+    #[cfg(not(windows))]
+    {
+        inner.starts_with(outer)
     }
 }
 
@@ -1083,21 +1136,33 @@ impl Drop for Arriving {
 /// arrive): the list marks them (Discord, 2026-12-01: "mark a folder that's still being copied into"). Empty, without a lock held
 /// long, when nothing is being written there.
 pub fn arriving_names_in(dir: &std::path::Path) -> Vec<String> {
-    ARRIVING.lock().unwrap().iter().filter(|(_, d, _, _)| d.as_path() == dir).flat_map(|(_, _, _, n)| n.iter().cloned()).collect()
+    let lists: Vec<Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>> =
+        ARRIVING.lock().unwrap().iter().filter(|j| arriving_path_eq(&j.dest, dir)).map(|j| j.targets.clone()).collect();
+    let mut out = Vec::new();
+    for list in lists {
+        for p in list.lock().unwrap().iter() {
+            if p.parent().is_some_and(|parent| arriving_path_eq(parent, dir)) {
+                if let Some(name) = p.file_name() {
+                    out.push(name.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    out
 }
 
-/// Whether `item` is still being written by a copy or move that runs now: it sits directly in that transfer's destination and was
-/// made after the transfer began. Renaming it then would leave the transfer writing under the old name, which it makes again
-/// (issue 297: "x - Copy" came back with the files going on into it).
+/// Whether `item` is being written by a copy or move that runs now, or contains or sits inside one of its targets. Renaming it
+/// then would leave the transfer writing under the old name, which it makes again (issue 297: "x - Copy" came back with the
+/// files going on into it). Unrelated siblings created in the same folder are not blocked.
 pub fn still_arriving(item: &std::path::Path) -> bool {
-    let Some(parent) = item.parent() else { return false };
-    let jobs: Vec<std::time::SystemTime> = ARRIVING.lock().unwrap().iter().filter(|(_, d, _, _)| d.as_path() == parent).map(|(_, _, t, _)| *t).collect();
-    if jobs.is_empty() {
-        return false;
+    let lists: Vec<Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>> =
+        ARRIVING.lock().unwrap().iter().map(|j| j.targets.clone()).collect();
+    for list in lists {
+        if list.lock().unwrap().iter().any(|t| arriving_path_inside(item, t) || arriving_path_inside(t, item)) {
+            return true;
+        }
     }
-    // (a second of slack: the file system keeps the creation time coarser than the clock)
-    let made = std::fs::metadata(item).and_then(|m| m.created()).ok();
-    made.is_some_and(|m| jobs.iter().any(|t| m + std::time::Duration::from_secs(1) >= *t))
+    false
 }
 
 pub fn transfer_ex(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, record: bool) {
@@ -1240,7 +1305,7 @@ fn transfer_now(
     let marker = mark.clone();
     let listed = sources.clone();
     let id = start_with_id(cx, title, move |t| {
-        let _arriving = Arriving::bringing(&dest, &sources);
+        let _arriving = Arriving::bringing(&dest, &sources, t.arriving.clone());
         noted.note(kind, &sources, &dest);
         t.set_verify(verify);
         t.limit.store(limit, Ordering::Relaxed);
@@ -2537,22 +2602,53 @@ mod tests {
     }
 
     #[test]
-    fn an_item_a_running_copy_makes_is_still_arriving_and_older_ones_are_not() {
-        let dir = std::env::temp_dir().join(format!("rf-arriving-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("old.txt");
-        std::fs::write(&old, b"x").unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
-        let job = super::Arriving::bringing(&dir, &[]);
-        let new = dir.join("x - Copy");
-        std::fs::create_dir(&new).unwrap();
-        assert!(super::still_arriving(&new), "made by the running copy");
-        assert!(!super::still_arriving(&old), "there before the copy began");
-        assert!(!super::still_arriving(&std::env::temp_dir().join("elsewhere")), "not in the destination");
+    fn only_running_transfer_targets_and_their_parents_or_children_are_still_arriving() {
+        let base = std::env::temp_dir().join(format!("rf-arriving-{}", std::process::id()));
+        let src = base.join("src");
+        let dir = base.join("dst");
+        let targets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        // Cross-folder copy: Photos is arriving; unrelated siblings (even newly created ones) are not.
+        let job = super::Arriving::bringing(&dir, &[src.join("Photos")], targets.clone());
+        assert!(super::still_arriving(&dir.join("Photos")));
+        assert!(super::still_arriving(&dir.join("Photos").join("Sub")));
+        assert!(super::still_arriving(&dir), "parent containing an arriving folder");
+        assert!(!super::still_arriving(&dir.join("New folder")), "unrelated sibling");
+        assert!(!super::still_arriving(&dir.join("Photos 2")), "prefix-similar sibling");
+        assert!(!super::still_arriving(&dir.join("old.txt")), "unrelated existing file");
+        assert!(!super::still_arriving(&base.join("elsewhere")), "not in the destination");
+        assert_eq!(super::arriving_names_in(&dir), vec!["Photos".to_string()]);
+        #[cfg(windows)]
+        {
+            let slash = std::path::PathBuf::from(dir.join("photos").to_string_lossy().replace('\\', "/"));
+            let verbatim = std::path::PathBuf::from(format!(r"\\?\{}", dir.join("PHOTOS").display()));
+            assert!(super::still_arriving(&slash), "slash and case insensitive");
+            assert!(super::still_arriving(&verbatim), "verbatim prefix normalized");
+            assert_eq!(super::arriving_names_in(&std::path::PathBuf::from(dir.to_string_lossy().to_uppercase())), vec!["Photos".to_string()]);
+        }
+
+        // Conflict rename replaces the seeded name with the actual destination path.
+        *targets.lock().unwrap() = vec![dir.join("Photos (2)")];
+        assert!(!super::still_arriving(&dir.join("Photos")), "old colliding name is free");
+        assert!(super::still_arriving(&dir.join("Photos (2)")), "renamed copy target is protected");
+        assert_eq!(super::arriving_names_in(&dir), vec!["Photos (2)".to_string()]);
         drop(job);
-        assert!(!super::still_arriving(&new), "the copy is over");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!super::still_arriving(&dir.join("Photos (2)")), "the copy is over");
+        assert!(super::arriving_names_in(&dir).is_empty());
+
+        // Same-folder copy: source is not seeded as arriving; once the engine reports "x - Copy", only it is protected.
+        let same_targets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let same_job = super::Arriving::bringing(&dir, &[dir.join("x")], same_targets.clone());
+        assert!(!super::still_arriving(&dir.join("x")), "source of a same-folder copy is not being written");
+        assert!(super::arriving_names_in(&dir).is_empty());
+        same_targets.lock().unwrap().push(dir.join("x - Copy"));
+        assert!(super::still_arriving(&dir.join("x - Copy")));
+        assert!(!super::still_arriving(&dir.join("x")));
+        assert!(!super::still_arriving(&dir.join("New folder")));
+        assert_eq!(super::arriving_names_in(&dir), vec!["x - Copy".to_string()]);
+        drop(same_job);
+        assert!(!super::still_arriving(&dir.join("x - Copy")));
+        assert!(super::arriving_names_in(&dir).is_empty());
     }
 
     fn op(id: u64, title: &str, phase: OpPhase, done: u32, total: u32) -> OpState {

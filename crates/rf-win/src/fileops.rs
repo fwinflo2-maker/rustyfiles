@@ -137,7 +137,7 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
                     }
                 }
             }
-            perform_tracked(&op, tracker, life)
+            perform_tracked_in(&op, tracker, life, Some(dest_dir))
         })
     };
     // (a copy leaves its sources where they are, so what is left to do cannot be told from them: copies as before)
@@ -603,6 +603,10 @@ pub struct Tracker {
     pub results: std::sync::Mutex<Vec<(PathBuf, PathBuf)>>,
     /// The work waits while this is set: our engine in its own loops, the shell's engine in its progress sink (`Sink::check`).
     pub paused: Arc<AtomicBool>,
+    /// Top-level destination paths this transfer is writing (reported after planning in `fastcopy`, or from the shell sink's
+    /// `PreCopyItem`/`PostCopyItem`/`PreMoveItem`/`PostMoveItem`). Shared with `status_center::Arriving` so rename checks match
+    /// only the items being written, including collision renames like "x - Copy" or "x (2)", without blocking unrelated siblings.
+    pub arriving: Arc<std::sync::Mutex<Vec<PathBuf>>>,
     /// Copy speed limit in bytes per second; 0 = none (our engine only).
     pub limit: std::sync::atomic::AtomicU64,
     /// Check copies after writing them (our engine only); see [`Tracker::set_verify`].
@@ -675,6 +679,18 @@ impl Tracker {
         }
     }
 
+    pub fn set_arriving(&self, paths: Vec<PathBuf>) {
+        *self.arriving.lock().unwrap() = paths;
+    }
+
+    pub fn note_arriving(&self, path: PathBuf) {
+        let k = plain_key(&path);
+        let mut list = self.arriving.lock().unwrap();
+        if !list.iter().any(|p| plain_key(p) == k) {
+            list.push(path);
+        }
+    }
+
     pub fn new(on_progress: Box<dyn Fn(u32, u32, Option<String>) + Send + Sync>, cancel: Arc<AtomicBool>) -> Self {
         Self {
             bytes: Default::default(),
@@ -682,6 +698,7 @@ impl Tracker {
             cancel,
             results: Default::default(),
             paused: Default::default(),
+            arriving: Default::default(),
             limit: Default::default(),
             verify: Default::default(),
             ask: None,
@@ -708,15 +725,58 @@ fn item_path(it: &IShellItem) -> Option<PathBuf> {
     }
 }
 
+fn pcwstr_name(p: &PCWSTR) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { p.to_string().ok()? };
+    (!s.is_empty()).then_some(s)
+}
+
 #[implement(IFileOperationProgressSink)]
 struct Sink {
     tracker: Arc<Tracker>,
     last: std::sync::Mutex<(u32, u32)>,
     /// Raised at the engine's first sign of life (see `engine_guard::supervise`).
     life: Arc<Life>,
+    dest_dir: Option<PathBuf>,
 }
 
 impl Sink {
+    fn note_dest_path(&self, path: &Path) {
+        if let Some(top) = self.dest_dir.as_deref()
+            && let Some(item) = top_under(top, path)
+        {
+            self.tracker.note_arriving(item);
+        }
+    }
+    fn note_pre(&self, dest: Ref<IShellItem>, new_name: &PCWSTR) {
+        if self.dest_dir.is_none() {
+            return;
+        }
+        let Some(df) = fs_path(dest) else { return };
+        self.note_dest_path(&df);
+        if let Some(name) = pcwstr_name(new_name) {
+            self.note_dest_path(&df.join(name));
+        }
+    }
+    fn record_transfer(&self, hr: HRESULT, src: Ref<IShellItem>, dest: Ref<IShellItem>, new_name: &PCWSTR, created: Ref<IShellItem>) {
+        if hr.is_err() {
+            self.tracker.failures.lock().unwrap().push((hr, fs_path(src)));
+            return;
+        }
+        let created_path = fs_path(created);
+        if self.dest_dir.is_some() {
+            if let Some(p) = &created_path {
+                self.note_dest_path(p);
+            } else if let (Some(df), Some(name)) = (fs_path(dest), pcwstr_name(new_name)) {
+                self.note_dest_path(&df.join(name));
+            }
+        }
+        if let (Some(a), Some(b)) = (fs_path(src), created_path) {
+            self.tracker.results.lock().unwrap().push((a, b));
+        }
+    }
     fn check(&self) -> windows_core::Result<()> {
         self.life.signal();
         // "Pause": the shell's engine has no pause of its own, but it calls its sink on the thread that does the work, before and
@@ -762,10 +822,10 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         }
         self.check()
     }
-    fn PreMoveItem(&self, _f: u32, item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows_core::Result<()> { self.item(item); self.check() }
-    fn PostMoveItem(&self, _f: u32, i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record(hr, i, c); self.check() }
-    fn PreCopyItem(&self, _f: u32, item: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows_core::Result<()> { self.item(item); self.check() }
-    fn PostCopyItem(&self, _f: u32, i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record(hr, i, c); self.check() }
+    fn PreMoveItem(&self, _f: u32, item: Ref<IShellItem>, d: Ref<IShellItem>, n: &PCWSTR) -> windows_core::Result<()> { self.note_pre(d, n); self.item(item); self.check() }
+    fn PostMoveItem(&self, _f: u32, i: Ref<IShellItem>, d: Ref<IShellItem>, n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record_transfer(hr, i, d, n, c); self.check() }
+    fn PreCopyItem(&self, _f: u32, item: Ref<IShellItem>, d: Ref<IShellItem>, n: &PCWSTR) -> windows_core::Result<()> { self.note_pre(d, n); self.item(item); self.check() }
+    fn PostCopyItem(&self, _f: u32, i: Ref<IShellItem>, d: Ref<IShellItem>, n: &PCWSTR, hr: HRESULT, c: Ref<IShellItem>) -> windows_core::Result<()> { self.record_transfer(hr, i, d, n, c); self.check() }
     fn PreDeleteItem(&self, f: u32, item: Ref<IShellItem>) -> windows_core::Result<()> {
         // an item the bin will not take is not deleted for good here: it is noted and the pass ends (`recycle_asking`)
         if f & WILL_BE_RECYCLED == 0 && self.tracker.spare_unrecyclable.load(Ordering::Relaxed) {
@@ -799,7 +859,12 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 
 /// Performs the operation with the progress sink attached. Ok(true) when everything completed, Ok(false) when the user cancelled part of it.
 fn perform_tracked(op: &IFileOperation, tracker: Arc<Tracker>, life: Arc<Life>) -> anyhow::Result<bool> {
-    let sink: IFileOperationProgressSink = Sink { tracker: tracker.clone(), last: std::sync::Mutex::new((0, 0)), life }.into();
+    perform_tracked_in(op, tracker, life, None)
+}
+
+/// Performs the operation with the progress sink attached; `dest_dir` records the top-level items being written there in `tracker.arriving`.
+fn perform_tracked_in(op: &IFileOperation, tracker: Arc<Tracker>, life: Arc<Life>, dest_dir: Option<PathBuf>) -> anyhow::Result<bool> {
+    let sink: IFileOperationProgressSink = Sink { tracker: tracker.clone(), last: std::sync::Mutex::new((0, 0)), life, dest_dir }.into();
     let cookie = unsafe { op.Advise(&sink)? };
     let r = (|| -> anyhow::Result<bool> {
         unsafe {
@@ -830,6 +895,47 @@ impl std::fmt::Display for IntoOwnFolder {
 }
 
 impl std::error::Error for IntoOwnFolder {}
+
+/// `p` with `/` turned into `\` and any `\\?\` or `\\?\UNC\` prefix dropped, keeping its case.
+fn plain_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+    };
+    PathBuf::from(s)
+}
+
+/// The direct child of `root` that `path` is or lies under (comparing components case-insensitively), or `None` when `path` is
+/// `root` itself or outside it.
+pub(crate) fn top_under(root: &Path, path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let r = plain_path(root);
+    let p = plain_path(path);
+    let mut ri = r.components();
+    let mut pi = p.components().peekable();
+    let mut saw_prefix = false;
+    let mut saw_other = false;
+    for rc in ri.by_ref() {
+        let pc = pi.next()?;
+        match rc {
+            Component::Prefix(_) => saw_prefix = true,
+            _ => saw_other = true,
+        }
+        if rc.as_os_str().to_string_lossy().to_lowercase() != pc.as_os_str().to_string_lossy().to_lowercase() {
+            return None;
+        }
+    }
+    // A UNC share like `\\server\share` has only a `Prefix` component, while `\\server\share\Trip` has a `RootDir` before `Trip`.
+    if saw_prefix && !saw_other && matches!(pi.peek(), Some(Component::RootDir)) {
+        pi.next();
+    }
+    match pi.next() {
+        Some(Component::Normal(name)) => Some(r.join(name)),
+        _ => None,
+    }
+}
 
 /// `p` as Windows reads it, for comparing: no `\\?\` or `\\?\UNC\` prefix, one kind of separator, no trailing separator, lower case.
 fn plain_key(p: &Path) -> String {
@@ -1542,5 +1648,71 @@ mod tests {
         assert_eq!(r, Ok(true));
         assert!(renamed);
         assert!(!super::probe::opened(&seen, "OperationStatusWindow"), "the engine showed its progress window: {seen:?}");
+    }
+
+    #[test]
+    fn top_under_finds_direct_child_without_prefix_or_root_traps() {
+        assert_eq!(top_under(Path::new(r"C:\a"), Path::new(r"C:\a\Trip")), Some(PathBuf::from(r"C:\a\Trip")));
+        assert_eq!(top_under(Path::new(r"C:\a"), Path::new(r"C:\a\Trip\sub\1.jpg")), Some(PathBuf::from(r"C:\a\Trip")));
+        assert_eq!(top_under(Path::new(r"C:\a"), Path::new(r"C:\a")), None);
+        assert_eq!(top_under(Path::new(r"C:\a"), Path::new(r"C:\ab\Trip")), None);
+        assert_eq!(top_under(Path::new(r"C:\"), Path::new(r"C:\Trip\1.jpg")), Some(PathBuf::from(r"C:\Trip")));
+        assert_eq!(top_under(Path::new(r"\\server\share"), Path::new(r"\\?\UNC\server\share\Trip\a.jpg")), Some(PathBuf::from(r"\\server\share\Trip")));
+        assert_eq!(top_under(Path::new(r"\\server\share\"), Path::new(r"\\server\share\Trip\a.jpg")), Some(PathBuf::from(r"\\server\share\Trip")));
+        assert_eq!(top_under(Path::new(r"C:\a"), Path::new(r"C:/A/Çalışma/x.txt")), Some(PathBuf::from(r"C:\a\Çalışma")));
+        assert_eq!(top_under(Path::new(r"C:\Çalışma"), Path::new(r"\\?\C:\çalışma\Alt\x.txt")), Some(PathBuf::from(r"C:\Çalışma\Alt")));
+        assert_eq!(top_under(Path::new(r"C:\a"), Path::new(r"\\?\C:\a\")), None);
+    }
+
+    #[test]
+    fn same_folder_shell_copy_tracks_only_the_copy_while_running() {
+        if guard::not_run_without_shell("fileops::tests::same_folder_shell_copy_tracks_only_the_copy_while_running") {
+            return;
+        }
+        let d = scratch("same-dir-arriving");
+        let src = d.join("x");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.txt"), b"hello").unwrap();
+        let sibling = d.join("New folder");
+        std::fs::create_dir(&sibling).unwrap();
+
+        let paused = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(AtomicBool::new(false));
+        let (p2, s2) = (paused.clone(), seen.clone());
+        let mut t = Tracker::new(
+            Box::new(move |_, _, cur| {
+                if cur.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("a.txt")) && !s2.swap(true, Ordering::Relaxed) {
+                    p2.store(true, Ordering::Relaxed);
+                }
+            }),
+            Arc::new(AtomicBool::new(false)),
+        );
+        t.paused = paused.clone();
+        let t = Arc::new(t);
+
+        let (s_bg, d_bg, t_bg) = (src.clone(), d.clone(), t.clone());
+        let work = std::thread::spawn(move || transfer_tracked(Transfer::Copy, &[s_bg], &d_bg, t_bg));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !seen.load(Ordering::Relaxed) && !work.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let copy_dir = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| plain_key(p) != plain_key(&src) && plain_key(p) != plain_key(&sibling));
+        let arriving = t.arriving.lock().unwrap().clone();
+        paused.store(false, Ordering::Relaxed);
+        let done = work.join().unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+
+        assert!(seen.load(Ordering::Relaxed), "progress sink never saw a.txt");
+        assert!(matches!(done, Ok(true)), "copy failed: {done:?}");
+        let copy_dir = copy_dir.expect("copy folder should exist on disk mid-copy");
+        let keys: Vec<String> = arriving.iter().map(|p| plain_key(p)).collect();
+        assert!(keys.contains(&plain_key(&copy_dir)), "expected copy folder {} in {arriving:?}", copy_dir.display());
+        assert!(!keys.contains(&plain_key(&sibling)), "unrelated sibling should not be tracked: {arriving:?}");
+        assert!(!keys.contains(&plain_key(&src)), "source folder should not be tracked: {arriving:?}");
     }
 }
