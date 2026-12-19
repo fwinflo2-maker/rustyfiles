@@ -445,10 +445,11 @@ impl DayCtx {
         DayCtx { now, today, today_week: today.iso_week(), last_week: (today - chrono::Duration::days(7)).iso_week(), last_month }
     }
 
-    /// A time as the local calendar shows it, or None for no time (0 or less).
+    /// A time as the local calendar shows it, or None for no time. Only 0 is no time: a negative one is a real date
+    /// before 1970 (issue 2615).
     fn local(&self, ms: i64) -> Option<chrono::NaiveDateTime> {
         use chrono::TimeZone;
-        chrono::Local.timestamp_millis_opt(ms).single().filter(|_| ms > 0).map(|t| t.naive_local())
+        chrono::Local.timestamp_millis_opt(ms).single().filter(|_| ms != 0).map(|t| t.naive_local())
     }
 }
 
@@ -12809,7 +12810,7 @@ pub(crate) fn sanitize_textarea_newlines(state: &Entity<gpui_kit::component::inp
 /// pixels exactly, not rounded up to some step: an icon made 176 px wide and drawn into 168 (medium tiles at 175 %) has every one
 /// of its pixels spread over two of the screen's and is soft; made 168 px wide it is drawn pixel for pixel (issue 253, "this is
 /// a valid issue in 1.0.0", which rounded up to 16).
-fn picture_px(step: u32, visual: Pixels, scale: f32) -> u32 {
+pub(crate) fn picture_px(step: u32, visual: Pixels, scale: f32) -> u32 {
     step.max((f32::from(visual) * scale).ceil() as u32)
 }
 
@@ -14869,6 +14870,9 @@ mod date_group_tests {
         assert_eq!(group(at(2026, 6, 1)), "Bu yıl");
         assert_eq!(group(at(2025, 3, 1)), "Geçen yıl");
         assert_eq!(group(at(2020, 3, 1)), "Daha eski");
+        // before 1970 is a real date (issue 2615), not unknown; 0 still is
+        assert_eq!(group(at(1965, 6, 15)), "Daha eski");
+        assert_eq!(super::relative_day(0, now).1, "Bilinmiyor");
         // a January: last month is December of the year before
         assert_eq!(super::relative_day(at(2026, 12, 20).timestamp_millis(), at(2027, 1, 20)).1, "Geçen ay");
         let order: Vec<u32> = [at(2026, 12, 9), at(2026, 12, 5), at(2026, 12, 4), at(2026, 12, 1), at(2026, 11, 26), at(2026, 11, 20), at(2026, 6, 1), at(2025, 3, 1), at(2020, 3, 1)]

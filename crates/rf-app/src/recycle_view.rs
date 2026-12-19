@@ -24,6 +24,7 @@ use rf_win::recycle::RecycleItem;
 
 use crate::actions::{CutItems, DeleteItems, DeletePermanently, InvertSelection, SelectAll};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+use crate::folder_view::{GRID_SIZES, picture_px};
 use crate::image_cache::ImageCache;
 use crate::recycle_settings_view::{BinDialogEvent, BinSettingsDialog, Store};
 use crate::recycle_text;
@@ -969,11 +970,6 @@ const ROW_PICTURE: f32 = 24.;
 /// A deleted picture's or video's own small thumbnail for its row, from its stored copy (`$R...`) through the shared cache; `None` for
 /// other items, while it is being made, and with thumbnails switched off.
 fn bin_thumb(images: &Entity<ImageCache>, it: &RecycleItem, cx: &mut Context<RecycleView>) -> Option<std::sync::Arc<RenderImage>> {
-    bin_thumb_sized(images, it, ROW_PICTURE, cx)
-}
-
-/// The same thumbnail at a tile's picture size (issue 2296), from the same shared cache.
-fn bin_thumb_sized(images: &Entity<ImageCache>, it: &RecycleItem, side: f32, cx: &mut Context<RecycleView>) -> Option<std::sync::Arc<RenderImage>> {
     use crate::icons::Category;
     if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().show_thumbnails {
         return None;
@@ -982,7 +978,32 @@ fn bin_thumb_sized(images: &Entity<ImageCache>, it: &RecycleItem, side: f32, cx:
     let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
     let entry = rf_core::Entry::new(name, rf_core::EntryKind::File, 0, 0, 0, 0);
     // (twice the slot: sharp on a high-DPI screen)
-    images.update(cx, |c, cx| c.thumbnail(dir, &entry, (side * 2.) as u32, cx))
+    images.update(cx, |c, cx| c.thumbnail(dir, &entry, (ROW_PICTURE * 2.) as u32, cx))
+}
+
+/// The pixels a tile's picture is asked for, and the pixels its box has on this screen: the
+/// folder grid's own size steps and `picture_px` rule (issue 253), so a tile's icon or thumbnail
+/// is made for the box it is drawn in and not stretched from a row's small icon (issue 2296).
+fn tile_picture_sizes(layout: BinLayout, scale: f32) -> (u32, u32) {
+    let (_, _, picture) = tile_size(layout);
+    let step = match layout {
+        BinLayout::Photos => GRID_SIZES[3].2,
+        _ => GRID_SIZES[2].2,
+    };
+    (picture_px(step, px(picture), scale), (picture * scale).ceil() as u32)
+}
+
+/// A tile's picture (issue 2296), asked of the shared cache the way a folder's grid asks
+/// (`grid_cell`): `thumbnail_fit` at the tile's size, fitted to the box's screen pixels, or
+/// `icon_sized` at that size with thumbnails switched off.
+fn bin_tile_picture(images: &Entity<ImageCache>, it: &RecycleItem, layout: BinLayout, scale: f32, cx: &mut Context<RecycleView>) -> Option<std::sync::Arc<RenderImage>> {
+    let path = std::path::Path::new(&it.parsing_path);
+    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+    let kind = if it.is_dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File };
+    let entry = rf_core::Entry::new(name, kind, 0, 0, 0, 0);
+    let (thumb_px, box_px) = tile_picture_sizes(layout, scale);
+    let thumbs_on = cx.global::<crate::settings::Settings>().show_thumbnails;
+    images.update(cx, |c, cx| if thumbs_on { c.thumbnail_fit(dir, &entry, thumb_px, box_px, cx) } else { c.icon_sized(dir, &entry, thumb_px, cx) })
 }
 
 /// The picture of a deleted picture or video, under the pointer on its row (discussion 1235: a name alone does not tell which photo it
@@ -1150,8 +1171,7 @@ impl RecycleView {
                             .map(|(pos, i)| {
                                 let it = &this.items[i];
                                 let sel = this.selected.contains(&i);
-                                let shell_icon = bin_icon(&images, it, cx);
-                                let thumb = bin_thumb_sized(&images, it, picture, cx);
+                                let thumb = bin_tile_picture(&images, it, layout, window.scale_factor(), cx);
                                 let tip = picture_tip(&images, it, cx);
                                 v_flex()
                                     .id(("rb-tile", i))
@@ -1172,16 +1192,15 @@ impl RecycleView {
                                         d.child(div().absolute().top_1().left_1().child(this.selection_check(i, sel, &p, cx)))
                                     })
                                     .child(
-                                        div().size(px(picture)).flex_shrink_0().flex().items_center().justify_center().child(match (thumb, shell_icon) {
-                                            (Some(im), _) => img(im)
+                                        div().size(px(picture)).flex_shrink_0().flex().items_center().justify_center().child(match thumb {
+                                            Some(im) => img(im)
                                                 .max_w(px(picture))
                                                 .max_h(px(picture))
                                                 .object_fit(ObjectFit::Contain)
                                                 .rounded(px(4.))
                                                 .into_any_element(),
-                                            (None, Some(im)) => img(im).size(px(48.)).flex_shrink_0().into_any_element(),
-                                            (None, None) => Icon::new(row_icon(it))
-                                                .size(px(44.))
+                                            None => Icon::new(row_icon(it))
+                                                .size(px(picture * 0.6))
                                                 .text_color(theme::kind_color(row_category(it), p.dark))
                                                 .into_any_element(),
                                         }),
@@ -1910,6 +1929,19 @@ mod tests {
         assert_eq!(tiles_per_row(900., BinLayout::Photos), 4);
         assert_eq!(tiles_per_row(100., BinLayout::Grid), 1);
         assert_eq!(tiles_per_row(0., BinLayout::Photos), 1);
+    }
+
+    #[test]
+    fn tile_pictures_are_asked_for_at_the_boxs_screen_pixels() {
+        use super::{BinLayout, tile_picture_sizes};
+        // the folder grid's steps (128/192), raised to the box's own pixels past them (issue 253):
+        // at 125 % a Grid tile's 96 box has 120 screen pixels and its picture is asked for at 128,
+        // never at a row icon's 20 stretched over the tile
+        assert_eq!(tile_picture_sizes(BinLayout::Grid, 1.0), (128, 96));
+        assert_eq!(tile_picture_sizes(BinLayout::Grid, 1.25), (128, 120));
+        assert_eq!(tile_picture_sizes(BinLayout::Grid, 1.5), (144, 144));
+        assert_eq!(tile_picture_sizes(BinLayout::Photos, 1.25), (200, 200));
+        assert_eq!(tile_picture_sizes(BinLayout::Photos, 1.5), (240, 240));
     }
 
     #[test]
