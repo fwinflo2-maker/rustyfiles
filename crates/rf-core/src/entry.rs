@@ -395,6 +395,61 @@ pub fn typeahead_row(names: &[impl AsRef<str>], typed: &str, from: usize) -> Opt
     (0..n).map(|k| (start + k) % n).find(|&i| fold_case(names[i].as_ref()).starts_with(&needle))
 }
 
+/// Where the folded `needle` stands in `name`, as byte ranges of `name` itself (not of its folded form), from the left and without
+/// overlap: the letters the list paints while "Typing in a folder" finds and highlights (discussion 3652). The name is folded as
+/// [`contains_folded`] folds it, one letter and the combining marks after it at a time, so that a match lands on whole letters of the
+/// name where folding changes the length: "İ" is two bytes and folds to "i", a decomposed "é" is three bytes and folds to two.
+/// Empty for an empty needle or no match.
+pub fn find_ranges(name: &str, folded_needle: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    if folded_needle.is_empty() {
+        return out;
+    }
+    if name.is_ascii() && folded_needle.is_ascii() {
+        let (h, n) = (name.as_bytes(), folded_needle.as_bytes());
+        let mut i = 0;
+        while i + n.len() <= h.len() {
+            if h[i..i + n.len()].eq_ignore_ascii_case(n) {
+                out.push(i..i + n.len());
+                i += n.len();
+            } else {
+                i += 1;
+            }
+        }
+        return out;
+    }
+    // the folded name, and for each of its bytes the letter of the name it came from (its start and end in `name`)
+    let mut folded = String::new();
+    let mut from: Vec<(usize, usize)> = Vec::new();
+    let mut buf = String::new();
+    let mut letters = name.char_indices().peekable();
+    while let Some((start, c)) = letters.next() {
+        let mut end = start + c.len_utf8();
+        while let Some(&(i, m)) = letters.peek() {
+            if !unicode_normalization::char::is_combining_mark(m) {
+                break;
+            }
+            end = i + m.len_utf8();
+            letters.next();
+        }
+        fold_case_into(&name[start..end], &mut buf);
+        folded.push_str(&buf);
+        from.extend(std::iter::repeat((start, end)).take(buf.len()));
+    }
+    let mut at = 0;
+    while let Some(k) = folded[at..].find(folded_needle) {
+        let (s, e) = (at + k, at + k + folded_needle.len());
+        let range = from[s].0..from[e - 1].1;
+        // (two matches can end and begin inside one letter of the name: one range for both)
+        match out.last_mut() {
+            Some(last) if last.end > range.start => last.end = range.end,
+            _ => out.push(range),
+        }
+        at = e;
+    }
+    out
+}
+
 /// The regular expression of a filter text written as `re:<pattern>` (the prefix in any case),
 /// for the filter of an open folder (issue 1788: it knew only a substring and the `*` / `?`
 /// patterns). `None` for any other text, for an empty pattern and for one that does not compile:
@@ -479,6 +534,26 @@ mod fold_tests {
         assert_eq!(typeahead_row(&names, "iş", 0), Some(0)); // Turkish dotted capital
         assert_eq!(typeahead_row(&names, "ıl", 0), Some(1)); // dotless ı matches the i of ilik
         assert_eq!(typeahead_row(&names, "café", 0), Some(2)); // composed needle, decomposed name
+    }
+
+    #[test]
+    fn find_ranges_are_byte_ranges_of_the_name() {
+        let f = |name: &str, typed: &str| find_ranges(name, &fold_case(typed));
+        assert_eq!(f("Report_report.TXT", "rep"), vec![0..3, 7..10]); // every match, any case
+        assert_eq!(f("0045_x.txt", "45"), vec![2..4]); // inside the name, not only at its start
+        assert_eq!(f("aaaa", "aa"), vec![0..2, 2..4]); // side by side, without overlap
+        assert!(f("readme.md", "xyz").is_empty());
+        assert!(f("readme.md", "").is_empty());
+        // folding changes the length: the ranges still cover whole letters of the name
+        assert_eq!(f("İşlem.txt", "işl"), vec![0.."İşl".len()]);
+        assert_eq!(f("ilk İş.txt", "iş"), vec!["ilk ".len().."ilk İş".len()]);
+        assert_eq!(f("cafe\u{0301}.pdf", "café"), vec![0.."cafe\u{0301}".len()]);
+        assert_eq!(f("x_cafe\u{0301}", "é"), vec!["x_caf".len().."x_cafe\u{0301}".len()]);
+        assert_eq!(f("مُشْرُوعـنا.docx", "مشروعنا"), vec![0.."مُشْرُوعـنا".len()]);
+        // what `contains_folded` finds has a range, and what it does not has none
+        for (name, typed) in [("Şeker.txt", "şek"), ("Şeker.txt", "sek"), ("ılık.txt", "ilik"), ("IMG_001.jpg", "ımg")] {
+            assert_eq!(!f(name, typed).is_empty(), contains_folded(name, &fold_case(typed)), "{name:?} {typed:?}");
+        }
     }
 }
 

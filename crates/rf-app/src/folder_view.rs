@@ -854,6 +854,16 @@ struct Marquee {
     base: HashSet<u32>,
 }
 
+/// The letters typed while "Typing in a folder" finds and highlights (Directory Opus's find-as-you-type field, discussion 3652).
+struct Find {
+    /// As typed, for the label under the list.
+    text: String,
+    /// Folded once (`fold_case`), for every name it is looked for in.
+    folded: String,
+    /// The visible indices of the names that have it, in the list's order: the first is selected, all are marked on the scrollbar.
+    hits: Vec<usize>,
+}
+
 pub enum FolderEvent {
     OpenInNewTab(Location),
     /// A new tab for the folder, with the item of that name selected once it is listed ("Open file location" with Ctrl).
@@ -1998,6 +2008,8 @@ pub struct FolderView {
     marquee_scrolling: bool,
     /// Type-to-select buffer and when it was last extended.
     typeahead: (String, Instant),
+    /// Settings › "Typing in a folder" set to find: the letters typed so far and the names that have them (discussion 3652).
+    find: Option<Find>,
     _rename_sub: Option<Subscription>,
     /// Pending WinUI-style content transition armed on navigation and started when content arrives.
     pending_nav_anim: Option<crate::nav_anim::NavTransition>,
@@ -2351,6 +2363,7 @@ impl FolderView {
             marquee_over: 0.,
             marquee_scrolling: false,
             typeahead: (String::new(), Instant::now()),
+            find: None,
             recycle: None,
             _bin_sub: None,
             disk_usage: None,
@@ -2861,7 +2874,7 @@ impl FolderView {
                     .whitespace_nowrap()
                     .when(dim, |d| d.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                    .child(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())))
+                    .child(self.found_name(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), &p))
                     .into_any_element(),
             };
             out.push(
@@ -3352,6 +3365,8 @@ impl FolderView {
         // the new folder and found nothing, so keyboard users going down three folders by first letters lost a key at each step
         // (issue 1753)
         self.typeahead.0.clear();
+        // (so do the letters being found, with their highlights and marks)
+        self.find = None;
         // an item's tip is about an item of the folder that goes: it went only when the pointer moved, so after the mouse's Back
         // button it stayed on the screen over the other folder (Discord, 2026-12-10)
         crate::hover_tip::dismiss(cx);
@@ -4855,6 +4870,107 @@ impl FolderView {
         if self.cursor.is_none() {
             self.focus_walk = false;
         }
+        // (the marks on the scrollbar follow a list sorted, grouped or changed on the disk while letters are being found)
+        if let Some(folded) = self.find.as_ref().map(|f| f.folded.clone()) {
+            let hits = self.find_hits(&folded);
+            if let Some(f) = self.find.as_mut() {
+                f.hits = hits;
+            }
+        }
+    }
+
+    /// Whether letters are being found (Settings › "Typing in a folder" set to find): Backspace takes the last one away then, and
+    /// does not go to the folder above (`Workspace::handle_parent_backspace`).
+    pub fn finding(&self) -> bool {
+        self.find.is_some()
+    }
+
+    /// The visible indices of the names that have the folded letters anywhere in them, the shown (localized) name as the rest of
+    /// the list matches it.
+    fn find_hits(&self, folded: &str) -> Vec<usize> {
+        self.visible
+            .iter()
+            .enumerate()
+            .filter(|&(_, &ei)| rf_core::entry::contains_folded(self.entries[ei as usize].shown(), folded))
+            .map(|(vi, _)| vi)
+            .collect()
+    }
+
+    /// The letters being found are now `text`: the first item of the list that has them is selected and scrolled to, nothing is
+    /// hidden (discussion 3652: the marks on the scrollbar only mean something while the other items stay). No letters left ends it.
+    fn set_find(&mut self, text: String, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            self.end_find(cx);
+            return;
+        }
+        let folded = rf_core::entry::fold_case(&text);
+        let hits = self.find_hits(&folded);
+        if let Some(&first) = hits.first() {
+            self.select_only(first);
+            // (to the middle of the list, not its edge: at the bottom edge the letters' label under the list covered the item found)
+            if self.list_rows > 0 {
+                self.reveal_list_column(first);
+            } else {
+                let line = self.scroll_line(first);
+                self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+            }
+        }
+        self.find = Some(Find { text, folded, hits });
+        cx.notify();
+    }
+
+    /// Esc, a click on an item: the letters go, and their highlights and marks with them. False when none were being found.
+    fn end_find(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.find.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// A name of the list with the letters being found highlighted in it, every time they are in it; the plain text when no
+    /// letters are being found or the name does not have them.
+    fn found_name(&self, text: impl Into<SharedString>, p: &Palette) -> AnyElement {
+        let text: SharedString = text.into();
+        let ranges = self.find.as_ref().map(|f| rf_core::entry::find_ranges(&text, &f.folded)).unwrap_or_default();
+        if ranges.is_empty() {
+            return text.into_any_element();
+        }
+        let style = HighlightStyle { background_color: Some(find_colors(p).0), ..Default::default() };
+        StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, style))).into_any_element()
+    }
+
+    /// Where the names being found stand along the list, as fractions of its length, for the marks beside the scrollbar: Details by
+    /// its rows (group headers count), the Grid by its lines of tiles. Names close together share one mark (400 to the list's
+    /// length at most, so a folder of 100,000 hits draws 400 marks, not 100,000). None in the Columns view, the List that fills
+    /// column by column and Photos, whose scrollbars do not run down the items.
+    fn find_marks(&mut self) -> Vec<f32> {
+        if self.find.as_ref().is_none_or(|f| f.hits.is_empty()) || self.view_mode == ViewMode::Columns || self.list_rows > 0 || self.photos() {
+            return Vec::new();
+        }
+        let units = self.grid_grouped().then(|| self.grid_units_now());
+        let Some(f) = self.find.as_ref() else { return Vec::new() };
+        let (grid, cols, n) = (self.view_mode == ViewMode::Grid, self.grid_cols.max(1), self.visible.len());
+        let total = match &units {
+            Some(u) => u.0.len(),
+            None if grid => n.div_ceil(cols),
+            None if self.rows.is_empty() => n,
+            None => self.rows.len(),
+        }
+        .max(1) as f32;
+        let mut out: Vec<f32> = Vec::new();
+        for &vi in &f.hits {
+            let line = match &units {
+                Some(u) => u.1.get(vi).copied().unwrap_or(0),
+                None if grid => vi / cols,
+                None => self.list_row(vi),
+            };
+            let at = (line as f32 / total * 400.).floor() / 400.;
+            if out.last() != Some(&at) {
+                out.push(at);
+            }
+        }
+        out
     }
 
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
@@ -6582,7 +6698,7 @@ impl FolderView {
                 .text_ellipsis()
                 .when(dim, |d| d.opacity(0.6))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                .child(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())))
+                .child(self.found_name(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())), &p))
                 .into_any_element(),
         };
         let facts = (style == GridStyle::Cards).then(|| {
@@ -6686,7 +6802,7 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
+                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(self.found_name(name_text.clone(), &p)))
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
                 )
                 .children(mark),
@@ -6708,8 +6824,8 @@ impl FolderView {
                         .whitespace_nowrap()
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(stem)))
-                        .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
+                        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(self.found_name(crate::rtl::display_text(stem), &p)))
+                        .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(self.found_name(ext.to_string(), &p))))
                 })
                 .children(mark),
         }
@@ -6901,6 +7017,8 @@ impl FolderView {
         let was_selected = self.visible.get(vi).is_some_and(|ei| self.selected.contains(ei));
         self.slow_click = None;
         self.hover_pick = None;
+        // a press on an item ends the letters being found (Settings → "Typing in a folder" set to find)
+        self.end_find(cx);
         // a press on another item applies the name being typed, as Explorer does (issue 180: "With Windows Explorer you could just
         // click anywhere on the window for the changes to be applied"); it was thrown away
         self.commit_rename_if_open(window, cx);
@@ -7764,7 +7882,8 @@ impl FolderView {
         // typed ahead keeps its Space.
         let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads);
         if tc_list && self.renaming.is_none() && !m.control && !m.alt && !m.platform {
-            let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
+            let typing = self.find.is_some()
+                || (!self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900));
             let star = ev.keystroke.key_char.as_deref() == Some("*");
             if !typing && (star || (ev.keystroke.key == "space" && !m.shift) || (ev.keystroke.key == "f3" && !m.shift)) {
                 // (holding the key repeats it: one action per press)
@@ -7784,7 +7903,9 @@ impl FolderView {
         }
         // Space: Quick Look — unless a type-ahead name is being typed ("my file")
         if ev.keystroke.key == "space" && !m.shift && !tc_list {
-            let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
+            // (letters being found keep their Space as long as they stay, not only for the type-ahead's 900 ms)
+            let typing = self.find.is_some()
+                || (!self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900));
             if !typing {
                 // holding Space repeats the key: one toggle per press
                 if ev.is_held {
@@ -7808,6 +7929,16 @@ impl FolderView {
             (s.type_to_search, s.type_to_filter)
         };
         let in_shell = matches!(self.location(), Location::Shell { .. });
+        // Settings → "Typing in a folder" set to find (Directory Opus's find-as-you-type, discussion 3652): the letters select the first
+        // item that has them anywhere in its name and are highlighted in all of them, and nothing is hidden. Home keeps its own tiles'
+        // way below, and the Open / Save dialog the Explorer one, as the other typing modes leave them.
+        let to_find = cx.global::<crate::settings::Settings>().type_to_find;
+        if to_find && !ch.is_empty() && !self.picking && finds_by_typing(self.location()) {
+            let text = format!("{}{ch}", self.find.as_ref().map_or("", |f| f.text.as_str()));
+            self.set_find(text, cx);
+            cx.stop_propagation();
+            return;
+        }
         if !ch.is_empty()
             && let Some(search) = typing_starts_search(to_search, to_filter, self.location().path().is_some(), in_shell, self.picking)
         {
@@ -9975,7 +10106,7 @@ impl FolderView {
                         .text_ellipsis()
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                        .child(name.clone());
+                        .child(self.found_name(name.clone(), &p));
                     let plain = if names_only {
                         Self::name_target(plain, vi, ei, false, hover_select, hand, cx)
                     } else { plain.into_any_element() };
@@ -10357,6 +10488,40 @@ impl FolderView {
                 )
             })
             .flatten();
+        // Settings → "Typing in a folder" set to find (discussion 3652): a mark beside the scrollbar for every name that has the
+        // letters, where the scrollbar's thumb runs (the kit's: 6 px wide, 4 px in from the edge and the ends), whether or not the
+        // scrollbar itself is showing; and the letters themselves under the list, with how many names have them
+        let find_marks = if list_body { self.find_marks() } else { Vec::new() };
+        let find_strip = (!find_marks.is_empty()).then(|| {
+            let mark = find_colors(&p).1;
+            div()
+                .absolute()
+                .top(px(4.))
+                .bottom(px(4.))
+                .right(px(4.))
+                .w(px(6.))
+                .children(find_marks.into_iter().map(|at| div().absolute().left_0().w_full().h(px(3.)).top(relative(at)).bg(mark)))
+        });
+        let find_label = self.find.as_ref().map(|f| {
+            h_flex()
+                .absolute()
+                .bottom(px(10.))
+                .left(px(12.))
+                .max_w(px(360.))
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .bg(p.card_bg)
+                .border_1()
+                .border_color(if f.hits.is_empty() { p.danger } else { p.border })
+                .shadow_sm()
+                .text_sm()
+                .child(Icon::new(L::Search).size(px(14.)).text_color(p.text_tertiary).flex_shrink_0())
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(p.text).child(crate::rtl::display_text(&f.text)))
+                .child(div().flex_shrink_0().text_xs().text_color(if f.hits.is_empty() { p.danger } else { p.text_tertiary }).child(f.hits.len().to_string()))
+        });
         let this = cx.entity();
         let width_probe = canvas(
             move |bounds, window, cx| {
@@ -10672,6 +10837,8 @@ impl FolderView {
                     .children(parent_row)
                     .child(body)
                     .children(photo_pill)
+                    .children(find_strip)
+                    .children(find_label)
                     // the convert ring, over the list: it takes the drop (a folder's row under it must not), see `ring_drag_move`
                     .children(self.ring.open.as_ref().map(|r| {
                         // (the arrow turns, a held slice arms: drawn again every frame while it is open)
@@ -12445,6 +12612,22 @@ fn up_reselect_name(cur: &Location, parent: &Location, shell_title: Option<&str>
     }
 }
 
+/// The colours of the letters being found (Settings → "Typing in a folder" set to find, discussion 3652): behind them in the names,
+/// and of their marks beside the scrollbar. The theme's `find_highlight` when it has one (the marks without its transparency),
+/// else the accent's: half see-through behind the letters, whole for the marks.
+fn find_colors(p: &Palette) -> (Hsla, Hsla) {
+    match crate::themes::find_highlight(p.dark) {
+        Some(c) => (c, Hsla { a: 1., ..c }),
+        None => (p.accent.opacity(0.5), p.accent),
+    }
+}
+
+/// Where typing in the file list may find and highlight (Settings → "Typing in a folder", discussion 3652): a list of items. Home has
+/// tiles of its own and the pages (Settings, disk usage, downloads) have no names to find.
+fn finds_by_typing(loc: &Location) -> bool {
+    !matches!(loc, Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads)
+}
+
 /// Where typing in the file list sends its first character (`Some(true)` = search box, `Some(false)` = filter strip, `None` =
 /// typeahead selection). A shell folder such as a connected phone has no recursive path search, so both typing modes open the
 /// filter strip there instead of falling back to typeahead (issue 1084).
@@ -13156,6 +13339,15 @@ impl Render for FolderView {
             .track_focus(&self.focus)
             .size_full()
             .on_action(cx.listener(|this, _: &BackspaceBack, window, cx| {
+                // letters being found: Backspace takes the last one away (the last of all ends the finding)
+                if this.renaming.is_none()
+                    && let Some(f) = this.find.as_ref()
+                {
+                    let mut text = f.text.clone();
+                    text.pop();
+                    this.set_find(text, cx);
+                    return;
+                }
                 if this.focus.is_focused(window) && this.renaming.is_none()
                     && (!cx.global::<crate::settings::Settings>().backspace_to_parent || !parent_backspace_list(this.location()))
                     && crate::keymap_editor::capturing(cx).is_none()
@@ -13277,6 +13469,10 @@ impl Render for FolderView {
                 }
                 if this.renaming.is_some() {
                     this.cancel_rename(window, cx);
+                    return;
+                }
+                // letters being found go first, with their highlights; the item they found stays selected
+                if this.end_find(cx) {
                     return;
                 }
                 // Esc cancels a pending cut before it clears the selection (issue 1927): the items stop waiting to be

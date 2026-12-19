@@ -3,7 +3,8 @@
 //!
 //! A theme is a folder in `<settings folder>\themes\` (Settings > Appearance > Theme folder picks one):
 //! * `theme.toml`: colours over the built-in palette, in a `[dark]` and a `[light]` table (one is enough), each key a colour of the
-//!   palette (`accent`, `text`, `window_bg` ...: [`COLOR_KEYS`]) and each value `#RRGGBB` or `#RRGGBBAA`;
+//!   palette (`accent`, `text`, `window_bg` ...: [`COLOR_KEYS`]) and each value `#RRGGBB` or `#RRGGBBAA`; `find_highlight` is no
+//!   colour of the palette but of the letters being found in names ([`find_highlight`]);
 //! * `icons\`: pictures (`.png`, `.svg` or `.ico`) for folders (`folder`), for file types by extension (`pdf`, `zip` ...) and for
 //!   every other file (`file`). A program's own icon (an .exe's, a shortcut's) stays unless the theme has a picture for exactly
 //!   its extension.
@@ -23,7 +24,7 @@ use crate::theme::Palette;
 pub const COLOR_KEYS: &[&str] = &[
     "window_bg", "titlebar_bg", "sidebar_bg", "content_bg", "card_bg", "bar_bg", "tile_bg", "tile_hover", "border", "divider", "text",
     "text_secondary", "text_tertiary", "accent", "accent_text", "hover", "pressed", "selection", "selection_border", "tab_active",
-    "danger",
+    "danger", "find_highlight",
 ];
 
 const ICON_EXTS: &[&str] = &["png", "svg", "ico"];
@@ -200,6 +201,19 @@ fn field<'a>(p: &'a mut Palette, key: &str) -> Option<&'a mut Hsla> {
     })
 }
 
+/// The theme's `find_highlight` for the dark or light palette: the colour behind the letters being found in names, while "Typing
+/// in a folder" finds and highlights (discussion 3652); its marks beside the scrollbar take it without its transparency. `None`
+/// without a theme or without the key: the accent's colour is used.
+pub fn find_highlight(dark: bool) -> Option<Hsla> {
+    let t = current()?;
+    color_of(if dark { &t.dark } else { &t.light }, "find_highlight")
+}
+
+/// One colour of a theme's `[dark]` or `[light]` by its key. Pure.
+fn color_of(set: &[(String, Hsla)], key: &str) -> Option<Hsla> {
+    set.iter().find(|(k, _)| k == key).map(|(_, c)| *c)
+}
+
 /// The theme's picture for an item: a folder's, its extension's, or (for a file without a picture of its own, such as a
 /// program's) the theme's picture for every file.
 pub fn icon_file(is_dir: bool, ext: &str, own_picture: bool) -> Option<PathBuf> {
@@ -252,6 +266,17 @@ accent = \"#4CC3FF\"
         assert_eq!(light.len(), 1);
         assert!((dark[1].1.a - 0.8).abs() < 0.01, "#RRGGBBAA keeps its alpha");
         assert!(parse_colors("[dark\n").is_err());
+    }
+
+    #[test]
+    fn the_find_highlight_is_read_with_its_transparency() {
+        let (dark, light) = parse_colors("[dark]\nfind_highlight = \"#FFD54F80\"\naccent = \"#88C0D0\"\n[light]\naccent = \"#5E81AC\"\n").unwrap();
+        let c = color_of(&dark, "find_highlight").expect("a key of its own, not left out as unknown");
+        assert!((c.a - 0.5).abs() < 0.01, "#RRGGBBAA keeps its alpha");
+        assert_eq!(color_of(&light, "find_highlight"), None, "a table without it: the accent's is used");
+        // (it is no colour of the palette: putting the theme over the palette leaves it out)
+        let mut p = crate::theme::Palette::dark();
+        assert!(field(&mut p, "find_highlight").is_none());
     }
 
     #[test]

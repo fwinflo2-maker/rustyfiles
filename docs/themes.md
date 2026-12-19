@@ -41,6 +41,10 @@ The keys: `window_bg`, `titlebar_bg`, `sidebar_bg`, `content_bg`, `card_bg`, `ba
 `tile_hover`, `border`, `divider`, `text`, `text_secondary`, `text_tertiary`, `accent`, `accent_text`,
 `hover`, `pressed`, `selection`, `selection_border`, `tab_active`, `danger`.
 
+`find_highlight` is the colour behind the letters being found while Settings › Files › Behaviour › "Typing in a folder" is set to find
+and highlight; the marks beside the scrollbar take it without its transparency. Give it some transparency (`#FFD54F80`) so that
+the letters stay readable. Left out, the accent's colour is used.
+
 With Mica or HyperGlass as the background material, the backgrounds stay partly see-through;
 choose Settings › Appearance › Background material › Solid to see a theme's backgrounds as they are.
 

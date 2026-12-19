@@ -4328,7 +4328,7 @@ impl Workspace {
         let empty_target = self.tabs.get(self.active).is_some_and(|tab| {
             let view = tab.view().read(cx);
             parent_backspace_target(view.location(), recording, filter_empty_if_focused,
-                view.focus.is_focused(window), view.renaming.is_some(), view.filter.query.is_empty())
+                view.focus.is_focused(window), view.renaming.is_some(), view.filter.query.is_empty() && !view.finding())
         });
         match self.parent_backspace.press(key, enabled, empty_target) {
             BackspaceDecision::Pass => {}
