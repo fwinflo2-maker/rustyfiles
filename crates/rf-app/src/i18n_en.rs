@@ -1,6 +1,8 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Masaüstündeyken Dock'u gizle", "Hide the dock on the desktop"),
+        ("Otomatik gizleme açıkken Dock, hiçbir pencere ekranın en az %80'ini kaplamıyorken (masaüstü, ortada duran küçük pencereler dahil) saklanır; böyle bir pencere olunca ya da imleç alt kenara gelince geri gelir. Dock'un yalnızca bir pencere örtünce saklanması da açıksa, yerine bir pencere uzanınca da saklanır. OLED ekranlarda ekran yanmasını önler.", "With auto-hide on, the dock hides while no window covers at least 80% of the screen (the desktop, even with small windows floating on it) and comes back when such a window is there or the pointer reaches the bottom edge. With \"Hide only when a window covers the dock\" on too, it also hides while a window reaches where it stands. It keeps an OLED screen from burn-in."),
     ("Yapıştırılan resmin biçimi", "Format of the pasted picture"),
     ("Panodaki resim dosya olarak yapıştırıldığında kaydedileceği biçim. PNG kayıpsız; JPG ve WebP daha küçük dosya verir.", "The format a picture from the clipboard is saved in when it is pasted as a file. PNG is lossless; JPG and WebP give smaller files."),
     ("Sistem özniteliği", "System attribute"),

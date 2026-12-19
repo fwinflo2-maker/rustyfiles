@@ -1912,6 +1912,11 @@ pub struct Settings {
     /// (0: at once, as it always did). With a wait, the buttons along the bottom of a window can be used without the dock coming up
     /// over them each time the pointer passes the edge.
     pub dock_reveal_delay: u8,
+    /// With auto-hide on: the dock hides while no other program's window covers at least 80 % of its monitor (a bare desktop, or
+    /// small windows floating on it), so that it does not stay still on an OLED screen, and comes back when such a window is there or
+    /// the pointer reaches the edge (off). With `dock_autohide_windows` on too the two add up: it also hides while a window lies
+    /// where it stands.
+    pub dock_autohide_desktop: bool,
     /// The dock's islands on a solid fill instead of the glass (off; issue 113).
     pub dock_opaque: bool,
     /// Optional opacity override for the dock islands (`0..=100%`). `None` keeps the shipped defaults (100% opaque in solid mode, default HyperGlass tint in glass mode).
@@ -2578,6 +2583,7 @@ impl Default for Settings {
             dock_start_main_only: false,
             dock_calendar_url: String::new(),
             dock_reveal_delay: 0,
+            dock_autohide_desktop: false,
             dock_opaque: false,
             dock_opacity: None,
             dock_adaptive_tone: true,
