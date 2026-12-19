@@ -85,6 +85,56 @@ fn from_portable(value: &str, profile: &str) -> String {
     }
 }
 
+/// `value` with this PC's profile folder written as `%USERPROFILE%` everywhere it stands, not only at its start: a log line may
+/// carry the profile path in the middle (the add-ons folder, a file being converted), so the diagnostics copy hides it there too
+/// ([`crate::diagnostics`]). Any letter case counts, each `\` may be doubled (a debug-quoted path in a log), and only as a whole
+/// path part, like [`to_portable`]: `C:\Users\Me` inside `C:\Users\Myselfie\...` is another user's folder and stays. The `\` the
+/// match started with (a doubled one before it) and the one each segment ends with are kept, so `\Desktop` stays `\Desktop` and
+/// `\\Desktop` stays `\\Desktop`. An empty `profile` changes nothing.
+pub fn hide_profile(text: &str, profile: &str) -> String {
+    let p = profile.trim_end_matches('\\');
+    if p.is_empty() || !text.is_char_boundary(0) {
+        return text.to_string();
+    }
+    let segs: Vec<&str> = p.split('\\').collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let mut j = i;
+        let mut ok = true;
+        for (k, seg) in segs.iter().enumerate() {
+            if k > 0 {
+                if text[j..].starts_with(r"\\") {
+                    j += 2;
+                } else if text[j..].starts_with('\\') {
+                    j += 1;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            let at = &text[j..];
+            if at.len() < seg.len() || !at.is_char_boundary(seg.len()) || !at[..seg.len()].eq_ignore_ascii_case(seg) {
+                ok = false;
+                break;
+            }
+            j += seg.len();
+        }
+        // (only as a whole path part: the end of the text, or a `\` (doubled too) starts the next part; the separator before the
+        // profile and the one after it are never consumed, they are copied like any other char)
+        if ok && (j == text.len() || text[j..].starts_with('\\')) {
+            out.push_str(PROFILE_VAR);
+            i = j;
+            continue;
+        }
+        // (no match here: copy one char and look again from the next one)
+        let ch_len = text[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        out.push_str(&text[i..i + ch_len]);
+        i += ch_len;
+    }
+    out
+}
+
 /// Every string in `v`, at any depth, passed through `f`.
 fn map_strings(v: &mut toml::Value, f: &dyn Fn(&str) -> String) {
     match v {
@@ -323,5 +373,20 @@ show_hidden = true",
     fn an_older_export_has_no_dialog_choice() {
         let (_, dialogs) = import_text("theme = \"dark\"", r"C:\Users\x").unwrap();
         assert_eq!(dialogs, None);
+    }
+
+    #[test]
+    fn a_profile_in_free_text_is_hidden_everywhere_it_stands() {
+        // (the diagnostics copy: a log line carries the profile path in the middle, not at its start)
+        assert_eq!(hide_profile(r"moved to C:\Users\Me\AppData\x: done", r"C:\Users\Me"), r"moved to %USERPROFILE%\AppData\x: done");
+        assert_eq!(hide_profile(r"C:\Users\Me", r"C:\Users\Me"), "%USERPROFILE%");
+        assert_eq!(hide_profile(r"the folder is C:\Users\Me", r"C:\Users\Me"), r"the folder is %USERPROFILE%");
+        assert_eq!(hide_profile(r"c:\users\me\docs\x.txt", r"C:\Users\Me"), r"%USERPROFILE%\docs\x.txt", "any letter case");
+        assert_eq!(hide_profile(r"C:\Users\Myselfie\Desktop\y.txt", r"C:\Users\Me"), r"C:\Users\Myselfie\Desktop\y.txt", "another user's folder is not this profile");
+        assert_eq!(hide_profile(r"C:\Users\Me2\x", r"C:\Users\Me"), r"C:\Users\Me2\x", "only as a whole path part");
+        assert_eq!(hide_profile(r"D:\Work\x", r"C:\Users\Me"), r"D:\Work\x");
+        assert_eq!(hide_profile(r"nothing to hide", r"C:\Users\Me"), "nothing to hide");
+        assert_eq!(hide_profile(r"kept as it is", ""), "kept as it is", "no profile, nothing replaced");
+        assert_eq!(hide_profile(r"C:\Users\Me\", r"C:\Users\Me\"), r"%USERPROFILE%\");
     }
 }

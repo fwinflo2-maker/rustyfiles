@@ -3,8 +3,9 @@
 //!
 //! The settings in it are the ones Settings › Advanced › Back up settings › Export settings writes ([`crate::settings_transfer`]):
 //! the private keys (search history, sessions, the calendar's address, Ferry's name and inbox, ...) stay out and the profile's paths
-//! are written as `%USERPROFILE%`, so the text can go into a public issue as it is. The machine's lines and the end of the log are
-//! what a report otherwise has to ask for one by one.
+//! are written as `%USERPROFILE%`, so the text can go into a public issue as it is. The same writing hides this PC's profile folder
+//! in the log lines too (a log line carries full paths: the add-ons folder, a file being converted, ...), so the Windows username
+//! does not travel with them either. The machine's lines and the end of the log are what a report otherwise has to ask for one by one.
 
 use crate::settings::Settings;
 
@@ -109,11 +110,19 @@ pub fn diagnostics_text(machine: &[String], settings: &Settings, dialogs_on: boo
         Err(e) => out.push_str(&format!("(the settings could not be written: {e})\n")),
     }
     out.push('\n');
-    out.push_str(&section("rustyfiles.log", log, LOG_LINES));
+    out.push_str(&section("rustyfiles.log", &plain_logs(log, profile), LOG_LINES));
     if !crash.trim().is_empty() {
-        out.push_str(&section("crash.log", crash, CRASH_LINES));
+        out.push_str(&section("crash.log", &plain_logs(crash, profile), CRASH_LINES));
     }
     out
+}
+
+/// `text` with this PC's profile folder written as `%USERPROFILE%`: a log line carries whatever path the line was about (the add-ons
+/// folder, a file being converted), so a plain prefix replacement would only hide a path at a line's start and a path after a quote.
+/// Any letter case counts, each `\` may be doubled (a debug-quoted path), and only as a whole path part: `C:\Users\Me` hiding under
+/// `C:\Users\Myselfie\...` is another user's folder, not this profile. Pure.
+fn plain_logs(text: &str, profile: &str) -> String {
+    crate::settings_transfer::hide_profile(text, profile)
 }
 
 /// One file's part of the copy: a heading that says how many lines it has (and how many were left out), then the last `max`
@@ -153,6 +162,22 @@ mod tests {
         assert!(!text.contains("secret-query"), "the search history stays out");
         assert!(text.contains("last\n"), "the log is in it");
         assert!(!text.contains("crash.log"), "no crash part without a crash log");
+    }
+
+    #[test]
+    fn the_log_parts_hide_this_pcs_profile_folder_too() {
+        // (review on the pull request: a log line carries full paths, so the username travelled in the log sections)
+        let s = Settings::default();
+        let log = "add-ons: moved to C:\\Users\\Me\\AppData\\Roaming\\rustyfiles\\addons: hypertask\nconvert to PDF: C:\\Users\\Me\\Pictures\\a b.pdf: not written\nlowercase c:\\users\\me\\docs\\x.txt\nanother user C:\\Users\\Myselfie\\Desktop\\y.txt\ndebug \"C:\\\\Users\\\\Me\\\\file.txt\"\n";
+        let crash = "crash in C:\\Users\\Me\\AppData\\Local\\rustyfiles\\crash.dmp\n";
+        let text = diagnostics_text(&["rustyfiles test".into()], &s, false, r"C:\Users\Me", log, crash);
+        assert!(text.contains(r"%USERPROFILE%\AppData\Roaming\rustyfiles\addons"), "{text}");
+        assert!(text.contains(r"%USERPROFILE%\Pictures\a b.pdf"), "{text}");
+        assert!(text.contains(r"%USERPROFILE%\docs\x.txt"), "any letter case: {text}");
+        assert!(text.contains(r"C:\Users\Myselfie\Desktop\y.txt"), "another user's folder is not this profile: {text}");
+        assert!(text.contains(r"%USERPROFILE%\\file.txt"), "a debug-quoted path: {text}");
+        assert!(text.contains(r"%USERPROFILE%\AppData\Local\rustyfiles\crash.dmp"), "the crash log too: {text}");
+        assert!(!text.contains("c:\\users\\me\\") && !text.contains("Users\\\\Me\\"), "no profile path is left: {text}");
     }
 
     #[test]
