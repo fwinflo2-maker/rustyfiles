@@ -1,0 +1,29 @@
+# The Rust core of Ferry for Android, exposed to the Kotlin app (android/) through UniFFI.
+# A workspace of its own: the Windows workspace at the repository root leaves it out, so
+# Windows builds never compile it.
+[workspace]
+
+[package]
+name = "rf-android"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Ferry file transfer core for Android, exposed to Kotlin through UniFFI"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "rf_android"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+rf-nearby = { path = "../rf-nearby" }
+thiserror = "2"
+uniffi = { version = "0.32", features = ["cli"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
