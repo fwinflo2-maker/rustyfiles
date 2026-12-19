@@ -24,6 +24,11 @@
 //!
 //! THE WINDOWS OF THE APP are held as `winops::WinRef` (handle and process), taken when the pointer comes onto the icon: a card is
 //! drawn, activated or closed only while its handle still belongs to the process it was seen in.
+//!
+//! FILES DRAGGED OVER THE DOCK (issue 4208): files held over a running app's icon show its preview, as a resting pointer does (the icon
+//! feeds `icon_hover`, since no hover event reaches it during a drag: `middle.rs`). Holding the files over one window's card brings
+//! that window forward after 0.7 s, as on the Windows taskbar, so that they can be let go in it; the card under them is marked, and
+//! leaving it drops the wait. A drop on the preview closes it, as a click does.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -496,6 +501,9 @@ pub struct PreviewView {
     thumbs: Option<ThumbSet<Dwm>>,
     pictures: Vec<Picture>,
     hover: Option<usize>,
+    /// The card files are being held over, and the wait after which its window comes forward (issue 4208; as `drag_raise` in
+    /// `middle.rs`). `None`: no files over a card.
+    drag_raise: Option<(usize, Task<()>)>,
 }
 
 impl PreviewView {
@@ -514,6 +522,7 @@ impl PreviewView {
             thumbs: None,
             pictures: Vec::new(),
             hover: None,
+            drag_raise: None,
         }
     }
 
@@ -528,6 +537,7 @@ impl PreviewView {
         self.icon_small = icon_small;
         self.scale = scale;
         self.hover = None;
+        self.drag_raise = None;
         self.shown = true;
         cx.notify();
     }
@@ -579,6 +589,7 @@ impl PreviewView {
         self._watch = None;
         self.cards.clear();
         self.hover = None;
+        self.drag_raise = None;
         self.shown = false;
         self.icon = None;
         self.icon_small = None;
@@ -595,6 +606,52 @@ impl PreviewView {
             self.hover = None;
             cx.notify();
         }
+    }
+
+    /// Files are held over the card `i` (`over`) or have left it (issue 4208): the card is marked as the pointer marks it, and the
+    /// window it shows comes forward after `RAISE_WAIT_MS`, so that the files can be let go in that window — as when they are held
+    /// over an app's button on the Windows taskbar. Leaving the card drops the wait. The pointer over a card is told to the machine
+    /// (the hover event that would tell it does not come during a drag), so the preview stays open.
+    fn drag_over_card(&mut self, i: usize, over: bool, cx: &mut Context<Self>) {
+        const RAISE_WAIT_MS: u64 = 700;
+        if !over {
+            if self.hover == Some(i) {
+                self.hover = None;
+                cx.notify();
+            }
+            if self.drag_raise.as_ref().is_some_and(|(n, _)| *n == i) {
+                self.drag_raise = None;
+            }
+            return;
+        }
+        if self.hover != Some(i) {
+            self.hover = Some(i);
+            preview_hover(true, cx);
+            cx.notify();
+        }
+        if self.drag_raise.as_ref().is_some_and(|(n, _)| *n == i) {
+            return;
+        }
+        let Some(win) = self.cards.get(i).map(|c| c.win) else {
+            self.drag_raise = None;
+            return;
+        };
+        if !win.is_still() {
+            self.drag_raise = None;
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(RAISE_WAIT_MS)).await;
+            let _ = this.update(cx, |v, cx| {
+                // (still over it, and the files still in the hand)
+                if !v.drag_raise.as_ref().is_some_and(|(n, _)| *n == i) || !cx.has_active_drag() {
+                    return;
+                }
+                v.drag_raise = None;
+                activate_window(win, cx);
+            });
+        });
+        self.drag_raise = Some((i, task));
     }
 }
 
@@ -643,7 +700,10 @@ impl Render for PreviewView {
             .bg(fill)
             .text_color(text)
             .text_size(px(12.))
-            .on_hover(cx.listener(|_, on: &bool, _, cx| preview_hover(*on, cx)));
+            .on_hover(cx.listener(|_, on: &bool, _, cx| preview_hover(*on, cx)))
+            // files let go on the preview (issue 4208): an answer like a click — the preview goes; the window of the card the files
+            // were held over has come forward
+            .on_drop(cx.listener(|_, _: &ExternalPaths, _, cx| feed(Input::Click, cx)));
         for (i, card) in self.cards.iter().enumerate() {
             // every rectangle of the card comes from the layout, the same ones the live pictures are placed from
             let b = self.layout.card(i);
@@ -710,6 +770,10 @@ impl Render for PreviewView {
                     .when(hot, |d| d.bg(card_hot))
                     .cursor_pointer()
                     .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hover_card(i, *on, cx)))
+                    // files held over the card bring its window forward, as on the Windows taskbar (issue 4208)
+                    .on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
+                        this.drag_over_card(i, ev.bounds.contains(&ev.event.position), cx)
+                    }))
                     .on_click(cx.listener(move |_, _, _, cx| activate_window(win, cx)))
                     // on the release, as the taskbar does
                     .on_mouse_up(MouseButton::Middle, cx.listener(move |_, _, _, cx| {

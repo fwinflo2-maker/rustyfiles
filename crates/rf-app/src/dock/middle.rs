@@ -974,23 +974,29 @@ impl MiddleIsland {
         }
         if on {
             self.hover_ix = Some(ix);
-            let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
-                (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
-                }
-                _ => None,
-            };
-            // (the preview is placed on the monitor of the dock the pointer is on; while a panel is open on another monitor's dock the
-            // pop-ups belong to that one, and no preview opens here)
-            let info = info.filter(|_| host::claim_active(self.mon, cx));
-            // (nor while a panel is open: the pointer did not come to the icon, the layout moved it there; issue 570)
-            let info = info.filter(|_| !super::panel::is_open(cx));
+            let info = self.preview_info(ix, cx);
             hover_preview::icon_hover(info, cx);
         } else if self.hover_ix == Some(ix) {
             // (a leave that arrives after the next icon's enter is not news)
             self.hover_ix = None;
             hover_preview::icon_hover(None, cx);
         }
+    }
+
+    /// What a preview of the app at item `ix` is made from, when a preview may open for it: an item that is a running app, on the
+    /// monitor whose dock is the one taking the pointer, while no panel is open.
+    fn preview_info(&self, ix: usize, cx: &mut App) -> Option<hover_preview::IconInfo> {
+        let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
+            (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
+                Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
+            }
+            _ => None,
+        };
+        // (the preview is placed on the monitor of the dock the pointer is on; while a panel is open on another monitor's dock the
+        // pop-ups belong to that one, and no preview opens here)
+        let info = info.filter(|_| host::claim_active(self.mon, cx));
+        // (nor while a panel is open: the pointer did not come to the icon, the layout moved it there; issue 570)
+        info.filter(|_| !super::panel::is_open(cx))
     }
 
     /// A right click on item `ix`: the app menu, for an app.
@@ -1081,7 +1087,8 @@ impl MiddleIsland {
     /// Files let go on an icon: an app opens them (`rf_win::dock::launch::open_files`), from a thread of their own; a running app the
     /// dock cannot start is given them through the program of its window. Anything else (a place) takes no files.
     /// Files are held over the icon `ix` (`over`) or have left it. Over a running app that is not in front, its window comes forward after
-    /// `RAISE_WAIT_MS` there.
+    /// `RAISE_WAIT_MS` there. The first move onto the icon also shows that app's window previews, as a resting pointer does (issue
+    /// 4208: while files are dragged no hover event comes to the icon; the cards then take the files, `hover_preview.rs`).
     fn drag_over_icon(&mut self, ix: usize, over: bool, cx: &mut Context<Self>) {
         const RAISE_WAIT_MS: u64 = 700;
         if !over {
@@ -1093,6 +1100,8 @@ impl MiddleIsland {
         if self.drag_raise.as_ref().is_some_and(|(i, _)| *i == ix) {
             return;
         }
+        // (the previews: the same `icon_hover` a resting pointer feeds, once per icon the files come onto)
+        hover_preview::icon_hover(self.preview_info(ix, cx), cx);
         let Some(DockItem::App(app)) = self.items.get(ix) else {
             self.drag_raise = None;
             return;
@@ -1124,6 +1133,8 @@ impl MiddleIsland {
             self.pointer_left(cx);
         }
         self.drag_raise = None;
+        // (a preview the drag opened is an answer now: it goes, and does not come back until the pointer leaves the icon)
+        hover_preview::clicked(cx);
         if files.is_empty() {
             return;
         }
@@ -1588,10 +1599,12 @@ impl Render for MiddleIsland {
         let strength = cx.global::<Settings>().dock_magnify.strength();
         // "Highlight": the icons do not grow, the one under the pointer stands on a plate as on Windows' taskbar
         let highlight = cx.global::<Settings>().dock_magnify.highlights();
-        // (a file drag that ended or left the window without a drop on an icon: the magnification it held goes)
+        // (a file drag that ended or left the window without a drop on an icon: the magnification it held goes, and the preview it
+        // opened, issue 4208)
         if self.drag_over && !cx.has_active_drag() {
             self.drag_over = false;
             self.drag_raise = None;
+            hover_preview::icon_hover(None, cx);
             self.pointer_left(cx);
         }
         let now = self.now_ms();
