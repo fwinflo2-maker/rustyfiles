@@ -1958,6 +1958,8 @@ pub struct Settings {
     /// The bottom dock's left island (Start and search) right before the apps instead of at the screen's left edge, the two centred
     /// together, as on Windows 11 (off). Issue 971.
     pub dock_left_centre: bool,
+    pub dock_integrated_start: bool,
+    pub dock_start_separator: bool,
     /// The space between Start and the apps while they are centred together, logical px (`layout::LEFT_CENTRE_SPACE`, 48, unless
     /// chosen). Issue 971: the default room for the icons to grow looked like too big a gap with the magnification off.
     pub dock_left_centre_space: u8,
@@ -2594,6 +2596,8 @@ impl Default for Settings {
             dock_pins_left: false,
             dock_apps_left: false,
             dock_left_centre: false,
+            dock_integrated_start: false,
+            dock_start_separator: true,
             dock_left_centre_space: rf_win::dock::layout::LEFT_CENTRE_SPACE as u8,
             dock_hide_places: false,
             dock_hide_recycle_bin: false,
@@ -2968,6 +2972,15 @@ const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    /// Keep a separate island when it has other controls or a custom logo.
+    pub(crate) fn integrated_start(&self) -> Option<bool> {
+        (self.dock_integrated_start && self.dock_position == DockPosition::Bottom
+            && self.dock_search == DockSearch::Hidden && !self.dock_pins_left
+            && self.dock_weather_city.trim().is_empty() && !self.dock_weather_location
+            && self.dock_start_icon.trim().is_empty() && !self.dock_window_titles
+            && !self.dock_apps_left).then_some(self.dock_start_separator)
+    }
+
     pub(crate) fn quick_search_file_limit(&self) -> usize {
         self.quick_search_file_limit.clamp(1, crate::quick_search::MAX_FILE_RESULT_LIMIT)
     }
