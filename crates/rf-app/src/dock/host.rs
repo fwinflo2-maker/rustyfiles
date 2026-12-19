@@ -37,6 +37,7 @@ use gpui_kit::*;
 use rf_win::dock::hit;
 use rf_win::dock::island;
 use rf_win::dock::layout::{self, DockEdge, Islands, Placement, Placements, radius, Rect, Widths};
+use rf_win::tray_wire::appbar::{AbEdge, TaskbarPosition};
 use rf_win::dock::monitors::{self, Change, Content, Search, Wants};
 use rf_win::dock::size_live::{self, Act, File as SizeFile, Live as SizeLive, Msg as SizeMsg, Redo, Step};
 use rf_win::dock::thin::Squeeze;
@@ -648,6 +649,33 @@ pub fn side_height_on(mon: MonId, cx: &App) -> f32 {
     }
 }
 
+/// The stable position of the system tray's home Dock: use the glass at rest rather than shadows,
+/// work-area reservations, a hovered monitor, or an island sliding off screen.
+pub(crate) fn taskbar_position(cx: &App) -> Option<TaskbarPosition> {
+    let host = cx.try_global::<Host>()?;
+    dock_taskbar_position(host.home(), host.prefs.position)
+}
+
+fn dock_taskbar_position(home: &Dock, edge: DockEdge) -> Option<TaskbarPosition> {
+    let geo = home.geo?;
+    let bounds = home.placed.iter().map(|p| geo.glass(p.kind));
+    taskbar_span(bounds, edge)
+}
+
+fn taskbar_span(bounds: impl Iterator<Item = Rect>, edge: DockEdge) -> Option<TaskbarPosition> {
+    let rect = bounds.filter(|r| r.left < r.right && r.top < r.bottom).reduce(|a, b| {
+        Rect::new(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom))
+    })?;
+    let edge = match edge {
+        DockEdge::Bottom => AbEdge::Bottom,
+        DockEdge::Right => AbEdge::Right,
+    };
+    Some(TaskbarPosition {
+        edge,
+        rect: rf_win::tray_wire::Rect { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+    })
+}
+
 /// The active monitor's scale and work area (device px): what a panel is kept inside.
 pub fn monitor_work(cx: &App) -> Option<(f32, Rect)> {
     let h = cx.try_global::<Host>()?;
@@ -1064,6 +1092,7 @@ pub fn request_layout(cx: &mut App) {
     // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
     let tall = host.prefs.side_tall && edge != DockEdge::Right;
     let mut jobs: Vec<Job> = Vec::new();
+    let mut taskbar = None;
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
         let content = host.dock(id).map(|d| host.content_of(d));
@@ -1074,6 +1103,9 @@ pub fn request_layout(cx: &mut App) {
                 dock.content = c;
             }
             dock.geo = Some(geo);
+            if id.is_home() {
+                taskbar = dock_taskbar_position(dock, edge);
+            }
             let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, &sq);
             dock.side_drop = drop;
             for p in &dock.placed {
@@ -1095,6 +1127,9 @@ pub fn request_layout(cx: &mut App) {
             }
         }
     });
+    if let Some(tray) = crate::shell::trayhost::view(cx) {
+        tray.set_taskbar_position(taskbar);
+    }
     // the views' margins follow, and the middle islands send their region and their glass for the new window
     cx.refresh_windows();
     // a panel grown out of an island works its glass out again for the island's new rectangle (nothing when none is grown)
@@ -3494,6 +3529,23 @@ mod tests {
         assert!(panel_is_hit(second, false, &[second]));
         assert!(!panel_is_hit(second, true, &[third]), "the primary monitor's change leaves a panel on the second monitor");
         assert!(!panel_is_hit(second, false, &[]));
+    }
+
+    #[test]
+    fn a_taskbar_query_uses_the_union_of_real_islands_in_device_pixels() {
+        use super::{AbEdge, taskbar_span};
+        let bottom = [
+            Rect::new(15, 1125, 314, 1195), Rect::new(720, 1105, 1200, 1195),
+            Rect::new(1485, 1130, 1905, 1195), Rect::default(),
+        ];
+        let position = taskbar_span(bottom.into_iter(), DockEdge::Bottom).unwrap();
+        assert_eq!(position.edge, AbEdge::Bottom);
+        assert_eq!([position.rect.left, position.rect.top, position.rect.right, position.rect.bottom], [15, 1105, 1905, 1195]);
+        let right = [Rect::new(-60, 20, -5, 230), Rect::new(-90, 370, -5, 810)];
+        let position = taskbar_span(right.into_iter(), DockEdge::Right).unwrap();
+        assert_eq!(position.edge, AbEdge::Right);
+        assert_eq!([position.rect.left, position.rect.top, position.rect.right, position.rect.bottom], [-90, 20, -5, 810]);
+        assert!(taskbar_span([Rect::default()].into_iter(), DockEdge::Bottom).is_none());
     }
 
     #[test]

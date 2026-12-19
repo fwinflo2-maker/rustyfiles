@@ -36,7 +36,7 @@ use super::traits::{Clock, IconPixels, OwnerSend, Raw, Relay, Relayed};
 use crate::tray_wire::forward::{Method, Outcome, reply_for};
 use crate::tray_wire::notify::{BalloonKind, Nim, NotifyIconRequest};
 use crate::tray_wire::rect::{IconRectQuery, RectPacking, pack_reply};
-use crate::tray_wire::appbar::AbMessage;
+use crate::tray_wire::appbar::{AbMessage, AppBarRequest, TaskbarPosition};
 use crate::tray_wire::{DW_ICON_RECT, IconKey, TrayRequest, WireError, parse_copydata};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +53,8 @@ pub struct CoreConfig {
     pub answer_first_add_as_explorer: bool,
 }
 
+type WriteTaskbarPosition = fn(&AppBarRequest, &[u8], TaskbarPosition) -> bool;
+
 pub struct Core {
     pub shared: Arc<Shared>,
     cfg: CoreConfig,
@@ -60,6 +62,7 @@ pub struct Core {
     pixels: Box<dyn IconPixels>,
     owners: Arc<dyn OwnerSend>,
     clock: Box<dyn Clock>,
+    write_taskbar_position: Option<WriteTaskbarPosition>,
     /// Log lines still allowed for requests about icons the host never saw ([`UNKNOWN_LINES`] at the start).
     unknown_lines_left: AtomicU32,
 }
@@ -79,7 +82,12 @@ struct Own {
 
 impl Core {
     pub fn new(shared: Arc<Shared>, cfg: CoreConfig, relay: Box<dyn Relay>, pixels: Box<dyn IconPixels>, owners: Arc<dyn OwnerSend>, clock: Box<dyn Clock>) -> Core {
-        Core { shared, cfg, relay, pixels, owners, clock, unknown_lines_left: AtomicU32::new(UNKNOWN_LINES) }
+        Core { shared, cfg, relay, pixels, owners, clock, write_taskbar_position: None, unknown_lines_left: AtomicU32::new(UNKNOWN_LINES) }
+    }
+
+    pub(super) fn with_taskbar_position_writer(mut self, writer: WriteTaskbarPosition) -> Self {
+        self.write_taskbar_position = Some(writer);
+        self
     }
 
     pub fn config(&self) -> CoreConfig {
@@ -124,7 +132,21 @@ impl Core {
             }
         };
         // Step 3: our own handling. The sender is still waiting for our return, so its picture is still there.
-        let own = self.guarded(|| self.own_step(early_parse.unwrap_or_else(|| parse_copydata(dw_data, bytes)), verdict)).flatten();
+        let own = self.guarded(|| {
+            let parsed = early_parse.unwrap_or_else(|| parse_copydata(dw_data, bytes));
+            let taskbar_position = if matches!(relayed, Relayed::NoTarget) && !self.cfg.log_only
+                && let Ok(TrayRequest::AppBar(req)) = &parsed
+                && req.message == AbMessage::GetTaskbarPos
+                && let Some(write) = self.write_taskbar_position
+                && let Some(position) = self.shared.taskbar_position()
+            {
+                write(req, bytes, position)
+            } else {
+                false
+            };
+            let own = self.own_step(parsed, verdict);
+            if taskbar_position { Some(Own { answer: true, new_icon: false }) } else { own }
+        }).flatten();
         match relayed {
             // The one answer of Explorer's that is not passed back: its NO to an add of an icon it already has, when that icon is
             // NEW to us. The start broadcast makes every running program add its icon again; for the program that add is the first
@@ -221,7 +243,7 @@ impl Core {
                 None
             }
             Ok(TrayRequest::AppBar(req)) => {
-                // The block passes through untouched (it was passed on before this). Two numbers say what became of the DOCK's own
+                // Explorer got the block untouched when present. Two numbers say what became of the DOCK's own
                 // toolbar messages, which land in this window while it is the first `Shell_TrayWnd`: how many came from our own
                 // process, and how many registrations (`ABM_NEW`) Explorer answered with 0. `explorer_refused` counts icon requests
                 // only and cannot show this. With Explorer's taskbar hidden by us the dock sends none (it does not register).
@@ -463,6 +485,38 @@ mod tests {
             trailing_len: 0,
         }
         .encode()
+    }
+
+    #[test]
+    fn only_an_owned_taskbar_position_query_gets_a_local_appbar_reply() {
+        use crate::tray_wire::appbar::AbEdge;
+        static WRITES: AtomicU32 = AtomicU32::new(0);
+        let write = |req: &AppBarRequest, _: &[u8], position: TaskbarPosition| {
+            assert_eq!(req.message, AbMessage::GetTaskbarPos);
+            WRITES.fetch_add(1, Ordering::Relaxed);
+            position.rect.left < 0
+        };
+        let mut ours = rig(None, CoreConfig::default());
+        ours.core = ours.core.with_taskbar_position_writer(write);
+        let query = appbar_block(AbMessage::GetTaskbarPos, 0x77);
+        let pos = TaskbarPosition { edge: AbEdge::Right, rect: Rect { left: -48, top: 10, right: 0, bottom: 1080 } };
+        assert_eq!(ours.core.on_copydata(DW_APPBAR, &query, raw()), 0);
+        ours.core.shared.set_taskbar_position(Some(pos));
+        assert_eq!(ours.core.on_copydata(DW_APPBAR, &query, raw()), 1);
+        for message in [AbMessage::New, AbMessage::QueryPos, AbMessage::SetPos, AbMessage::GetState, AbMessage::Remove] {
+            assert_eq!(ours.core.on_copydata(DW_APPBAR, &appbar_block(message, 0x77), raw()), 0);
+        }
+        ours.core.shared.set_taskbar_position(Some(TaskbarPosition { rect: Rect::default(), ..pos }));
+        assert_eq!(ours.core.on_copydata(DW_APPBAR, &query, raw()), 0, "no success if the native write failed");
+        for (target, log_only) in [(Some(200), false), (None, true)] {
+            let mut r = rig(target, CoreConfig { log_only, ..Default::default() });
+            r.core = r.core.with_taskbar_position_writer(write);
+            r.core.shared.set_taskbar_position(Some(pos));
+            r.relay.set_outcome(Outcome::Delivered(0));
+            assert_eq!(r.core.on_copydata(DW_APPBAR, &query, raw()), 0);
+        }
+        assert_eq!(WRITES.load(Ordering::Relaxed), 2);
+        assert_eq!(ours.core.shared.generation(), 0);
     }
 
     #[test]

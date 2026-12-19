@@ -17,6 +17,7 @@ use super::shared::Shared;
 use super::traits::OwnerSend;
 use super::view::TrayView;
 use super::win;
+use crate::tray_wire::appbar::TaskbarPosition;
 use crate::tray_wire::rect::RectPacking;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,11 +33,13 @@ pub struct TrayHostConfig {
     /// Make the window visible (click-through, almost fully transparent) instead of hidden. A hidden window is what the research
     /// note's other implementations use by default; this is for the day a program turns out to look at the window's visibility.
     pub visible: bool,
+    /// The last home layout, available to shell32 even during the first TaskbarCreated broadcast.
+    pub taskbar_position: Option<TaskbarPosition>,
 }
 
 impl Default for TrayHostConfig {
     fn default() -> Self {
-        TrayHostConfig { log_only: false, rect_packing: None, broadcast_on_start: true, visible: false }
+        TrayHostConfig { log_only: false, rect_packing: None, broadcast_on_start: true, visible: false, taskbar_position: None }
     }
 }
 
@@ -55,6 +58,7 @@ impl TrayHost {
     /// Creates the window of class `Shell_TrayWnd` and starts passing messages on. NOT RUN by any test.
     pub fn start(cfg: TrayHostConfig) -> Result<TrayHost, String> {
         let (shared, events) = Shared::new();
+        shared.set_taskbar_position(cfg.taskbar_position);
         let shared = Arc::new(shared);
         let handshake = Arc::new(Handshake::new());
         let (thread, done) = win::spawn(&cfg, shared.clone(), handshake.clone())?;

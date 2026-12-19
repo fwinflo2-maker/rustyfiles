@@ -11,6 +11,7 @@ use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
 use parking_lot::Mutex;
 
 use super::model::{ApplyOutcome, IconId, Prepared, Snapshot, TrayEvent, TrayModel};
+use crate::tray_wire::appbar::TaskbarPosition;
 use crate::tray_wire::notify::{Nim, NotifyIconRequest};
 use crate::tray_wire::{IconKey, Rect};
 
@@ -93,6 +94,7 @@ pub(crate) struct State {
     /// LOG-ONLY mode: the keys of the icons seen, and nothing else about them.
     pub seen_keys: HashSet<IconKey>,
     pub fallback_rect: Option<Rect>,
+    pub taskbar_position: Option<TaskbarPosition>,
 }
 
 pub struct Shared {
@@ -108,7 +110,7 @@ impl Shared {
     pub fn new() -> (Shared, Receiver<TrayEvent>) {
         let (tx, rx) = bounded(EVENT_QUEUE);
         let s = Shared {
-            state: Mutex::new(State { model: TrayModel::new(), rects: HashMap::new(), seen_keys: HashSet::new(), fallback_rect: None }),
+            state: Mutex::new(State { model: TrayModel::new(), rects: HashMap::new(), seen_keys: HashSet::new(), fallback_rect: None, taskbar_position: None }),
             generation: AtomicU64::new(0),
             beat: AtomicU64::new(0),
             counters: Counters::default(),
@@ -210,6 +212,14 @@ impl Shared {
 
     pub fn set_fallback_rect(&self, rect: Option<Rect>) {
         self.state.lock().fallback_rect = rect;
+    }
+
+    pub fn set_taskbar_position(&self, position: Option<TaskbarPosition>) {
+        self.state.lock().taskbar_position = position;
+    }
+
+    pub(super) fn taskbar_position(&self) -> Option<TaskbarPosition> {
+        self.state.lock().taskbar_position
     }
 
     /// Removes an icon whose owner is gone. True if it was there.

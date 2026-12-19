@@ -881,6 +881,52 @@ pub(crate) fn request_close(hwnd: isize) {
     }
 }
 
+/// Complete a read-only taskbar query using only the caller's shell32 reply block.
+fn write_taskbar_position(req: &crate::tray_wire::appbar::AppBarRequest, bytes: &[u8], position: crate::tray_wire::appbar::TaskbarPosition) -> bool {
+    use crate::tray_wire::appbar::ABD_LEN;
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery};
+    use windows::Win32::UI::Shell::{SHLockShared, SHUnlockShared};
+
+    let pid = std::process::id();
+    let Ok(handle) = isize::try_from(req.shared_memory) else { return false };
+    let handle = HANDLE(handle as *mut c_void);
+    if req.source_pid != pid || !req.abd_size_is_expected() || handle.is_invalid() {
+        return false;
+    }
+    let Some(fields) = position.reply_fields() else { return false };
+    let Some(original) = bytes.get(..ABD_LEN) else { return false };
+    // SAFETY: The slot belongs to this process. A successful lock is always released below; the caller owns the handle.
+    let data = unsafe { SHLockShared(handle, pid) };
+    if data.is_null() {
+        return false;
+    }
+    let mut view = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery only inspects mapping metadata, not the pointed-to data.
+    let mapping = unsafe { VirtualQuery(Some(data), &raw mut view, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
+    let header = (data as usize).checked_sub(view.AllocationBase as usize);
+    // shell32 layouts observed here place the size at the start of a 4- or 16-byte header.
+    // Accept a mapped reply only, never a pointer into this process's private heap.
+    let writable = mapping && view.Type == MEM_MAPPED && view.State == MEM_COMMIT && view.Protect == PAGE_READWRITE
+        && view.BaseAddress == view.AllocationBase && matches!(header, Some(4 | 16))
+        && view.RegionSize >= header.unwrap_or(0) + ABD_LEN;
+    let written = writable && unsafe {
+        // SAFETY: The locked writable view spans the header and the entire request. Match the original copy before writing only
+        // the uEdge and rc output fields; a handle for another mapping or an incompatible shell32 layout is not a reply slot.
+        let data = data.cast::<u8>();
+        if view.AllocationBase.cast::<u32>().read_unaligned() == ABD_LEN as u32
+            && std::slice::from_raw_parts(data, ABD_LEN) == original
+        {
+            std::ptr::copy_nonoverlapping(fields.as_ptr(), data.add(0x0c), fields.len());
+            true
+        } else {
+            false
+        }
+    };
+    // SAFETY: Return the same view that SHLockShared opened. Do not free the caller's handle.
+    let _ = unsafe { SHUnlockShared(data) };
+    written
+}
+
 fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready: &crossbeam_channel::Sender<Result<(), String>>) {
     unsafe {
         // physical pixels: the rectangles copied from Explorer's windows must match what programs compute from them
@@ -899,7 +945,8 @@ fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready:
         rect_packing: if cfg.log_only { None } else { cfg.rect_packing },
         answer_first_add_as_explorer: std::env::var("RUSTYFILES_TRAY_ANSWER_AS_EXPLORER").is_ok_and(|v| v.trim() == "1"),
     };
-    let core = Rc::new(Core::new(shared, core_cfg, Box::new(relay), Box::new(Win32Pixels), Arc::new(Win32Owners), Box::new(SystemClock)));
+    let core = Core::new(shared, core_cfg, Box::new(relay), Box::new(Win32Pixels), Arc::new(Win32Owners), Box::new(SystemClock));
+    let core = Rc::new(core.with_taskbar_position_writer(write_taskbar_position));
     // the procedure needs the core and the lifecycle BEFORE the window exists (messages arrive during creation)
     CORE.with(|c| *c.borrow_mut() = Some(core.clone()));
     let mut life = Lifecycle::new(Win32Window::new(cfg.visible), Win32Broadcast { taskbar_created: tc }, cfg.broadcast_on_start);

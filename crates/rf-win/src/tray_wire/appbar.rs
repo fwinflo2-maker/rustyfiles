@@ -237,6 +237,35 @@ impl AppBarRequest {
     }
 }
 
+/// The shell taskbar's edge and screen bounds, independent of any reserved work area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskbarPosition {
+    pub edge: AbEdge,
+    pub rect: Rect,
+}
+
+impl TaskbarPosition {
+    /// Only the output fields `uEdge` and `rc`, at offset 0x0c in APPBARDATAV2.
+    pub(crate) fn reply_fields(self) -> Option<[u8; 20]> {
+        let edge: i32 = match self.edge {
+            AbEdge::Left => 0,
+            AbEdge::Top => 1,
+            AbEdge::Right => 2,
+            AbEdge::Bottom => 3,
+            AbEdge::Other(_) => return None,
+        };
+        let Rect { left, top, right, bottom } = self.rect;
+        if left >= right || top >= bottom {
+            return None;
+        }
+        let mut bytes = [0; 20];
+        for (field, value) in bytes.chunks_exact_mut(4).zip([edge, left, top, right, bottom]) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        Some(bytes)
+    }
+}
+
 /// What the taskbar wrote into the shared `APPBARDATA` of a request that asks for an answer (`ABM_QUERYPOS`, `ABM_SETPOS`,
 /// `ABM_GETTASKBARPOS`): the edge and the rectangle. `None`: fewer than [`ABD_LEN`] bytes.
 pub fn reply(abd: &[u8]) -> Option<(u32, Rect)> {
@@ -287,6 +316,19 @@ pub(crate) mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
+
+    #[test]
+    fn taskbar_reply_keeps_signed_screen_coordinates_and_only_sets_the_output_fields() {
+        let rect = Rect { left: -40, top: -120, right: 0, bottom: 1080 };
+        let mut abd = [0xaa; ABD_LEN];
+        let pos = TaskbarPosition { edge: AbEdge::Right, rect };
+        abd[0x0c..0x20].copy_from_slice(&pos.reply_fields().unwrap());
+        assert_eq!(reply(&abd), Some((2, rect)));
+        assert_eq!(abd[..0x0c], [0xaa; 0x0c]);
+        assert_eq!(abd[0x20..], [0xaa; 8]);
+        assert!(TaskbarPosition { edge: AbEdge::Other(4), ..pos }.reply_fields().is_none());
+        assert!(TaskbarPosition { rect: Rect::default(), ..pos }.reply_fields().is_none());
+    }
 
     #[test]
     fn message_numbers_match_the_sdk_header() {

@@ -89,6 +89,7 @@ pub fn config_from(log_only: Option<&str>, packing: Option<&str>, visible: Optio
         rect_packing: rect_packing_from(packing),
         visible: visible_from(visible),
         broadcast_on_start: !no_start_broadcast_from(no_start_broadcast),
+        taskbar_position: None,
     }
 }
 
@@ -169,12 +170,13 @@ pub fn view(cx: &App) -> Option<TrayView> {
 }
 
 fn start(cx: &mut App) {
-    let cfg = config_from(
+    let mut cfg = config_from(
         std::env::var(ENV_LOG_ONLY).ok().as_deref(),
         std::env::var(ENV_RECT_PACKING).ok().as_deref(),
         std::env::var(ENV_VISIBLE).ok().as_deref(),
         std::env::var(ENV_NO_START_BROADCAST).ok().as_deref(),
     );
+    cfg.taskbar_position = crate::dock::taskbar_position(cx);
     let log_only = cfg.log_only;
     log::info!(
         "tray host: starting (log only: {}, rectangle answers: {}, window visible: {}, start broadcast: {})",

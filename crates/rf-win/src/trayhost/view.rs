@@ -7,6 +7,7 @@ use super::clicks::{self, ClickOutcome, ClickRequest, OwnerRef};
 use super::model::{IconId, Snapshot};
 use super::shared::{Counts, Shared};
 use super::traits::OwnerSend;
+use crate::tray_wire::appbar::TaskbarPosition;
 use crate::tray_wire::Rect;
 
 #[derive(Clone)]
@@ -61,6 +62,11 @@ impl TrayView {
 
     pub fn set_fallback_rect(&self, rect: Option<Rect>) {
         self.shared.set_fallback_rect(rect);
+    }
+
+    /// The shell taskbar reported to applications when Explorer is absent; not an appbar registration.
+    pub fn set_taskbar_position(&self, position: Option<TaskbarPosition>) {
+        self.shared.set_taskbar_position(position);
     }
 
     /// A click, hover or key on one of our pictures. Call it from the thread that received the input (it hands the foreground to the
