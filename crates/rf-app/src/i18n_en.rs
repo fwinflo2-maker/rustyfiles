@@ -1896,6 +1896,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Önceki aramaları temizle", "Clear previous searches"),
     ("Günlük dosyası", "Log file"),
     ("Uyarılar ve hatalar rustyfiles.log dosyasına yazılır (en çok 1 MB; dolunca eskisi .old olur). Bir sorunu bildirirken eklenebilir.", "Warnings and errors are written to rustyfiles.log (1 MB at most; a full one becomes .old). It can be attached when reporting a problem."),
+    ("Tanılama bilgisini kopyala", "Copy diagnostics"),
+    ("Sürüm, Windows, ekranlar, ayarlar ve günlüğün sonu tek bir metin olarak panoya kopyalanır; bir sorunu bildirirken yapıştırılabilir. Arama geçmişi ve oturumlar gibi kişisel ayarlar metne girmez.", "The version, Windows, the displays, the settings and the end of the log are copied to the clipboard as one text; paste it when reporting a problem. Personal settings like the search history and sessions stay out."),
     ("Veri akışları", "Data streams"),
     ("Dosyanın içeriğinin yanında tutulan adlandırılmış akışlar (NTFS). İndirilen dosyalardaki Zone.Identifier bunlardan biridir.", "Named streams kept beside the file's content (NTFS). The Zone.Identifier of downloaded files is one of them."),
     ("Son klasörler", "Recent folders"),

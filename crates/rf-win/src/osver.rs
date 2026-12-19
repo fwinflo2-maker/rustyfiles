@@ -23,6 +23,16 @@ pub fn build() -> u32 {
     *BUILD.get_or_init(|| read_build().unwrap_or(0))
 }
 
+/// Windows' build number with the update revision ("26100.4349", as `rf_shellguard::winro::build` reads it), for a bug report:
+/// the revision tells two PCs with the same build apart. The plain build number when the revision cannot be read, empty when neither
+/// can.
+pub fn build_full() -> String {
+    rf_shellguard::winro::build().unwrap_or_else(|| match build() {
+        0 => String::new(),
+        b => b.to_string(),
+    })
+}
+
 /// Whether this is Windows 11 (build 22000 or later).
 pub fn is_win11() -> bool {
     build() >= WIN11_BUILD
@@ -81,5 +91,14 @@ mod tests {
     #[test]
     fn this_pc_tells_its_build() {
         assert!(build() >= 10240, "a Windows 10 or later build number: {}", build());
+    }
+
+    #[test]
+    fn this_pc_tells_its_build_with_its_update_revision() {
+        if build() == 0 {
+            return;
+        }
+        let full = build_full();
+        assert!(full.starts_with(&build().to_string()), "{full}");
     }
 }
