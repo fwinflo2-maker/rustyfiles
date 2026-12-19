@@ -3965,6 +3965,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let bars = s.sidebar_drive_bars;
     let free = s.sidebar_drive_free;
     let net_apart = s.sidebar_network_drives_apart;
+    let god_mode = s.god_mode_entry;
     let recycle_place = s.sidebar_recycle_place;
     let (tree_on, tree_follow) = (s.sidebar_tree, s.sidebar_tree_follow);
     let pp = *p;
@@ -4031,6 +4032,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sub(&pp, t!("Ağ"), None, switch("sb-net", &pp, shown("network"), {
                     let on = shown("network");
                     move |_, cx| settings::update(cx, |s| show_section(s, "network", !on))
+                })),
+                sub(&pp, t!("God Mode"), Some(crate::god_mode::god_mode_note()), switch("sb-god", &pp, god_mode, move |_, cx| {
+                    settings::update(cx, |s| s.god_mode_entry = !god_mode)
                 })),
                 sub(&pp, t!("Etiketler"), None, switch("sb-tags", &pp, shown("tags"), {
                     let on = shown("tags");

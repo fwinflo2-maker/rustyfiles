@@ -1236,6 +1236,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Her sürücünün çubuğunun altında kullanılan ve toplam alan", "Used and total space under each drive's bar"),
     ("Boş alanı göster", "Show the free space"),
     ("Ağ sürücüleri Ağ bölümünde", "Network drives under Network"),
+    ("God Mode", "God Mode"),
+    ("Buradaki ayarlara dikkat edin. Kendi düşen ağlamaz.", "Be careful with the settings in here. Whoever climbs in has only himself to blame."),
     ("Eşlenmiş ağ sürücüleri Sürücüler yerine Ağ bölümünde listelenir", "Mapped network drives are listed in the Network section instead of under Drives"),
     ("Sayılar kullanılan yerine boş alanı ve toplamı söyler", "The numbers give the free space and the total instead of the used space"),
     ("Diğer programların simge işaretlerini göster", "Show other programs' icon overlays"),
