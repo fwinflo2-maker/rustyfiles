@@ -433,8 +433,8 @@ pub fn open_start_power_menu(cx: &mut App) -> bool {
 /// The island button's click on this monitor's dock: opens the Start panel there, closes it when it is the open one there (open on
 /// another monitor's dock, it moves).
 pub fn toggle_start_on(mon: MonId, cx: &mut App) {
-    // "Start only on the main screen" (issue 907): wherever it was asked for, it opens on the main screen's dock
-    let mon = if super::plan::start_main_only() { MonId::HOME } else { mon };
+    // Start is the main screen's only (issue 907): wherever it was asked for, it opens on the main screen's dock
+    let mon = if super::plan::start_everywhere() { mon } else { MonId::HOME };
     more::toggle_made(PanelId::START, mon, cx);
 }
 
@@ -477,10 +477,11 @@ pub fn toggle_control_centre_on(mon: MonId, cx: &mut App) {
 }
 
 /// A right click on the right island's volume symbol with the menu switch off: the control centre with its list of output devices
-/// open. One that is open opens the list where it is (it is not closed, as the left click on the symbol would); a closed one is opened.
+/// open. One that is open opens the list where it is (it is not closed, as the left click on the symbol would); a closed one is opened,
+/// and one that is open on another monitor comes to this one.
 pub fn show_output_devices_on(mon: MonId, cx: &mut App) {
     super::control_centre::ask_detail(super::cc_model::Detail::Outputs, cx);
-    if !panel(cx).is_some_and(|p| p.open == Some(PanelId::CONTROL_CENTRE)) {
+    if !panel(cx).is_some_and(|p| p.open == Some(PanelId::CONTROL_CENTRE)) || host::active(cx) != mon {
         more::toggle_made(PanelId::CONTROL_CENTRE, mon, cx);
     }
 }

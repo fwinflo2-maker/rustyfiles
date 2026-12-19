@@ -9,7 +9,7 @@ use gpui::*;
 
 use super::{Hooks, PanelId, Side, Slot, host, host_global, open_hidden, panel};
 use crate::dock::eject_view::EjectView;
-use crate::dock::host::Kind;
+use crate::dock::host::{Kind, MonId};
 
 /// The safe-removal panel.
 pub const EJECT: PanelId = PanelId("eject");
@@ -70,7 +70,7 @@ pub(super) fn create(cx: &mut App) -> bool {
     true
 }
 
-/// The removal button's click: opens the panel, closes it when it is the open one. (The button is the home dock's.)
-pub fn toggle_eject(cx: &mut App) {
-    super::more::toggle_made(EJECT, crate::dock::host::MonId::HOME, cx);
+/// The removal button's click on this monitor: opens the panel there, closes it when it is the open one.
+pub fn toggle_eject(mon: MonId, cx: &mut App) {
+    super::more::toggle_made(EJECT, mon, cx);
 }

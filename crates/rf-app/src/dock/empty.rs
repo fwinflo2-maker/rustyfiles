@@ -31,13 +31,12 @@ pub fn left_controls_secondary(search: rf_win::dock::monitors::Search) -> Vec<Bo
     vec![logo, [plan::SIDE_PAD + plan::LOGO + plan::LOGO_GAP, y(h), w, h]]
 }
 
-/// A secondary monitor's right island's controls: the clock and, when there is one, the bell, in the order and at the distances
-/// `right.rs` builds them (padding, clock, gap, bell).
-pub fn right_controls_secondary(clock_width: f32, bell: bool) -> Vec<Box4> {
-    let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
-    let mut out = vec![[plan::SIDE_PAD, y(plan::CLOCK_H), clock_width, plan::CLOCK_H]];
-    if bell {
-        out.push([plan::SIDE_PAD + clock_width + plan::RIGHT_GAP, y(plan::BUTTON), plan::BUTTON, plan::BUTTON]);
+/// A secondary monitor's right island's controls: the primary's ([`right_controls`]), where the bell may have given way and the tray strip
+/// and the buttons (as wide as `widths` says) are there only when the user asked for them (`dock_tray_all_monitors`, `dock_status_all_monitors`).
+pub fn right_controls_secondary(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32, widths: &[f32], bell: bool) -> Vec<Box4> {
+    let mut out = right_controls_with(clock_width, tray, tray_extra, widths);
+    if !bell {
+        out.pop();
     }
     out
 }
@@ -200,15 +199,21 @@ mod tests {
             assert_eq!(last[0] + last[2] + plan::SIDE_PAD, plan::left_width_secondary(search), "{search:?}");
         }
         for bell in [true, false] {
-            let c = right_controls_secondary(cw, bell);
+            let c = right_controls_secondary(cw, None, 0.0, &[], bell);
             let last = c.last().unwrap();
             assert_eq!(last[0] + last[2] + if bell { plan::SIDE_PAD } else { plan::SIDE_PAD }, plan::right_width_secondary(cw, bell), "bell {bell}");
+            // with a tray strip and the symbols the clock and the bell stand after them, and the island is wider by both
+            let extra = ts::Layout { visible: vec![0, 1], overflow: vec![], chevron: true }.extra_width();
+            let t = right_controls_secondary(cw, Some(TrayShape { visible: 2, chevron: true }), extra, &[plan::BUTTON; 2], bell);
+            assert_eq!(t.len(), c.len() + 5, "two cells, the chevron and two symbols");
+            let last = t.last().unwrap();
+            assert_eq!(last[0] + last[2] + plan::SIDE_PAD, plan::right_width_secondary(cw, bell) + extra + plan::status_block(2), "bell {bell}");
         }
         // the field's own box is the primary's, so a right click on it is the field's on every monitor
         assert_eq!(left_controls_secondary(Search::Field), left_controls());
         // the clock and the bell are controls; between them is empty glass
         let w = plan::right_width_secondary(cw, true);
-        let c = right_controls_secondary(cw, true);
+        let c = right_controls_secondary(cw, None, 0.0, &[], true);
         assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (plan::SIDE_PAD + 10.0, 24.0)));
         assert!(side_is_empty(w, SIDE_HEIGHT, &c, (plan::SIDE_PAD + cw + 1.0, 24.0)), "the gap between the clock and the bell");
         assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (plan::SIDE_PAD + cw + plan::RIGHT_GAP + 10.0, 24.0)), "the bell");

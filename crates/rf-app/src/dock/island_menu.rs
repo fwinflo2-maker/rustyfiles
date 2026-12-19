@@ -181,7 +181,8 @@ pub fn offered(languages: bool, battery: bool) -> Vec<Status> {
 }
 
 /// The menu for a right click on `spot` of the `right` island or another. `home`: the primary monitor's island (the only right
-/// island with the symbols, the tray and the strip); `offered`: the symbols this PC can show; `tray`: the island has a tray strip.
+/// island with the "Show desktop" strip); `offered`: the symbols this PC can show, none for an island without them; `tray`: the island
+/// has a tray strip.
 /// Every island's empty glass has the dock's quick switches; the right island's has its own groups after them. Pure.
 pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool) -> Vec<Item> {
     let mut v = Vec::new();
@@ -226,14 +227,16 @@ pub fn items(spot: Spot, right: bool, home: bool, offered: &[Status], tray: bool
             v.push(Item::Separator);
             v.push(Item::Header(Head::Magnify));
             v.extend([DockMagnify::Off, DockMagnify::Highlight, DockMagnify::Subtle, DockMagnify::Full].map(|m| Item::Row(Row::Magnify(m))));
-            if right && home && !offered.is_empty() {
+            if right && !offered.is_empty() {
                 v.push(Item::Separator);
                 v.push(Item::Header(Head::Symbols));
                 v.extend(offered.iter().map(|s| Item::Row(Row::Shown(*s))));
             }
-            if right && home {
+            if right && (home || tray) {
                 v.push(Item::Separator);
-                v.push(Item::Row(Row::DesktopStrip));
+                if home {
+                    v.push(Item::Row(Row::DesktopStrip));
+                }
                 if tray {
                     v.push(Item::Row(Row::TrayCompact));
                     v.push(Item::Row(Row::TrayTwoRows));
@@ -1108,7 +1111,10 @@ mod tests {
         // a secondary monitor's right island has no symbols, tray or strip, only the dock's switches
         let quick = [Row::AutoHide, Row::LockIcons, Row::Labels, Row::Magnify(DockMagnify::Off), Row::Magnify(DockMagnify::Highlight), Row::Magnify(DockMagnify::Subtle), Row::Magnify(DockMagnify::Full)];
         let plain: Vec<Row> = [Row::TaskManager, Row::ShowDesktop].into_iter().chain(quick).chain([Row::DockSettings]).collect();
-        assert_eq!(rows(&items(Spot::Glass, true, false, &offered, true)), plain);
+        assert_eq!(rows(&items(Spot::Glass, true, false, &[], false)), plain);
+        // (unless the user asked for the symbols and the tray there too: their rows, and still no strip)
+        let asked = rows(&items(Spot::Glass, true, false, &offered, true));
+        assert!(asked.contains(&Row::Shown(Status::Volume)) && asked.contains(&Row::TrayCompact) && !asked.contains(&Row::DesktopStrip));
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayCompact), "no tray strip: no tray rows");
         assert!(!rows(&items(Spot::Glass, true, true, &offered, false)).contains(&Row::TrayAllIcons), "no tray strip: no tray rows");
         // the middle and the left island's empty glass: the dock's switches, none of the right island's own groups

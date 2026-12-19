@@ -17,7 +17,9 @@
 //!
 //! ON A SECONDARY MONITOR (`mon` is not the home dock) the island holds the clock and the bell only: the tray strip, the network and
 //! volume symbols and the separator after them stay on the primary monitor's, as on Windows' secondary taskbars; on a narrow monitor the
-//! bell goes too (`rf_win::dock::monitors::content`).
+//! bell goes too (`rf_win::dock::monitors::content`). The user can ask for either on every monitor: the tray strip
+//! (`dock_tray_all_monitors`), the island's own buttons (`dock_status_all_monitors`). The home island alone reads the input language and
+//! the removable drives; the others are handed what it read ([`share_status`]).
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -233,14 +235,18 @@ impl RightIsland {
         }
         if now != self.lang {
             // HyperIsland says the new keyboard language (Win+Space, the language bar): a change of the language itself, not of an
-            // IME's mode, and not the first reading
-            if !now.code.is_empty() && !self.lang.code.is_empty() && now.code != self.lang.code {
+            // IME's mode, and not the first reading. The home island alone says it: the others are handed the same reading
+            // (`share_status`)
+            if self.mon.is_home() && !now.code.is_empty() && !self.lang.code.is_empty() && now.code != self.lang.code {
                 let code = now.code.clone();
                 cx.defer(move |cx| super::hyperisland::sources::push(rf_win::dock::hyperisland::Activity::Language { code }, cx));
             }
             self.lang = now;
             // (the button comes and goes with the second layout: the island's width follows, as with the drives)
             self.drives_changed(cx);
+            if self.mon.is_home() {
+                cx.defer(share_status);
+            }
             // The tip over the IME's mode says the new mode at once, as the volume's says its new level: the mode also changes while
             // the pointer rests on it (the IME's key, or the desktop clicked), and the tip kept the old name. Only the text of a tip
             // already shown, and only with the pointer on the button: the island is not always told the pointer left (`tip_on` may
@@ -272,9 +278,9 @@ impl RightIsland {
 
     /// The island's own buttons to draw now, in the user's order and without the ones the user hid (the settings `dock_status_order`
     /// and `dock_status_hidden`; `status_order::drawn`: the IME's mode with the input language). Safe removal is among them only while
-    /// there is something to remove. They are the primary monitor's: a secondary monitor's island has none.
+    /// there is something to remove. They are the primary monitor's: a secondary monitor's island has them only when the user asked.
     fn status_buttons(&self, cx: &App) -> Vec<Status> {
-        if !self.mon.is_home() {
+        if !self.has_status(cx) {
             return Vec::new();
         }
         let (removable, languages, mode) = (!super::eject_view::drives(cx).is_empty(), self.lang.languages(), !self.lang.ime.is_empty() || self.ime_off());
@@ -291,6 +297,11 @@ impl RightIsland {
         };
         super::tray_feed::set_buttons_shown(buttons, list.contains(&Status::Security));
         list
+    }
+
+    /// Whether this island has the symbols at all: the primary monitor's, and every one with `dock_status_all_monitors`.
+    fn has_status(&self, cx: &App) -> bool {
+        self.mon.is_home() || status_everywhere(cx)
     }
 
     /// Nothing can be typed in while an IME is in use (the desktop in front): the IME's mode is a cross, as on Windows' taskbar.
@@ -317,6 +328,7 @@ impl RightIsland {
         if changed || !self.drives_read {
             self.drives_read = true;
             self.drives_changed(cx);
+            cx.defer(share_status);
         }
     }
 
@@ -383,7 +395,7 @@ impl RightIsland {
     fn status_poll(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(mut sp) = self.status_press.take() else { return false };
         let cursor = geo::cursor().unwrap_or(sp.press.at);
-        let scale = super::host::home_work(cx).map_or(1.0, |(s, _)| s);
+        let scale = super::host::work_on(self.mon, cx).map_or(1.0, |(s, _)| s);
         match ts::step(&mut sp.press, cursor, geo::any_button_down(), scale) {
             Step::Idle => {
                 self.status_press = Some(sp);
@@ -414,7 +426,7 @@ impl RightIsland {
                     } else if sp.which == Status::ImeMode {
                         self.toggle_ime(cx);
                     } else {
-                        run_status(sp.which, cx);
+                        run_status(sp.which, self.mon, cx);
                     }
                 }
                 cx.notify();
@@ -426,6 +438,7 @@ impl RightIsland {
     /// The island's own buttons changed (the removable drives were read here or one was removed from the panel, or the settings gave
     /// them another order or hid one): the island's width and its picture follow.
     pub fn drives_changed(&mut self, cx: &mut Context<Self>) {
+        self.tell_room(cx);
         let w = self.wanted_width(cx);
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
@@ -434,8 +447,17 @@ impl RightIsland {
         cx.notify();
     }
 
+    /// Tells the host how much of this island the user added to a secondary monitor's (the tray strip, the symbols): what the dock still
+    /// has room for is worked out with it. Before the width is reported, which is what makes the host look.
+    fn tell_room(&self, cx: &mut Context<Self>) {
+        if !self.mon.is_home() {
+            let room = self.tray_extra + plan::status_block(self.status_buttons(cx).len());
+            super::host::set_right_room(self.mon, room, cx);
+        }
+    }
+
     /// The width the content needs now (logical px). The primary monitor's: the symbols, the clock and the bell, and the tray strip's
-    /// room; a secondary monitor's: the clock and, when there is room, the bell.
+    /// room; a secondary monitor's: the clock and, when there is room, the bell, and the tray strip and the symbols when it has them.
     fn wanted_width(&self, cx: &App) -> f32 {
         if super::host::vertical(cx) {
             let buttons = self.status_buttons(cx).len();
@@ -447,7 +469,7 @@ impl RightIsland {
         if self.mon.is_home() {
             plan::right_width_with(&self.lines, &self.status_widths(cx)) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
-            plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
+            plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell) + self.tray_extra + plan::status_block(self.status_buttons(cx).len())
         }
     }
 
@@ -484,6 +506,7 @@ impl RightIsland {
             return;
         }
         self.tray_extra = extra;
+        self.tell_room(cx);
         let w = self.wanted_width(cx);
         if (w - self.reported).abs() > 0.5 {
             self.reported = w;
@@ -507,8 +530,8 @@ impl RightIsland {
             spot
         };
         let Some((x, _)) = geo::cursor() else { return };
-        let offered = if self.mon.is_home() { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
-        let tray = self.mon.is_home() && super::tray_strip::shape(cx).is_some();
+        let offered = if self.has_status(cx) { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
+        let tray = super::tray_strip::shape(self.mon, cx).is_some();
         let req = super::island_menu::MenuRequest { kind: Kind::Right, spot, mon: self.mon, offered, tray, anchor_x: x as f32, glass: self.glass.clone(), ime: None };
         // The IME's mode: its menu has the IME's modes and settings first, as Windows' own does. The window that types and its mode
         // are read now, before the menu takes the keyboard; the IME is asked with a short time limit and the registry is read, so on a
@@ -544,8 +567,8 @@ impl RightIsland {
     fn open_methods_menu(&mut self, cx: &mut Context<Self>) {
         let Some((x, _)) = geo::cursor() else { return };
         let spot = super::island_menu::Spot::Status(Status::Language);
-        let offered = if self.mon.is_home() { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
-        let tray = self.mon.is_home() && super::tray_strip::shape(cx).is_some();
+        let offered = if self.has_status(cx) { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
+        let tray = super::tray_strip::shape(self.mon, cx).is_some();
         let req = super::island_menu::MenuRequest { kind: Kind::Right, spot, mon: self.mon, offered, tray, anchor_x: x as f32, glass: self.glass.clone(), ime: None };
         cx.spawn(async move |_, cx| {
             let ime = cx
@@ -598,10 +621,7 @@ impl RightIsland {
         }
         let down = (height - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
         let hit = controls.iter().position(|b| point.0 >= b[0] && point.0 < b[0] + b[2] && point.1 >= b[1] + down && point.1 < b[1] + down + b[3])?;
-        if !self.mon.is_home() {
-            return Some(if hit == 0 { Spot::Clock } else { Spot::Bell });
-        }
-        let shape = super::tray_strip::shape(cx);
+        let shape = super::tray_strip::shape(self.mon, cx);
         let visible = shape.map_or(0, |s| s.visible);
         let has_chevron = shape.is_some_and(|s| s.chevron);
         let buttons = self.status_buttons(cx);
@@ -612,7 +632,7 @@ impl RightIsland {
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
         let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
         if self.mon.is_home() {
-            let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(cx), self.tray_extra, &self.status_widths(cx));
+            let mut c = super::empty::right_controls_with(clock_width, super::tray_strip::shape(self.mon, cx), self.tray_extra, &self.status_widths(cx));
             // the "Show desktop" strip after the bell (the last box), the island's full height
             if show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
@@ -621,7 +641,7 @@ impl RightIsland {
             }
             c
         } else {
-            super::empty::right_controls_secondary(clock_width, self.content.bell)
+            super::empty::right_controls_secondary(clock_width, super::tray_strip::shape(self.mon, cx), self.tray_extra, &self.status_widths(cx), self.content.bell)
         }
     }
 
@@ -642,7 +662,8 @@ impl RightIsland {
             return;
         }
         self.tip_on = Some(which);
-        let anchor = self.own_anchor(which, cx);
+        // (the tip is placed from the active monitor's numbers: none while a panel keeps another monitor active)
+        let anchor = if super::host::claim_active(self.mon, cx) { self.own_anchor(which, cx) } else { None };
         super::tray_tip::hover(anchor, cx);
     }
 
@@ -651,15 +672,15 @@ impl RightIsland {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
-        let (controls, first_button) = if self.mon.is_home() {
-            let shape = super::tray_strip::shape(cx);
-            let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
-            (super::empty::right_controls_with(clock_w, shape, self.tray_extra, &self.status_widths(cx)), cells)
+        let shape = super::tray_strip::shape(self.mon, cx);
+        let first_button = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
+        let controls = if self.mon.is_home() {
+            super::empty::right_controls_with(clock_w, shape, self.tray_extra, &self.status_widths(cx))
         } else {
-            (super::empty::right_controls_secondary(clock_w, self.content.bell), 0)
+            super::empty::right_controls_secondary(clock_w, shape, self.tray_extra, &self.status_widths(cx), self.content.bell)
         };
         let buttons = self.status_buttons(cx);
-        let clock_ix = if self.mon.is_home() { first_button + buttons.len() } else { 0 };
+        let clock_ix = first_button + buttons.len();
         let (ix, text) = match which {
             OwnTip::Status(s) => (
                 first_button + buttons.iter().position(|b| *b == s)?,
@@ -709,17 +730,34 @@ impl RightIsland {
     }
 }
 
-/// What a click on one of the island's own buttons does: safe removal opens our own panel with the drives, Windows Security opens
+/// Hands what the home island read (the input language; the drives are kept where every island reads them) to the other monitors' islands,
+/// while they show the symbols: each reading it for itself would be the same questions asked once more for every monitor.
+pub fn share_status(cx: &mut App) {
+    if !status_everywhere(cx) {
+        return;
+    }
+    let Some(lang) = super::host::right_island_on(MonId::HOME, cx).map(|home| home.read(cx).lang.clone()) else { return };
+    for island in super::host::right_islands(cx) {
+        island.update(cx, |me, cx| {
+            if !me.mon.is_home() {
+                me.set_language(lang.clone(), cx);
+                me.drives_changed(cx);
+            }
+        });
+    }
+}
+
+/// What a click on one of the island's own buttons does, on the monitor `mon` whose island it is: safe removal opens our own panel with the drives, Windows Security opens
 /// that app, the network and the volume symbol open the control centre. (The input language is the island's own:
 /// `RightIsland::open_methods_menu`; the island does not take the focus, so the window the user types in is still in front.)
-fn run_status(which: Status, cx: &mut App) {
+fn run_status(which: Status, mon: MonId, cx: &mut App) {
     match which {
-        Status::Eject => super::panel::toggle_eject(cx),
+        Status::Eject => super::panel::toggle_eject(mon, cx),
         Status::Security => super::panel_parts::open_uri("windowsdefender:"),
         // (the island's own: `RightIsland::open_methods_menu`, `RightIsland::toggle_ime`)
         Status::Language | Status::ImeMode => {}
-        Status::Volume => open_volume(cx),
-        Status::Network | Status::Battery => open_controls(cx),
+        Status::Volume => open_volume(mon, cx),
+        Status::Network | Status::Battery => open_controls(mon, cx),
     }
 }
 
@@ -1048,6 +1086,11 @@ fn without_date(lines: ClockLines, hide_date: bool) -> ClockLines {
     if hide_date { ClockLines { date: String::new(), ..lines } } else { lines }
 }
 
+/// The setting "Durum simgeleri her ekranda".
+fn status_everywhere(cx: &App) -> bool {
+    cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_status_all_monitors)
+}
+
 /// The setting "Masaüstünü göster şeridi" (issue 127).
 fn show_desktop_on(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_show_desktop)
@@ -1222,10 +1265,10 @@ fn volume_after_notches(volume: f32, notches: i32, step: u8) -> f32 {
     ((volume * steps).round() + notches as f32).clamp(0.0, steps) / steps
 }
 
-/// What a click on the network or the volume symbol does (the symbols are the primary monitor's).
-fn open_controls(cx: &mut App) {
+/// What a click on the network or the volume symbol of this monitor's island does.
+fn open_controls(mon: MonId, cx: &mut App) {
     if own_control_centre(cx) {
-        super::panel::toggle_control_centre_on(MonId::HOME, cx);
+        super::panel::toggle_control_centre_on(mon, cx);
     } else {
         rf_win::dock::triggers::quick_settings();
     }
@@ -1240,11 +1283,11 @@ fn volume_opens_mixer(cx: &App) -> bool {
 /// What a click on the volume symbol does: as the network symbol's, or, with the setting above, the control centre with its mixer
 /// open: a user who had EarTrumpet for that wanted it in the one button he already clicks. The wheel over the symbol is the
 /// system's volume either way (`RightIsland::volume_scrolled`).
-fn open_volume(cx: &mut App) {
+fn open_volume(mon: MonId, cx: &mut App) {
     if own_control_centre(cx) && volume_opens_mixer(cx) {
-        super::panel::toggle_mixer_on(MonId::HOME, cx);
+        super::panel::toggle_mixer_on(mon, cx);
     } else {
-        open_controls(cx);
+        open_controls(mon, cx);
     }
 }
 
@@ -1261,9 +1304,9 @@ fn volume_right_click_menu(setting: Option<bool>) -> bool {
 
 /// A right click on the volume symbol with the menu switch off: the output devices, to choose the one Windows plays to (issue 22).
 /// Our control centre opens with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
-fn open_output_devices(cx: &mut App) {
+fn open_output_devices(mon: MonId, cx: &mut App) {
     if own_control_centre(cx) {
-        super::panel::show_output_devices_on(MonId::HOME, cx);
+        super::panel::show_output_devices_on(mon, cx);
     } else {
         super::panel_parts::open_uri("ms-settings:sound");
     }
@@ -1289,6 +1332,7 @@ impl Render for RightIsland {
         if self.sync_content(cx) || (self.wanted_width(cx) - self.reported).abs() > 0.5 {
             cx.spawn(async move |this, cx| {
                 let _ = this.update(cx, |me, cx| {
+                    me.tell_room(cx);
                     let w = me.wanted_width(cx);
                     if (w - me.reported).abs() > 0.5 {
                         me.reported = w;
@@ -1305,7 +1349,7 @@ impl Render for RightIsland {
         let badge = super::notif_state::badge(cx);
         let (network_icon, volume_icon) = (super::sysstate::network_icon(cx), super::sysstate::volume_icon(cx));
 
-        // the island's own buttons, in the user's order (none on a secondary monitor's island, and none when the user hid them all)
+        // the island's own buttons, in the user's order (none on a secondary monitor's island without the setting for it, and none when the user hid them all)
         let buttons = self.status_buttons(cx);
         // (issue 1932: on the right edge the island is a narrow column, so the clock breaks at its separators into as many centred
         // lines as the column holds — `plan::vertical_lines` — shrunk only when one piece alone is wider than the column; the
@@ -1384,9 +1428,9 @@ impl Render for RightIsland {
                         // a right click on the volume symbol with its menu switch off: the output devices, to choose from
                         // (Shift+Right-click opens the dock menu instead; switch on, the island menu handles it)
                         .when(which == Status::Volume, |d| {
-                            d.on_mouse_up(MouseButton::Right, |ev: &MouseUpEvent, _, cx| {
+                            d.on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, _, cx| {
                                 if !ev.modifiers.shift && !volume_right_click_opens_menu(cx) {
-                                    open_output_devices(cx);
+                                    open_output_devices(mon, cx);
                                 }
                             })
                         })
@@ -1406,11 +1450,12 @@ impl Render for RightIsland {
             row
         });
 
-        // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source); the primary monitor's
-        let tray = if home { super::tray_strip::strip_element(pal, cx) } else { None };
+        // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source); on another
+        // monitor's island only with the setting for it
+        let tray = super::tray_strip::strip_element(mon, pal, cx);
 
-        // (keys are listened to, and focus tracked, only while a strip is drawn)
-        let focus = tray.is_some().then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());
+        // (keys are listened to, and focus tracked, only while a strip is drawn, and on the home island only: the keyboard walks its strip)
+        let focus = (home && tray.is_some()).then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
         let snow = (grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
             .then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
@@ -1467,7 +1512,7 @@ impl Render for RightIsland {
     }
 }
 
-/// Classifies a hit control index on the home right island into its menu spot.
+/// Classifies a hit control index on a right island into its menu spot (`buttons`: the island's own, none on most secondary monitors).
 /// The tray overflow chevron opens the full glass menu on right-click (`for_menu = true`) since it has no right-click action of its
 /// own, while returning `None` for left double-clicks (`for_menu = false`) so rapidly toggling the overflow panel never triggers Show desktop.
 fn classify_home_hit(hit: usize, visible_tray: usize, has_chevron: bool, buttons: &[Status], for_menu: bool) -> Option<super::island_menu::Spot> {
