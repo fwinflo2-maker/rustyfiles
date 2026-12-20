@@ -114,6 +114,8 @@ mod nav_touch;
 mod ui_stall;
 mod settings_find;
 mod places;
+#[cfg(windows)]
+mod pin_import;
 mod settings;
 mod settings_merge;
 mod sidebar_groups;

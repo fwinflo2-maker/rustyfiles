@@ -8740,6 +8740,19 @@ impl Workspace {
         let pinned = if pins_folded { Vec::new() } else { pinned };
         let first_pin = pinned.first().map(|f| f.path.clone());
         let none_pinned = first_pin.is_none();
+        #[cfg(windows)]
+        let pin_header = div()
+            .flex().items_center()
+            .child(div().flex_1().min_w_0().child(pin_header))
+            .child(div().id("pin-options").role(Role::Button).aria_label(t!("Sabitlenen klasörleri içe aktar…"))
+                .tab_index(0).cursor_pointer().px_1().child("…")
+                .on_click(|_, window, cx| crate::pin_import::open(window, cx)))
+            .on_mouse_down(MouseButton::Right, |_, window, cx| {
+                use crate::fluent_menu::{Item, Menu, MenuIcon};
+                cx.stop_propagation();
+                let items = vec![Item::action(t!("Sabitlenen klasörleri içe aktar…"), MenuIcon::Lucide(L::Pin), crate::pin_import::open)];
+                crate::fluent_menu::show_context(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+            });
         head = head.child(
             div()
                 .id("sb-pin-header")

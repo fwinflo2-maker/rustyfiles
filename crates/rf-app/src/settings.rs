@@ -1169,6 +1169,9 @@ pub struct Settings {
     pub saved_sessions: Vec<NamedSession>,
     /// User pins. `None` = the default known folders.
     pub pinned: Option<Vec<PathBuf>>,
+    pub preserve_pin_order: bool,
+    #[serde(skip)]
+    pub pin_epoch: u64,
     /// Folder aliases: `@name` in the address box (Files' folder aliases).
     pub folder_aliases: std::collections::BTreeMap<String, PathBuf>,
     /// The drives that are not listed (the sidebar, the Home page, the address bar's list of drives), as letters ("V"). A drive
@@ -2278,6 +2281,8 @@ impl Default for Settings {
             session_active: 0,
             saved_sessions: Vec::new(),
             pinned: None,
+            preserve_pin_order: false,
+            pin_epoch: 0,
             folder_aliases: Default::default(),
             hidden_drives: Vec::new(),
             hidden_places: Vec::new(),
@@ -3367,19 +3372,28 @@ impl Settings {
     /// The rule and its tests are in `settings_merge.rs`.
     pub fn save(&self) {
         // One writer at a time inside this process (saves come from several threads); other processes are kept apart by the file lock.
-        static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-        let _one = LOCK.lock();
+        let mut epoch = PIN_EPOCH.lock();
         let Some(p) = path() else { return };
-        let mine = match toml::Table::try_from(self) {
+        let mut mine = match toml::Table::try_from(self) {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("settings save: {e}");
                 return;
             }
         };
+        // A queued snapshot from before an import may still save unrelated settings.
+        if self.pin_epoch < *epoch {
+            mine.remove("pinned");
+            if let Some(value) = BASELINE.lock().as_ref().and_then(|t| t.get("pinned")) {
+                mine.insert("pinned".into(), value.clone());
+            }
+        }
         // (the baseline moves to what we hold once the save went through or needed no write; a save that did not happen keeps it, so the
         // next one carries the same changes again)
-        crate::settings_merge::save_tracked(&BASELINE, &p, mine, || toml::Table::try_from(Settings::default()).unwrap_or_default());
+        let saved = crate::settings_merge::save_tracked(&BASELINE, &p, mine, || toml::Table::try_from(Settings::default()).unwrap_or_default());
+        if matches!(saved, crate::settings_merge::Saved::Wrote | crate::settings_merge::Saved::Nothing) {
+            *epoch = (*epoch).max(self.pin_epoch);
+        }
     }
 }
 
@@ -3392,7 +3406,32 @@ fn background_off_is_old_default(first_start_ms: i64, tips_done: &[String]) -> b
     first_start_ms > 0 && first_start_ms < BACKGROUND_DEFAULT_SINCE_MS && !tips_done.iter().any(|t| t == "background")
 }
 
-/// What this process last knew the settings file to hold (see [`Settings::save`]); `None` before the first `load`.
+// Serialize imports with ordinary snapshots, including delayed saves (discussion #2411).
+static NEXT_PIN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub fn next_pin_epoch() -> u64 {
+    NEXT_PIN_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
+static PIN_EPOCH: parking_lot::Mutex<u64> = parking_lot::Mutex::new(0);
+
+pub fn import_pins(local: Option<Vec<PathBuf>>, reviewed: Option<Vec<PathBuf>>, paths: &[PathBuf], reserved: u64) -> Option<u64> {
+    let mut epoch = PIN_EPOCH.lock();
+    let mut baseline = BASELINE.lock();
+    let table = baseline.as_mut()?;
+    // The local baseline may predate another process's edit. Protect unsaved
+    // local changes separately from the on-disk list shown in the preview.
+    let old = local.map(toml::Value::try_from).transpose().ok()?;
+    let expected = reviewed.map(toml::Value::try_from).transpose().ok()?;
+    let next = toml::Value::try_from(paths).ok()?;
+    if *epoch >= reserved || table.get("pinned") != old.as_ref() || !crate::settings_merge::import_pins(&path()?, expected.as_ref(), next.clone()) {
+        return None;
+    }
+    table.insert("pinned".into(), next);
+    *epoch = reserved;
+    Some(reserved)
+}
+
 static BASELINE: crate::settings_merge::BaselineCell = parking_lot::Mutex::new(None);
 
 /// Windows switched between light and dark. With the system's theme the toolkit's widgets (the tooltips' card, menus, inputs) must
@@ -3477,7 +3516,10 @@ pub fn prewarm_icon_pack(cx: &mut App) {
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let old = cx.global::<Settings>().clone();
     let explorer_theme_before = old.windows_file_explorer_theme;
-    cx.update_global::<Settings, _>(|s, _| f(s));
+    cx.update_global::<Settings, _>(|s, _| {
+        f(s);
+        if s.pinned != old.pinned { s.pin_epoch = next_pin_epoch(); }
+    });
     let s = cx.global::<Settings>().clone();
     // (DirectLook reads both from the file: the explorer theme, and background/tray settings for whether it shows its own tray icon)
     let directlook_reload = s.windows_file_explorer_theme != explorer_theme_before
