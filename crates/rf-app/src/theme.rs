@@ -561,7 +561,7 @@ pub fn selection_pill_joined(p: &Palette, above: bool, below: bool) -> Div {
     let r = px(1.5);
     div()
         .absolute()
-        .left(px(0.))
+        .map(|d| if crate::i18n::arabic_ui() { d.right(px(0.)) } else { d.left(px(0.)) })
         .top(px(top))
         .bottom(px(bottom))
         .w(px(3.))

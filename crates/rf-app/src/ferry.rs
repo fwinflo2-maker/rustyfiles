@@ -189,7 +189,7 @@ pub fn apply(cx: &mut App) {
         }
         cx.refresh_windows();
     }
-    if let Some(n) = cx.global::<Ferry>().nearby.clone()
+    if let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone())
         && n.visibility() != vis
     {
         n.set_visibility(vis);
@@ -344,7 +344,7 @@ fn on_event(ev: Ev, cx: &mut App) {
 
 /// A Status Center card for a transfer: its progress, its end, and its cancel button stopping the transfer.
 fn track(cx: &mut App, transfer: u64, title: String, dest: Option<PathBuf>) {
-    let Some(nearby) = cx.global::<Ferry>().nearby.clone() else { return };
+    let Some(nearby) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone()) else { return };
     let (tx, rx) = std::sync::mpsc::channel::<Step>();
     cx.global_mut::<Ferry>().transfers.insert(transfer, tx);
     let id = crate::status_center::start_with_id(
@@ -433,7 +433,7 @@ fn ask(q: Question, cx: &mut App) {
 
 fn answer(q: &Question, yes: bool, cx: &mut App) {
     forget_question(&q.key(), cx);
-    let Some(n) = cx.global::<Ferry>().nearby.clone() else { return };
+    let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone()) else { return };
     match q {
         Question::Offer(o) if yes => {
             let dest = inbox_of(cx.global::<Settings>());
@@ -856,7 +856,7 @@ pub(crate) fn peers(cx: &App) -> Vec<Peer> {
 }
 
 pub(crate) fn send(peer: &Peer, paths: Vec<PathBuf>, cx: &mut App) {
-    let Some(n) = cx.global::<Ferry>().nearby.clone() else { return };
+    let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone()) else { return };
     match n.send(peer.id.clone(), paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()) {
         Ok(transfer) => track(cx, transfer, format!("{}: {}", t!("Ferry ile gönderiliyor"), peer.name), None),
         Err(e) => log::warn!("ferry: cannot send to {}: {e}", peer.name),
@@ -971,7 +971,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             .gap_2()
             .children((!everyone).then(|| button("ferry-everyone", p, t!("10 dakika herkese görün"), |_, cx| settings::update(cx, |s| s.ferry_visibility = FerryVisibility::Everyone))))
             .child(button("ferry-refresh", p, t!("Yenile"), |_, cx| {
-                if let Some(n) = cx.global::<Ferry>().nearby.clone() {
+                if let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone()) {
                     n.refresh();
                 }
             }))
@@ -1018,7 +1018,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 &peer.name,
                 None,
                 button(("ferry-forget", i), p, t!("Unut"), move |_, cx| {
-                    if let Some(n) = cx.global::<Ferry>().nearby.clone()
+                    if let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone())
                         && let Err(e) = n.forget(id.clone())
                     {
                         log::warn!("ferry: cannot forget a device: {e}");
@@ -1127,7 +1127,7 @@ fn speed_text(peer: &Peer, measuring: bool, last: Option<&SpeedResult>) -> Optio
 }
 
 fn measure(peer_id: String, cx: &mut App) {
-    let Some(n) = cx.global::<Ferry>().nearby.clone() else { return };
+    let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone()) else { return };
     if cx.global::<Ferry>().measuring.contains(&peer_id) {
         return;
     }
@@ -1149,7 +1149,7 @@ fn watch_link(cx: &mut App) {
         loop {
             let link = cx.background_executor().spawn(async { rf_win::network::lan_link() }).await;
             let running = cx.update(|cx| {
-                let Some(n) = cx.has_global::<Ferry>().then(|| cx.global::<Ferry>().nearby.clone()).flatten() else { return false };
+                let Some(n) = cx.has_global::<Ferry>().then(|| cx.try_global::<Ferry>().and_then(|f| f.nearby.clone())).flatten() else { return false };
                 let (kind, mbps) = match link {
                     Some((rf_win::network::LinkType::Wifi, m)) => (LinkKind::Wifi, m),
                     Some((rf_win::network::LinkType::Ethernet, m)) => (LinkKind::Ethernet, m),
@@ -1169,7 +1169,7 @@ fn watch_link(cx: &mut App) {
 }
 
 fn pair(peer_id: String, cx: &mut App) {
-    let Some(n) = cx.global::<Ferry>().nearby.clone() else { return };
+    let Some(n) = cx.try_global::<Ferry>().and_then(|f| f.nearby.clone()) else { return };
     if let Err(e) = n.pair(peer_id) {
         log::warn!("ferry: cannot pair: {e}");
     }

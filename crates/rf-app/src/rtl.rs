@@ -558,3 +558,42 @@ mod tests {
         assert!(!reversed);
     }
 }
+
+pub(crate) struct CardGrid(u16, Vec<gpui_kit::AnyElement>);
+impl CardGrid {
+    pub fn new(cols: u16) -> Self { Self(cols,Vec::new()) }
+    pub fn child(mut self, item: impl IntoElement) -> Self {
+        self.1.push(item.into_any_element());
+        self
+    }
+    pub fn finish(self) -> Vec<gpui_kit::AnyElement> { arrange(self.1,self.0) }
+}
+pub(crate) fn arrange(mut cells: Vec<gpui_kit::AnyElement>, cols:u16) -> Vec<gpui_kit::AnyElement> {
+    if crate::i18n::arabic_ui() {
+        let n=usize::from(cols.max(1));
+        cells.resize_with(cells.len().next_multiple_of(n), || gpui_kit::div().into_any_element());
+        for row in cells.chunks_mut(n) { row.reverse(); }
+    }
+    cells
+}
+
+
+/// Wrap only at spaces. A path or URL stays intact; explicit paragraph breaks survive.
+pub(crate) fn prose(text: &str, limit: usize) -> String {
+    if !crate::i18n::arabic_ui() || !has_rtl(text) { return text.to_owned(); }
+    let mut out = String::new();
+    for (i,line) in text.split('\n').enumerate() {
+        if i > 0 { out.push('\n'); }
+        let mut width = 0;
+        for word in line.split_inclusive(' ') {
+            let n = word.chars().count();
+            if width > 0 && width + n > limit {
+                out.push('\n');
+                width = 0;
+            }
+            out.push_str(word);
+            width += n;
+        }
+    }
+    out
+}

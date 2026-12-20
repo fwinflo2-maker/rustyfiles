@@ -106,7 +106,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         .gap_1p5()
         .items_end()
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_3()
                 .items_center()
                 .child(track)
@@ -123,7 +123,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
                 .child(reset_btn),
         )
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_2()
                 .items_center()
                 .child(div().text_xs().text_color(p.text_secondary).child(t!("Dock ile aynı")))

@@ -63,7 +63,9 @@ pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, exp
     }
     close(cx);
     let vw = f32::from(owner.viewport_size().width);
-    let x = f32::from(pos.x).min(vw - width - 8.).max(8.);
+    let anchor = f32::from(pos.x);
+    let anchor = if crate::i18n::arabic_ui() && anchor >= width + 8. { anchor - width } else { anchor };
+    let x = anchor.min(vw - width - 8.).max(8.);
     let mut origin = owner.bounds().origin + point(px(x), pos.y);
     // and inside the owner's display: a window that reaches over onto the next monitor must not take its flyout there (issue 47)
     if let Some(area) = owner.display(cx).map(|d| d.bounds()) {

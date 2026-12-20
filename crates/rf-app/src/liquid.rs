@@ -186,6 +186,7 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
         (m.see(on, now, animate), m.running(now, animate))
     };
     let group: SharedString = format!("liquid-switch-{id}").into();
+    let progress = if crate::i18n::arabic_ui() { 1.0 - progress } else { progress };
     let (rest, held) = (switch_thumb(progress, false), switch_thumb(progress, true));
     let mut thumb = div()
         .id(ElementId::from((id.clone(), "thumb")))

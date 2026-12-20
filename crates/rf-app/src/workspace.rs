@@ -1474,6 +1474,16 @@ fn others_to_close(pinned: &[bool], keep: usize) -> Vec<usize> {
     (0..pinned.len()).filter(|i| *i != keep && !pinned[*i]).collect()
 }
 
+/// The horizontal scroller numbers its children from the left. Keep identities,
+/// shortcuts and session order logical, translating only at the visual boundary.
+fn tab_slot(index: usize, count: usize, rtl: bool) -> usize {
+    if rtl { count.saturating_sub(index + 1) } else { index }
+}
+
+fn tabs_on_side(pinned: &[bool], ix: usize, right: bool, rtl: bool) -> Vec<usize> {
+    side_to_close(pinned, ix, right != rtl)
+}
+
 /// The tabs "Close tabs to the right / left" of `ix` closes; pinned tabs stay.
 fn side_to_close(pinned: &[bool], ix: usize, right: bool) -> Vec<usize> {
     let range = if right { ix + 1..pinned.len() } else { 0..ix.min(pinned.len()) };
@@ -3806,7 +3816,7 @@ impl Workspace {
 
     fn close_tabs_to_side(&mut self, ix: usize, right: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(keep_left) = self.tabs.get(ix).map(|t| t.left.clone()) else { return };
-        for i in side_to_close(&self.pinned_flags(), ix, right).into_iter().rev() {
+        for i in tabs_on_side(&self.pinned_flags(), ix, right, crate::i18n::arabic_ui()).into_iter().rev() {
             let tab = self.tabs.remove(i);
             self.closed.push(tab.view().read(cx).location().clone());
         }
@@ -3955,9 +3965,9 @@ impl Workspace {
             }))
             .enabled(!others_to_close(&flags, ix).is_empty()),
             Item::action(t!("Soldaki sekmeleri kapat"), MenuIcon::None, act(|ws, ix, w, cx| ws.close_tabs_to_side(ix, false, w, cx)))
-                .enabled(!side_to_close(&flags, ix, false).is_empty()),
+                .enabled(!tabs_on_side(&flags, ix, false, crate::i18n::arabic_ui()).is_empty()),
             Item::action(t!("Sağdaki sekmeleri kapat"), MenuIcon::None, act(|ws, ix, w, cx| ws.close_tabs_to_side(ix, true, w, cx)))
-                .enabled(!side_to_close(&flags, ix, true).is_empty()),
+                .enabled(!tabs_on_side(&flags, ix, true, crate::i18n::arabic_ui()).is_empty()),
             Item::action(t!("Yinelenen sekmeleri kapat"), MenuIcon::None, act(|ws, _, w, cx| ws.close_duplicate_tabs(w, cx)))
                 .enabled(!self.duplicates_to_close(cx).is_empty()),
             Item::action(t!("Tüm sekmeleri kapat"), MenuIcon::None, act(|ws, _, w, cx| ws.close_all_tabs(w, cx))),
@@ -4750,7 +4760,7 @@ impl Workspace {
         }
         items.push(Item::Separator);
         items.push(
-            Item::action(t!("Kenar çubuğu"), MenuIcon::Lucide(L::PanelLeft), |w, cx| w.dispatch_action(Box::new(ToggleSidebar), cx))
+            Item::action(t!("Kenar çubuğu"), MenuIcon::Lucide(if crate::i18n::arabic_ui() { L::PanelRight } else { L::PanelLeft }), |w, cx| w.dispatch_action(Box::new(ToggleSidebar), cx))
                 .checked(self.sidebar_open)
                 .hint("Ctrl+B"),
         );
@@ -4759,7 +4769,7 @@ impl Workspace {
         // where the preview pane sits (Alt+P shows and hides it); a file dialog's window keeps it at the right, so it has no choice to offer
         if self.picker.is_none() {
             let preview_pos = cx.global::<crate::settings::Settings>().preview_position;
-            for (pos, label, icon) in [(rf_core::previewpane::PreviewPos::Right, t!("Önizleme sağda"), L::PanelRight), (rf_core::previewpane::PreviewPos::Bottom, t!("Önizleme altta"), L::PanelBottom)] {
+            for (pos, label, icon) in [(rf_core::previewpane::PreviewPos::Right, t!("Önizleme sağda"), if crate::i18n::arabic_ui() { L::PanelLeft } else { L::PanelRight }), (rf_core::previewpane::PreviewPos::Bottom, t!("Önizleme altta"), L::PanelBottom)] {
                 items.push(Item::action(label, MenuIcon::Lucide(icon), move |_, cx| preview_dock::set_preview_position(cx, pos)).checked(preview_pos == pos));
             }
         }
@@ -5180,6 +5190,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> (AnyElement, AnyElement) {
         let popups_open = self.popups_open(cx);
+        let rtl_tabs = crate::i18n::arabic_ui();
         let mut tabs = h_flex()
             .id("tabs")
             // (a screen reader reads the strip as a tab list, its tabs as tabs, the active one selected)
@@ -5190,15 +5201,16 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .items_end()
-            .gap(px(control_margin))
-            .pl(px(control_margin))
+            .gap_1()
+            .map(|d| if rtl_tabs { d.pr_1() } else { d.pl_1() })
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
             // Keep TitleBar's WindowControlArea::Drag from making tabs HTCAPTION on Windows (which skips SetCapture and breaks tab drag-out).
             .occlude();
-        if should_scroll_active_tab(self.tab_scrolled_to, self.active, self.tab_strip_w, tab_strip_w) {
-            self.tab_scrolled_to = Some(self.active);
-            self.tab_scroll.scroll_to_item(self.active);
+        let visual = tab_slot(self.active, self.tabs.len(), rtl_tabs);
+        if should_scroll_active_tab(self.tab_scrolled_to, visual, self.tab_strip_w, tab_strip_w) {
+            self.tab_scrolled_to = Some(visual);
+            self.tab_scroll.scroll_to_item(visual);
         }
         self.tab_strip_w = tab_strip_w;
         // Equal-width tabs that share the strip (like Files / WinUI TabView "Equal"): wide
@@ -5248,7 +5260,9 @@ impl Workspace {
         // tabs of folders with the same name: each gets a folder above it that tells them apart (issue 243)
         let hints = tab_hints(&self.tabs.iter().map(|t| t.view().read(cx).location().path().map(Path::to_path_buf)).collect::<Vec<_>>());
         let mut rendered_tab_widths = Vec::with_capacity(self.tabs.len());
-        for (i, tab) in self.tabs.iter().enumerate() {
+        for slot in 0..self.tabs.len() {
+            let i = tab_slot(slot, self.tabs.len(), rtl_tabs);
+            let tab = &self.tabs[i];
             let (title, icon, location) = {
                 let view = tab.view().read(cx);
                 (view.title(cx), view.tab_icon(), view.location().clone())
@@ -5346,7 +5360,7 @@ impl Workspace {
             tab_claimed |= tab_lens.is_some();
             let lens_tab = tab_lens.is_some();
             let anim = self.tab_anim.as_ref().filter(|(v, _)| *v == tab.left).map(|(_, s)| *s);
-            let el = h_flex()
+            let el = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id(("tab", i))
                     .role(Role::Tab)
                     .aria_label(shown.clone())
@@ -5357,8 +5371,7 @@ impl Workspace {
                     // tab actions button on its left, issue 168: "the tabs should have some more space to the top, so the icons ... align")
                     .h(px(tab_h))
                     .w(px(tab_w))
-                    .pl_3()
-                    .pr_1()
+                    .map(|d| if rtl_tabs { d.pr_3().pl_1() } else { d.pl_3().pr_1() })
                     .gap_2()
                     .items_center()
                     .when(pinned && !named_pin, |d| d.px(px(0.)).justify_center())
@@ -5401,7 +5414,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w_0().when(crate::i18n::arabic_ui(), |d| d.text_right())
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
@@ -5410,7 +5423,7 @@ impl Workspace {
                             .map(|d| match hint.clone() {
                                 // the name first, the telling folder after it in a lighter colour; the name gives way last
                                 Some(h) => d.child(
-                                    h_flex()
+                                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                         .min_w_0()
                                         .gap_1()
                                         .child(div().min_w_0().flex_shrink_0().max_w(relative(0.7)).overflow_hidden().text_ellipsis().child(shown.clone()))
@@ -5420,7 +5433,7 @@ impl Workspace {
                                 // the other one is lighter, so the title still tells which pane is active
                                 None => match dual_parts.clone() {
                                     Some((l, r, right_active)) => d.child(
-                                        h_flex()
+                                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                             .min_w_0()
                                             .flex_1()
                                             .gap_1()
@@ -5658,7 +5671,7 @@ impl Workspace {
                         move |el, d| {
                             let t = ((d - start) / (1. - start)).clamp(0., 1.);
                             let e = ease_out_quint()(t);
-                            el.left(px(-26. * (1. - e))).opacity(e)
+                            el.left(px((if rtl_tabs { 26. } else { -26. }) * (1. - e))).opacity(e)
                         },
                     )
                     .into_any_element()
@@ -5730,7 +5743,7 @@ impl Workspace {
             .bg(p.titlebar_bg)
             .border_color(gpui_kit::transparent_black())
             .child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .h_full()
                     .w(px(titlebar_content_width(self.viewport_w, vtab_w)))
                     .min_w_0()
@@ -5754,7 +5767,7 @@ impl Workspace {
                                 .text_color(p.text_secondary)
                                 .hover(|s| s.bg(p.hover))
                                 .when(!popups_open, |d| d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Sekme eylemleri")).build(w, cx)))
-                                .child(Icon::new(if self.compact.is_some() { L::PictureInPicture2 } else { L::PanelLeft }).size(px(16.)))
+                                .child(Icon::new(if self.compact.is_some() { L::PictureInPicture2 } else { if crate::i18n::arabic_ui() { L::PanelRight } else { L::PanelLeft } }).size(px(16.)))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| this.tab_actions_menu(window, cx))),
                         ),
@@ -7075,7 +7088,7 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
         };
-        let omnibar = h_flex()
+        let omnibar = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .id("omnibar")
             // a press anywhere else (the title bar, the toolbar, the tabs: they take no focus) ends the address's editing, as Explorer's does
             // (a Discord report, 2026-12-10: only a click in the file list ended it). The suggestions stop their own presses first.
@@ -7162,7 +7175,7 @@ impl Workspace {
             }));
 
         let nav_px = chrome.nav_button_px;
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .w_full()
             .min_w_0()
             .h(px(theme::address_row_h(explorer_look)))
@@ -7174,13 +7187,13 @@ impl Workspace {
                 div()
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.show_history_menu(true, window, cx)))
-                    .child(self.nav_button("back", L::ArrowLeft, nav_px, can_back, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.back(cx)))),
+                    .child(self.nav_button("back", if crate::i18n::arabic_ui(){L::ArrowRight}else{L::ArrowLeft}, nav_px, can_back, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.back(cx)))),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.show_history_menu(false, window, cx)))
-                    .child(self.nav_button("fwd", L::ArrowRight, nav_px, can_fwd, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.forward(cx)))),
+                    .child(self.nav_button("fwd", if crate::i18n::arabic_ui(){L::ArrowLeft}else{L::ArrowRight}, nav_px, can_fwd, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.forward(cx)))),
             )
             .child(self.nav_button("up", L::ArrowUp, nav_px, can_up, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.up(cx))))
             .child(self.nav_button("refresh", L::RotateCw, nav_px, true, p, cx, |this, _, cx| this.with_tab(cx, |v, cx| v.refresh(cx))))
@@ -7313,7 +7326,7 @@ impl Workspace {
                 .when(word.is_none(), |d| d.w(command_width).justify_center())
                 .when(word.is_some(), |d| d.px_2().gap_1p5().text_sm())
                 .flex_shrink_0()
-                .flex()
+                .flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .items_center()
                 .rounded(theme::RADIUS_SM)
                 .text_color(if enabled { p.text } else { p.text_tertiary })
@@ -7324,7 +7337,7 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
                 })
                 .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).child(toolbar_icon(icon))))
-                .children(word.map(|w| div().whitespace_nowrap().child(w)))
+                .children(word.map(|w| div().whitespace_nowrap().line_height(px(20.)).child(w)))
         };
         let hidden_shown = self.active_tab().read(cx).filter.show_hidden;
         let (can_undo, can_redo) = {
@@ -7339,7 +7352,7 @@ impl Workspace {
             // (where the button stands, so its menu can open on its left edge: a click carries no bounds, issue 1876)
             let spot = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
             let reported = spot.clone();
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(id)
                 .relative()
                 .role(Role::Button)
@@ -7354,9 +7367,9 @@ impl Workspace {
                 .text_color(if enabled { p.text } else { p.text_tertiary })
                 .when(!popups_open, |d| d.tooltip(move |w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(crate::i18n::t(tip)).build(w, cx), cx)))
                 .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).child(toolbar_icon(icon))))
-                .children(label.map(|l| div().whitespace_nowrap().child(l)))
+                .children(label.map(|l| div().whitespace_nowrap().line_height(px(20.)).child(l)))
                 // (Explorer's "See more" has no arrow, issue 229; nor with Windows' pictures in the other look, issue 403)
-                .when(!(windows_icons && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
+                .when(!(windows_icons && id == "cb-more"), |d| d.child(div().flex().items_center().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
                 .when(enabled, |d| {
                     d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);
@@ -7549,7 +7562,7 @@ impl Workspace {
         let bookmarks_above = self.picker.is_none() && cx.global::<crate::settings::Settings>().bookmarks_bar;
 
         let accent_bar = cx.global::<crate::settings::Settings>().accent_commandbar;
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .h(px(theme::command_bar_h(windows_theme)))
             .when(windows_theme, |d| d.bg(p.toolbar_bg))
             // the accent wash (Settings › Appearance › Theme), over the Explorer look's bar colour or over nothing
@@ -7694,7 +7707,7 @@ impl Workspace {
                     .tooltip(|w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(t!("Önizleme bölmesi  (Alt+P)")).build(w, cx), cx))
                     .when(preview_open, |d| d.bg(p.selection).text_color(p.accent))
                     .when(!preview_open, |d| d.hover(|s| s.bg(p.hover)))
-                    .child(div().flex().when(accent_icons, |d| d.text_color(p.accent)).child(toolbar_icon(L::PanelRight)))
+                    .child(div().flex().when(accent_icons, |d| d.text_color(p.accent)).child(toolbar_icon(if crate::i18n::arabic_ui() { L::PanelLeft } else { L::PanelRight })))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_preview(cx);
                     }))
@@ -7742,7 +7755,7 @@ impl Workspace {
                 .gap_1p5()
                 .text_sm()
                 .flex_shrink_0()
-                .flex()
+                .flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
                 .items_center()
                 .rounded(theme::RADIUS_SM)
                 .text_color(if enabled { p.text } else { p.text_tertiary })
@@ -7773,7 +7786,7 @@ impl Workspace {
         let bookmarks_above = self.picker.is_none() && cx.global::<crate::settings::Settings>().bookmarks_bar;
 
         let accent_bar = cx.global::<crate::settings::Settings>().accent_commandbar;
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .h(px(theme::command_bar_h(windows_theme)))
             .when(windows_theme, |d| d.bg(p.toolbar_bg))
             // the accent wash (Settings › Appearance › Theme), over the Explorer look's bar colour or over nothing
@@ -7811,7 +7824,7 @@ impl Workspace {
             }))
             .child(div().flex_1())
             .child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
                     .w(px(220.))
                     .h(px(30.))
                     .px_2()
@@ -7835,7 +7848,7 @@ impl Workspace {
         let drop_bg = p.selection;
         // (the row fills the box; its own width, measured as it is laid out, is the room the segments have)
         let room = self.crumb_room.clone();
-        let mut row = h_flex().flex_1().min_w_0().relative().gap_0p5().items_center().text_sm().overflow_hidden().child(
+        let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_1().min_w_0().relative().gap_0p5().items_center().text_sm().overflow_hidden().child(
             canvas(
                 move |bounds, window, _| {
                     let w = f32::from(bounds.size.width);
@@ -7918,7 +7931,7 @@ impl Workspace {
                 .px_0p5()
                 .rounded(theme::RADIUS_SM)
                 .hover(|s| s.bg(p.hover))
-                .child(Icon::new(L::ChevronRight).size(px(12.)).text_color(p.text_tertiary))
+                .child(Icon::new(if crate::i18n::arabic_ui() { L::ChevronLeft } else { L::ChevronRight }).size(px(12.)).text_color(p.text_tertiary))
                 .on_hover({
                     let dir = dir.clone();
                     cx.listener(move |this, hovered: &bool, window, cx| {
@@ -8349,6 +8362,7 @@ impl Workspace {
         let kb_ringed = self.sidebar_kb_ring == Some(kb_ix);
         h_flex()
             .id(id)
+            .when(crate::i18n::arabic_ui() && !rail, |d| d.flex_row_reverse())
             // (a place the screen reader reads by its name, the open one selected)
             .role(Role::ListItem)
             .aria_label(label.clone())
@@ -8424,7 +8438,7 @@ impl Workspace {
                         .flex_1()
                         .overflow_hidden()
                         // (room for the eject button, which stands over the name's line so the drive's bar keeps its full width)
-                        .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(eject_letter.is_some(), |d| d.pr(px(22.))).child(label))
+                        .child(div().whitespace_nowrap().overflow_hidden().text_ellipsis().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(eject_letter.is_some(), |d| if crate::i18n::arabic_ui() { d.pl(px(22.)) } else { d.pr(px(22.)) }).child(if crate::i18n::arabic_ui() { crate::rtl::display_text(&label) } else { label }))
                         .children(extra),
                 )
             })
@@ -8460,7 +8474,7 @@ impl Workspace {
                     div()
                         .id((eject_id.clone(), "eject"))
                         .absolute()
-                        .right(px(if windows_theme { 8. } else { 6. }))
+                        .map(|d| { let gap = px(if windows_theme { 8. } else { 6. }); if crate::i18n::arabic_ui() { d.left(gap) } else { d.right(gap) } })
                         .top(px(if extra_compact { 0. } else { 4. }))
                         .size(px(if extra_compact { row_h.min(24.) } else { 24. }))
                         .flex()
@@ -9446,11 +9460,12 @@ impl Workspace {
             .child(
                 heading
                     .flex()
+                    .when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .items_center()
                     .justify_between()
                     .gap_1()
                     .group_hover(group, move |s| s.text_color(hover_text))
-                    .child(Icon::new(if folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)).flex_shrink_0().text_color(p.text_tertiary)),
+                    .child(Icon::new(if !folded { L::ChevronDown } else if crate::i18n::arabic_ui() { L::ChevronLeft } else { L::ChevronRight }).size(px(12.)).flex_shrink_0().text_color(p.text_tertiary)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 // the folder tree folded while the keyboard is in it: the keyboard goes to the file list, a tree off the screen would
@@ -9503,7 +9518,7 @@ impl Workspace {
                     .on_click(move |_, _, _| open_in_ide(dir.clone(), ide.clone()))
             })
         };
-        let mut left = h_flex().gap_3();
+        let mut left = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_3();
         let mut busy = false;
         let mut has_dur = false;
         if in_folder {
@@ -9561,7 +9576,7 @@ impl Workspace {
             crate::transfer_view::strip(&self.ops, p, rf_core::transfer::strip_room(bar_w, held), cx)
         });
         let perf = cx.global::<crate::settings::Settings>().show_perf_info;
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .h(px(32.))
             .flex_shrink_0()
             .px_3()
@@ -10068,7 +10083,7 @@ impl Workspace {
             let dark = Palette::for_window(window).dark;
             // (over glass the screen shows the desktop behind the window, not the window's tint; before a new dialog finishes
             // presenting, it can show the caller app behind it, issue 851)
-            self.rail_peek_bg = rf_win::window::screen_color(crate::look::window::hwnd_of(window), at(3.), at(110.), at(height - 60.))
+            self.rail_peek_bg = rf_win::window::screen_color(crate::look::window::hwnd_of(window), at(if crate::i18n::arabic_ui() { f32::from(window.viewport_size().width) - 3. } else { 3. }), at(110.), at(height - 60.))
                 .filter(|_| self.glass_hwnd == 0)
                 .map(|[r, g, b]| Hsla::from(gpui_kit::rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))))
                 .filter(|c| rail_peek_color_matches(*c, dark));
@@ -11024,6 +11039,7 @@ impl Drop for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let arabic = crate::i18n::arabic_ui();
         {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| crate::start_mark("first render"));
@@ -11294,15 +11310,15 @@ impl Render for Workspace {
                 .id("rail-peek")
                 .absolute()
                 .top_0()
-                .left_0()
+                .map(|d| if arabic { d.right_0() } else { d.left_0() })
                 .h_full()
                 .w(px(full_w))
                 // (the sidebar inside keeps its full width while the panel's own width moves: nothing in it is laid out anew)
                 .overflow_hidden()
-                .bg(rail_peek_bg_color(glass_on, self.rail_peek_bg.filter(|c| rail_peek_color_matches(*c, p.dark)), p.content_bg))
-                .border_r_1()
+                .bg(rail_peek_bg_color(glass_on && !arabic, self.rail_peek_bg.filter(|c| rail_peek_color_matches(*c, p.dark)), p.content_bg))
+                .map(|d| if arabic { d.border_l_1() } else { d.border_r_1() })
                 .border_color(p.border)
-                .rounded_r(theme::RADIUS)
+                .map(|d| if arabic { d.rounded_l(theme::RADIUS) } else { d.rounded_r(theme::RADIUS) })
                 .shadow_lg()
                 // the content under it gets no hover, drag or press while it is out (Discord, 2026-11-30: a folder's details card,
                 // the splitter's cursor and a marquee showed through it)
@@ -11314,7 +11330,7 @@ impl Render for Workspace {
                 .child(div().h_full().w(px(full_w)).flex_shrink_0().child(full))
                 // the rail's own handle lies under this panel while it is out: the panel's edge sizes the sidebar too, so a rail made by
                 // dragging can be dragged wide again (a user on Discord, 2026-11-20: "now seems impossible")
-                .child(resize_handle("rail-peek-resize", ResizeSidebar, false));
+                .child(resize_handle("rail-peek-resize", ResizeSidebar, arabic));
             if !crate::settings::animations() {
                 return panel.into_any_element();
             }
@@ -11332,7 +11348,8 @@ impl Render for Workspace {
                 )
                 .into_any_element()
         });
-        let glass_peek = glass_on && peek.is_some();
+        // The glass cutout assumes a left rail. Use the opaque floating card on the right.
+        let glass_peek = glass_on && !arabic && peek.is_some();
         // (the status bar is the content panel's: the window less the sidebar when it is shown, and the panel's margin)
         let strip_bar_w = (surface == crate::transfer_view::Surface::Strip).then(|| (f32::from(window.viewport_size().width) - content_side_used - 10.0).max(0.0));
         let cards = (surface == crate::transfer_view::Surface::Card)
@@ -11755,10 +11772,10 @@ impl Render for Workspace {
                         .right_0()
                         .bg(p.window_bg)
                         .shadow_lg()
-                        .border_l_1()
+                        .map(|d| if arabic { d.border_r_1() } else { d.border_l_1() })
                         .border_color(p.divider)
                         .child(self.preview.clone())
-                        .child(resize_handle("preview-resize", ResizePreview, true)),
+                        .child(resize_handle("preview-resize", ResizePreview, !arabic)),
                 )
             } else {
                 Some(
@@ -11794,7 +11811,7 @@ impl Render for Workspace {
         let main_row: AnyElement = if preview_bottom {
             self.preview_bottom_row(list_slot, shelf, bottom_pane, cx)
         } else {
-            h_flex().flex_1().min_h_0().relative().child(list_slot).children(shelf).children(preview).into_any_element()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_1().min_h_0().relative().child(list_slot).children(shelf).children(preview).into_any_element()
         };
 
         v_flex()
@@ -12033,18 +12050,26 @@ impl Render for Workspace {
             .child({
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
                 // browser's vertical tabs. With the strip at the top it is the window it always was.
-                let content_area = h_flex()
+                let content_area = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .flex_1()
                     .min_h_0()
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePreview>, _, cx| {
                         let s = cx.global::<crate::settings::Settings>();
                         // (the content card's right margin and border: none in the Explorer look, none at the right when compact)
                         let margin = if s.windows_file_explorer_theme || s.compact_window { 0. } else { 9. };
-                        let w = f32::from(e.bounds.right() - e.event.position.x) - margin;
+                        let w = if crate::i18n::arabic_ui() {
+                            f32::from(e.event.position.x - e.bounds.left())
+                        } else {
+                            f32::from(e.bounds.right() - e.event.position.x)
+                        } - margin;
                         this.set_pane_width(false, w, cx);
                     }))
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeSidebar>, _, cx| {
-                        let w = f32::from(e.event.position.x - e.bounds.left());
+                        let w = if crate::i18n::arabic_ui() {
+                            f32::from(e.bounds.right() - e.event.position.x)
+                        } else {
+                            f32::from(e.event.position.x - e.bounds.left())
+                        };
                         this.set_pane_width(true, w, cx);
                     }))
                     .children(sidebar.map(|s| {
@@ -12053,9 +12078,9 @@ impl Render for Workspace {
                             .h_full()
                             .relative()
                             .flex_shrink_0()
-                            .when(windows_theme && !glass_peek, |d| d.border_r_1().border_color(p.divider))
+                            .when(windows_theme && !glass_peek, |d| d.map(|d| if arabic { d.border_l_1() } else { d.border_r_1() }).border_color(p.divider))
                             .child(div().h_full().when(glass_peek, |d| d.opacity(0.)).child(s))
-                            .child(resize_handle("sidebar-resize", ResizeSidebar, false))
+                            .child(resize_handle("sidebar-resize", ResizeSidebar, arabic))
                             // on the rail, a pointer that RESTS opens the full sidebar over the content: a pointer only passing over
                             // the rail (on its way from the window's edge to the list, in an Open/Save dialog that starts with the rail)
                             // opened it and covered the files; the Dock had the same fault and the same cure (5 units, 50 ms)
@@ -12116,8 +12141,8 @@ impl Render for Workspace {
                             .flex_col()
                             // (compact: no margin and no round corners at the right and the bottom, only the edges that face the
                             // sidebar and the bars)
-                            .when(!windows_theme && !compact, |d| d.mr_2().rounded(theme::RADIUS).border_1().border_color(p.border))
-                            .when(left_inset > 0., |d| d.ml_2())
+                            .when(!windows_theme && !compact, |d| d.map(|d| if arabic { d.ml_2() } else { d.mr_2() }).rounded(theme::RADIUS).border_1().border_color(p.border))
+                            .when(left_inset > 0., |d| if arabic { d.mr_2() } else { d.ml_2() })
                             .when(!windows_theme && compact, |d| d.rounded_tl(theme::RADIUS).border_l_1().border_t_1().border_color(p.border))
                             .children(content_commandbar)
                             .children(filter_strip)
@@ -12350,6 +12375,18 @@ mod tests {
         assert_eq!(tab_path_shown(r"C:\a\abcdefghijklmnopqrstuvwxyz", 150., &measure), r"C:\…pqrstuvwxyz");
         // a share keeps its server and share names
         assert_eq!(tab_path_shown(r"\\synology\series\a very long folder name\episode", 300., &measure), r"\\synology\series\…\episode");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn arabic_mixed_paths_stay_literal_and_in_disk_order() {
+        let path = Path::new(r"C:\Users\demo\مشاريع 2026\Design-v2\Logo.psd");
+        let crumbs = breadcrumbs(path, true);
+        let labels: Vec<_> = crumbs.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, vec!["C:", "Users", "demo", "مشاريع 2026", "Design-v2", "Logo.psd"]);
+        assert_eq!(crumbs.last().unwrap().1, Location::Path(path.to_path_buf()));
+        let net = Path::new(r"\\server\Share\العميل\Final.ai");
+        assert_eq!(breadcrumbs(net, true).last().unwrap().1, Location::Path(net.to_path_buf()));
     }
 
     #[test]
@@ -13110,6 +13147,23 @@ pub(crate) fn visible_places(places: Vec<crate::places::Pinned>, hidden: &[Strin
 
 #[cfg(test)]
 mod pinned_tab_tests {
+    #[test]
+    fn arabic_tab_positions_and_side_commands() {
+        for count in 1..=40 {
+            assert_eq!(super::tab_slot(count - 1, count, true), 0);
+            for i in 0..count {
+                let slot = super::tab_slot(i, count, true);
+                assert_eq!(super::tab_slot(slot, count, true), i);
+                assert_eq!(super::tab_slot(i, count, false), i);
+            }
+        }
+        let pins = [true,false,false,false];
+        assert_eq!(super::tabs_on_side(&pins, 2, true, true), vec![1]);
+        assert_eq!(super::tabs_on_side(&pins, 2, false, true), vec![3]);
+        assert!(super::tabs_on_side(&pins, 3, false, true).is_empty());
+        assert_eq!(super::tabs_on_side(&pins, 2, true, false), vec![3]);
+    }
+
     use super::{beside_slot, drag_destination, marks_to_restore, others_to_close, pin_destination, side_to_close, tab_marks};
     use crate::settings::{SessionTabMark, Settings};
 

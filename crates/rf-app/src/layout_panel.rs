@@ -30,7 +30,7 @@ pub fn open(view: WeakEntity<FolderView>, dual: bool, shelf: bool, pos: Point<Pi
 }
 
 fn section(p: &Palette, title: &str) -> Div {
-    div().px_4().pt_3().pb_2().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string())
+    div().when(crate::i18n::arabic_ui(), |d| d.text_right()).px_4().pt_3().pb_2().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string())
 }
 
 fn divider(p: &Palette) -> Div {
@@ -67,7 +67,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 window.refresh();
             })
     };
-    let tiles = h_flex()
+    let tiles = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .px_4()
         .gap_2()
         .justify_between()
@@ -86,7 +86,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
     let cur = size.unwrap_or(1).min(max_stop as u8) as usize;
     let frac = cur as f32 / max_stop as f32;
     let track_color = if enabled { p.accent } else { p.text_tertiary };
-    let mut stop_row = h_flex().absolute().inset_0();
+    let mut stop_row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).absolute().inset_0();
     for i in 0..stops_count {
         let w = weak.clone();
         stop_row = stop_row.child(
@@ -115,13 +115,13 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
                 .h(px(4.))
                 .rounded_full()
                 .bg(p.pressed)
-                .child(div().h_full().rounded_full().bg(track_color).w(relative(frac))),
+                .child(div().when(crate::i18n::arabic_ui(), |d| d.ml_auto()).h_full().rounded_full().bg(track_color).w(relative(frac))),
         )
         .child(
             div()
                 .absolute()
                 .top(px(3.))
-                .left(px(knob_left(frac)))
+                .left(px(knob_left(if crate::i18n::arabic_ui() { 1. - frac } else { frac })))
                 .size(px(KNOB_D))
                 .rounded_full()
                 .bg(p.card_bg)
@@ -144,7 +144,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
             div()
                 .id(("lt-size-icon", i))
                 .absolute()
-                .left(px(center_x - icon_size / 2.))
+                .map(|d| if crate::i18n::arabic_ui() { d.right(px(center_x - icon_size / 2.)) } else { d.left(px(center_x - icon_size / 2.)) })
                 .top(px((MAX_ICON_SIZE - icon_size) / 2.))
                 .text_color(if stop_selected(i, cur, enabled) {
                     p.accent
@@ -166,7 +166,7 @@ fn render(v: &Entity<FolderView>, owner: AnyWindowHandle, dual: Rc<Cell<bool>>, 
 
     // ---- switches
     let row = |label: &str, control: AnyElement| {
-        h_flex().px_4().h(px(44.)).items_center().child(div().flex_1().text_sm().child(label.to_string())).child(control)
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).px_4().h(px(44.)).items_center().child(div().flex_1().when(crate::i18n::arabic_ui(), |d| d.text_right()).text_sm().child(label.to_string())).child(control)
     };
     let w_hidden = weak.clone();
     let ext = s.show_extensions;

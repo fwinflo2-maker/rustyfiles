@@ -382,6 +382,7 @@ impl CommandPalette {
     fn row(&self, ix: usize, icon: L, label: String, keys: SharedString, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let sel = ix == self.selected;
         h_flex()
+            .when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .id(("pal", ix))
             .h(px(ROW_H))
             .flex_shrink_0()
@@ -393,7 +394,7 @@ impl CommandPalette {
             .when(sel, |d| d.bg(p.selection))
             .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
             .child(Icon::new(icon).size(px(16.)).text_color(if sel { p.accent } else { p.text_secondary }))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(crate::i18n::arabic_ui(), |d| d.text_right()).child(label))
             // (a folder's full path here can be long: it gives way first)
             .when(!keys.is_empty(), |d| {
                 d.child(

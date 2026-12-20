@@ -231,7 +231,7 @@ pub(crate) fn grouped(all: &[Entry]) -> Vec<(Section, Vec<Entry>)> {
 
 /// The page: the intro, the lines that say whose is whose, then the sections.
 pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
-    let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(t).into_any_element();
+    let text = |t: &'static str| div().pb_1().text_sm().text_color(p.text_secondary).child(crate::rtl::prose(t, 72)).into_any_element();
     let mut out: Vec<AnyElement> = vec![text(intro()), text(parts::desktop_comes_with_the_dock()), text(whose_line()), text(layout_line())];
     for (sec, rows) in grouped(&entries()) {
         out.push(section(p, sec.title()));

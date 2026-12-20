@@ -1368,7 +1368,7 @@ impl PropsView {
         ];
         let open = self.advanced_open;
         rows.push(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id("adv")
                 .gap_1p5()
                 .py(px(6.))
@@ -1431,7 +1431,7 @@ impl PropsView {
                 row(p, t!("Tür"), kind.to_string()),
                 row(p, t!("Dosya sistemi"), if d.fs.is_empty() { "—".into() } else { d.fs.clone() }),
                 match &self.label_input {
-                    Some(input) => h_flex()
+                    Some(input) => h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .w_full()
                         .gap_3()
                         .items_center()
@@ -1448,10 +1448,10 @@ impl PropsView {
         out.push(card(
             p,
             vec![
-                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(swatch(used_color)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kullanılan alan"))).child(bytes(used)).into_any_element(),
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_3().py(px(7.)).text_sm().items_center().child(swatch(used_color)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kullanılan alan"))).child(bytes(used)).into_any_element(),
                 // edged like the bar's empty part, or it is all but invisible on the dark card
-                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(swatch(p.hover).border_1().border_color(p.border)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Boş alan"))).child(bytes(d.free)).into_any_element(),
-                h_flex().gap_3().py(px(7.)).text_sm().items_center().child(div().size(px(12.))).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kapasite"))).child(bytes(d.total)).into_any_element(),
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_3().py(px(7.)).text_sm().items_center().child(swatch(p.hover).border_1().border_color(p.border)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Boş alan"))).child(bytes(d.free)).into_any_element(),
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_3().py(px(7.)).text_sm().items_center().child(div().size(px(12.))).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kapasite"))).child(bytes(d.total)).into_any_element(),
                 // how full: a bar like the sidebar's, larger, with its figure under it in the same card row
                 v_flex()
                     .child(
@@ -1492,7 +1492,7 @@ impl PropsView {
     fn render_web_shortcut(&self, p: &Palette) -> Vec<AnyElement> {
         match (&self.web_shortcut, &self.url_input) {
             (Some(Ok(_)), Some(input)) => vec![card(p, vec![
-                h_flex().w_full().gap_3().items_center().py(px(4.)).text_sm()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).w_full().gap_3().items_center().py(px(4.)).text_sm()
                     .child(div().w(px(130.)).flex_shrink_0().text_color(p.text_secondary).child("URL"))
                     .child(text_field(p, input)).into_any_element()
             ])],
@@ -1517,7 +1517,7 @@ impl PropsView {
         };
         let target_dir = target.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let field = |label: &'static str, input: &Entity<InputState>| {
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .w_full()
                 .gap_3()
                 .items_center()
@@ -1567,7 +1567,7 @@ impl PropsView {
             field(t!("Başlangıç yeri"), &inp.dir),
             field(t!("Yorum"), &inp.comment),
             hotkey_row,
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .w_full()
                 .gap_3()
                 .items_center()
@@ -1605,7 +1605,7 @@ impl PropsView {
                 p,
                 vec![
                     row(p, t!("Simge"), icon_text),
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .gap_4()
                         .py_1()
                         .child(link_button(p, "lnk-icon", L::Palette, t!("Simge değiştir…")).on_click(cx.listener(move |v, _, window, cx| v.pick_icon(icon_start.clone(), true, window, cx))))
@@ -1749,7 +1749,7 @@ impl PropsView {
             let on = k == sel;
             let group = e.sid.starts_with("S-1-5-32-") || e.sid == "S-1-1-0" || e.sid == "S-1-5-11" || e.sid.starts_with("S-1-15-");
             list.push(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id(("ace", k))
                     .gap_2()
                     .px_2()
@@ -1781,7 +1781,7 @@ impl PropsView {
                     .children(on.then(|| Icon::new(L::Check).size(px(14.)).text_color(p.accent)))
             };
             let mut rows = vec![
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .py(px(5.))
                     .text_xs()
                     .text_color(p.text_secondary)
@@ -1804,7 +1804,7 @@ impl PropsView {
                     Right::Special => t!("Özel izinler"),
                 };
                 rows.push(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .py(px(5.))
                         .text_sm()
                         .items_center()
@@ -1832,7 +1832,7 @@ impl PropsView {
         let mut out = Vec::new();
         if let Some(inputs) = &self.desc_inputs {
             let field = |label: &'static str, input: &Entity<InputState>| {
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .w_full()
                     .gap_3()
                     .items_center()
@@ -1928,7 +1928,7 @@ impl PropsView {
             Err(e) => (L::ShieldAlert, p.danger, format!("{} ({})", t!("Bu dijital imza geçerli değil."), verdict_reason(e))),
         };
         out.push(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_2()
                 .px_4()
                 .py_3()
@@ -1944,7 +1944,7 @@ impl PropsView {
         );
         let sel = self.sig_sel.min(s.list.len().saturating_sub(1));
         let mut list = vec![
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .py(px(5.))
                 .text_xs()
                 .text_color(p.text_secondary)
@@ -1956,7 +1956,7 @@ impl PropsView {
         for (k, g) in s.list.iter().enumerate() {
             let on = k == sel;
             list.push(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id(("sig", k))
                     .px_1()
                     .py(px(5.))
@@ -2020,7 +2020,7 @@ impl PropsView {
                 vec![
                     section(p, t!("Klasör simgesi")),
                     row(p, t!("Simge"), current),
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .gap_4()
                         .py_1()
                         .child(link_button(p, "dir-icon", L::Palette, t!("Simge değiştir…")).on_click(cx.listener(move |v, _, window, cx| v.pick_icon(start.clone(), false, window, cx))))
@@ -2185,7 +2185,7 @@ fn group(n: u64) -> String {
 
 fn row(p: &Palette, k: &'static str, v: String) -> AnyElement {
     let group = SharedString::from(format!("prop-row-{k}-{v}"));
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .group(group.clone())
         .w_full()
         .gap_3()
@@ -2202,7 +2202,7 @@ fn row(p: &Palette, k: &'static str, v: String) -> AnyElement {
 fn value_cell(p: &Palette, group: SharedString, v: String) -> AnyElement {
     let copy = v.clone();
     let id = ElementId::Name(SharedString::from(format!("{group}-copy")));
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .flex_1()
         .min_w_0()
         .gap_2()
@@ -2231,7 +2231,7 @@ fn value_cell(p: &Palette, group: SharedString, v: String) -> AnyElement {
 /// [`row`] with a name that is data (a stream's name), not one of our texts.
 fn row_dyn(p: &Palette, k: String, v: String) -> AnyElement {
     let group = SharedString::from(format!("prop-row-{k}-{v}"));
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .group(group.clone())
         .w_full()
         .gap_3()
@@ -2245,7 +2245,7 @@ fn row_dyn(p: &Palette, k: String, v: String) -> AnyElement {
 
 /// A row with a small action on its right ("Change…").
 fn row_with(p: &Palette, k: &'static str, v: String, action: AnyElement) -> AnyElement {
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .w_full()
         .gap_3()
         .items_center()
@@ -2258,7 +2258,7 @@ fn row_with(p: &Palette, k: &'static str, v: String, action: AnyElement) -> AnyE
 }
 
 fn section(p: &Palette, title: &'static str) -> AnyElement {
-    div().pt_1().pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary).child(title).into_any_element()
+    div().w_full().when(crate::i18n::arabic_ui(), |d| d.text_right()).pt_1().pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_secondary).child(title).into_any_element()
 }
 
 /// Width budget for the title bar's own content so `gpui_kit::TitleBar` (whose internal `#bar`
@@ -2273,7 +2273,7 @@ fn note(p: &Palette, text: &str) -> AnyElement {
 }
 
 fn link_button(p: &Palette, id: &'static str, icon: L, label: &'static str) -> Stateful<Div> {
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .id(id)
         .gap_1p5()
         .items_center()
@@ -2287,7 +2287,7 @@ fn link_button(p: &Palette, id: &'static str, icon: L, label: &'static str) -> S
 }
 
 fn text_field(_p: &Palette, input: &Entity<InputState>) -> AnyElement {
-    div().flex_1().min_w_0().child(crate::text_menu::input(input)).into_any_element()
+    div().flex_1().min_w_0().child(crate::text_menu::input(input).when(crate::i18n::arabic_ui(), |d| d.text_right())).into_any_element()
 }
 
 fn card(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
@@ -2322,7 +2322,7 @@ fn check_row(
         None => (Some(p.accent), Some(L::Minus)),
         Some(false) => (None, None),
     };
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .id(id)
         .gap_3()
         .py(px(7.))
@@ -2442,11 +2442,11 @@ impl Render for PropsView {
             let (top, bottom) = pages.split_at(mid);
             v_flex()
                 .w_full()
-                .child(h_flex().w_full().gap_1().border_b_1().border_color(p.divider).children(top.iter().map(|&(pg, l)| tab_btn(pg, l))))
-                .child(h_flex().w_full().gap_1().border_b_1().border_color(p.divider).children(bottom.iter().map(|&(pg, l)| tab_btn(pg, l))))
+                .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).w_full().gap_1().border_b_1().border_color(p.divider).children(top.iter().map(|&(pg, l)| tab_btn(pg, l))))
+                .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).w_full().gap_1().border_b_1().border_color(p.divider).children(bottom.iter().map(|&(pg, l)| tab_btn(pg, l))))
                 .into_any_element()
         } else {
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .w_full()
                 .gap_1()
                 .border_b_1()
@@ -2505,7 +2505,7 @@ impl Render for PropsView {
                     .bg(p.titlebar_bg)
                     .border_color(gpui_kit::transparent_black())
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .w(px(bar_w))
                             .min_w_0()
                             .overflow_hidden()
@@ -2523,7 +2523,7 @@ impl Render for PropsView {
                     .pt_2()
                     .pb_3()
                     .gap_3()
-                    .child(h_flex().gap_3().items_center().child(div().size(px(48.)).flex_shrink_0().flex().items_center().justify_center().child(icon)).child(name))
+                    .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_3().items_center().child(div().size(px(48.)).flex_shrink_0().flex().items_center().justify_center().child(icon)).child(name))
                     .when(show_tabs, |d| d.child(tabs)),
             )
             .child(
@@ -2538,7 +2538,7 @@ impl Render for PropsView {
                     .children(body),
             )
             .child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .px_5()
                     .py_3()
                     .gap_2()

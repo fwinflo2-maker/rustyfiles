@@ -39,7 +39,7 @@ fn problem_card(p: &Palette, problem: &Problem, blocked: bool) -> AnyElement {
     shell(p)
         .border_color(p.danger)
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .px_4()
                 .py_3()
                 .gap_4()
@@ -59,7 +59,7 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
     let _ = cx;
     shell(p)
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .px_4()
                 .pt_3()
                 .gap_4()
@@ -71,7 +71,7 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
                         .min_w_0()
                         .gap_0p5()
                         .child(
-                            h_flex()
+                            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                 .gap_2()
                                 .items_center()
                                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).when(!on, |d| d.text_color(p.text_tertiary)).child(r.name.clone()))
@@ -98,7 +98,7 @@ fn rule_card(p: &Palette, r: &Rule, first: bool, last: bool, refusal: Option<&'s
                 })),
         )
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .px_4()
                 .pt_2()
                 .pb_3()

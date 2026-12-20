@@ -237,6 +237,8 @@ fn md_literal(text: &str) -> String {
 /// A setting's description as text that can be selected and copied (the user, 2026-12-08: "buradaki adres kopyalanamıyor veya
 /// seçilemiyor. hiç bir açıklama seçilemiyor": the add-on's folder path, written in its description, could not be copied).
 fn selectable(id: String, text: &str) -> AnyElement {
+    let wrapped = crate::rtl::prose(text, 49);
+    let text = wrapped.as_str();
     gpui_kit::component::text::TextView::markdown(SharedString::from(id), md_literal(text)).selectable(true).into_any_element()
 }
 
@@ -700,7 +702,7 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
         let knob = if on { p.accent_text } else { p.text_secondary };
-        h_flex()
+        h_flex().flex_shrink_0()
             .id(id)
             .w(px(40.))
             .h(px(20.))
@@ -710,13 +712,13 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
             .border_1()
             // Tab reaches the switch, Enter / Space flips it
             .tab_index(0)
-            .when(on, |d| d.bg(p.accent).border_color(p.accent).justify_end())
+            .when(on, |d| d.bg(p.accent).border_color(p.accent)).when(on != crate::i18n::arabic_ui(), |d| d.justify_end())
             .when(!on, |d| d.border_color(p.text_secondary).hover(|s| s.bg(p.hover)))
             .child(div().size(px(12.)).rounded_full().bg(knob))
             .on_click(move |_, window, cx| toggle(window, cx))
             .into_any_element()
     };
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .gap_3()
         .items_center()
         .child(div().text_sm().text_color(p.text_secondary).child(if on { t!("Açık") } else { t!("Kapalı") }))
@@ -914,7 +916,7 @@ pub(crate) const WORDS_MIN: f32 = 120.0;
 /// A setting's control, placed after its words: it keeps its own width, stays at the right end, and wraps to a line of its own when
 /// the row is too narrow for both (the row is a wrapping one). It is never wider than the row.
 pub(crate) fn beside(control: AnyElement) -> Div {
-    h_flex().flex_shrink_0().max_w_full().ml_auto().child(control)
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_shrink_0().max_w_full().map(|d| if crate::i18n::arabic_ui() { d.mr_auto() } else { d.ml_auto() }).child(control)
 }
 
 pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
@@ -925,7 +927,7 @@ pub(crate) fn card_body(p: &Palette, icon: L, title: SharedString, desc: Option<
 pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experimental: bool, desc: Option<SharedString>, control: Option<AnyElement>) -> Div {
     note_setting(&title, desc.as_deref());
     let marked = title.clone();
-    let row = h_flex()
+    let row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .min_h(px(64.))
         .px_4()
         .py_3()
@@ -935,19 +937,19 @@ pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experi
         .flex_wrap()
         .child(
             // (the picture and the words stay together: it is the control that wraps)
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .flex_1()
                 .min_w(px(WORDS_MIN + 34.))
                 .gap_4()
                 .items_center()
                 .child(Icon::new(icon).size(px(18.)).flex_shrink_0().text_color(p.text))
                 .child(
-                    v_flex()
+                    v_flex().when(crate::i18n::arabic_ui(), |d| d.text_right())
                         .flex_1()
                         .min_w_0()
                         .gap_0p5()
                         .child(
-                            h_flex()
+                            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                 .gap_2()
                                 .items_center()
                                 // (the title wraps inside the words' room: a long one, as the dock's ignored-apps row has, otherwise
@@ -1095,7 +1097,7 @@ fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&
     // The whole header opens and closes the card, as Windows 11's own Settings do (issue 392: only the small arrow did). A control
     // in the header (a switch, a list) keeps its press to itself, or using it would also open or close the card.
     let control = control.map(|c| div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(c));
-    let header_control = h_flex().gap_2().items_center().children(control).child(chevron).into_any_element();
+    let header_control = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().items_center().children(control).child(chevron).into_any_element();
     let body = div()
         .id(SharedString::from(format!("exp-head-{key}")))
         .rounded(theme::RADIUS)
@@ -1125,17 +1127,16 @@ fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&
 /// A child row inside an expander (no icon, indented like Files).
 pub(crate) fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
     note_setting(title, desc);
-    let row = h_flex()
+    let row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .min_h(px(48.))
-        .pl(px(56.))
-        .pr_4()
+        .map(|d| if crate::i18n::arabic_ui() { d.pr(px(56.)).pl_4() } else { d.pl(px(56.)).pr_4() })
         .py_2()
         .gap_x_4()
         .gap_y_2()
         .items_center()
         .flex_wrap()
         .child(
-            v_flex()
+            v_flex().when(crate::i18n::arabic_ui(), |d| d.text_right())
                 .flex_1()
                 .min_w(px(WORDS_MIN))
                 .child(div().min_w_0().whitespace_normal().text_sm().child(title.to_string()))
@@ -1149,10 +1150,9 @@ pub(crate) fn sub(p: &Palette, title: &str, desc: Option<&str>, control: AnyElem
 /// actual toolbar icon to the left of its name").
 fn sub_icon(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyElement) -> AnyElement {
     note_setting(title, desc);
-    let row = h_flex()
+    let row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .min_h(px(48.))
-        .pl(px(30.))
-        .pr_4()
+        .map(|d| if crate::i18n::arabic_ui() { d.pr(px(30.)).pl_4() } else { d.pl(px(30.)).pr_4() })
         .py_2()
         .gap_x_4()
         .gap_y_2()
@@ -1160,7 +1160,7 @@ fn sub_icon(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyE
         .flex_wrap()
         .child(div().w(px(16.)).flex_shrink_0().child(Icon::new(icon).size(px(16.)).text_color(p.text_secondary)))
         .child(
-            v_flex()
+            v_flex().when(crate::i18n::arabic_ui(), |d| d.text_right())
                 .flex_1()
                 .min_w(px(WORDS_MIN))
                 .child(div().min_w_0().whitespace_normal().text_sm().child(title.to_string()))
@@ -1213,7 +1213,7 @@ pub(crate) fn section(p: &Palette, title: &str) -> AnyElement {
     if CURRENT_PART.with(|c| c.get()).is_some_and(|sub| heading_repeats(title, crate::i18n::t(nav::info(sub).shown_name()))) {
         return div().into_any_element();
     }
-    div().pt_5().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string()).into_any_element()
+    div().when(crate::i18n::arabic_ui(), |d| d.text_right()).pt_5().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title.to_string()).into_any_element()
 }
 
 fn link_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&str>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
@@ -1272,8 +1272,8 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // (scrolls: the 13 entries need more than the 420 px the window may be as low as)
     let mut nav = v_flex().id("settings-nav").w(px(if strip { NAV_STRIP_W } else { NAV_W })).flex_shrink_0().h_full().overflow_y_scroll().px_3().pt_5().gap_0p5();
     if !strip {
-        nav = nav.child(div().px_2().pb_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Ayarlar"))).child(
-            h_flex()
+        nav = nav.child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).px_2().pb_3().text_xl().font_weight(FontWeight::SEMIBOLD).child(t!("Ayarlar"))).child(
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .h(px(32.))
                 .mb_2()
                 .px_2()
@@ -1297,6 +1297,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         nav = nav.child(
             h_flex()
                 .id(("set-nav", i))
+                .when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .h(px(36.))
                 .when(!strip, |d| d.px_3())
                 .when(strip, |d| {
@@ -1318,7 +1319,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 .when(!strip, |d| {
                     // (the pill never shrinks; a long page name gives way, with "…": the Russian pill was cut, a Discord report)
                     d.child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .min_w_0()
                             .gap_2()
                             .items_center()
@@ -1403,7 +1404,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                         window.refresh();
                     })
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .min_h(px(52.))
                             .px_4()
                             .py_2()
@@ -1414,7 +1415,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
-                                    .child(div().min_w_0().whitespace_normal().text_sm().child(f.title))
+                                    .child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).min_w_0().whitespace_normal().text_sm().child(f.title))
                                     .children(f.desc.map(|d| div().min_w_0().whitespace_normal().text_xs().text_color(p.text_secondary).child(d))),
                             )
                             .child(div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(page_label))
@@ -1426,6 +1427,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         (t!("Arama sonuçları").to_string(), rows)
     };
     h_flex()
+        .when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .size_full()
         .relative()
         // (the pane's own width, measured at paint: when it crosses the limit the pane is drawn again with the other form of the list)
@@ -1465,7 +1467,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                             v_flex()
                                 .relative()
                                 .w_full()
-                                .max_w(px(980.))
+                                .max_w(px(980.)).when(crate::i18n::arabic_ui(), |d| d.ml_auto().text_right())
                                 .px_6()
                                 .pt_5()
                                 .pb_8()
@@ -1493,7 +1495,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                     .size_full(),
                                 )
                                 .children(path)
-                                .child(div().pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
                                 .children(body),
                         )
                     },
@@ -1558,7 +1560,7 @@ fn related_rows(p: &Palette, sub: Sub) -> Vec<AnyElement> {
                     window.refresh();
                 })
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .min_h(px(48.))
                         .px_4()
                         .py_2()
@@ -1687,7 +1689,7 @@ fn path_text(sub: Sub) -> String {
 /// The path above a sub-page's title: its category's name, a click away from the category's cards.
 fn path_row(p: &Palette, cat: Cat, cat_name: &str) -> AnyElement {
     h_flex()
-        .id("settings-path")
+        .id("settings-path").when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .gap_1()
         .items_center()
         .text_sm()
@@ -1698,7 +1700,7 @@ fn path_row(p: &Palette, cat: Cat, cat_name: &str) -> AnyElement {
             open_place(Place::cat(cat), cx);
             window.refresh();
         })
-        .child(Icon::new(L::ChevronLeft).size(px(14.)))
+        .child(Icon::new(if crate::i18n::arabic_ui() { L::ChevronRight } else { L::ChevronLeft }).size(px(14.)))
         .child(cat_name.to_string())
         .into_any_element()
 }
@@ -1721,7 +1723,7 @@ fn sub_card(p: &Palette, i: usize, info: &'static nav::SubInfo) -> AnyElement {
             info.icon,
             title.into(),
             Some(crate::i18n::t(info.blurb).into()),
-            Some(Icon::new(L::ChevronRight).size(px(14.)).text_color(p.text_secondary).into_any_element()),
+            Some(Icon::new(if crate::i18n::arabic_ui() { L::ChevronLeft } else { L::ChevronRight }).size(px(14.)).text_color(p.text_secondary).into_any_element()),
         ))
         .into_any_element()
 }
@@ -2022,13 +2024,13 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
                 v_flex()
                     .gap_1()
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .gap_2()
                             .items_start()
                             .child(Icon::new(icon).size(px(15.)).mt(px(2.)).flex_shrink_0().text_color(if selected { pp.accent } else { pp.text }))
-                            .child(div().flex_1().min_w_0().text_sm().child(name)),
+                            .child(div().flex_1().min_w_0().text_sm().when(crate::i18n::arabic_ui(), |d| d.text_right()).child(name)),
                     )
-                    .child(div().text_xs().text_color(pp.text_secondary).child(line)),
+                    .child(div().text_xs().when(crate::i18n::arabic_ui(), |d| d.text_right()).text_color(pp.text_secondary).child(line)),
             )
     };
     let mut tiles: Vec<AnyElement> = Vec::new();
@@ -2058,7 +2060,7 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
     shell(p)
         .child(card_body(p, L::AppWindow, t!("rustyfiles nasıl çalışsın").into(), Some(desc.into()), None))
         // (equal columns, so the boxes line up: two of them a row for the four modes, three when "Custom" is a fifth)
-        .child(div().grid().grid_cols(if tiles.len() > 4 { 3 } else { 2 }).gap_2().px_4().pb_4().children(tiles))
+        .child(div().grid().grid_cols(if tiles.len() > 4 { 3 } else { 2 }).gap_2().px_4().pb_4().children({ let cols = if tiles.len()>4 {3} else {2}; crate::rtl::arrange(tiles,cols) }))
         .into_any_element()
 }
 
@@ -2658,12 +2660,12 @@ fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
     let hidden = rf_win::drives::mask_of_letters(&s.hidden_drives);
     let by_explorer = rf_win::drives::policy_hidden();
     let present = rf_win::drives::drive_mask();
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     for (i, letter) in rf_win::drives::letters_of_mask(present | hidden).into_iter().enumerate() {
         let bit = rf_win::drives::letter_bit(letter).unwrap_or(0);
         let (off, forced) = (hidden & bit != 0, by_explorer & bit != 0);
         row = row.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("drive-hide", i))
                 .h(px(28.))
                 .px_2p5()
@@ -2706,14 +2708,14 @@ fn more_hidden_row(p: &Palette, bar_hidden: &[String]) -> AnyElement {
         ("props", "Özellikler"),
         ("settings", "Ayarlar"),
     ];
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     for (i, (key, label)) in MORE.into_iter().enumerate() {
         // the chips are drawn by hand, so the card builders never note them: note each command for the search (issue 3448)
         note_setting(crate::i18n::t(label), None);
         let name = format!("{}{key}", crate::ctx_menu::MORE_HIDE_PREFIX);
         let off = bar_hidden.iter().any(|h| *h == name);
         row = row.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("more-hide", i))
                 .h(px(28.))
                 .px_2p5()
@@ -2753,7 +2755,7 @@ fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
         }
     }
     all.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     if all.is_empty() {
         row = row.child(div().text_sm().text_color(p.text_tertiary).child(t!("Henüz bir menü açılmadı")));
     }
@@ -2765,7 +2767,7 @@ fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
             None => t!("Gizli").into(),
         };
         row = row.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("cmd-hide", i))
                 .h(px(28.))
                 .px_2p5()
@@ -2805,12 +2807,12 @@ fn hidden_commands_card(p: &Palette, s: &Settings) -> AnyElement {
 
 /// The cloud and WSL places hidden from the sidebar one by one (its menu: "Hide this place"): a click shows one again.
 fn hidden_places_card(p: &Palette, s: &Settings) -> AnyElement {
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
+    let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end();
     for (i, path) in s.hidden_places.iter().enumerate() {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.clone());
         let key = path.clone();
         row = row.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("place-hide", i))
                 .h(px(28.))
                 .px_2p5()
@@ -2868,10 +2870,10 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
             .hover(|d| d.bg(p.pressed))
             .child(label)
     };
-    let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end().child(chip("accent-windows", t!("Windows'un rengi"), current.is_none(), p).on_click(|_, _, cx| settings::update(cx, |s| s.accent_color.clear())));
+    let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2().items_center().justify_end().child(chip("accent-windows", t!("Windows'un rengi"), current.is_none(), p).on_click(|_, _, cx| settings::update(cx, |s| s.accent_color.clear())));
     // the swatches as one block: on a narrow window they go down a line together, not one by one (Discord, 2026-12-01: "the accent
     // colour row wraps too much")
-    let mut swatches = h_flex().flex_shrink_0().gap_2().items_center();
+    let mut swatches = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_shrink_0().gap_2().items_center();
     for (i, c) in ACCENT_CHOICES.into_iter().enumerate() {
         let on = current == Some(c);
         swatches = swatches.child(
@@ -3327,7 +3329,7 @@ fn hyperglass_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         let value = which.get(s);
         // dragged right now: the drag is on and it is this slider's (a flag left over from a drag that ended does not count)
         let dragging = cx.has_active_drag() && HG_DRAG.load(std::sync::atomic::Ordering::Relaxed) == which as usize;
-        let control = h_flex()
+        let control = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_3()
             .items_center()
             .child(slider(which, p, value, hg_focus(cx, which as usize), dragging))
@@ -3456,7 +3458,7 @@ fn cursor_blur_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
             }),
             release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
         };
-        let control = h_flex()
+        let control = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_3()
             .items_center()
             .child(slider_for(spec, p, value - lo, hg_focus(cx, knob.id()), slider_dragged(cx, knob.id())))
@@ -3501,7 +3503,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .gap_2()
                 .items_start()
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .gap_2()
                         .items_center()
                         .child(icon_pack_dropdown(p))
@@ -3798,7 +3800,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             L::Image,
             t!("Uygulama simgesi"),
             Some(t!("Başlat menüsündeki, masaüstündeki ve görev çubuğuna sabitlenmiş rustyfiles kısayollarının simgesi. Güncellemelerden sonra da kalır.")),
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_2()
                 .child(button("app-icon-pick", p, t!("Seç…"), |window, cx| crate::app_icon::pick(window, cx)))
                 .when(s.app_icon.is_some(), |d| d.child(button("app-icon-default", p, t!("Varsayılan"), |_, cx| crate::app_icon::set(None, cx))))
@@ -3874,7 +3876,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     .child(div().text_xs().text_color(pp.text_secondary).child(label))
                     .on_click(move |_, _, cx| settings::update(cx, |s| s.tint = color))
             };
-            let mut grid = div().px_4().py_3().flex().flex_wrap().gap_2();
+            let mut grid = div().px_4().py_3().flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2();
             grid = grid.child(tile(0, t!("Varsayılan").to_string(), None, tint.is_none()));
             for (i, (name, c)) in TINTS.iter().enumerate() {
                 grid = grid.child(tile(i + 1, crate::i18n::t(name).to_string(), Some(*c), tint == Some(*c)));
@@ -4268,7 +4270,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             // up and down for the entry at `i` of the left group (issue 373: "move it to another position")
             let arrows = |i: usize| {
                 let (up, down) = (bar_order.clone(), bar_order.clone());
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .gap_1()
                     .child(icon_button(("tb-up", i), &pp, L::ChevronUp, t!("Yukarı taşı"), move |_, cx| set_order(crate::toolbar_layout::moved(&up, i, true), cx)))
                     .child(icon_button(("tb-down", i), &pp, L::ChevronDown, t!("Aşağı taşı"), move |_, cx| set_order(crate::toolbar_layout::moved(&down, i, false), cx)))
@@ -4323,11 +4325,11 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 if name == SEP {
                     let o = bar_order.clone();
                     let remove = button(("tb-sep-x", i), &pp, t!("Kaldır"), move |_, cx| set_order(crate::toolbar_layout::without(&o, i), cx));
-                    rows.push(sub(&pp, t!("Ayırıcı"), None, h_flex().gap_2().items_center().child(arrows(i)).child(remove).into_any_element()));
+                    rows.push(sub(&pp, t!("Ayırıcı"), None, h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().items_center().child(arrows(i)).child(remove).into_any_element()));
                     continue;
                 }
                 let Some((key, id, label, optional)) = button_of(name) else { continue };
-                let controls = h_flex().gap_2().items_center().child(look_box(key)).child(arrows(i)).child(shown_switch(key, id, optional));
+                let controls = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().items_center().child(look_box(key)).child(arrows(i)).child(shown_switch(key, id, optional));
                 rows.push(sub_icon(&pp, toolbar_icon_of(key), crate::i18n::t(label), None, controls.into_any_element()));
             }
             // the right group: shown or not, the look of Sort and View, and its order (issue 405)
@@ -4336,11 +4338,11 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 let Some((key, id, label, optional)) = button_of(key) else { continue };
                 let (up, down) = (right.clone(), right.clone());
                 let set_right = |o: Vec<String>, cx: &mut App| settings::update(cx, move |s| s.toolbar_right_order = o);
-                let arrows = h_flex()
+                let arrows = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .gap_1()
                     .child(icon_button(("tb-r-up", i), &pp, L::ChevronUp, t!("Yukarı taşı"), move |_, cx| set_right(crate::toolbar_layout::moved(&up, i, true), cx)))
                     .child(icon_button(("tb-r-down", i), &pp, L::ChevronDown, t!("Aşağı taşı"), move |_, cx| set_right(crate::toolbar_layout::moved(&down, i, false), cx)));
-                let controls = h_flex().gap_2().items_center().when(matches!(key, "sort" | "view"), |d| d.child(look_box(key))).child(arrows).child(shown_switch(key, id, optional));
+                let controls = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().items_center().when(matches!(key, "sort" | "view"), |d| d.child(look_box(key))).child(arrows).child(shown_switch(key, id, optional));
                 rows.push(sub_icon(&pp, toolbar_icon_of(key), crate::i18n::t(label), None, controls.into_any_element()));
             }
             // (Settings, when it is not in either group, stands in the address row: its switch is under "Address bar buttons")
@@ -4365,7 +4367,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 &pp,
                 t!("Ayırıcı"),
                 None,
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .gap_2()
                     .child(button("tb-add-sep", &pp, t!("Ayırıcı ekle"), move |_, cx| set_order(crate::toolbar_layout::with_line(&with_line), cx)))
                     .child(button("tb-reset-order", &pp, t!("Varsayılan sıra"), |_, cx| settings::update(cx, |s| {
@@ -5241,7 +5243,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(sw("calc-sizes", p, s.calculate_folder_sizes, |s, v| s.calculate_folder_sizes = v)),
         move || {
             vec![
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .mx_4()
                     .my_2()
                     .px_3()
@@ -5345,7 +5347,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
 /// `capturing`: the command waiting for new keys. `user_keys`: the user's own keys of a command, in GPUI syntax.
 fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>, capturing: Option<&str>, user_keys: &dyn Fn(&str) -> Option<String>) -> Div {
     let conflicts = crate::keymap_editor::conflicts(&entries, user_keys);
-    let mut grid = div().px_4().py_3().flex().flex_wrap().gap_x_6().gap_y_0p5();
+    let mut grid = div().px_4().py_3().flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_x_6().gap_y_0p5();
     for (i, (label, keys, action)) in entries.into_iter().enumerate() {
         let custom = user_keys(&action);
         // another command has the same keys: both are marked, hovering says which
@@ -5367,7 +5369,7 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
         note_setting(named, (!named_keys.is_empty()).then_some(named_keys.as_str()));
         let act = action.clone();
         let reset_act = action.clone();
-        let row = h_flex()
+        let row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("kb", i))
                 .w(px(380.))
                 .h(px(32.))
@@ -5385,7 +5387,7 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
                 })
                 .child(named)
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .id(("kb-keys", i))
                         .gap_1()
                         .items_center()
@@ -5466,7 +5468,7 @@ fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         let (id, name, color) = (d.id, d.name.clone(), d.color);
         let rename_name = name.clone();
         list = list.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .min_h(px(48.))
                 .pl(px(56.))
                 .pr_4()
@@ -5629,7 +5631,7 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             L::SquareTerminal,
             t!("Düzenleyici"),
             Some(&ide_label),
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_2()
                 .flex_wrap()
                 .justify_end()
@@ -5683,7 +5685,7 @@ fn git_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         L::GitBranch,
         "Git",
         Some(&label),
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .flex_wrap()
             .justify_end()
@@ -5758,7 +5760,7 @@ fn text_editor_card(p: &Palette, s: &Settings, code_editors: &[rf_win::editors::
         L::FilePen,
         t!("Metin düzenleyici (F4)"),
         Some(&label),
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .flex_wrap()
             .justify_end()
@@ -5808,7 +5810,7 @@ fn terminal_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         L::SquareTerminal,
         t!("Terminal"),
         Some(&label),
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .flex_wrap()
             .justify_end()
@@ -6079,7 +6081,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         } else {
             &s.quicklook_path
         }),
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .child(button("ql-browse", p, t!("Gözat"), |window, cx| pick_into(window, cx, t!("QuickLook program yolu"), PickTarget::QuickLook)))
             .when(!s.quicklook_path.is_empty(), |row| {
@@ -6877,7 +6879,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     let control = match state {
         State::NotInstalled => button("upd-web", p, t!("Sürümler sayfası"), |_, _| open_url(RELEASES_URL)),
         // (the app's own page in the Store, Store ID 9N240DPGLG00: its updates are offered there)
-        State::Store => h_flex()
+        State::Store => h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .child(button("upd-check", p, t!("Güncellemeleri denetle"), |window, cx| {
                 check_updates_now(cx);
@@ -6888,7 +6890,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
         State::StoreUpdate => button("upd-store", p, t!("Microsoft Store'da aç"), |_, _| open_url(STORE_PAGE)),
         // Looking again stays possible here too: a release that came out after the download is taken instead, so the one restart
         // lands on the newest version (the user, 2026-12-08: "there is no button to check again once a new version was found")
-        State::Ready(_) => h_flex()
+        State::Ready(_) => h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .child(button("upd-again", p, t!("Yeniden denetle"), |window, cx| {
                 check_updates_now(cx);
@@ -6900,7 +6902,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
             .into_any_element(),
         // (found while "Download updates automatically" is off: downloaded only when asked). Looking again stays possible: a newer
         // release may have come out since (discussion 675: the card kept offering 1.0.5 while 1.0.6 was out)
-        State::Available(_) => h_flex()
+        State::Available(_) => h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .child(button("upd-again", p, t!("Yeniden denetle"), |window, cx| {
                 check_updates_now(cx);
@@ -7400,7 +7402,7 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         let on = s.index_drives.iter().any(|l| l.eq_ignore_ascii_case(&letter)) || (s.index_drives.is_empty() && auto.contains(&letter));
         let (auto_at_click, letter_at_click) = (auto.iter().cloned().collect::<Vec<String>>(), letter.clone());
         rows = rows.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .min_h(px(40.))
                 .pl(px(56.))
                 .pr_4()
@@ -7435,7 +7437,7 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         rows = rows
             .child(div().h(px(1.)).bg(p.divider))
             .child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .min_h(px(36.))
                     .pl(px(56.))
                     .pr_4()
@@ -7455,7 +7457,7 @@ fn index_drives_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
             let on = s.index_clouds.iter().any(|c| c.eq_ignore_ascii_case(&path));
             let picked = path.clone();
             rows = rows.child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .min_h(px(40.))
                     .pl(px(56.))
                     .pr_4()
@@ -7523,7 +7525,7 @@ fn index_exclusions(p: &Palette, s: &Settings) -> AnyElement {
     for (i, dir) in s.index_excluded.iter().enumerate() {
         let d = dir.clone();
         list = list.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .min_h(px(40.))
                 .pl(px(56.))
                 .pr_4()
@@ -7548,7 +7550,7 @@ fn index_exclusions(p: &Palette, s: &Settings) -> AnyElement {
     let defaults = rf_win::nameindex::default_excluded_names().join(", ");
     shell(p)
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .min_h(px(48.))
                 .pl(px(56.))
                 .pr_4()

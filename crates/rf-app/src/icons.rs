@@ -39,7 +39,7 @@ pub fn windows_theme_glyph(glyph: char, size: Pixels) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .font_family(windows_theme_font_family())
+        .flex_shrink_0().line_height(size).font_family(windows_theme_font_family())
         .text_size(size)
         .child(glyph.to_string())
         .into_any_element()

@@ -612,7 +612,7 @@ impl DialogView {
                 }
                 cx.notify();
             }));
-        h_flex().items_center().child(icon).child(div().flex_1()).child(buttons).into_any_element()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).items_center().child(icon).child(div().flex_1()).child(buttons).into_any_element()
     }
 
     fn value(&self, cx: &App) -> Option<String> {
@@ -685,7 +685,7 @@ impl DialogView {
                 .border_color(if on { p.accent } else { p.border })
                 .when(on, |d| d.bg(p.accent).flex().items_center().justify_center().child(gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Check).size(px(12.)).text_color(p.accent_text)));
             list = list.child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id(("dlg-check", i))
                     .h(px(30.))
                     .px_2()
@@ -713,7 +713,7 @@ impl Render for DialogView {
         let normal_hover = p.dialog_button_hover();
         let normal_pressed = p.dialog_button_pressed();
         let windowed = self.owner.is_some();
-        let mut buttons = h_flex().gap_2().justify_end();
+        let mut buttons = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().justify_end();
         for (ix, b) in self.buttons.iter().enumerate() {
             let (bg, fg) = match b.kind {
                 Kind::Primary => (p.accent, p.accent_text),

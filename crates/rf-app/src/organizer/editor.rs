@@ -704,8 +704,8 @@ impl Render for EditorView {
             };
             let is_age = matches!(field, Field::Modified | Field::Created);
             // (Turkish puts the number first: "30 günden daha eski")
-            let mut line = h_flex().gap_2().items_start().child(div().w(px(FIELD_COL)).flex_shrink_0().child(field_box));
-            line = if is_age { line.child(value).child(div().flex_shrink_0().child(op_box)) } else { line.child(div().flex_shrink_0().child(op_box)).child(value) };
+            let mut line = h_flex().gap_2().items_start().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).child(div().w(px(FIELD_COL)).flex_shrink_0().child(field_box));
+            line = if is_age && !crate::i18n::arabic_ui() { line.child(value).child(div().flex_shrink_0().child(op_box)) } else { line.child(div().flex_shrink_0().child(op_box)).child(value) };
             cond_rows = cond_rows.child(
                 line
                     .child(

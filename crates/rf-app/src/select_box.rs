@@ -128,7 +128,7 @@ fn field(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString
     let key: SharedString = id.into();
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let seen = bounds.clone();
-    let base = h_flex().id(ElementId::Name(key.clone())).relative().h(px(height)).gap_2().items_center().text_sm().cursor_pointer()
+    let base = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).id(ElementId::Name(key.clone())).relative().h(px(height)).gap_2().items_center().text_sm().cursor_pointer()
         // Tab reaches the field, Enter / Space opens it
         .tab_index(0);
     let base = if fill { base.w_full().min_w_0() } else { base.min_w(px(MIN_W)).max_w(px(MAX_W)) };
@@ -144,7 +144,7 @@ fn field(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString
     };
     let key_seen = key.clone();
     field
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label.into()))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(crate::i18n::arabic_ui(), |d| d.text_right()).child(label.into()))
         .child(Icon::new(chevron).size(px(14.)).text_color(p.text_secondary))
         .child(
             canvas(
@@ -278,6 +278,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     let fx = f32::from(win.origin.x + field.origin.x);
     let ftop = f32::from(win.origin.y + field.origin.y);
     let fbottom = ftop + f32::from(field.size.height);
+    let fx = if crate::i18n::arabic_ui() { fx + f32::from(field.size.width) - w } else { fx };
     let x = fx.clamp(ax + EDGE, (right - EDGE - w).max(ax + EDGE));
     let y = if fbottom + 4. + h <= bottom - EDGE { fbottom + 4. } else { (ftop - 4. - h).max(ay + EDGE) };
 
@@ -566,7 +567,7 @@ impl Render for SelectView {
         for (pos, &ix) in self.shown.iter().enumerate() {
             let c = &self.choices[ix];
             let disabled = c.disabled;
-            let row = h_flex()
+            let row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("opt", ix))
                 .flex_shrink_0()
                 .h(px(m.row_h))
@@ -589,7 +590,7 @@ impl Render for SelectView {
                 .text_ellipsis()
                 .whitespace_nowrap()
                 .when(disabled, |d| d.text_color(p.text_tertiary))
-                .child(c.label.clone());
+                .when(crate::i18n::arabic_ui(), |d| d.text_right()).child(c.label.clone());
             // a featured row: its own typeface, the accent colour, and a mark after the name
             let label = match &c.featured {
                 Some(face) if !disabled => h_flex()
@@ -597,7 +598,7 @@ impl Render for SelectView {
                     .min_w_0()
                     .gap_2()
                     .items_center()
-                    .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(face.clone()).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(c.label.clone()))
+                    .child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_family(face.clone()).font_weight(FontWeight::SEMIBOLD).text_color(p.accent).child(c.label.clone()))
                     .child(
                         div()
                             .flex_shrink_0()

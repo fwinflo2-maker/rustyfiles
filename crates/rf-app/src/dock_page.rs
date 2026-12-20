@@ -1108,7 +1108,7 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
         release: None,
     };
     let slider = slider_for(spec, p, val, hg_focus(cx, DOCK_OPACITY_SLIDER_ID), slider_dragged(cx, DOCK_OPACITY_SLIDER_ID));
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .gap_3()
         .items_center()
         .child(slider)
@@ -1247,7 +1247,7 @@ fn row(p: &Palette, s: &Settings, e: &Entry, slider: Option<AnyElement>, shell_h
             let faults = if s.dock_enabled { parts::failure_lines(&parts_status::cached()) } else { Vec::new() };
             let open = HOW_OPEN.load(std::sync::atomic::Ordering::Relaxed);
             d.child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id("dock-how")
                     .ml(px(50.))
                     .mb_3()
@@ -1276,7 +1276,7 @@ fn held_off_card(p: &Palette, s: &Settings) -> Option<AnyElement> {
     Some(
         shell(p)
             .child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .px_4()
                     .py_3()
                     .gap_4()
@@ -1293,7 +1293,7 @@ fn held_off_card(p: &Palette, s: &Settings) -> Option<AnyElement> {
 static HOW_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn note_line(p: &Palette, text: impl Into<SharedString>, warning: bool) -> Div {
-    div().pl(px(50.)).pr_4().pb_3().text_xs().text_color(if warning { p.danger } else { p.text_secondary }).child(text.into())
+    div().map(|d| if crate::i18n::arabic_ui() { d.pr(px(50.)).pl_4().text_right() } else { d.pl(px(50.)).pr_4() }).pb_3().text_xs().text_color(if warning { p.danger } else { p.text_secondary }).child(crate::rtl::prose(&text.into(), 65))
 }
 
 fn apps_where_choices() -> Vec<(DockAppsWhere, String)> {
@@ -1458,7 +1458,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         ),
         Control::StartIcon(get, set) => {
             let has = !get(s).trim().is_empty();
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_2()
                 .child(button(e.id, p, t!("Gözat"), move |_, cx| pick_start_icon(cx, set)))
                 .children(has.then(|| button("dock-start-icon-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
@@ -1471,7 +1471,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
 /// as the accent colour is (`settings_view::accent_card`).
 fn color_picker(p: &Palette, current: &str, set: fn(&mut Settings, String)) -> AnyElement {
     let chosen = rf_win::accent::parse_hex(current);
-    let mut swatches = h_flex().flex_shrink_0().gap_2().items_center();
+    let mut swatches = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_shrink_0().gap_2().items_center();
     for (i, c) in std::iter::once(0xFFFFFF).chain(crate::settings_view::ACCENT_CHOICES).enumerate() {
         swatches = swatches.child(
             div()
@@ -1487,7 +1487,7 @@ fn color_picker(p: &Palette, current: &str, set: fn(&mut Settings, String)) -> A
         );
     }
     let shown = current.trim().to_string();
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .flex_wrap()
         .gap_2()
         .items_center()
@@ -1546,7 +1546,7 @@ fn text_editor(
     multiline: bool,
 ) -> AnyElement {
     let current = current.trim().to_string();
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .gap_2()
         .child(button(id, p, t!("Değiştir…"), {
             let current = current.clone();
@@ -1579,12 +1579,12 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::Switch(get, _) if p.liquid => switch(e.id, p, get(s), |_, _| {}),
         Control::Switch(get, _) => {
             let on = get(s);
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_3()
                 .items_center()
                 .child(div().text_sm().text_color(p.text_secondary).child(if on { t!("Açık") } else { t!("Kapalı") }))
                 .child(
-                    h_flex()
+                    h_flex().flex_shrink_0()
                         .w(px(40.))
                         .h(px(20.))
                         .px(px(3.))
@@ -1592,7 +1592,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
                         .rounded_full()
                         .border_1()
                         .border_color(p.text_secondary)
-                        .when(on, |d| d.justify_end())
+                        .when(on != crate::i18n::arabic_ui(), |d| d.justify_end())
                         .child(div().size(px(12.)).rounded_full().bg(p.text_secondary)),
                 )
                 .into_any_element()

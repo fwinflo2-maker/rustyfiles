@@ -162,7 +162,7 @@ pub(crate) fn rule_line(r: &OpenRule) -> String {
 
 fn program_row(p: &Palette, ix: usize, pi: usize, n: usize, path: &str, is_default: bool) -> AnyElement {
     let key = ix * 1000 + pi;
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .h(px(52.))
         .pl(px(50.))
         .pr_4()
@@ -176,7 +176,7 @@ fn program_row(p: &Palette, ix: usize, pi: usize, n: usize, path: &str, is_defau
                 .flex_1()
                 .min_w_0()
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .gap_2()
                         .items_center()
                         .child(div().text_sm().child(openrules::program_label(path)))
@@ -216,7 +216,7 @@ fn program_row(p: &Palette, ix: usize, pi: usize, n: usize, path: &str, is_defau
 
 fn rule_card(p: &Palette, ix: usize, r: &OpenRule) -> AnyElement {
     let (on, n) = (r.double_click, r.programs.len());
-    let head = h_flex()
+    let head = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .gap_2()
         .child(button(("or-exts", ix), p, t!("Uzantıları değiştir"), move |window, cx| ask_exts(Some(ix), window, cx)))
         .child(button(("or-del", ix), p, t!("Sil"), move |window, cx| delete_dialog(ix, window, cx)))
@@ -225,7 +225,7 @@ fn rule_card(p: &Palette, ix: usize, r: &OpenRule) -> AnyElement {
         .child(card_body(p, L::FileType, openrules::exts_line(r).into(), Some(rule_line(r).into()), Some(head)))
         .children(r.programs.iter().enumerate().map(|(pi, path)| program_row(p, ix, pi, n, path, pi == 0 && on)))
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .min_h(px(56.))
                 .pl(px(50.))
                 .pr_4()
@@ -238,7 +238,7 @@ fn rule_card(p: &Palette, ix: usize, r: &OpenRule) -> AnyElement {
         )
         // (a row of its own: beside the two buttons the words and the switch did not fit a narrow window)
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .min_h(px(52.))
                 .pl(px(50.))
                 .pr_4()

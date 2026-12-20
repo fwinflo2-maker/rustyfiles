@@ -29,7 +29,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
     let (accent, border, hover, pressed, secondary) = (p.accent, p.border, p.hover, p.pressed, p.text_secondary);
     let chip = |key: &'static str, label: &'static str| -> AnyElement {
         let shown = !s.dock_cc_hidden.iter().any(|h| h == key);
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .id(SharedString::from(format!("dock-cc-part-{key}")))
             .h(px(28.))
             .px_2p5()
@@ -49,7 +49,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             .into_any_element()
     };
     let group = |title: &'static str, chips: Vec<AnyElement>| {
-        v_flex().pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().flex_wrap().gap_2().children(chips))
+        v_flex().when(crate::i18n::arabic_ui(), |d| d.text_right()).pl(px(50.)).pr_4().pb_3().gap_2().child(div().text_xs().text_color(secondary).child(title)).child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_wrap().gap_2().children(chips))
     };
     let parts: Vec<AnyElement> = cc_model::PARTS.into_iter().map(|key| chip(key, cc_model::part_name(key, words))).collect();
     let quick: Vec<AnyElement> = Quick::ALL.into_iter().map(|q| chip(q.key(), q.name(words))).collect();

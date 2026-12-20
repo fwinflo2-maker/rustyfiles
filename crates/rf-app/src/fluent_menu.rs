@@ -1387,7 +1387,7 @@ impl MenuView {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
-        match key {
+        let key = match (crate::i18n::arabic_ui(), key) { (true,"right")=>"left", (true,"left")=>"right",_=>key }; match key {
             "escape" => close(window, cx),
             "down" | "up" => {
                 if self.hl.is_none() {
@@ -1474,7 +1474,7 @@ impl MenuView {
     fn render_quick(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let m = liquid::metrics(self.liquid);
         let explorer_toolbar = self.explorer_context && self.quick.len() >= 4;
-        let mut row = h_flex().h(px(quick_row_h())).px_1().items_center();
+        let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).h(px(quick_row_h())).px_1().items_center();
         if explorer_toolbar {
             row = row.w_full();
         } else {
@@ -1624,7 +1624,7 @@ impl MenuView {
             Item::Pair { left, right } => {
                 let half = |k: usize, h: &Half, cx: &mut Context<Self>| {
                     let run = h.run.clone();
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .id(("mr-half", (level * 1000 + ix) * 2 + k))
                         .flex_1()
                         .min_w_0()
@@ -1642,7 +1642,7 @@ impl MenuView {
                         .on_click(cx.listener(move |_, _, window, cx| run_in_main(run.clone(), window, cx)))
                 };
                 let (l, r) = (half(0, left, cx), half(1, right, cx));
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id(("mr", level * 1000 + ix))
                     .h(px(m.row_h))
                     .flex_shrink_0()
@@ -1846,7 +1846,7 @@ fn row_content(
     let compact = crate::settings::compact_menus();
     let (lead_side, end_side) = if compact { (None, side.flatten()) } else { (side, None) };
     let lead = lead_side.is_some() || tick != liquid::TickSlot::None;
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .h_full()
         .map(|d| if compact { d.px_2().gap_2().text_size(compact_text()) } else { d.px_3().gap_3().text_sm() })
         .items_center()
@@ -1858,11 +1858,11 @@ fn row_content(
                 .then(|| Icon::new(L::Check).size(px(14.)).text_color(if enabled { p.text } else { p.text_tertiary }).into_any_element());
             d.child(div().w(px(liquid::TICK_COL)).ml(px(-6.)).flex_shrink_0().flex().items_center().justify_center().children(lead_side.flatten().or(ticked)))
         })
-        .child(div().w(icon_size()).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+        .child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).w(icon_size()).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
+        .child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
         .children(end_side.map(|b| div().flex_shrink_0().flex().items_center().justify_center().child(b)))
         .children(hint.map(|h| div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(h)))
-        .when(sub, |d| d.child(Icon::new(L::ChevronRight).size(px(sized(12.))).text_color(p.text_secondary)))
+        .when(sub, |d| d.child(Icon::new(if crate::i18n::arabic_ui(){ L::ChevronLeft }else{ L::ChevronRight }).size(px(sized(12.))).text_color(p.text_secondary)))
         .into_any_element()
 }
 
@@ -1898,7 +1898,7 @@ fn lucide_menu_icon(icon: L, explorer_context: bool, original_icons: bool, tint:
 impl MenuView {
     /// The width of every level: the usual one, or more for a menu opened with [`show_wide`].
     fn width(&self) -> f32 {
-        menu_w().max(self.min_w)
+        menu_w().max(self.min_w).max(if crate::i18n::arabic_ui() { 332. } else { 0. })
     }
 
     /// Whether the panels are drawn with the opaque `border_1` panel (the in-window fallback and the Solid popups), as
@@ -1936,7 +1936,7 @@ impl MenuView {
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
-                    let mut x = if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
+                    let mut x = if (crate::i18n::arabic_ui() && px_ - self.width() >= ax + EDGE) || px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
                     x = x.clamp(ax + EDGE, (right - EDGE - self.width()).max(ax + EDGE));
                     let y = menu_y(ay, bottom, py_, h);
                     (x, y)
@@ -1950,7 +1950,7 @@ impl MenuView {
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h(&m) } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
                     let mut x = px0 + self.width() - 2.;
-                    if x + self.width() > right - EDGE {
+                    if (crate::i18n::arabic_ui() && px0-self.width()+2. >= ax+EDGE) || x + self.width() > right - EDGE {
                         x = px0 - self.width() + 2.;
                     }
                     x = x.max(ax + EDGE);

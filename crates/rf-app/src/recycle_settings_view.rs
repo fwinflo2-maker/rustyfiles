@@ -192,7 +192,7 @@ impl Render for BinSettingsDialog {
                         .border_color(p.border)
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}{size}", v.label)))
                         .child(
-                            h_flex()
+                            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                 .id(("bin-custom", i))
                                 .gap_2()
                                 .items_center()
@@ -223,7 +223,7 @@ impl Render for BinSettingsDialog {
                                 })),
                         )
                         .child(
-                            h_flex()
+                            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                 .id(("bin-nuke", i))
                                 .gap_2()
                                 .items_center()
@@ -245,7 +245,7 @@ impl Render for BinSettingsDialog {
             let confirm = edit.confirm_delete;
             let locked = now.confirm_locked;
             body = body.child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .id("bin-confirm")
                     .gap_2()
                     .items_center()
@@ -338,7 +338,7 @@ impl Render for BinSettingsDialog {
                             .children(self.error.clone().filter(|_| self.edit.is_some()).map(|e| div().text_xs().text_color(p.danger).child(e))),
                     )
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .flex_shrink_0()
                             .px_6()
                             .py_4()

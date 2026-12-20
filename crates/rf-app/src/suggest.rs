@@ -447,8 +447,8 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
     let n = now();
     let items = shown_items(s, &n);
     let done = items.iter().filter(|i| i.is_on(s, &n)).count();
-    let cols = if width >= 900. { 2 } else { 1 };
-    let mut grid = div().grid().grid_cols(cols).gap_x_4().gap_y_1();
+    let cols = if width >= if crate::i18n::arabic_ui() { 1200. } else { 900. } { 2 } else { 1 };
+    let mut grid = crate::rtl::CardGrid::new(cols);
     for item in items.iter().copied() {
         let (icon, title, line) = item.texts();
         let on = item.is_on(s, &n);
@@ -461,14 +461,14 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
             })
         };
         grid = grid.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_3()
                 .py_1p5()
                 .items_center()
                 .min_w_0()
                 .child(Icon::new(icon).size(px(16.)).text_color(if on { p.accent } else { p.text_secondary }))
                 .child(
-                    v_flex()
+                    v_flex().when(crate::i18n::arabic_ui(), |d| d.text_right())
                         .flex_1()
                         .min_w_0()
                         .child(div().text_sm().text_color(p.text).child(title))
@@ -485,7 +485,7 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
         .border_1()
         .border_color(p.border)
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_2()
                 .items_center()
                 .child(Icon::new(L::Wand).size(px(16.)).text_color(p.accent))
@@ -504,10 +504,10 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
                         .on_click(|_, _, cx| settings::update(cx, |s| s.quick_setup_closed = true)),
                 ),
         )
-        .child(div().text_xs().text_color(p.text_secondary).child(t!(
+        .child(div().w_full().when(crate::i18n::arabic_ui(), |d| d.text_right()).text_xs().text_color(p.text_secondary).child(t!(
             "rustyfiles'tan en iyi şekilde yararlanmak için önerilenler. Hiçbiri siz açmadan açılmaz; hepsi Ayarlar'dan geri alınır."
         )))
-        .child(grid)
+        .child(div().grid().grid_cols(cols).gap_x_4().gap_y_1().children(grid.finish()))
         .into_any_element()
 }
 
@@ -597,7 +597,7 @@ pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
             })
     };
     Some(
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .flex_shrink_0()
             .px_3()
             .py_1()

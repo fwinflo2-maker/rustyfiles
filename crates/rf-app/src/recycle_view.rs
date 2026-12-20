@@ -756,11 +756,13 @@ impl RecycleView {
             let _ = me.update(cx, |v, cx| v.open_settings(window, cx));
         }));
         fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
+        window.refresh();
+        cx.notify();
     }
 }
 
 fn button(id: &'static str, icon: L, label: &'static str, enabled: bool, p: &Palette) -> Stateful<Div> {
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
         .id(id)
         .h(px(30.))
         .px_3()
@@ -832,6 +834,7 @@ const TIP_PICTURE: u32 = 192;
 impl Render for BinPictureTip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        if fluent_menu::is_open(cx) { return div().into_any_element(); }
         let (dir, entry) = (self.dir.clone(), self.entry.clone());
         let picture = self.images.update(cx, |c, cx| c.thumbnail(&dir, &entry, TIP_PICTURE, cx));
         v_flex()
@@ -853,7 +856,7 @@ impl Render for BinPictureTip {
                 Some(im) => img(im).max_w(px(TIP_PICTURE as f32)).max_h(px(TIP_PICTURE as f32)).object_fit(ObjectFit::Contain).into_any_element(),
                 None => div().size(px(TIP_PICTURE as f32 / 2.)).into_any_element(),
             })
-            .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(self.name.clone()))
+            .child(div().when(crate::i18n::arabic_ui(), |d| d.text_right()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(self.name.clone())).into_any_element()
     }
 }
 
@@ -1012,12 +1015,12 @@ impl Render for RecycleView {
             let resize = div()
                 .id(("rb-column-resize", col as usize))
                 .absolute()
-                .right_0()
+                .map(|d| if crate::i18n::arabic_ui() { d.left_0() } else { d.right_0() })
                 .top_0()
                 .w(px(8.))
                 .h_full()
                 .flex()
-                .justify_end()
+                .when(!crate::i18n::arabic_ui(), |d| d.justify_end())
                 .cursor_col_resize()
                 .child(div().w(px(1.)).h_full().bg(p.divider))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1026,13 +1029,13 @@ impl Render for RecycleView {
                     this.column_resize = Some(ResizeColumn { column: col, start_x: ev.position.x, width: width.unwrap_or(name_width), name_width });
                 }))
                 .on_drag(col, |_, _, _, cx| cx.new(|_| ResizeGhost));
-            let label = h_flex()
+            let label = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
                 .id(id)
                 .size_full()
-                .pr(px(8.))
+                .map(|d| if crate::i18n::arabic_ui() { d.pl(px(8.)) } else { d.pr(px(8.)) })
                 .gap_1()
                 .items_center()
-                .when(col == Col::Size, |d| d.justify_end())
+                .when(col == Col::Size && !crate::i18n::arabic_ui(), |d| d.justify_end())
                 .cursor_pointer()
                 .hover(|s| s.text_color(p.text))
                 .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
@@ -1045,7 +1048,7 @@ impl Render for RecycleView {
                 cell.w(px(width.unwrap_or_default())).flex_shrink_0()
             }
         };
-        let columns = h_flex()
+        let columns = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
             .h(px(30.))
             .flex_shrink_0()
             .mx_1p5()
@@ -1066,7 +1069,7 @@ impl Render for RecycleView {
             .child(col_head("rb-h-size", t!("Boyut"), Col::Size, Some(self.size_width), cx));
         // (while the command bar over the page is up it carries these, and the page keeps nothing above its columns, so that a folder's
         // list and the bin's start at the same place)
-        let header = (!cx.global::<crate::settings::Settings>().show_toolbar).then(|| h_flex()
+        let header = (!cx.global::<crate::settings::Settings>().show_toolbar).then(|| h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
             .px_4()
             .py_3()
             .gap_2()
@@ -1091,7 +1094,7 @@ impl Render for RecycleView {
                     })),
             )
             .child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
                     .w(px(220.))
                     .h(px(30.))
                     .px_2()
@@ -1149,8 +1152,8 @@ impl Render for RecycleView {
                             let sel = this.selected.contains(&i);
                             let shell_icon = bin_icon(&images, it, cx);
                             let thumb = bin_thumb(&images, it, cx);
-                            let tip = picture_tip(&images, it, cx);
-                            h_flex()
+                            let tip = if fluent_menu::is_open(cx) { None } else { picture_tip(&images, it, cx) };
+                            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse().text_right())
                                 .id(("rb", i))
                                 .group("rbrow")
                                 .when_some(tip, |d, tip| d.tooltip(tip))
@@ -1193,7 +1196,7 @@ impl Render for RecycleView {
                                 .child(
                                     div()
                                         .w(px(this.size_width))
-                                        .pr(px(8.))
+                                        .map(|d| if crate::i18n::arabic_ui() { d.pl(px(8.)) } else { d.pr(px(8.)) })
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .flex_shrink_0()
@@ -1354,7 +1357,7 @@ impl Render for RecycleView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_press(cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<Col>, _, cx| {
                 let Some(drag) = &this.column_resize else { return };
-                let width = drag.width + f32::from(ev.event.position.x - drag.start_x);
+                let width = drag.width + f32::from(ev.event.position.x - drag.start_x) * if crate::i18n::arabic_ui() { -1. } else { 1. };
                 // Keep the Name width at the start of the drag so growing a column moves the columns after it.
                 this.name_width.get_or_insert(drag.name_width);
                 match drag.column {

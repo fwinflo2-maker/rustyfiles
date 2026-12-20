@@ -97,7 +97,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             (live && !at_end).then(|| Box::new(move |cx: &mut App| settings::update(cx, |s| s.dock_status_order = status_order::moved(&s.dock_status_order, which, by))) as Box<dyn Fn(&mut App)>)
         };
         let accent = p.accent;
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .id(SharedString::from(format!("dock-status-row-{key}")))
             .when(live, |d| {
                 // drag a row onto another: it takes that row's place (the mark is under the row when it comes from above, over it otherwise)

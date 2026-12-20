@@ -111,7 +111,7 @@ pub fn drive_name(d: &Drive) -> String {
             DriveKind::Optical => crate::t!("DVD Sürücü"),
             _ => crate::t!("Yerel Disk"),
         };
-        format!("{kind} ({}:)", d.letter)
+        if crate::i18n::arabic_ui() { format!("{kind} (\u{2066}{}:\u{2069})", d.letter) } else { format!("{kind} ({}:)", d.letter) }
     } else {
         d.display_name()
     }

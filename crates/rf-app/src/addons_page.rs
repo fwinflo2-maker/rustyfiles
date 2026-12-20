@@ -188,8 +188,8 @@ fn load_stats(list: &[AddonInfo], cx: &mut App) {
 /// An add-on's stars and downloads as two small marks (a symbol and the number): short on the closed row, in full in the opened one.
 fn stats_marks(p: &Palette, s: addons::Stats, full: bool) -> AnyElement {
     let text = |n: u64| if full { full_count(n) } else { short_count(n) };
-    let mark = |icon: L, n: u64| h_flex().gap_0p5().items_center().child(Icon::new(icon).size(px(11.)).text_color(p.text_tertiary)).child(text(n));
-    h_flex()
+    let mark = |icon: L, n: u64| h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_0p5().items_center().child(Icon::new(icon).size(px(11.)).text_color(p.text_tertiary)).child(text(n));
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .flex_shrink_0()
         .gap_2()
         .items_center()
@@ -796,7 +796,7 @@ fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
         L::FolderDown,
         t!("İndirme klasörü"),
         Some(shown.as_str()),
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .gap_2()
             .children(custom.then(|| {
                 button("hd-downloads-reset", p, t!("Varsayılan"), |_, cx| {
@@ -862,7 +862,7 @@ fn extension_card(info: &AddonInfo, p: &Palette, cx: &mut App) -> Option<AnyElem
     let control: AnyElement = if busy {
         div().text_sm().text_color(p.text_secondary).child(t!("Hazırlanıyor…")).into_any_element()
     } else {
-        let mut row = h_flex().gap_2();
+        let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2();
         for b in browsers {
             let (info, exe) = (info.clone(), b.exe);
             row = row.child(button(SharedString::from(format!("hd-extension-{}", b.name)), p, b.name, move |_, cx| load_extension(info.clone(), exe.clone(), cx)));
@@ -1183,7 +1183,7 @@ fn action(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>,
 /// The small pill of a card: who made it, "Installed", "Experimental".
 pub(crate) fn pill(p: &Palette, icon: Option<L>, text: impl Into<SharedString>, tint: bool) -> AnyElement {
     let (fg, bg, line) = if tint { (p.accent, p.accent.opacity(0.14), p.accent.opacity(0.0)) } else { (p.text_secondary, p.hover, p.border) };
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .flex_shrink_0()
         .h(px(20.))
         .px(px(7.))
@@ -1227,7 +1227,7 @@ pub(crate) fn grid(cards: Vec<AnyElement>, cols: usize) -> AnyElement {
     let mut rows = v_flex().w_full().gap_3();
     let mut it = cards.into_iter().peekable();
     while it.peek().is_some() {
-        let mut row = h_flex().w_full().gap_3().items_stretch();
+        let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).w_full().gap_3().items_stretch();
         for n in 0..cols {
             row = row.child(match it.next() {
                 Some(c) => v_flex().flex_1().min_w_0().child(c).into_any_element(),
@@ -1251,7 +1251,7 @@ pub(crate) fn columns(cx: &mut App) -> usize {
 
 /// A section's title, with the number of what it holds.
 pub(crate) fn heading(p: &Palette, title: &str, note: Option<String>) -> AnyElement {
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .pt_5()
         .pb_1()
         .gap_2()
@@ -1304,7 +1304,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     let open = state(cx).open.as_deref() == Some(id.as_str());
     let stats = state(cx).stats.get(&id).copied();
 
-    let mut badges = h_flex().gap_1p5().flex_shrink_0().items_center().child(maker_badge(p, info.maker(), info.author.as_deref()));
+    let mut badges = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_1p5().flex_shrink_0().items_center().child(maker_badge(p, info.maker(), info.author.as_deref()));
     if info.experimental {
         badges = badges.child(crate::settings_view::experimental_pill(p));
     }
@@ -1336,7 +1336,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     };
     let ring = p.text;
     // (the part that opens the row: the buttons at its end are beside it, not inside it, so a press on one does not open or close)
-    let head = h_flex()
+    let head = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .id(SharedString::from(format!("addon-row-{id}")))
         .flex_1()
         .min_w_0()
@@ -1356,7 +1356,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .min_w_0()
                 .gap_0p5()
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .gap_2()
                         .items_center()
                         // (a narrow window cuts the numbers at the line's end off; nothing runs under the buttons)
@@ -1374,7 +1374,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         .on_click(toggle);
 
     // where it stands, in a word, and the one thing to do next
-    let mut stand = h_flex().flex_shrink_0().gap_2().items_center();
+    let mut stand = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_shrink_0().gap_2().items_center();
     if update {
         stand = stand.child(pill(p, Some(L::ArrowUp), format!("{} {}", t!("Yeni sürüm:"), info.version), true));
     } else if let Some(h) = &have {
@@ -1397,7 +1397,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         .bg(p.hover)
         .border_1()
         .border_color(if open { p.accent.opacity(0.5) } else { p.border })
-        .child(h_flex().w_full().gap_3().p_3().items_center().child(head).child(stand));
+        .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).w_full().gap_3().p_3().items_center().child(head).child(stand));
     // a download shows on the closed row too
     if let Some((done, total, _)) = &busy {
         let fraction = (*total > 0).then(|| *done as f32 / *total as f32);
@@ -1410,7 +1410,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         return frame.into_any_element();
     }
 
-    let mut meta = h_flex().gap_x_3().gap_y_1().flex_wrap().items_center().text_xs().text_color(p.text_tertiary);
+    let mut meta = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_x_3().gap_y_1().flex_wrap().items_center().text_xs().text_color(p.text_tertiary);
     meta = meta.child(format!("v{}", info.version)).child(info.license.clone());
     if let Some(f) = info.file().filter(|f| f.size > 0) {
         meta = meta.child(format!("{:.1} MB", f.size as f64 / 1e6));
@@ -1421,7 +1421,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     if !info.source.is_empty() {
         let source = info.source.clone();
         meta = meta.child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(SharedString::from(format!("addon-source-{id}")))
                 .gap_1()
                 .items_center()
@@ -1447,7 +1447,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .gap_2()
                 .child(progress_bar(p, fraction))
                 .child(
-                    h_flex().gap_2().items_center().justify_between().child(div().text_sm().text_color(p.text_secondary).child(text)).child(action(
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().items_center().justify_between().child(div().text_sm().text_color(p.text_secondary).child(text)).child(action(
                         SharedString::from(format!("addon-cancel-{id}")),
                         p,
                         t!("İptal"),
@@ -1458,7 +1458,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                 .into_any_element()
         }
         (None, Some(h)) => {
-            let mut row = h_flex().gap_2().flex_wrap().items_center();
+            let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().flex_wrap().items_center();
             // a program of its own (HyperTask): opened from here. It had no other way in (Discord, 2026-12-10: "I don't even know how
             // to start it"). HyperDownload is not: it runs in the background and its window is the app's Downloads page.
             let program = (id != crate::hyperdownload::ID).then(|| addons::program(&id)).flatten();
@@ -1514,7 +1514,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
         }
         (None, None) if available => {
             let i = info.clone();
-            h_flex().child(action(SharedString::from(format!("addon-install-{id}")), p, t!("Kur"), true, move |_, cx| install(i.clone(), cx))).into_any_element()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).child(action(SharedString::from(format!("addon-install-{id}")), p, t!("Kur"), true, move |_, cx| install(i.clone(), cx))).into_any_element()
         }
         (None, None) => div().text_xs().text_color(p.text_secondary).child(t!("Bu işlemci için henüz bir sürümü yok.")).into_any_element(),
     };
@@ -1558,7 +1558,7 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
     if !shots.is_empty() {
         body = body
             .child(part(t!("Ekran görüntüleri")))
-            .child(h_flex().id(SharedString::from(format!("addon-shots-{id}"))).w_full().gap_2().pb_1().overflow_x_scroll().children(shots));
+            .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).id(SharedString::from(format!("addon-shots-{id}"))).w_full().gap_2().pb_1().overflow_x_scroll().children(shots));
     }
     // an add-on someone else makes: said plainly before it is installed (the list pins its file, but what is in it is its maker's)
     if info.maker() == addons::Maker::Community {
@@ -1591,7 +1591,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
     let error = state(cx).errors.get(&key).cloned();
 
     let colors: Vec<gpui_kit::Hsla> = info.colors.iter().filter_map(|c| crate::themes::parse_hex(c)).collect();
-    let strip = h_flex()
+    let strip = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .w_full()
         .h(px(52.))
         .rounded(crate::theme::RADIUS_SM)
@@ -1607,7 +1607,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
         Some((picture, _)) => img(picture).w_full().h(px(106.)).object_fit(ObjectFit::Cover).rounded(crate::theme::RADIUS_SM).into_any_element(),
         None => strip.into_any_element(),
     };
-    let mut pills = h_flex().gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), short_author(info.author.as_deref()).as_deref()));
+    let mut pills = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_1p5().flex_wrap().items_center().child(maker_badge(p, info.maker(), short_author(info.author.as_deref()).as_deref()));
     if applied {
         pills = pills.child(pill(p, Some(L::Check), t!("Uygulanıyor"), true));
     } else if have {
@@ -1619,7 +1619,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
         div().text_sm().text_color(p.text_secondary).child(t!("Hazırlanıyor…")).into_any_element()
     } else if have {
         let (apply_id, remove_id) = (id.clone(), id.clone());
-        let mut row = h_flex().gap_2().flex_wrap().items_center();
+        let mut row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().flex_wrap().items_center();
         if !applied {
             row = row.child(action(SharedString::from(format!("theme-apply-{id}")), p, t!("Uygula"), true, move |_, cx| {
                 let n = apply_id.clone();
@@ -1629,7 +1629,7 @@ fn theme_card(info: &ThemeInfo, p: &Palette, cx: &mut App) -> AnyElement {
         row.child(action(SharedString::from(format!("theme-remove-{id}")), p, t!("Kaldır"), false, move |_, cx| remove_theme(remove_id.clone(), cx))).into_any_element()
     } else {
         let i = info.clone();
-        h_flex().child(action(SharedString::from(format!("theme-install-{id}")), p, t!("Kur"), true, move |_, cx| install_theme(i.clone(), cx))).into_any_element()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).child(action(SharedString::from(format!("theme-install-{id}")), p, t!("Kur"), true, move |_, cx| install_theme(i.clone(), cx))).into_any_element()
     };
 
     tile(p)
@@ -1776,13 +1776,13 @@ fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: Theme
             cx.refresh_windows();
         })
     };
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .w_full()
         .flex_wrap()
         .gap_3()
         .items_center()
         .children(search.map(|e| {
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .h(px(32.))
                 .w(px(280.))
                 .max_w_full()
@@ -1797,7 +1797,7 @@ fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: Theme
                 .child(crate::text_menu::input(e).appearance(false).cleanable(true))
         }))
         .child(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .gap_1p5()
                 .child(chip("themes-all", t!("Tümü"), ThemeFilter::All))
                 .child(chip("themes-dark", t!("Koyu"), ThemeFilter::Dark))
@@ -1871,7 +1871,7 @@ fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
                     if hits.len() > shown {
                         let more = hits.len() - shown;
                         out.push(
-                            h_flex()
+                            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                 .w_full()
                                 .justify_center()
                                 .items_center()
@@ -1952,7 +1952,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         (st.refreshing, st.refresh_error.clone())
     };
     let waiting = updates_in(&manifest);
-    let mut buttons = h_flex().gap_2().items_center();
+    let mut buttons = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2().items_center();
     if !waiting.is_empty() {
         let all = waiting.clone();
         buttons = buttons.child(action("addons-update-all", p, format!("{} ({})", t!("Tümünü güncelle"), waiting.len()), true, move |_, cx| {
@@ -1988,13 +1988,13 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             })
         };
         out.push(
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .w_full()
                 .flex_wrap()
                 .gap_3()
                 .items_center()
                 .children(search.as_ref().map(|e| {
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .h(px(32.))
                         .w(px(280.))
                         .max_w_full()
@@ -2009,7 +2009,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                         .child(crate::text_menu::input(e).appearance(false).cleanable(true))
                 }))
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .gap_1p5()
                         .child(order("addons-sort-list", t!("Varsayılan"), AddonSort::List))
                         .child(order("addons-sort-downloads", t!("En çok indirilen"), AddonSort::Downloads))
@@ -2174,3 +2174,5 @@ mod tests {
         assert!(downloading(&[json!({"totalLength": 100, "completedLength": 99})]));
     }
 }
+
+use gpui_kit::prelude::FluentBuilder as _;

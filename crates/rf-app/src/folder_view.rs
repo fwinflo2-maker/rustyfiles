@@ -380,7 +380,7 @@ pub(crate) fn item_tip_card(
     } else {
         div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(name)).into_any_element()
     };
-    let title = h_flex()
+    let title = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
@@ -389,8 +389,8 @@ pub(crate) fn item_tip_card(
         return title.into_any_element();
     };
     let line = |label: SharedString, value: AnyElement| {
-        h_flex()
-            .items_start()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
+            .items_start().when(crate::i18n::arabic_ui(), |d| d.text_right())
             .gap_3()
             .child(div().w(px(TIP_LABEL_W)).flex_shrink_0().text_color(p.text_tertiary).child(label))
             .child(div().flex_1().min_w_0().text_color(p.text_secondary).child(value))
@@ -1629,6 +1629,7 @@ pub struct FolderView {
     part_tick: bool,
     /// The List filled column by column: each column's left edge and width as drawn last (content coordinates).
     list_cols: Vec<(f32, f32)>,
+    list_span: f32,
     /// The column widths measured from the names, and what they were measured for (see `list_column_widths`).
     list_widths: Option<(u64, Vec<f32>)>,
     /// The List's Size stop (Settings' `list_item_width`, read when the List is drawn) and the width of its items that follows from it.
@@ -2190,6 +2191,7 @@ impl FolderView {
             parts_shown: std::cell::Cell::new(false),
             part_tick: false,
             list_cols: Vec::new(),
+            list_span: 0.,
             list_widths: None,
             list_size: 1,
             list_tile_w: LIST_WIDTHS[1],
@@ -4821,7 +4823,7 @@ impl FolderView {
                 cx.stop_propagation();
                 this.toggle_group(key.as_ref(), cx);
             }))
-            .child(Icon::new(if folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)))
+            .child(Icon::new(if folded { if crate::i18n::arabic_ui(){L::ChevronLeft}else{L::ChevronRight} } else { L::ChevronDown }).size(px(12.)))
     }
 
     /// Only the arrow folds the group (issue 2353).
@@ -5921,7 +5923,8 @@ impl FolderView {
 
     /// A step sideways: an item in the grid, a column of the List filled column by column.
     fn side_step(&self) -> isize {
-        if self.list_rows > 0 { self.list_rows as isize } else { 1 }
+        let step = self.list_rows.max(1) as isize;
+        if crate::i18n::arabic_ui() { -step } else { step }
     }
 
     /// Whether the folder shows the List layout filled column by column (Settings: `list_columns_first`; issue 170: "an optional
@@ -5959,6 +5962,14 @@ impl FolderView {
                 c
             })
             .collect();
+        let rtl = crate::i18n::arabic_ui();
+        let viewport = f32::from(view.size.width).max(1.);
+        let span = (x + LIST_PAD_LEFT).max(viewport);
+        if rtl && (before == 0 || self.list_span != span) {
+            let from_right = if before == 0 { 0. } else { (self.list_span - viewport + f32::from(base.offset().x)).max(0.) };
+            base.set_offset(point(px((viewport - span + from_right).min(0.)), px(0.)));
+        }
+        self.list_span = span;
         // the item a Back came back to, now that the columns are this folder's (`list_reveal`)
         if let Some(name) = self.list_reveal.take()
             && let Some(vi) = self.visible.iter().position(|&i| *self.entries[i as usize].name == *name)
@@ -5968,6 +5979,7 @@ impl FolderView {
         let total = x + LIST_PAD_LEFT;
         let off = -f32::from(base.offset().x);
         let width = if view.size.width > px(1.) { f32::from(view.size.width) } else { f32::from(self.content_width) };
+        let off = if rtl { (span - width - off).max(0.) } else { off };
         let first = self.list_cols.partition_point(|&(x, w)| x + w < off);
         let last = self.list_cols.partition_point(|&(x, _)| x <= off + width);
         let mut g = GridCellCtx {
@@ -5997,6 +6009,7 @@ impl FolderView {
         let mut columns = Vec::with_capacity(last.saturating_sub(first));
         for c in first..last {
             let (cx0, cw) = self.list_cols[c];
+            let cx0 = if rtl { span - cx0 - cw } else { cx0 };
             g.tile_w = px(cw);
             let mut col = v_flex().absolute().top(px(LIST_PAD_TOP)).left(px(cx0)).w(px(cw));
             for vi in c * rows..((c + 1) * rows).min(count) {
@@ -6022,7 +6035,7 @@ impl FolderView {
                 let base = this.scroll.0.borrow().base_handle.clone();
                 let most = base.max_offset().x;
                 let mut o = base.offset();
-                o.x = (o.x + d.y).clamp(-most, px(0.));
+                o.x = (o.x + if crate::i18n::arabic_ui() { -d.y } else { d.y }).clamp(-most, px(0.));
                 base.set_offset(o);
                 cx.stop_propagation();
                 cx.notify();
@@ -6135,6 +6148,7 @@ impl FolderView {
         let base = self.scroll.0.borrow().base_handle.clone();
         let width = f32::from(base.bounds().size.width);
         let Some(&(left, cw)) = self.list_cols.get(vi / rows) else { return };
+        let left = if crate::i18n::arabic_ui() { self.list_span - left - cw } else { left };
         let right = left + cw + f32::from(GRID_GAP) + LIST_PAD_LEFT;
         let mut o = base.offset();
         let off = -f32::from(o.x);
@@ -6184,7 +6198,7 @@ impl FolderView {
     fn grid_header(&self, label: &SharedString, n: usize, row: usize, height: Pixels, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let key = label.to_string();
         let p = *p;
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .id(("ggrp", row))
             .w_full()
             .h(height)
@@ -6255,7 +6269,7 @@ impl FolderView {
                         (g.tile_w, g.row_h, g.style) = (px(w), px(*height + 4.), GridStyle::Photos);
                         (g.visual_px, g.thumb_px) = (px(long), picture_px(step, px(long), scale));
                         if let Some(cell) = self.grid_cell(vi, Some(0), &g, window, cx) {
-                            r = r.child(div().absolute().left(px(x)).top_0().child(cell));
+                            r = r.child(div().absolute().map(|d| if crate::i18n::arabic_ui() { d.right(px(x)) } else { d.left(px(x)) }).top_0().child(cell));
                         }
                     }
                     r.into_any_element()
@@ -6266,7 +6280,7 @@ impl FolderView {
                         (g.tile_w, g.row_h, g.style) = (px(photos::OTHER_W), px(photos::OTHER_PITCH), GridStyle::Tiles);
                         (g.visual_px, g.thumb_px) = (px(GRID_SIZES[0].2 as f32 * TILE_VISUAL), GRID_SIZES[0].2);
                         if let Some(cell) = self.grid_cell(vi, Some(0), &g, window, cx) {
-                            r = r.child(div().absolute().left(px(x)).top_0().child(cell));
+                            r = r.child(div().absolute().map(|d| if crate::i18n::arabic_ui() { d.right(px(x)) } else { d.left(px(x)) }).top_0().child(cell));
                         }
                     }
                     r.into_any_element()
@@ -6326,7 +6340,7 @@ impl FolderView {
             // in the ungrouped grid and goes up by one per line inside a group, so the shading does not move when the list scrolls.
             let (striped, hover) = list_line(&p, style == GridStyle::List && alternating, (start / cols) % 2 == 1);
             g.hover = hover;
-            let mut r = h_flex()
+            let mut r = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .relative()
                 .w_full()
                 .h(self.grid_row_h())
@@ -6658,7 +6672,7 @@ impl FolderView {
             // the rename box replaces the name line
             let inp = self.renaming.as_ref().map(|(_, i)| i.clone()).unwrap();
             let icon_box = if style == GridStyle::Cards { visual_px + px(4.) } else { visual_px };
-            h_flex()
+            h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .px_2()
                 .map(|d| if style == GridStyle::Cards { d.gap_3() } else { d.gap_2() })
                 .items_center()
@@ -6711,7 +6725,7 @@ impl FolderView {
                 .child(div().size(visual_px + px(4.)).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                 .child(beside_name(label, mark))
                 .children(size_line),
-            GridStyle::Cards => h_flex()
+            GridStyle::Cards => h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .px_2()
                 .gap_3()
                 .items_center()
@@ -6726,7 +6740,7 @@ impl FolderView {
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
                 )
                 .children(mark),
-            GridStyle::List => h_flex()
+            GridStyle::List => h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .px_2()
                 .gap_2()
                 .items_center()
@@ -6737,7 +6751,7 @@ impl FolderView {
                     // off before I can see the .safetensors extension")
                     let shown = self.row_label(e, ext_display, renamed.as_ref());
                     let (stem, ext) = split_for_ellipsis(&shown, e.is_dir());
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .flex_1()
                         .min_w_0()
                         .text_size(list_text)
@@ -7605,6 +7619,7 @@ impl FolderView {
                     let (pt, pl) = (8.0, 6.0);
                     let cw = f32::from(self.grid_tile_w() + GRID_GAP);
                     let rh = f32::from(self.grid_row_h());
+                    let (x0, x1) = if crate::i18n::arabic_ui() { let width = if self.list_rows > 0 { self.list_span } else { f32::from(self.content_width) }; (width-x1,width-x0) } else { (x0,x1) };
                     let cols = self.grid_cols.max(1);
                     if self.list_rows > 0 {
                         // the List filled column by column: the rows and the columns the band touches
@@ -9330,12 +9345,12 @@ impl FolderView {
                 .id(("col-resize", ix))
                 .when(cut == Some(ix), |d| d.invisible())
                 .absolute()
-                .right_0()
+                .map(|d| if crate::i18n::arabic_ui() { d.left_0() } else { d.right_0() })
                 .top_0()
                 .h_full()
                 .w(px(8.))
                 .flex()
-                .justify_end()
+                .when(!crate::i18n::arabic_ui(), |d| d.justify_end())
                 .cursor_col_resize()
                 .child(div().w(px(1.)).h_full().bg(p.divider))
                 .on_mouse_down(
@@ -9389,7 +9404,7 @@ impl FolderView {
         let col = |id: &'static str, label: &'static str, key: SortKey, w: Option<Pixels>, right: bool, cx: &mut Context<Self>| {
             let place = self.header_sort_place(key);
             let active = place.is_some();
-            let mut d = h_flex()
+            let mut d = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(id)
                 .h_full()
                 .when(cx.global::<crate::settings::Settings>().windows_file_explorer_theme, |d| d.pl(px(4.)).pr_2().gap_1())
@@ -9399,7 +9414,7 @@ impl FolderView {
                 .cursor_pointer()
                 .hover(|s| s.bg(p.hover))
                 .text_color(if active { p.text } else { p.text_secondary })
-                .when(right, |d| d.justify_end())
+                .when(right && !crate::i18n::arabic_ui(), |d| d.justify_end())
                 .overflow_hidden()
                 .child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(label))
                 .when_some(place, |d, place| d.child(self.sort_mark(place, p)))
@@ -9413,7 +9428,7 @@ impl FolderView {
             };
             d
         };
-        h_flex()
+        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
             .h(px(if cx.global::<crate::settings::Settings>().windows_file_explorer_theme { 32. } else { 30. }))
             .pl(px(10.))
             .pr(px(10. + self.gutter()))
@@ -9423,7 +9438,7 @@ impl FolderView {
             .border_color(p.divider)
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColumnResize>, _, cx| {
                 let Some((ix, sx, sw)) = this.col_drag else { return };
-                let dx = f32::from(e.event.position.x) - sx;
+                let dx = (f32::from(e.event.position.x) - sx) * if crate::i18n::arabic_ui() { -1. } else { 1. };
                 // The columns after Name scroll sideways (issues 342, 372): a column may grow past the pane's edge, and the Name column
                 // may take the pane up to a strip of the others. Nothing is hidden any more for being too wide.
                 if ix == NAME_COL {
@@ -9451,7 +9466,7 @@ impl FolderView {
                     .child(handle(NAME_COL, cx)),
             )
             // the columns after Name: clipped to what the pane shows and scrolled sideways as the rows are (issues 342, 372)
-            .child(div().h_full().flex().flex_shrink(1.).min_w_0().overflow_hidden().child(h_flex().h_full().flex_shrink_0().relative().left(px(-self.h_off))
+            .child(div().h_full().flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).flex_shrink(1.).min_w_0().overflow_hidden().child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).h_full().flex_shrink_0().relative().left(px((if crate::i18n::arabic_ui() { 1. } else { -1. }) * self.h_off))
             .children({
                 // in the order the user dragged them to; a header is picked up and dropped on another one to take its place
                 let mut cells: Vec<(ColKey, Stateful<Div>)> = Vec::new();
@@ -9785,7 +9800,7 @@ impl FolderView {
                         let key = label.to_string();
                         out.push(
                             h_flex()
-                                .id(("grp", r))
+                                .when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).id(("grp", r))
                                 .w_full()
                                 .h(row_h)
                                 .px_2()
@@ -10046,7 +10061,7 @@ impl FolderView {
                     }
                 }
             };
-            let row = h_flex()
+            let row = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                 .id(("row", vi))
                 // For a screen reader the list is a ListBox and a row a ListBoxOption (UI Automation: List and ListItem, with the
                 // selection pattern, as Explorer's own list): the name is the row's label, what it is, its size and date follow as
@@ -10063,7 +10078,7 @@ impl FolderView {
                 // end, as in Explorer: what is right of them is the list's empty space, where a double click goes up and a press
                 // draws a selection box. It ran the list's whole width, and with few columns there was almost no empty space left
                 // to press (issue 239).
-                .map(|d| if name_w.is_some() { d.self_start().max_w_full() } else { d.w_full() })
+                .map(|d| if name_w.is_some() && !crate::i18n::arabic_ui() { d.self_start().max_w_full() } else { d.w_full() })
                 .px(px(4.))
                 .rounded(theme::RADIUS_SM)
                 .items_center()
@@ -10118,7 +10133,7 @@ impl FolderView {
                     }
                 }))
                 .child(
-                    h_flex()
+                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                         .h_full()
                         .map(|d| match name_w {
                             Some(w) => d.w(px(w)).flex_shrink_0(),
@@ -10170,7 +10185,7 @@ impl FolderView {
                         .children(cloud_badge),
                 )
                 // the columns after Name: clipped to what the pane shows and scrolled sideways together (issues 342, 372)
-                .child(div().h_full().flex().items_center().flex_shrink(1.).min_w_0().overflow_hidden().child(h_flex().h_full().items_center().flex_shrink_0().relative().left(px(-h_off))
+                .child(div().h_full().flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).items_center().flex_shrink(1.).min_w_0().overflow_hidden().child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).h_full().items_center().flex_shrink_0().relative().left(px((if crate::i18n::arabic_ui() { 1. } else { -1. }) * h_off))
                 .children({
                     // in the order of the headers (dragged by the user)
                     let mut cells: Vec<(ColKey, AnyElement)> = Vec::new();
@@ -10206,7 +10221,7 @@ impl FolderView {
                         .w(px(cw[0]))
                         .flex_shrink_0()
                         .px_2()
-                        .flex()
+                        .flex().when(crate::i18n::arabic_ui(), |d| d.justify_end())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -10219,7 +10234,7 @@ impl FolderView {
                         .w(px(cw[1]))
                         .flex_shrink_0()
                         .px_2()
-                        .flex()
+                        .flex().when(crate::i18n::arabic_ui(), |d| d.justify_end())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -10232,7 +10247,7 @@ impl FolderView {
                         .w(type_w)
                         .flex_shrink_0()
                         .px_2()
-                        .flex()
+                        .flex().when(crate::i18n::arabic_ui(), |d| d.justify_end())
                         .text_color(p.text_secondary)
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -10989,7 +11004,7 @@ impl FolderView {
         });
         let picked = move |kind: u8, i: usize, path: &Path| home_selected.as_deref() == Some(path) && sel_tile.is_none_or(|t| t == (kind, i));
         let card = |id: ElementId| {
-            v_flex()
+            v_flex().when(crate::i18n::arabic_ui(), |d| d.text_right())
                 .id(id)
                 .p_3()
                 .gap_2()
@@ -11001,7 +11016,7 @@ impl FolderView {
                 .cursor_pointer()
                 .hover(|s| s.bg(p.tile_hover))
         };
-        let section = |title: &'static str| div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title);
+        let section = |title: &'static str| div().w_full().when(crate::i18n::arabic_ui(), |d| d.text_right()).text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title);
         let freedesktop = matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop);
         let pack = crate::settings::icon_theme_pack();
         // All pack work is queued on the image cache; the first paint uses the Lucide fallback.
@@ -11060,7 +11075,7 @@ impl FolderView {
         if shown("quick") {
             nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect(), names: pinned.iter().map(crate::places::pin_title).collect(), kind: 0 });
         }
-        let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
+        let mut pinned_grid = crate::rtl::CardGrid::new(tile_cols(avail, 140., 220., 12.));
         let labels = {
             let named: Vec<(String, &std::path::Path)> = pinned.iter().map(|f| (crate::places::pin_title(f), f.path.as_path())).collect();
             crate::places::pin_labels(&named)
@@ -11083,7 +11098,7 @@ impl FolderView {
             names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
             let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
             pinned_grid = pinned_grid.child(
-                card(("pin", i).into())
+                card(("pin", i).into()).when(crate::i18n::arabic_ui(), |d| d.items_end())
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     .child(div().text_sm().child(labels[i].clone()))
                     .when(picked(0, i, &path), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
@@ -11218,7 +11233,7 @@ impl FolderView {
                 card(("drive", i).into())
                     .min_w_0()
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .gap_3()
                             .items_center()
                             .child(home_icon(pack_icon(cx, places::drive_icon_names(d.kind), 28.).or(shell_icon), places::drive_icon(&d), 28., (!windows_file_explorer_theme).then_some(p.text_secondary)))
@@ -11248,12 +11263,12 @@ impl FolderView {
                                             .h(px(6.))
                                             .w_full()
                                             .rounded_full()
-                                            .bg(p.pressed)
+                                            .bg(p.pressed).when(crate::i18n::arabic_ui(), |d| d.flex().justify_end())
                                             .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
                                     )
                                     // free of total, and how full in per cent at the right (a Discord request: the card had room for it)
                                     .child(
-                                        h_flex()
+                                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                             .justify_between()
                                             .gap_2()
                                             .min_w_0()
@@ -11333,20 +11348,20 @@ impl FolderView {
                 }
                 nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: roots, names, kind: drive_kind(key) });
                 drive_sections.push(
-                    v_flex().gap_4().child(section(title)).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(cards)).into_any_element(),
+                    v_flex().gap_4().child(section(title)).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(crate::rtl::arrange(cards, tile_cols(avail, 240., 340., 12.)))).into_any_element(),
                 );
             }
         }
 
         // phones and cameras (not drives): none connected = no group at all
         let has_devices = !devices.is_empty();
-        let mut device_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
+        let mut device_grid = crate::rtl::CardGrid::new(tile_cols(avail, 240., 340., 12.));
         for (i, d) in devices.into_iter().enumerate() {
             let loc = Location::Shell { parsing: d.parsing.clone(), name: d.name.clone() };
             device_grid = device_grid.child(
                 card(("device", i).into())
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .gap_3()
                             .items_center()
                             .child(home_icon(pack_icon(cx, &["multimedia-player", "drive-removable-media"], 28.), L::Usb, 28., Some(p.text_secondary)))
@@ -11356,13 +11371,13 @@ impl FolderView {
             );
         }
 
-        let mut tag_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
+        let mut tag_grid = crate::rtl::CardGrid::new(tile_cols(avail, 140., 220., 12.));
         let has_tags = !tags.is_empty() && shown("tags");
         for (id, name, color, count) in tags {
             tag_grid = tag_grid.child(
                 card(("home-tag", id as usize).into())
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .gap_2()
                             .items_center()
                             .child(div().size(px(10.)).flex_shrink_0().rounded_full().bg(crate::tags::color(color)))
@@ -11373,7 +11388,7 @@ impl FolderView {
             );
         }
 
-        let mut network_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
+        let mut network_grid = crate::rtl::CardGrid::new(tile_cols(avail, 240., 340., 12.));
         let has_network = !network.is_empty() && shown("network");
         if has_network {
             nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect(), names: network.iter().map(|(n, _)| n.clone()).collect(), kind: 4 });
@@ -11383,7 +11398,7 @@ impl FolderView {
             network_grid = network_grid.child(
                 card(("home-net", i).into())
                     .child(
-                        h_flex()
+                        h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                             .gap_3()
                             .items_center()
                             .child(home_icon(pack_icon(cx, &["folder-network", "network-workgroup"], 28.), L::Network, 28., Some(p.text_secondary)))
@@ -11411,7 +11426,7 @@ impl FolderView {
             nav.push(HomeGroup { cols: 1, items: recent.iter().map(|r| (r.target.clone(), r.is_dir)).collect(), names: recent.iter().map(|r| r.name.clone()).collect(), kind: 5 });
         }
         self.home_groups = nav;
-        let mut recent_list = v_flex().gap_0p5().max_w(px(900.));
+        let mut recent_list = v_flex().gap_0p5().max_w(px(900.)).when(crate::i18n::arabic_ui(), |d| d.w_full().ml_auto().text_right());
         let recent_times: Vec<String> = if has_recent { recent.iter().map(|r| format::datetime(r.used_ms)).collect() } else { Vec::new() };
         let time_w = if has_recent {
             let sm = px(f32::from(window.rem_size()) * 0.875);
@@ -11463,7 +11478,7 @@ impl FolderView {
             let selected = self.home_selected.as_deref() == Some(target.as_path()) && sel_tile.is_none_or(|t| t == (5, i));
             let checked = self.recent_selected.contains(&target);
             recent_list = recent_list.child(
-                h_flex()
+                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).when(crate::i18n::arabic_ui(), |d| d.text_right())
                     .id(("recent", i))
                     .group("rowgrp")
                     .h(theme::ROW_H)
@@ -11659,7 +11674,7 @@ impl FolderView {
 
         // the two filters over the Recent feed: created within, and a size bucket. The feed is not a folder list, so these
         // are chips rather than column headers; both stay while the list is empty because of them.
-        let mut when_chips = h_flex().gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Tarih:")));
+        let mut when_chips = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Tarih:")));
         for (ix, when) in RecentWhen::ALL.into_iter().enumerate() {
             let on = self.recent_when == when;
             when_chips = when_chips.child(
@@ -11681,7 +11696,7 @@ impl FolderView {
                     })),
             );
         }
-        let mut size_chips = h_flex().gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Boyut:")));
+        let mut size_chips = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_1().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Boyut:")));
         for (ix, size) in RecentSize::ALL.into_iter().enumerate() {
             let on = self.recent_size == size;
             size_chips = size_chips.child(
@@ -11710,8 +11725,8 @@ impl FolderView {
             RecentSort::SizeDesc => format!("{} \u{2193}", t!("Boyut")),
             RecentSort::Opened => t!("Boyut").to_string(),
         };
-        let recent_header = h_flex()
-            .max_w(px(900.))
+        let recent_header = h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
+            .max_w(px(900.)).when(crate::i18n::arabic_ui(), |d| d.w_full().ml_auto().text_right())
             .px_2()
             .gap_3()
             .items_center()
@@ -11719,7 +11734,7 @@ impl FolderView {
             .text_color(p.text_secondary)
             .child(div().w(px(16.)))
             .child(div().w(px(16.)))
-            .child(div().w(px(260.)).child(t!("Ad")))
+            .child(div().w(px(260.)).flex_shrink_0().child(t!("Ad")))
             .child(div().flex_1().min_w_0().child(t!("Yol")))
             .child(
                 div()
@@ -11788,14 +11803,14 @@ impl FolderView {
                     .gap_4()
                     // what makes the most of rustyfiles, until closed (suggest.rs)
                     .when(crate::suggest::quick_setup_shown(cx), |d| d.child(crate::suggest::quick_setup(p, avail, cx)).child(div().h_2()))
-                    .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(pinned_grid).child(div().h_2()))
+                    .when(shown("quick"), |d| d.child(section(t!("Hızlı Erişim"))).child(div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3().children(pinned_grid.finish())).child(div().h_2()))
                     .children(drive_sections)
-                    .when(has_devices, |d| d.child(div().h_2()).child(section(t!("Cihazlar"))).child(device_grid))
-                    .when(has_network, |d| d.child(div().h_2()).child(section(t!("Ağ konumları"))).child(network_grid))
-                    .when(has_tags, |d| d.child(div().h_2()).child(section(t!("Etiketler"))).child(tag_grid))
+                    .when(has_devices, |d| d.child(div().h_2()).child(section(t!("Cihazlar"))).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(device_grid.finish())))
+                    .when(has_network, |d| d.child(div().h_2()).child(section(t!("Ağ konumları"))).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(network_grid.finish())))
+                    .when(has_tags, |d| d.child(div().h_2()).child(section(t!("Etiketler"))).child(div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3().children(tag_grid.finish())))
                     .when(recent_off_note, |d| {
                         d.child(div().h_2()).child(section(t!("Son kullanılanlar"))).child(
-                            div().max_w(px(900.)).text_sm().text_color(p.text_secondary).child(t!(
+                            div().max_w(px(900.)).when(crate::i18n::arabic_ui(), |d| d.w_full().ml_auto().text_right()).text_sm().text_color(p.text_secondary).child(t!(
                                 "Windows son açılan öğeleri tutmuyor. Burada görmek için Windows Ayarları › Kişiselleştirme › Başlat'ta \"Son açılan öğeleri Başlat'ta, Atlama Listelerinde ve Dosya Gezgini'nde göster\" seçeneğini açın."
                             )),
                         )
@@ -11803,8 +11818,8 @@ impl FolderView {
                     .when(has_any_recent, |d| {
                         d.child(div().h_2())
                             .child(
-                                h_flex().max_w(px(900.)).items_center().gap_3().child(
-                                    h_flex()
+                                h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).max_w(px(900.)).when(crate::i18n::arabic_ui(), |d| d.w_full().ml_auto().text_right()).items_center().gap_3().child(
+                                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                                         .flex_1()
                                         .min_w_0()
                                         .flex_wrap()
@@ -11842,7 +11857,7 @@ impl FolderView {
                             )
                             .when(!self.recent_selected.is_empty(), |d| {
                                 d.child(
-                                    h_flex().max_w(px(900.)).gap_3().items_center()
+                                    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).max_w(px(900.)).when(crate::i18n::arabic_ui(), |d| d.w_full().ml_auto().text_right()).gap_3().items_center()
                                         .child(
                                             div()
                                                 .id("recent-remove")
@@ -11892,7 +11907,7 @@ impl FolderView {
                             })
                             .child(recent_header)
                             .when(recent_filtered_out, |d| {
-                                d.child(div().max_w(px(900.)).text_sm().text_color(p.text_secondary).child(t!("Filtreye uyan öğe yok.")))
+                                d.child(div().max_w(px(900.)).when(crate::i18n::arabic_ui(), |d| d.w_full().ml_auto().text_right()).text_sm().text_color(p.text_secondary).child(t!("Filtreye uyan öğe yok.")))
                             })
                             .when(has_recent, |d| d.child(recent_list))
                     }),

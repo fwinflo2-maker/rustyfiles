@@ -148,7 +148,7 @@ pub(crate) fn edit(index: Option<usize>, window: &mut Window, cx: &mut App) {
             .width(px(500.))
             .show_cancel(true)
             .child(v_flex().gap_2()
-                .child(h_flex().gap_2()
+                .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2()
                     .child(v_flex().gap_2().flex_1().min_w_0()
                         .child(tx("Düğme adı (isteğe bağlı)", "Button label (optional)"))
                         .child(crate::text_menu::input(&label)))
@@ -164,8 +164,8 @@ pub(crate) fn edit(index: Option<usize>, window: &mut Window, cx: &mut App) {
                     "{folder} passes the current folder. {selection} passes each selected path as a separate argument.",
                 )))
                 .child(tx("Simge (isteğe bağlı)", "Icon (optional)"))
-                .child(h_flex().items_center().gap_2().child(div().flex_1().min_w_0().child(crate::text_menu::input(&icon))).child(browse))
-                .child(h_flex()
+                .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).items_center().gap_2().child(div().flex_1().min_w_0().child(crate::text_menu::input(&icon))).child(browse))
+                .child(h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
                     .w_full()
                     .pt_1()
                     .items_center()
@@ -233,7 +233,7 @@ fn pick_icon(input: Entity<InputState>, window: &Window, cx: &mut App) {
 
 pub(crate) fn controls(index: usize, command: QuickCommand, p: &crate::theme::Palette) -> impl IntoElement {
     use crate::settings_view::button;
-    h_flex().gap_2()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse()).gap_2()
         .child(button(("edit-quick-command", index), p, tx("Düzenle", "Edit"), move |window, cx| edit(Some(index), window, cx)))
         .child(button(("remove-quick-command", index), p, tx("Kaldır", "Remove"), move |_, cx| {
             settings::update(cx, |s| {
@@ -303,3 +303,5 @@ mod tests {
         assert_eq!(restored.menu_label(), "My tool");
     }
 }
+
+use gpui_kit::prelude::FluentBuilder as _;

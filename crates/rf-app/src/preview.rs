@@ -1387,13 +1387,13 @@ fn render_extra_sized(p: &Palette, x: &Extra, tall: bool) -> AnyElement {
 }
 
 fn prop_row(p: &Palette, k: &'static str, v: String) -> impl IntoElement {
-    h_flex()
+    h_flex().when(crate::i18n::arabic_ui(), |d| d.flex_row_reverse())
         .w_full()
         .gap_2()
         .items_start()
         .text_xs()
-        .child(div().w(px(92.)).flex_shrink_0().text_color(p.text_secondary).child(k))
-        .child(div().flex_1().min_w_0().overflow_hidden().child(v))
+        .child(div().w(px(92.)).flex_shrink_0().text_color(p.text_secondary).when(crate::i18n::arabic_ui(), |d| d.text_right()).child(k))
+        .child(div().flex_1().min_w_0().overflow_hidden().when(crate::i18n::arabic_ui(), |d| d.text_right()).child(v))
 }
 
 /// The height of the bar over the pane while two files are selected (issue 1915).
@@ -1635,6 +1635,7 @@ impl Preview {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when(crate::i18n::arabic_ui(), |d| d.w_full().text_right())
                     .child(crate::rtl::display_text(&e.name)),
             );
 
@@ -1737,7 +1738,7 @@ impl Preview {
 /// below one unit is its count of bytes already, and it is said once: "14 bayt", not "14 bayt (14 bayt)".
 pub(crate) fn size_and_bytes(n: u64) -> String {
     let short = format::size(n);
-    if short.starts_with(&format!("{n} ")) { short } else { format!("{short} ({} {})", group(n), t!("bayt")) }
+    if crate::i18n::arabic_ui() || short.starts_with(&format!("{n} ")) { short } else { format!("{short} ({} {})", group(n), t!("bayt")) }
 }
 
 /// 1234567 → "1.234.567"
