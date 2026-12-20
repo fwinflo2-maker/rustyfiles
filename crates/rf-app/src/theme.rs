@@ -46,6 +46,12 @@ fn hex(c: u32) -> Hsla {
     rgb(c).into()
 }
 
+/// Relative luminance for text contrast, after blending the background.
+pub(crate) fn luminance(c: Rgba) -> f32 {
+    let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
 /// `c` moved `t` (0..=1) of the way to `to`, channel by channel (0xRRGGBB).
 #[cfg(target_os = "linux")]
 fn mix_rgb(c: u32, to: u32, t: f32) -> u32 {
@@ -697,11 +703,8 @@ mod tests {
 
     #[test]
     fn colored_dialog_buttons_show_hover_and_keep_text_contrast() {
+        use super::luminance;
         use gpui_kit::Rgba;
-        let luminance = |c: Rgba| {
-            let linear = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        };
         let contrast = |a: Rgba, b: Rgba| {
             let (a, b) = (luminance(a), luminance(b));
             (a.max(b) + 0.05) / (a.min(b) + 0.05)

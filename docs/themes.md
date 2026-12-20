@@ -79,6 +79,42 @@ choose Settings › Appearance › Background material › Solid to see a theme'
 A ready example: [`docs/themes/Solarized`](themes/Solarized/theme.toml) holds Solarized Dark and Light. Copy the
 `Solarized` folder into the themes folder and pick it.
 
+### Recent changes heatmap
+
+Turn on **Recent changes heatmap** in Settings. Add either or both tables below to
+`theme.toml`. Each replaces the file-age gradient for that mode only. A theme can
+contain just a heatmap.
+
+```toml
+[dark.heatmap]
+0m = "#FF875F"
+1h = "#F9C74F"
+1d = "#43AA8B"
+1w = "#5779C8"
+1y = "#8892A680"
+
+[light.heatmap]
+0m = "#FFB4A2"
+1d = "#FFE29A"
+7d = "#A8DADC"
+90d = "#C9C9E0"
+```
+
+Use non-negative whole numbers with `m` (minutes), `h` (hours), `d` (days), `w` (weeks)
+or `y` (365 days). Age starts at the later of creation and last modification.
+Colours and opacity blend on the same logarithmic time scale as the built-in gradient.
+Ages outside the range keep the nearest colour.
+
+Rustyfiles ignores invalid entries and uses the built-in gradient when a table is
+missing or has fewer than two distinct valid ages. For example, `24h` and `1d` count
+as one age.
+
+The **Age column** in Details uses the colours directly and picks black or white badge text.
+Rows and tiles use the same colours as a light tint. An optional alpha byte (`#RRGGBBAA`)
+scales the usual opacity, including on glass. To fade out the colour for files a year
+old or older, end the table with `1y = "#8892A600"`. The age text stays visible.
+After editing the active theme, switch away and back to reload it.
+
 ## Complete themes in the Add-ons store
 
 The store accepts a single palette as before. For a bundle, point the same
