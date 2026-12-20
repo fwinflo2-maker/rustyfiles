@@ -284,6 +284,17 @@ rustyfiles, and devices Windows lists under This PC (phones over USB or Phone Li
 Devices on the Home page. Cloud folders Windows knows (OneDrive, Proton Drive, Dropbox, MEGA and
 others) are in the sidebar.
 
+**Import pinned folders.** Use the menu on **Pinned** or open **Settings → Appearance**
+and find the sidebar controls. Review Explorer Quick Access pins on Windows, or choose
+folders manually from Finder on Mac. The Mac picker cannot recover Favorites membership
+or the order shown in Finder. You can also choose a folder manually on Windows.
+
+**Append** keeps current shortcuts in place. **Replace** keeps only the selected folders
+after you review the removals. Both leave the folders and system favorites alone. Incoming
+folders sort by full path unless you enable **Preserve source order**, which uses Explorer's
+recorded order or the order returned by the picker. This is a one-time import. Unavailable
+locations, links and network paths can prevent replacement. Choose local folders to retry.
+
 **Files.** Undo and redo for renames, copies, moves, deleting to the Recycle Bin and folder
 flattening. Bulk rename. Duplicate, copy or move to the other pane, and paste copied text or a
 picture as a new file. Compare the two panes' folders (<kbd>Shift</kbd>+<kbd>F2</kbd>): what the other
