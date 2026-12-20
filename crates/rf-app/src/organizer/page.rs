@@ -142,6 +142,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if let Some(pr) = &problem {
         out.push(problem_card(p, pr, blocked));
     }
+    out.push(section(p, t!("Klasörler")));
     out.push(card(
         p,
         L::Zap,

@@ -1902,6 +1902,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         Some(Ok(m)) => m.clone(),
     };
     let auto = cx.global::<crate::settings::Settings>().addons_auto_update;
+    out.push(crate::settings_view::section(p, t!("Güncellemeler")));
     out.push(card(
         p,
         L::RefreshCw,
@@ -1935,6 +1936,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if let Some(e) = refresh_error {
         out.push(notice(p, L::CircleAlert, t!("Eklenti listesi okunamadı"), Some(&e), None));
     }
+    crate::settings_view::note_group(Some(t!("Eklentiler")));
     out.push(heading(p, t!("Eklentiler"), (!manifest.addons.is_empty()).then(|| manifest.addons.len().to_string())));
     if manifest.addons.is_empty() {
         out.push(notice(p, L::Package, t!("Şu an kurulabilecek bir eklenti yok."), Some(t!("Yeni eklentiler çıkınca burada görünür.")), None));
@@ -1997,6 +1999,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         out.push(v_flex().w_full().gap_2().children(rows).into_any_element());
     }
     let cols = columns(cx);
+    crate::settings_view::note_group(Some(t!("Temalar")));
     out.extend(themes_section(p, cols, cx));
     let _ = v_flex;
     out

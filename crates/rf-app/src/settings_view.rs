@@ -138,6 +138,7 @@ struct Found {
     title: String,
     desc: Option<String>,
     sub: Sub,
+    group: Option<String>,
     /// The expander it is inside (opened when the result is picked).
     expander: Option<&'static str>,
 }
@@ -145,6 +146,7 @@ struct Found {
 thread_local! {
     /// Some while the pages are being built to list their settings (see [`collect`]).
     static COLLECT: std::cell::RefCell<Option<Vec<Found>>> = const { std::cell::RefCell::new(None) };
+    static COLLECT_GROUP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static COLLECT_AT: std::cell::Cell<(Sub, Option<&'static str>)> = const { std::cell::Cell::new((Sub::GeneralLanguage, None)) };
 }
 
@@ -374,7 +376,7 @@ fn note_setting(title: &str, desc: Option<&str>) {
     COLLECT.with(|c| {
         if let Some(list) = c.borrow_mut().as_mut() {
             let (sub, expander) = COLLECT_AT.with(|a| a.get());
-            list.push(Found { title: title.to_string(), desc: desc.map(str::to_string), sub, expander });
+            list.push(Found { title: title.to_string(), desc: desc.map(str::to_string), sub, group: COLLECT_GROUP.with(|g| g.borrow().clone()), expander });
         }
     });
 }
@@ -429,7 +431,9 @@ fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
             let info = nav::info(f.sub);
             let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
             let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
-            let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
+            let group = f.group.as_deref().unwrap_or("");
+            let group_english = crate::i18n::english_of(group).unwrap_or("");
+            let text = rf_core::entry::fold_case(&format!("{group} {group_english} {} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
             !words.is_empty() && words.iter().all(|w| text.contains(w.as_str()))
         })
         // (a setting drawn twice on a page is one result)
@@ -479,8 +483,15 @@ pub(crate) fn part_at(len: usize, sub: Sub) {
 }
 
 /// The rows made from here on are noted by the search under `sub` (a row made before it is put into its page's list).
+pub(crate) fn note_group(group: Option<&str>) {
+    if collecting() {
+        COLLECT_GROUP.with(|value| *value.borrow_mut() = group.map(str::to_owned));
+    }
+}
+
 pub(crate) fn note_as(sub: Sub) {
     if collecting() {
+        note_group(Some(crate::i18n::t(nav::info(sub).shown_name())));
         COLLECT_AT.with(|a| a.set((sub, None)));
     }
 }
@@ -1209,6 +1220,7 @@ fn toolbar_icon_of(key: &str) -> L {
 }
 
 pub(crate) fn section(p: &Palette, title: &str) -> AnyElement {
+    note_group(Some(title));
     // (the sub-page's own title says it already)
     if CURRENT_PART.with(|c| c.get()).is_some_and(|sub| heading_repeats(title, crate::i18n::t(nav::info(sub).shown_name()))) {
         return div().into_any_element();
@@ -1353,12 +1365,22 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         match at.sub {
             // a category: the cards of its sub-pages
             None => {
-                let mut cards: Vec<AnyElement> = nav::subs(at.cat).into_iter().enumerate().map(|(i, info)| sub_card(p, i, info)).collect();
-                // "How rustyfiles runs" stands above General's sub-pages: the choice people ask about most (`run_mode`)
-                if at.cat == nav::Cat::General {
-                    cards.insert(0, run_mode_card(p, &s));
-                    cards.insert(1, launch_window_card(p, &s));
-                    cards.insert(2, reuse_window_card(p, &s));
+                let mut cards = Vec::new();
+                for &(heading, pages) in nav::groups(at.cat) {
+                    if !heading.is_empty() {
+                        cards.push(section(p, crate::i18n::t(heading)));
+                    }
+                    if at.cat == Cat::General && pages.contains(&Sub::GeneralStartup) {
+                        cards.push(run_mode_card(p, &s));
+                        cards.push(launch_window_card(p, &s));
+                        cards.push(reuse_window_card(p, &s));
+                    }
+                    for &sub in pages {
+                        let info = nav::info(sub);
+                        if info.ready {
+                            cards.push(sub_card(p, cards.len(), info));
+                        }
+                    }
                 }
                 (cat_name.to_string(), cards)
             }
@@ -1386,7 +1408,10 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         }
         for (i, f) in found.into_iter().enumerate() {
             let (sub, key, target, query_now) = (f.sub, f.expander, f.title.clone(), query.clone());
-            let page_label = path_text(sub);
+            let page_label = match f.group.as_deref() {
+                Some(group) if group != crate::i18n::t(nav::info(sub).shown_name()) => format!("{} › {group}", path_text(sub)),
+                _ => path_text(sub),
+            };
             rows.push(
                 shell(p)
                     .id(("set-found", i))
@@ -1810,6 +1835,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("quick-search", p, s.quick_search, |s, v| s.quick_search = v),
         ),
         // (named: the page has two shortcut rows, and both read "Shortcut"; a reader took the second for a duplicate of the first)
+        section(p, t!("Kısayollar")),
         card(p, L::Keyboard, t!("HyperSearch kısayolu"), Some(keys_desc), pill),
         card(
             p,
@@ -1824,6 +1850,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
                 |s, v| s.quick_search_file_limit = v,
             ),
         ),
+        section(p, t!("Arama")),
         card(
             p,
             L::Globe,
@@ -1857,6 +1884,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             Some(t!("Kapalıyken HyperSearch bir şey yazılana kadar boş açılır")),
             sw("qs-recent", p, s.quick_search_recent, |s, v| s.quick_search_recent = v),
         ),
+        section(p, t!("Cihazlar")),
         card(
             p,
             L::Usb,
@@ -2161,6 +2189,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let pages = s.startup_pages.clone();
     let pp = *p;
     part_at(v.len(), Sub::GeneralStartup);
+    v.push(section(p, t!("Başlangıç")));
     v.push(expander(
         "startup",
         p,
@@ -2217,6 +2246,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("tips", p, !s.tips_off, |s, v| s.tips_off = !v),
     ));
     part_at(v.len(), Sub::Tabs);
+    v.push(section(p, t!("Başlangıç")));
     v.push(card(
         p,
         L::Plus,
@@ -2258,6 +2288,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }),
         ));
     }
+    v.push(section(p, t!("Davranış")));
     v.push(card(
         p,
         L::X,
@@ -2295,6 +2326,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v),
     ));
     part_at(v.len(), Sub::Tabs);
+    v.push(section(p, t!("Görünüm")));
     v.push(card(
         p,
         L::X,
@@ -2316,6 +2348,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("İmleci ekranın en üstüne atıp sekmeye tıklayabilirsiniz. Kapalıyken sekmelerin üstündeki şerit pencereyi tutup çekmek için kalır.")),
         sw("tabs-reach-top", p, s.tabs_reach_top, |s, v| s.tabs_reach_top = v),
     ));
+    v.push(section(p, t!("Kısayollar")));
     v.push(card(
         p,
         L::TextCursorInput,
@@ -2339,6 +2372,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("ctrl-9-last-tab", p, s.ctrl_9_last_tab, |s, v| s.ctrl_9_last_tab = v),
         ));
     }
+    v.push(section(p, t!("Pencere")));
     v.push(card(
         p,
         L::Settings,
@@ -2389,6 +2423,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("reveal-single", p, s.reveal_single_pane, |s, v| s.reveal_single_pane = v),
         ));
     }
+    v.push(section(p, t!("Düzen")));
     v.push(card(
         p,
         L::FolderOpen,
@@ -2435,6 +2470,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(section(p, t!("Sağ tık menüsü")));
     let m = s.menu.clone();
     let pp = *p;
+    v.push(section(p, t!("Davranış")));
     v.push(expander(
         "ctx",
         p,
@@ -2535,6 +2571,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     ));
     v.push(hidden_commands_card(p, s));
+    v.push(section(p, t!("Windows ile bütünleşme")));
     v.push(card(
         p,
         L::Menu,
@@ -2570,6 +2607,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(card(p, L::ChevronsUpDown, t!("Akıcı kaydırma"), None, sw("smooth", p, s.smooth_scroll, |s, v| s.smooth_scroll = v)));
     // HyperMouse: the pointer's motion blur and shake to find, both drawn by the `--cursor-blur` helper (cursor_blur)
     part_at(v.len(), Sub::HyperMouse);
+    v.push(section(p, t!("Görünüm")));
     v.push(cursor_blur_card(p, s, cx));
     v.push(card(
         p,
@@ -2586,6 +2624,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Tab ve Shift+Tab sırayla sekme çubuğuna (Sol/Sağ sekme seçer, Enter getirir), kenar çubuğuna (klasör ağacı ya da yerler; oklar gezinir, Enter açar), sol ve sağ panele geçer. Odaklanan yer bir çerçeveyle gösterilir.")),
         sw("tab-focus-cycle", p, s.tab_focus_cycle, |s, v| s.tab_focus_cycle = v),
     ));
+    v.push(section(p, t!("Ekran görüntüleri")));
     v.extend(crate::snip::settings_cards(p, s));
     // the season's decorations (seasonal.rs): the switch is always here; what it says follows the season an update turned on
     part_at(v.len(), Sub::GeneralSeasonal);
@@ -4534,6 +4573,7 @@ enum AppearanceGroup {
 /// evaluated before the row's card in each `(group, card)` pair, so the card notes itself in the right place.)
 fn ag(g: AppearanceGroup) -> AppearanceGroup {
     note_as(g.sub());
+    note_group(Some(g.title()));
     g
 }
 
@@ -4797,6 +4837,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("hide-shortcut-ext", p, s.hide_shortcut_extensions, |s, v| s.hide_shortcut_extensions = v),
         ));
     }
+    v.push(section(p, t!("Simge")));
     v.push(card(
         p,
         L::Link,
@@ -4853,6 +4894,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Google Drive, OneDrive, TortoiseGit gibi programların Gezgin'de simgelerin köşesine koyduğu durum işaretleri.")),
         sw("overlays", p, s.show_overlays, |s, v| s.show_overlays = v),
     ));
+    v.push(section(p, t!("Seçim")));
     v.push(card(p, L::SquareCheck, t!("Seçerken onay kutularını göster"), None, sw("checkboxes", p, s.show_checkboxes, |s, v| s.show_checkboxes = v)));
     // (Total Commander's ".." row, off by default)
     v.push(card(
@@ -4879,6 +4921,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     ));
     v.push(card(p, L::SquarePlus, t!("Klasörleri yeni sekmede aç"), None, sw("dir-newtab", p, s.open_folders_in_new_tab, |s, v| s.open_folders_in_new_tab = v)));
+    v.push(section(p, t!("Pano geçmişi")));
     v.push(card(
         p,
         L::ClipboardPaste,
@@ -4893,6 +4936,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     ));
     part_at(v.len(), Sub::FilesDelete);
+    v.push(section(p, t!("Silme")));
     v.push(card(
         p,
         L::Trash,
@@ -4917,6 +4961,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kapalıyken Delete de kalıcı olarak siler, Shift+Delete gibi")),
         sw("delete-to-bin", p, s.delete_to_bin, |s, v| s.delete_to_bin = v),
     ));
+    v.push(section(p, t!("Yeniden adlandırma")));
     v.push(card(p, L::TriangleAlert, t!("Uzantı değişince uyar"), None, sw("ext-warn", p, s.warn_extension_change, |s, v| s.warn_extension_change = v)));
     v.push(card(
         p,
@@ -4940,6 +4985,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("rename-new-item", p, s.rename_new_item, |s, v| s.rename_new_item = v),
     ));
     part_at(v.len(), Sub::FilesBehaviour);
+    v.push(section(p, t!("Seçim")));
     v.push(card(p, L::MousePointer, t!("Üzerine gelince seç"), None, sw("hover-sel", p, s.select_on_hover, |s, v| s.select_on_hover = v)));
     v.push(card(
         p,
@@ -4967,6 +5013,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         _ => t!("Adı o harflerle başlayan öğeyi seçer"),
     };
     let now = typing(s);
+    v.push(section(p, t!("Kısayollar")));
     v.push(card(
         p,
         L::ListFilter,
@@ -5035,6 +5082,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("details-name-only", p, s.details_name_only, |s, v| s.details_name_only = v),
     ));
     v.push(card(p, L::FolderUp, t!("Yukarı çıkınca önceki klasörü seç"), None, sw("prev-sel", p, s.select_previous_on_up, |s, v| s.select_previous_on_up = v)));
+    v.push(section(p, t!("Adres çubuğu")));
     v.push(card(
         p,
         L::SquareTerminal,
@@ -5050,6 +5098,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("addr-real", p, s.address_real_names, |s, v| s.address_real_names = v),
     ));
     part_at(v.len(), Sub::FilesArchives);
+    v.push(section(p, t!("Dosyalar")));
     v.push(card(
         p,
         L::FileArchive,
@@ -5133,6 +5182,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             dropdown("quick-extract", p, s.quick_extract, options, |s, v| s.quick_extract = v),
         ));
     }
+    v.push(section(p, t!("Klasörler")));
     v.push(card(
         p,
         L::FolderOutput,
@@ -5191,6 +5241,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             .detach();
         }
     }
+    v.push(section(p, t!("Dosya arama ve dizin")));
     v.push(card(
         p,
         L::Zap,
@@ -5281,6 +5332,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("sizes-everything", p, s.folder_sizes_everything, |s, v| s.folder_sizes_everything = v),
     ));
     // issue 1378
+    v.push(section(p, t!("Kopyalama ve taşıma")));
     v.push(card(
         p,
         L::Copy,
@@ -5436,8 +5488,10 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
 fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let capturing = crate::keymap_editor::capturing(cx);
     let entries = crate::command_palette::shortcut_entries();
+    note_group(Some(t!("Klavye kısayolları")));
     let grid = shortcut_grid(p, entries, capturing.as_deref(), &|a| crate::keymap_editor::custom_keys(a, cx));
     vec![
+        section(p, t!("Komut paleti")),
         card(
             p,
             L::Clock,
@@ -5445,6 +5499,7 @@ fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Yazdıkça daha önce gidilen klasörler komutlarla birlikte listelenir. Ctrl+P her zaman yalnızca geçmiş klasörlerde arar.")),
             sw("palette-folders", p, s.palette_folder_history, |s, v| s.palette_folder_history = v),
         ),
+        section(p, t!("Klavye kısayolları")),
         shell(p)
             .child(card_body(
                 p,
@@ -5638,8 +5693,10 @@ fn dev(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .child(button("ide-reset", p, t!("Otomatik"), |_, cx| settings::update(cx, |s| s.ide_path.clear())))
                 .into_any_element(),
         ),
+        section(p, t!("Terminal")),
         terminal_card(p, s, cx),
         text_editor_card(p, s, &editors, cx),
+        section(p, "Git"),
         card(
             p,
             L::GitCompare,
@@ -6093,6 +6150,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // Opening a picture with a double click: the system's photo viewer was opening instead, and the arrows of the preview window
     // are how a folder of pictures gets flipped through (asked for)
     let po = s.look_pictures_open;
+    v.push(section(p, t!("Dosya türleri")));
     v.push(card(
         p,
         L::Image,
@@ -6191,6 +6249,7 @@ fn look(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // text font and size
     let font_label = if l.look_text_font.is_empty() { t!("Varsayılan").to_string() } else { l.look_text_font.clone() };
     let cur_font = l.look_text_font.clone();
+    v.push(section(p, t!("Yazı")));
     v.push(card(
         p,
         L::Type,
@@ -6384,6 +6443,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     });
     let mut out: Vec<AnyElement> = Vec::new();
     part_at(out.len(), Sub::GeneralBackup);
+    out.push(section(p, t!("Ayar dosyası")));
     out.extend(vec![
         link_row(p, "export", L::Upload, t!("Ayarları dışa aktar"), None, |window, cx| pick_into(window, cx, t!("Ayarları dışa aktar"), PickTarget::Export)),
         link_row(p, "import", L::Download, t!("Ayarları içe aktar"), None, |window, cx| pick_into(window, cx, t!("Ayarları içe aktar"), PickTarget::Import)),
@@ -6394,8 +6454,10 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }
         }),
     ]);
+    out.push(section(p, t!("Varsayılan")));
     out.push(reset_all_card(p));
     part_at(out.len(), Sub::GeneralStartup);
+    out.push(section(p, t!("Arka plan")));
     out.extend(vec![
         // (also at the top of General's own page, above its sub-pages; here the search finds it)
         run_mode_card(p, s),
@@ -6433,6 +6495,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     ]);
     part_at(out.len(), Sub::GeneralOps);
+    out.push(section(p, t!("Bildirimler")));
     out.extend(vec![
         card(
             p,
@@ -6481,6 +6544,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     ]);
     part_at(out.len(), Sub::FilesCopy);
+    out.push(section(p, t!("Kopyalama ve taşıma")));
     out.extend(vec![
         card(
             p,
@@ -6568,6 +6632,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             .into_any_element(),
     ]);
     part_at(out.len(), Sub::Integration);
+    out.push(section(p, t!("Dosya yöneticisi")));
     out.extend(vec![
         card(
             p,
@@ -6630,6 +6695,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // (not in the Store edition: Winlogon would have to start the guard from the package's folder, which changes with every Store
     // update, and a sign-in whose shell is gone falls back to Explorer only through that same guard)
     if let Some(guard) = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)).filter(|_| !rf_win::package::is_packaged()) {
+        out.push(section(p, t!("Windows ile bütünleşme")));
         let on = rf_win::shell_switch::is_on(&guard);
         out.push(card(
             p,
@@ -6676,6 +6742,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     part_at(out.len(), Sub::Integration);
     // other apps' Open / Save / folder dialogs show rustyfiles (needs rustyfiles_dialog.dll)
     // (issue 4165: Smart App Control blocks the unsigned dialog DLL inside browsers, so the card says so while it is on)
+    out.push(section(p, t!("Aç / Kaydet pencereleri")));
     let dialogs_desc: String = {
         let base = if has_dll {
             t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri rustyfiles ile açılır. Pencereye kendi seçeneklerini ekleyen uygulamalarda Windows'un penceresi açılır. Açık uygulamalarda, yeniden başlatınca geçerli olur.")
@@ -6829,6 +6896,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ),
     ]);
     part_at(out.len(), Sub::Diagnostics);
+    out.push(section(p, t!("Günlük dosyası")));
     out.extend([
         card(
             p,
@@ -7046,6 +7114,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let pp = *p;
     let s = cx.global::<Settings>().clone();
     // the Store edition is updated by the Store: the switches for our own updates have nothing to switch there
+    note_group(Some(t!("Güncellemeler")));
     let own_updates: Vec<AnyElement> = if rf_win::package::is_packaged() {
         Vec::new()
     } else {
@@ -7072,6 +7141,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     };
     let mut v = vec![
         about_wordmark(p),
+        section(p, t!("Sürüm")),
         card(
             p,
             L::FolderOpen,
@@ -7079,6 +7149,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             Some(&version),
             button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("rustyfiles {ver}")))),
         ),
+        section(p, t!("Güncellemeler")),
         update_card(p, &s),
         section(p, "GitHub"),
         link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some(t!("rustyfiles işinize yarıyorsa başkalarının da bulmasına yardım eder.")), |_, _| open_url(REPO_URL)),
@@ -7602,7 +7673,7 @@ mod search_tests {
 
     #[test]
     fn settings_are_found_by_every_word_of_the_query() {
-        let f = |title: &str, desc: Option<&str>, sub: Sub| Found { title: title.into(), desc: desc.map(str::to_string), sub, expander: None };
+        let f = |title: &str, desc: Option<&str>, sub: Sub| Found { title: title.into(), desc: desc.map(str::to_string), sub, group: None, expander: None };
         let all = vec![
             f("Arşivleri klasör gibi aç", Some("ZIP, 7z ve tar dosyaları"), Sub::FilesArchives),
             f("Önizleme paneli", None, Sub::FilesPreview),
@@ -7626,7 +7697,7 @@ mod search_tests {
         for (title, _) in super::SEARCH_WORDS {
             assert!(crate::i18n_en::EN.iter().any(|(tr, _)| tr == title), "no setting is called {title:?} any more");
         }
-        let f = |title: &str| Found { title: title.into(), desc: None, sub: Sub::AppearanceTheme, expander: None };
+        let f = |title: &str| Found { title: title.into(), desc: None, sub: Sub::AppearanceTheme, group: None, expander: None };
         let all = vec![f("Düz arka plan"), f("Simge büyütme"), f("Klasör boyutlarını hesapla"), f("Önizleme paneli")];
         let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
         assert_eq!(titles("transparent"), vec!["Düz arka plan"]);
@@ -7639,7 +7710,7 @@ mod search_tests {
     /// spell that name ("HyperMouse" found nothing), and by the page's blurb words too.
     #[test]
     fn settings_are_found_by_the_name_of_their_page() {
-        let f = |title: &str, sub: Sub| Found { title: title.into(), desc: None, sub, expander: None };
+        let f = |title: &str, sub: Sub| Found { title: title.into(), desc: None, sub, group: None, expander: None };
         let all = vec![f("İmleç hareket bulanıklığı", Sub::HyperMouse), f("Sallayınca imleci büyüt", Sub::HyperMouse), f("Akıcı kaydırma", Sub::Scrolling), f("Kısayollar", Sub::Shortcuts)];
         let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
         assert_eq!(titles("HyperMouse"), vec!["İmleç hareket bulanıklığı", "Sallayınca imleci büyüt"]);
@@ -7661,7 +7732,7 @@ mod search_tests {
         let both: &[&str] = &["klasöre taşı", "move to a folder", "move"];
         for (lang, queries) in [(crate::i18n::Lang::Tr, both), (crate::i18n::Lang::En, &both[1..])] {
             crate::i18n::set(lang);
-            let entry = Found { title: crate::t!("Klasöre taşı").into(), desc: None, sub: Sub::ContextMenu, expander: Some("ctx") };
+            let entry = Found { title: crate::t!("Klasöre taşı").into(), desc: None, sub: Sub::ContextMenu, group: None, expander: Some("ctx") };
             for &q in queries {
                 assert_eq!(matching(vec![entry.clone()], q).len(), 1, "query {q:?} missed in {lang:?}");
             }
@@ -7677,6 +7748,7 @@ mod search_tests {
                 title: crate::t!("Kenar çubuğu simge şeridi").into(),
                 desc: Some(crate::t!("Açıkken kenar çubuğu dar bir simge şeridine dönüşür ve üstüne gelince açılır. Kenarını sürükleyerek de değiştirebilirsiniz.").into()),
                 sub: Sub::AppearanceSidebar,
+                group: None,
                 expander: None,
             };
             for q in ["rail", "sidebar", "icon rail"] {
@@ -7692,6 +7764,22 @@ mod search_tests {
         COLLECT_AT.with(|a| a.set((Sub::DockGeneral, None)));
         let _ = crate::dock_page::page(p, s, None, None, None);
         COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
+    }
+
+    #[test]
+    fn dock_settings_are_searchable_by_their_internal_section() {
+        crate::dock_page::while_turkish(|| {
+            let settings = Settings { dock_enabled: true, ..Default::default() };
+            let found = noted_on_the_dock_page(&settings, &Palette::light());
+            for (query, group, expected) in [
+                ("window previews", "Pencere önizlemeleri", 7),
+                ("clipboard history", "Pano geçmişi", 3),
+                ("auto-hide", "Otomatik gizleme", 7),
+            ] {
+                let matches = matching(found.clone(), query);
+                assert_eq!(matches.iter().filter(|row| row.group.as_deref() == Some(group)).count(), expected);
+            }
+        });
     }
 
     #[test]
@@ -7734,11 +7822,11 @@ mod search_tests {
                     let noted = noted_on_the_dock_page(&s, &p);
                     let entries = crate::dock_page::entries();
                     // (the weather-from-position card stands right after the weather city's row, inside the page, and notes its texts too)
-                    // (and the card of the right island's own buttons, at the end of the right island's section: one more)
+                    // (and the card of the right island's own buttons, in the system tray group: one more)
                     // (and the card of what our control centre shows, right under that switch: one more)
                     let extra = crate::dock::weather_card::cards(&p, &s).len() + 2;
                     assert_eq!(noted.len(), entries.len() + extra, "one card per entry, none dropped and none twice");
-                    assert_eq!(noted.last().map(|f| f.title.as_str()), Some("Durum simgeleri"), "the buttons' card closes the page");
+                    assert!(noted.iter().any(|f| f.title == "Durum simgeleri" && f.group.as_deref() == Some("Sistem tepsisi")), "the buttons card belongs to the system tray group");
                     for e in &entries {
                         // searched by its own title, and by a word of its description, it is found and opens the Dock page
                         let hits = matching(noted.clone(), e.title);
@@ -7768,6 +7856,21 @@ mod desktop_page_tests {
         COLLECT_AT.with(|a| a.set((Sub::Desktop, None)));
         let _ = crate::desktop_page::page(p, s);
         COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default()
+    }
+
+    #[test]
+    fn desktop_settings_are_searchable_by_the_visible_icons_heading() {
+        crate::dock_page::while_turkish(|| {
+            let settings = Settings::default();
+            let found = noted_on_the_desktop_page(&settings, &Palette::light());
+            let icons: std::collections::HashSet<_> = found.iter()
+                .filter(|row| row.group.as_deref() == Some("SİMGELER"))
+                .map(|row| row.title.as_str()).collect();
+            assert!(!icons.is_empty());
+            let hits = matching(found.clone(), "icons");
+            assert!(icons.iter().all(|title| hits.iter().any(|hit| hit.title == *title)));
+            assert!(found.iter().all(|row| row.group.is_some()));
+        });
     }
 
     #[test]

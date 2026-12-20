@@ -196,6 +196,52 @@ pub fn subs(cat: Cat) -> Vec<&'static SubInfo> {
     SUBS.iter().filter(|i| i.cat == cat && i.ready && on_this_system(i.sub)).collect()
 }
 
+/// Ordered groups on each category's landing page. Sub-page identities stay stable for search and deep links.
+pub fn groups(cat: Cat) -> &'static [(&'static str, &'static [Sub])] {
+    use Sub::*;
+    match cat {
+        Cat::General => &[
+            ("Başlangıç", &[GeneralStartup]),
+            ("Dil ve bölge", &[GeneralLanguage]),
+            ("İşlemler", &[GeneralOps]),
+            ("Görünüm", &[GeneralSeasonal]),
+            ("Ayarları yedekle", &[GeneralBackup]),
+        ],
+        Cat::Appearance => &[
+            ("Tema ve renkler", &[AppearanceTheme, AppearanceWindow]),
+            ("Düzen", &[AppearanceBars, AppearanceSidebar, AppearanceHome]),
+        ],
+        Cat::Tabs => &[("Düzen", &[Tabs, TwinPane])],
+        Cat::Files => &[
+            ("Görünüm", &[FilesView, FilesLayout, FilesPreview]),
+            ("Davranış", &[FilesBehaviour, FileTypes]),
+            ("İşlemler", &[FilesCopy, FilesDelete, FilesArchives]),
+            ("Dosyalar", &[Tags, Aliases, FilesSizes]),
+        ],
+        Cat::ContextMenu => &[("", &[ContextMenu])],
+        Cat::Input => &[
+            ("Kısayollar", &[Shortcuts]),
+            ("Kaydırma ve fare", &[Scrolling, HyperMouse]),
+        ],
+        Cat::Search => &[("", &[FileSearch, HyperSearch])],
+        Cat::Shell => &[
+            ("Windows ile bütünleşme", &[Integration, Desktop]),
+            ("Dock", &[DockGeneral, DockLeft, DockMiddle, DockRight]),
+        ],
+        Cat::Look => &[("", &[LookWindow, LookContent, LookTypes])],
+        Cat::Addons => &[
+            ("Eklenti mağazası", &[Addons]),
+            ("İşlemler", &[Ferry, Organizer]),
+        ],
+        Cat::Advanced => &[
+            ("Performans", &[Performance, Speed]),
+            ("Tanılama", &[Diagnostics]),
+            ("Geliştirici", &[Developer, Admin]),
+        ],
+        Cat::About => &[("", &[About])],
+    }
+}
+
 /// Where Settings stands: a category, and in it a sub-page or (`None`) the category's list of cards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
@@ -341,6 +387,19 @@ pub fn arg_of(sub: Sub) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn category_groups_cover_every_ready_page_exactly_once() {
+        for (cat, _, _) in CATS {
+            let mut expected: std::collections::HashSet<_> = subs(cat).into_iter().map(|page| page.sub).collect();
+            for (_, pages) in groups(cat) {
+                for &page in *pages {
+                    assert!(expected.remove(&page), "{page:?} is duplicated or does not belong to {cat:?}");
+                }
+            }
+            assert!(expected.is_empty(), "{cat:?} is missing {expected:?}");
+        }
+    }
 
     #[test]
     fn every_sub_page_is_in_exactly_one_category() {

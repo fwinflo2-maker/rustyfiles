@@ -1143,6 +1143,41 @@ pub(crate) fn opacity_slider(p: &Palette, s: &Settings, cx: &mut App) -> AnyElem
 /// The page: the intro, then the sections. A control that needs the dock is drawn dimmed and inert, with a line that says why;
 /// it is never left out, so it is found by the search and the user sees where it is. `size_slider` is the size row's slider, built by
 /// the caller (it needs the app's focus handles); without one the row shows the value.
+fn setting_group(section: Section, field: &str) -> (u8, &'static str) {
+    match section {
+        Section::General => match field {
+            "dock_enabled" | "shell_taskbar_fully_hidden" | "dock_show_desktop" | "dock_gap_menu" | "dock_hypertask" => (0, "Davranış"),
+            "dock_position" | "dock_size" | "dock_side_tall" | "dock_all_monitors" | "dock_pins_left"
+            | "dock_apps_left" | "dock_left_centre" | "dock_left_centre_space" => (1, "Düzen"),
+            "dock_reserve" | "dock_autohide" | "dock_autohide_windows" | "dock_autohide_delay" | "dock_autohide_slide"
+            | "dock_reveal_delay" | "dock_fullscreen_ignored_apps" => (2, "Otomatik gizleme"),
+            "dock_minimize_flight" | "dock_magnify" | "dock_lively" | "dock_start_grow" => (4, "Animasyonlar"),
+            "dock_tray_compact" | "dock_tray_two_rows" | "dock_tray_all_icons" => (5, "Sistem tepsisi"),
+            "dock_scroll_volume" | "dock_scroll_volume_overall" => (6, "Ses"),
+            "dock_switcher_hover_selects" | "dock_switcher_glass" | "dock_preview_size" => (7, "Pencere önizlemeleri"),
+            "dock_performance" => (8, "Performans"),
+            _ => (3, "Görünüm"),
+        },
+        Section::Left => match field {
+            "dock_search" | "dock_search_hypersearch" | "dock_win_search" => (1, "Arama"),
+            "shell_clip_panel" | "shell_clip_preview_expanded" | "shell_clip_at_pointer" => (2, "Pano geçmişi"),
+            "dock_weather_city" => (3, "Hava durumu"),
+            _ => (0, "Başlat"),
+        },
+        Section::Middle => match field {
+            "dock_hover_previews" | "dock_preview_middle_close" | "dock_window_titles" | "dock_window_title_size" => (1, "Pencere önizlemeleri"),
+            "dock_thin_when_maximized" | "dock_keep_thin_on_hover" | "dock_compact_when_thin" => (2, "Düzen"),
+            _ => (0, "Uygulamalar"),
+        },
+        Section::Right => match field {
+            "dock_volume_preview_sound" | "dock_volume_mixer" | "dock_volume_right_click_menu" => (1, "Ses"),
+            "dock_own_calendar" | "dock_calendar_url" | "dock_clock_seconds" | "dock_clock_hide_date" => (2, "Saat ve takvim"),
+            "dock_own_notifications" => (3, "Bildirimler"),
+            _ => (0, "Sistem tepsisi"),
+        },
+    }
+}
+
 pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, side_card: Option<AnyElement>, opacity_slider: Option<AnyElement>) -> Vec<AnyElement> {
     let shell_holds_dock = shell_holds_dock_on();
     let effective;
@@ -1156,13 +1191,19 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
     let mut size_slider = size_slider;
     let mut side_card = side_card;
     let mut opacity_slider = opacity_slider;
-    for (sec, rows) in grouped(&entries()) {
+    for (sec, mut rows) in grouped(&entries()) {
         crate::settings_view::part_at(out.len(), sec.sub());
         out.push(section(p, sec.title_at(s.dock_position)));
-        let mut rows = rows.into_iter().peekable();
-        while let Some(e) = rows.next() {
+        rows.sort_by_key(|e| setting_group(sec, e.field).0);
+        let mut heading = None;
+        for e in rows {
             if e.field == "dock_keep_thin_on_hover" && !s.dock_thin_when_maximized {
                 continue;
+            }
+            let (_, group) = setting_group(sec, e.field);
+            if heading != Some(group) {
+                heading = Some(group);
+                out.push(section(p, crate::i18n::t(group)));
             }
             let slider = if matches!(e.control, Control::Size(..)) {
                 size_slider.take()
@@ -1200,6 +1241,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
                 out.push(crate::dock::status_card::card(p, s, live).when(!live, |d| d.child(note_line(p, Needs::DockOn.reason(), false))).into_any_element());
             }
         }
+        crate::settings_view::note_group(None);
     }
     out
 }
@@ -1993,7 +2035,9 @@ mod tests {
         }
         let p = Palette::light();
         let s = Settings { dock_enabled: true, ..Default::default() };
-        let sections = grouped(&all).len();
+        let sections: usize = grouped(&all).iter().map(|(sec, rows)| {
+            1 + rows.iter().map(|e| super::setting_group(*sec, e.field).0).collect::<std::collections::HashSet<_>>().len()
+        }).sum();
         let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
         let ungrouped = 1 + sections + all.len() + extras;
         assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");

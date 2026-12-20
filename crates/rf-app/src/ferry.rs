@@ -883,6 +883,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     if let Some(problem) = problem {
         v.push(card(p, L::TriangleAlert, t!("Yakındaki cihazlar aranamıyor"), Some(problem.as_str()), div().into_any_element()));
     }
+    v.push(section(p, t!("Güvenlik")));
     v.push(card(
         p,
         L::Eye,
@@ -928,6 +929,7 @@ pub(crate) fn page(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     let inbox = inbox_of(s).to_string_lossy().into_owned();
     let custom = !s.ferry_inbox.trim().is_empty();
+    v.push(section(p, t!("Dosyalar")));
     v.push(card(
         p,
         L::FolderDown,

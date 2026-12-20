@@ -271,6 +271,7 @@ pub fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
             ))
             .into_any_element(),
     );
+    out.push(section(p, t!("Davranış")));
     out.push(card(
         p,
         L::Image,

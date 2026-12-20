@@ -889,6 +889,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let race = st.race;
     let elapsed = st.replay.elapsed().as_secs_f64() * 1000.0;
     let note_text = st.note.as_ref().filter(|n| n.1.elapsed() < Duration::from_millis(2500)).map(|n| n.0.clone());
+    out.push(crate::settings_view::section(p, t!("Test")));
     out.push(race_card(p, &r, race, elapsed));
     // the user's own copy starts from scratch for every window while the setting is off: the test's background row is the speed
     // they would get with it on (the user, 2026-12-11: those who have it off must be told)
@@ -913,6 +914,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                 .into_any_element(),
         );
     }
+    out.push(crate::settings_view::section(p, t!("Sonuçlar:")));
     out.push(table_card(p, &r));
     if let Some(e) = engines_card(p, &r) {
         out.push(e);
@@ -921,6 +923,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if !star_asked {
         out.push(star_card(p, &r));
     }
+    out.push(crate::settings_view::section(p, t!("Paylaş")));
     out.push(share_card(p, note_text));
     out.push(
         h_flex()
