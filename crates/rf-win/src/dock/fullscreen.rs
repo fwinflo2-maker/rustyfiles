@@ -170,7 +170,7 @@ pub const UWP_FRAME_CLASS: &str = "ApplicationFrameWindow";
 /// `#32769` is the desktop window itself, the root of every other: visible, without a title bar, as large as the primary monitor. No
 /// walk over the windows meets it, but a chain of owners can end at it: Zoom makes it the owner of its thumbnail's windows while the
 /// meeting is minimised, so the thumbnail in front was taken for a dialog of a full-screen Zoom (issue 2944).
-pub const SHELL_CLASSES: [&str; 10] = [
+pub const SHELL_CLASSES: [&str; 12] = [
     "#32769",
     "Shell_LightDismissOverlay",
     "Progman",
@@ -181,6 +181,8 @@ pub const SHELL_CLASSES: [&str; 10] = [
     "XamlExplorerHostIslandWindow",
     "MultitaskingViewFrame",
     "TaskListThumbnailWnd",
+    "VirtualDesktopHotkeySwitcher",
+    "LivePreview",
 ];
 
 /// Whether `class` (a window class name) belongs to the shell.

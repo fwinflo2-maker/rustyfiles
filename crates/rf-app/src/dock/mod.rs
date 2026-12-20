@@ -212,6 +212,11 @@ pub fn is_fullscreen(cx: &App) -> bool {
     host::any_fullscreen(cx)
 }
 
+/// Shell-mode virtual desktop state changed: repaint the left islands (active desktop indicator) and refresh the app lists.
+pub fn notify_desktop_changed(cx: &mut App) {
+    host::notify_desktop_changed(cx);
+}
+
 /// Whether Restart and Shut down run without asking first (issue 3196); defaults to asking if settings are unavailable.
 pub(super) fn skip_power_confirmation_for(s: Option<&crate::settings::Settings>) -> bool {
     s.is_some_and(|s| s.dock_power_skip_confirmation)

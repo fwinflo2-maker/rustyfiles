@@ -120,6 +120,14 @@ pub trait Actions {
     /// Win+Tab with no Explorer: our window switcher, open until a window is chosen (Explorer's Task View is not there). False when
     /// it could not be opened.
     fn open_task_view(&mut self) -> bool;
+    /// Win+Ctrl+D with no Explorer: create a new virtual desktop and switch to it.
+    fn desktop_new(&mut self);
+    /// Win+Ctrl+Left with no Explorer: switch to the previous virtual desktop.
+    fn desktop_prev(&mut self);
+    /// Win+Ctrl+Right with no Explorer: switch to the next virtual desktop.
+    fn desktop_next(&mut self);
+    /// Win+Ctrl+F4 with no Explorer: close the active virtual desktop.
+    fn desktop_close(&mut self);
     /// Win+Shift+S: our screen snip.
     fn start_snip(&mut self);
     /// Win+. or Win+V: ask Windows to show the appropriate input panel view.
@@ -249,6 +257,38 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log("win+tab: the window switcher could not be opened");
             }
         }
+        Posted::WinCombo(Combo::DesktopNew) => {
+            if log_only {
+                a.log("win+ctrl+d: would create a virtual desktop (log only)");
+            } else {
+                a.desktop_new();
+                a.log("win+ctrl+d: created a virtual desktop");
+            }
+        }
+        Posted::WinCombo(Combo::DesktopPrev) => {
+            if log_only {
+                a.log("win+ctrl+left: would switch to the previous virtual desktop (log only)");
+            } else {
+                a.desktop_prev();
+                a.log("win+ctrl+left: switched to the previous virtual desktop");
+            }
+        }
+        Posted::WinCombo(Combo::DesktopNext) => {
+            if log_only {
+                a.log("win+ctrl+right: would switch to the next virtual desktop (log only)");
+            } else {
+                a.desktop_next();
+                a.log("win+ctrl+right: switched to the next virtual desktop");
+            }
+        }
+        Posted::WinCombo(Combo::DesktopClose) => {
+            if log_only {
+                a.log("win+ctrl+f4: would close the virtual desktop (log only)");
+            } else {
+                a.desktop_close();
+                a.log("win+ctrl+f4: closed the virtual desktop");
+            }
+        }
         Posted::WinCombo(Combo::Search) => {
             if log_only {
                 a.log("win+s: would open the dock's search (log only)");
@@ -369,6 +409,7 @@ impl Actions for GpuiActions<'_> {
             scope,
             backwards,
             hooked: true,
+            task_view: false,
             // (however the switcher closes, the chord of this opening is over: without this it would go on swallowing Tab, the arrows,
             // Enter and Escape for a switcher that is gone)
             on_closed: Some(Rc::new(move |_how: Closing, _cx: &mut App| shared.chord_closed(seq))),
@@ -416,6 +457,22 @@ impl Actions for GpuiActions<'_> {
 
     fn open_task_view(&mut self) -> bool {
         crate::shell::switcher::open_task_view(self.cx)
+    }
+
+    fn desktop_new(&mut self) {
+        crate::shell::desktops::create_desktop(true, self.cx);
+    }
+
+    fn desktop_prev(&mut self) {
+        crate::shell::desktops::switch_adjacent(-1, self.cx);
+    }
+
+    fn desktop_next(&mut self) {
+        crate::shell::desktops::switch_adjacent(1, self.cx);
+    }
+
+    fn desktop_close(&mut self) {
+        crate::shell::desktops::close_active_desktop(self.cx);
     }
 
     fn open_windows_settings(&mut self) {
@@ -839,6 +896,10 @@ mod tests {
         run_works: bool,
         quick_searches: u32,
         task_views: u32,
+        desktop_news: u32,
+        desktop_prevs: u32,
+        desktop_nexts: u32,
+        desktop_closes: u32,
         snips: u32,
         input_panels: Vec<View>,
         clip_keys: Vec<ClipKey>,
@@ -880,6 +941,18 @@ mod tests {
         fn open_task_view(&mut self) -> bool {
             self.task_views += 1;
             true
+        }
+        fn desktop_new(&mut self) {
+            self.desktop_news += 1;
+        }
+        fn desktop_prev(&mut self) {
+            self.desktop_prevs += 1;
+        }
+        fn desktop_next(&mut self) {
+            self.desktop_nexts += 1;
+        }
+        fn desktop_close(&mut self) {
+            self.desktop_closes += 1;
         }
 
         fn open_windows_settings(&mut self) {
@@ -1287,6 +1360,22 @@ mod tests {
         assert!(windows_switcher_takes_full_screen(true, None), "the host has not looked yet: left to Windows, as before");
         assert!(!windows_switcher_takes_full_screen(true, Some(Shell)), "as the shell nothing else answers Alt+Tab: ours opens");
         assert!(!windows_switcher_takes_full_screen(false, Some(Beside)) && !windows_switcher_takes_full_screen(false, Some(Shell)), "a borderless full-screen window (not exclusive) never takes Alt+Tab for Windows");
+    }
+
+    #[test]
+    fn win_ctrl_desktop_combos_dispatch_and_respect_log_only() {
+        let mut f = Fake::default();
+        for c in [Combo::DesktopNew, Combo::DesktopPrev, Combo::DesktopNext, Combo::DesktopClose] {
+            handle(Posted::WinCombo(c), false, &shared(), &mut f);
+        }
+        assert_eq!((f.desktop_news, f.desktop_prevs, f.desktop_nexts, f.desktop_closes), (1, 1, 1, 1));
+
+        let mut f_log = Fake::default();
+        for c in [Combo::DesktopNew, Combo::DesktopPrev, Combo::DesktopNext, Combo::DesktopClose] {
+            handle(Posted::WinCombo(c), true, &shared(), &mut f_log);
+        }
+        assert_eq!((f_log.desktop_news, f_log.desktop_prevs, f_log.desktop_nexts, f_log.desktop_closes), (0, 0, 0, 0));
+        assert!(f_log.lines.iter().all(|l| l.contains("would")), "{:?}", f_log.lines);
     }
 
     #[test]

@@ -115,6 +115,11 @@ const CODE_COMBO_CONTROL_CENTRE: u32 = 24;
 const CODE_COMBO_NOTIFICATIONS: u32 = 25;
 /// Ctrl+Shift+Esc: the task manager (below the chord codes, which start at 0x20).
 const CODE_TASK_MANAGER: u32 = 26;
+/// Virtual desktops in shell mode: Win+Ctrl+D, Win+Ctrl+Left, Win+Ctrl+Right, Win+Ctrl+F4.
+const CODE_COMBO_DESKTOP_NEW: u32 = 27;
+const CODE_COMBO_DESKTOP_PREV: u32 = 28;
+const CODE_COMBO_DESKTOP_NEXT: u32 = 29;
+const CODE_COMBO_DESKTOP_CLOSE: u32 = 30;
 
 fn effect_code(e: Effect) -> u32 {
     match e {
@@ -164,6 +169,10 @@ impl Posted {
             Posted::WinCombo(Combo::SystemMenu) => CODE_COMBO_SYSTEM_MENU,
             Posted::WinCombo(Combo::Search) => CODE_COMBO_SEARCH,
             Posted::WinCombo(Combo::TaskView) => CODE_COMBO_TASK_VIEW,
+            Posted::WinCombo(Combo::DesktopNew) => CODE_COMBO_DESKTOP_NEW,
+            Posted::WinCombo(Combo::DesktopPrev) => CODE_COMBO_DESKTOP_PREV,
+            Posted::WinCombo(Combo::DesktopNext) => CODE_COMBO_DESKTOP_NEXT,
+            Posted::WinCombo(Combo::DesktopClose) => CODE_COMBO_DESKTOP_CLOSE,
             Posted::WinCombo(Combo::ControlCentre) => CODE_COMBO_CONTROL_CENTRE,
             Posted::WinCombo(Combo::Notifications) => CODE_COMBO_NOTIFICATIONS,
             Posted::ClipKey(k) => CODE_CLIP + k.index() as u32,
@@ -188,6 +197,10 @@ impl Posted {
             CODE_COMBO_SEARCH => Some(Posted::WinCombo(Combo::Search)),
             CODE_COMBO_APP_TEN => Some(Posted::WinCombo(Combo::App(9))),
             CODE_COMBO_TASK_VIEW => Some(Posted::WinCombo(Combo::TaskView)),
+            CODE_COMBO_DESKTOP_NEW => Some(Posted::WinCombo(Combo::DesktopNew)),
+            CODE_COMBO_DESKTOP_PREV => Some(Posted::WinCombo(Combo::DesktopPrev)),
+            CODE_COMBO_DESKTOP_NEXT => Some(Posted::WinCombo(Combo::DesktopNext)),
+            CODE_COMBO_DESKTOP_CLOSE => Some(Posted::WinCombo(Combo::DesktopClose)),
             CODE_COMBO_CONTROL_CENTRE => Some(Posted::WinCombo(Combo::ControlCentre)),
             CODE_COMBO_NOTIFICATIONS => Some(Posted::WinCombo(Combo::Notifications)),
             CODE_TASK_MANAGER => Some(Posted::TaskManager),
@@ -309,6 +322,11 @@ mod tests {
         assert!(Posted::WinCombo(Combo::NextLayout).encode() < CODE_CHORD, "the layout key stays below the chords' codes");
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Settings).encode()), Some(Posted::WinCombo(Combo::Settings)));
         assert!(Posted::WinCombo(Combo::Settings).encode() < CODE_CHORD, "Win+I stays below the chords' codes");
+        for combo in [Combo::DesktopNew, Combo::DesktopPrev, Combo::DesktopNext, Combo::DesktopClose] {
+            let p = Posted::WinCombo(combo);
+            assert_eq!(Posted::decode(p.encode()), Some(p), "{combo:?}");
+            assert!(p.encode() < CODE_CHORD, "{combo:?} stays below the chords' codes");
+        }
         for view in [View::Emoji, View::Clipboard] {
             let p = Posted::WinCombo(Combo::InputPanel(view));
             assert_eq!(Posted::decode(p.encode()), Some(p));

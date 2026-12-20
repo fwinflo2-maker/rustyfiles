@@ -366,6 +366,8 @@ struct Active {
     menu: Menu,
     /// The sections that have lines (the menu's indices count these).
     sections: Vec<Section>,
+    /// Target virtual desktops (1-based number -> (Windows GUID, label)) when native Windows virtual desktops are available.
+    desktop_targets: HashMap<usize, (rf_win::shellhost::desktops::DesktopId, String)>,
 }
 
 pub struct MenuView {
@@ -423,7 +425,24 @@ impl MenuView {
         // rustyfiles' Start: the app's pin there too, when Start is ours and the app is in its "All apps" (issue 174)
         let fixed = model::with_start_row(fixed, super::start::dock_pin_state(&app, cx));
         let fixed = model::with_window_rows(fixed, &monitors);
-        self.active = Some(Active { app, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new() });
+        let mut desktop_targets = HashMap::new();
+        let fixed = if !windows.is_empty() && crate::shell::desktops::available() {
+            let summaries = crate::shell::desktops::cached_summaries();
+            let active_id = crate::shell::desktops::active_id();
+            let other_numbers: Vec<usize> = summaries
+                .iter()
+                .filter(|d| d.id != active_id)
+                .map(|d| {
+                    desktop_targets.insert(d.number, (d.id, crate::shell::desktops::label_of(d)));
+                    d.number
+                })
+                .collect();
+            let all_pinned = windows.iter().all(|w| crate::shell::desktops::is_pinned(w.hwnd));
+            model::with_desktop_rows(fixed, &other_numbers, all_pinned)
+        } else {
+            fixed
+        };
+        self.active = Some(Active { app, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new(), desktop_targets });
         self.shown = true;
         self.closing = false;
         // (a menu that moves from one icon to another does not ease in again from nothing)
@@ -637,6 +656,16 @@ impl MenuView {
                     });
                 }
             }
+            RowId::Fixed(Fixed::MoveToDesktop(number)) => {
+                if let Some(&(target_id, _)) = a.desktop_targets.get(&number) {
+                    let hwnds: Vec<isize> = a.windows.iter().map(|w| w.hwnd).collect();
+                    crate::shell::desktops::move_windows(hwnds, target_id, cx);
+                }
+            }
+            RowId::Fixed(Fixed::PinAllDesktops(_)) => {
+                let hwnds: Vec<isize> = a.windows.iter().map(|w| w.hwnd).collect();
+                crate::shell::desktops::toggle_pin_windows(hwnds, cx);
+            }
             RowId::Fixed(Fixed::CloseWindow) => {
                 // (the one used last: the first of the list; if it is not the window it was any more, nothing is closed)
                 if let Some(w) = a.windows.first() {
@@ -710,7 +739,12 @@ impl MenuView {
                 (icon, None, entry.map(|en| en.title.clone()).unwrap_or_default().into())
             }
             RowId::Fixed(f) => {
-                let (glyph, label) = fixed_label(f, a.display_name.as_deref().unwrap_or(&a.app.name));
+                let (glyph, mut label) = fixed_label(f, a.display_name.as_deref().unwrap_or(&a.app.name));
+                if let Fixed::MoveToDesktop(number) = f
+                    && let Some((_, name)) = a.desktop_targets.get(&number)
+                {
+                    label = t!("Move to {name}").replace("{name}", name);
+                }
                 // the name row wears the app's own picture
                 if f == Fixed::Open { (a.icon.clone(), Some(L::Play), label.into()) } else { (None, glyph, label.into()) }
             }
@@ -779,6 +813,9 @@ fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
         Fixed::Properties => (Some(L::Wrench), t!("Özellikler").to_string()),
         Fixed::MoveToMonitor(n) => (Some(L::Monitor), format!("{}: {n}", t!("Monitörde aç"))),
         Fixed::FitToScreen => (Some(L::Maximize2), t!("Ekrana sığdır").to_string()),
+        Fixed::MoveToDesktop(id) => (Some(L::Layers), t!("Move to {name}").replace("{name}", &t!("Desktop {n}").replace("{n}", &id.to_string()))),
+        Fixed::PinAllDesktops(true) => (Some(L::PinOff), t!("Stop showing on all desktops").to_string()),
+        Fixed::PinAllDesktops(false) => (Some(L::Pin), t!("Show on all desktops").to_string()),
         Fixed::Pin => (Some(L::Pin), t!("Dock'a sabitle").to_string()),
         Fixed::Unpin => (Some(L::PinOff), t!("Dock'tan kaldır").to_string()),
         Fixed::PinStart => (Some(L::Pin), t!("Başlat'a sabitle").to_string()),

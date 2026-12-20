@@ -22,6 +22,7 @@
 pub mod autoplay;
 pub mod cover;
 pub mod desktop;
+pub mod desktops;
 pub mod exits;
 pub mod keylayer;
 pub mod live;
