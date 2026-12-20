@@ -27,6 +27,7 @@
 pub mod appid;
 pub mod custom;
 pub mod destlist;
+pub mod quick_access;
 pub mod lnk;
 
 #[cfg(test)]
