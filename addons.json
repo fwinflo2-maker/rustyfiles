@@ -145,6 +145,30 @@
       "summary": "A tone control for all of Windows: bass, treble, width and a parametric curve, with its own audio engine",
       "description": "Bass, treble, stereo width and as many bands on a fully parametric curve as you like, for everything Windows plays. Its own audio engine, written from scratch in Rust, runs inside Windows' audio path, so it adds no latency, and a change of tone crossfades without a click. Corrections for about 6,000 headphones (AutoEq) and 1,100 loudspeakers (spinorama.org) by name, by-ear tests for speakers and rooms, undo, and an MCP server for AI assistants. Works with Equalizer APO too, if you use it.",
       "usage": "Open it with the Open button, then press \"Install rustyeq's engine\": Windows asks for administrator rights, and its sound stops for a moment while the audio service restarts. The engine menu (the dot in rustyeq's header) installs it on other outputs or removes it. The store updates this copy."
+    },
+    {
+      "id": "docklyrics",
+      "name": "DockLyrics",
+      "version": "0.3.1",
+      "license": "MIT",
+      "by": "community",
+      "author": "vicode360",
+      "source": "https://github.com/vicode360/docklyrics",
+      "files": {
+        "x64": {
+          "url": "https://github.com/vicode360/docklyrics/releases/download/v0.3.1/docklyrics-0.3.1-x64-ci.zip",
+          "sha256": "5b6d1297c2d2eb211d045cbc7688ff36d9b78b2c1669cc5f2f3fc49b640a26db",
+          "size": 6501201
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/vicode360/docklyrics/v0.3.1/assets/icon.png",
+      "screenshots": [
+        "https://raw.githubusercontent.com/vicode360/docklyrics/v0.3.1/docs/lyrics.png",
+        "https://raw.githubusercontent.com/vicode360/docklyrics/v0.3.1/docs/controls.png"
+      ],
+      "summary": "Follow the current and next lines of a song inside the Dock’s left island",
+      "description": "The left island grows to show the cover and two lines beside Search. DockLyrics reads Windows media sessions and sends the song title, artist and available duration to LRCLIB for synchronized lyrics. If no timed lyrics are available, it shows the title and artist. Requires a version of rustyfiles with DockLyrics support.",
+      "usage": "Click Open and play a song in Spotify, Apple Music or YouTube Music. Hover over the lines for playback controls. Right-click to adjust timing or turn off Show lyrics. Closing Settings keeps DockLyrics running. Choose Quit DockLyrics to exit."
     }
   ]
 }
