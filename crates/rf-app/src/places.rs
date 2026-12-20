@@ -633,6 +633,12 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
 
 pub struct Places {
     pub drives: Vec<Drive>,
+    /// The drives the user hides that are there now, as a mask: the sidebar's "Hidden drives" group has a heading while there are any.
+    /// Not the ones Explorer's own policy hides.
+    pub hidden_present: u32,
+    /// The hidden drives with their names and sizes, read only while the group is open.
+    pub hidden_drives: Vec<Drive>,
+    _hidden_task: Option<Task<()>>,
     pub cloud: Vec<Pinned>,
     pub pinned: Vec<Pinned>,
     /// The user's folders (Desktop, Downloads...) as Windows has them now, for the sidebar's own section of them
@@ -680,6 +686,9 @@ impl Places {
         let mut this =
             Self {
                 drives,
+                hidden_present: 0,
+                hidden_drives: Vec::new(),
+                _hidden_task: None,
                 cloud,
                 pinned,
                 user_folders,
@@ -709,12 +718,18 @@ impl Places {
         let mut pins = cx.global::<crate::settings::Settings>().pinned.clone();
         let mut recycle_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let mut show_libraries = cx.global::<crate::settings::Settings>().show_libraries;
+        let mut hidden_open = cx.global::<crate::settings::Settings>().sidebar_hidden_drives_open;
         cx.observe_global::<crate::settings::Settings>(move |p, cx| {
             let now = rf_win::drives::hidden();
             let settings = cx.global::<crate::settings::Settings>();
             let now_pins = settings.pinned.clone();
             let now_libraries = settings.show_libraries;
             let now_recycle_theme = settings.windows_file_explorer_theme;
+            let now_hidden_open = settings.sidebar_hidden_drives_open;
+            if now_hidden_open != hidden_open {
+                hidden_open = now_hidden_open;
+                p.read_hidden_drives(cx);
+            }
             if recycle_theme && !now_recycle_theme {
                 p.set_recycle_icon_hovered(false, cx);
             }
@@ -945,6 +960,28 @@ impl Places {
         }));
     }
 
+    /// Reads the hidden drives while their group is open. On its own, not with the other places: a hidden drive is often one that
+    /// answers slowly (issue 23), and the sidebar does not wait for it.
+    fn read_hidden_drives(&mut self, cx: &mut Context<Self>) {
+        let open = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.sidebar_hidden_drives_open);
+        if !open || self.hidden_present == 0 {
+            self.hidden_drives.clear();
+            self._hidden_task = None;
+            return;
+        }
+        let mask = self.hidden_present;
+        // (a drive shown again is back in the Drives list now: not in both until the reading is done)
+        self.hidden_drives.retain(|d| rf_win::drives::letter_bit(d.letter).is_some_and(|b| mask & b != 0));
+        let work = cx.background_spawn(async move { rf_win::drives::drives_of_mask(mask) });
+        self._hidden_task = Some(cx.spawn(async move |this, cx| {
+            let drives = work.await;
+            let _ = this.update(cx, |p, cx| {
+                p.hidden_drives = drives;
+                cx.notify();
+            });
+        }));
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let user_pins = cx.try_global::<crate::settings::Settings>().and_then(|s| s.pinned.clone());
         // (the libraries are listed in the sidebar only when the setting is on; reading them costs 30 to 50 ms of CPU at a start, and a
@@ -984,10 +1021,11 @@ impl Places {
             };
             // (less the drives the user hides and the ones Explorer hides)
             let drives = rf_win::drives::visible_drives();
+            let hidden_present = rf_win::drives::drive_mask() & rf_win::drives::hidden() & !rf_win::drives::policy_hidden();
             let libraries = if want_libraries { rf_win::libraries::list() } else { Vec::new() };
             let network = rf_win::network::network_shortcuts();
             log::debug!("places: pins, drives, libraries and network read in {} ms", t.elapsed().as_millis());
-            (pinned, user_folders, drives, libraries, network)
+            (pinned, user_folders, drives, hidden_present, libraries, network)
         });
         let began = std::time::Instant::now();
         // The first reading of the recent items waits (see `first_recent`): only Home and the jump list show them, and reading them
@@ -1013,7 +1051,7 @@ impl Places {
             r
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (pinned, user_folders, mut drives, libraries, network) = work.await;
+            let (pinned, user_folders, mut drives, hidden_present, libraries, network) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
             // thread and not in the piece the sidebar waits for
             let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
@@ -1049,6 +1087,8 @@ impl Places {
                 p.pinned = pinned;
                 p.user_folders = user_folders;
                 p.drives = drives;
+                p.hidden_present = hidden_present;
+                p.read_hidden_drives(cx);
                 // a drive that is back in the active list (replugged or reconnected) leaves the disconnected rows
                 crate::stopped_drives::retain_present(&p.drives, cx);
                 p.libraries = libraries;

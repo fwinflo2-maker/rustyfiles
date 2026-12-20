@@ -58,7 +58,7 @@ const KEEP_PRIVATE: &[&str] = &[
     "dialog_folders", "dialog_last_folders", "dock_weather_city", "ferry_inbox", "ferry_name", 
     "picker_preview_open", "picker_search_everywhere", "picker_size", "props_size", 
     "recent_cleared_ms", "saved_sessions", "search_history", "session_active", "session_panes", 
-    "session_tab_marks", "session_tabs", "sidebar_folded", "window", "window_display", 
+    "session_tab_marks", "session_tabs", "sidebar_folded", "sidebar_hidden_drives_open", "window", "window_display", 
 ];
 
 /// Fields that belong to no page: only the reset-all puts them back (the legacy switches are migrated on load, so the file
@@ -169,7 +169,7 @@ const FIELD_NAMES: &[&str] = &[
     "theme", "language", "default_view", "default_row_size", "default_grid_size", "show_hidden", 
     "preview_open", "picker_preview_open", "picker_sidebar_rail", "picker_see_through", 
     "picker_size", "sidebar_open", "sidebar_rail", "sidebar_width", "explorer_sidebar_width", 
-    "sidebar_hidden", "sidebar_folded", "sidebar_text_percent", "sidebar_compact", 
+    "sidebar_hidden", "sidebar_folded", "sidebar_hidden_drives_open", "sidebar_text_percent", "sidebar_compact", 
     "sidebar_medium", "sidebar_extra_compact", "drive_places", "drive_place_icons", "home_hidden", 
     "home_split_drives", "recent_cleared_ms", "search_history", "toolbar_hidden", "toolbar_extra", 
     "toolbar_order", "toolbar_right_order", "toolbar_look", "toolbar_icon_size", 

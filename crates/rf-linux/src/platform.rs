@@ -1070,6 +1070,9 @@ pub mod drives {
         let hidden = hidden();
         list_drives().into_iter().filter(|d| letter_bit(d.letter).is_none_or(|b| hidden & b == 0)).collect()
     }
+    pub fn drives_of_mask(mask: u32) -> Vec<Drive> {
+        list_drives().into_iter().filter(|d| letter_bit(d.letter).is_some_and(|b| mask & b != 0)).collect()
+    }
     pub fn letter_present(letter: char) -> bool { list_drives().iter().any(|d| d.letter.eq_ignore_ascii_case(&letter)) }
 
     /// The mounted and mountable volumes (crate::devices: sysfs, udev and mountinfo).

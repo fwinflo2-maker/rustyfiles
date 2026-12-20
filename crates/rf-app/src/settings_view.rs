@@ -2652,6 +2652,18 @@ pub(crate) fn set_drive_hidden(s: &mut Settings, letter: char, hide: bool) {
     s.hidden_drives = rf_win::drives::letters_of_mask(mask).into_iter().map(String::from).collect();
 }
 
+/// Whether the user hides a drive, from every list or from the sidebar only.
+pub(crate) fn drive_is_hidden(s: &Settings, letter: char) -> bool {
+    rf_win::drives::letter_bit(letter).is_some_and(|bit| rf_win::drives::mask_of_letters(&s.hidden_drives) & bit != 0)
+        || s.hidden_places.iter().any(|h| drive_letter(std::path::Path::new(h)) == Some(letter.to_ascii_uppercase()))
+}
+
+/// Shows a hidden drive again, whichever of the two ways it was hidden.
+pub(crate) fn unhide_drive(s: &mut Settings, letter: char) {
+    set_drive_hidden(s, letter, false);
+    s.hidden_places.retain(|h| drive_letter(std::path::Path::new(h)) != Some(letter.to_ascii_uppercase()));
+}
+
 /// Which drives are listed: a button per drive letter that is there now (and per letter the setting names, there or not), pressed
 /// in while the drive is hidden.
 fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
@@ -2686,7 +2698,7 @@ fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
         p,
         L::HardDrive,
         t!("Gizlenen sürücüler"),
-        Some(t!("Gizlediğiniz sürücü kenar çubuğunda, Ana Sayfa'da ve adres çubuğunun sürücü listesinde görünmez; adresini yazarak yine açabilirsiniz. Explorer'ın gizlediği sürücüler burada da gizlidir.")),
+        Some(t!("Gizlediğiniz sürücü kenar çubuğunun Sürücüler bölümünde, Ana Sayfa'da ve adres çubuğunun sürücü listesinde görünmez; adresini yazarak yine açabilirsiniz. Explorer'ın gizlediği sürücüler burada da gizlidir.")),
         row.into_any_element(),
     )
 }
@@ -4115,6 +4127,10 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sub(&pp, t!("Sürücüler"), None, switch("sb-drives", &pp, shown("drives"), {
                     let on = shown("drives");
                     move |_, cx| settings::update(cx, |s| show_section(s, "drives", !on))
+                })),
+                sub(&pp, t!("Gizlenen sürücüler"), Some(t!("Gizlediğiniz sürücüler, Sürücüler'in altında kapalı başlayan bir grupta")), switch("sb-hidden-drives", &pp, shown("hidden-drives"), {
+                    let on = shown("hidden-drives");
+                    move |_, cx| settings::update(cx, |s| show_section(s, "hidden-drives", !on))
                 })),
                 sub(&pp, t!("Sürücülerin doluluk çubuğu"), Some(t!("Her sürücünün adının altında ne kadarının dolu olduğunu gösteren ince çubuk")), switch("sb-drive-bars", &pp, bars, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_drive_bars = !bars)
@@ -7899,6 +7915,20 @@ mod hyperglass_tests {
         s.hidden_drives = vec!["v:".into(), "x".into(), "V".into(), "?".into()];
         super::set_drive_hidden(&mut s, 'A', true);
         assert_eq!(s.hidden_drives, ["A", "V", "X"]);
+    }
+
+    #[test]
+    fn a_drive_hidden_either_way_is_shown_again() {
+        let mut s = crate::settings::Settings::default();
+        assert!(!super::drive_is_hidden(&s, 'D'));
+        super::set_drive_hidden(&mut s, 'D', true);
+        s.hidden_places = vec![r"d:\".into(), r"E:\".into(), r"D:\Cloud".into()];
+        assert!(super::drive_is_hidden(&s, 'D') && super::drive_is_hidden(&s, 'e'));
+        super::unhide_drive(&mut s, 'D');
+        assert!(!super::drive_is_hidden(&s, 'D'));
+        assert_eq!(s.hidden_places, [r"E:\", r"D:\Cloud"], "another drive, and a folder on this one, stay hidden");
+        super::unhide_drive(&mut s, 'E');
+        assert!(!super::drive_is_hidden(&s, 'E'));
     }
 
     #[test]

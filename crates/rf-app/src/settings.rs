@@ -1093,13 +1093,17 @@ pub struct Settings {
     /// Width used only while the Windows File Explorer look is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explorer_sidebar_width: Option<f32>,
-    /// Sidebar sections the user turned off ("drives", "cloud", "libraries", "network", "tags").
+    /// Sidebar sections the user turned off ("drives", "hidden-drives", "cloud", "libraries", "network", "tags").
     pub sidebar_hidden: Vec<String>,
     /// Sidebar sections folded shut with a click on their heading ("pinned", "folders", "drives", "devices", "cloud", "libraries",
     /// "network", "tags"): the heading stays, the rows under it go (issues 351 and 1050). Not a choice of Settings but where the user left the
     /// sidebar, kept across starts like its width.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sidebar_folded: Vec<String>,
+    /// The sidebar's "Hidden drives" group is open. Apart from `sidebar_folded`, as this one starts closed; where the user left it is
+    /// kept across starts the same way.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_hidden_drives_open: bool,
     /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100, 112 or 125); 0 = the same as the window's
     /// (issue 266: the sidebar denser without the rest of the window changing).
     #[serde(skip_serializing_if = "is_zero_u16")]
@@ -2301,6 +2305,7 @@ impl Default for Settings {
             explorer_sidebar_width: None,
             sidebar_hidden: Vec::new(),
             sidebar_folded: Vec::new(),
+            sidebar_hidden_drives_open: false,
             drive_places: Vec::new(),
             sidebar_groups: Vec::new(),
             sidebar_groups_on: false,
@@ -3040,12 +3045,17 @@ impl Settings {
 
     /// Whether a sidebar section is folded shut (`sidebar_folded`).
     pub(crate) fn sidebar_section_folded(&self, key: &str) -> bool {
+        if key == "hidden-drives" {
+            return !self.sidebar_hidden_drives_open;
+        }
         self.sidebar_folded.iter().any(|k| k == key)
     }
 
     /// Folds a sidebar section shut, or opens a folded one again (a click on its heading).
     pub(crate) fn toggle_sidebar_section(&mut self, key: &str) {
-        if self.sidebar_section_folded(key) {
+        if key == "hidden-drives" {
+            self.sidebar_hidden_drives_open = !self.sidebar_hidden_drives_open;
+        } else if self.sidebar_section_folded(key) {
             self.sidebar_folded.retain(|k| k != key);
         } else {
             self.sidebar_folded.push(key.to_string());
@@ -4103,6 +4113,20 @@ show_hidden = true").unwrap();
         assert_eq!(s.sidebar_folded, ["tags"], "opened, it leaves nothing behind");
         let old: Settings = toml::from_str("sidebar_hidden = [\"network\"]").unwrap();
         assert!(old.sidebar_folded.is_empty());
+    }
+
+    /// "Hidden drives" is the one section that starts closed; opened, it is still open after a restart.
+    #[test]
+    fn the_hidden_drives_group_starts_closed_and_is_kept_open() {
+        let mut s = Settings::default();
+        assert!(s.sidebar_section_folded("hidden-drives"));
+        assert!(!toml::to_string_pretty(&s).unwrap().contains("sidebar_hidden_drives_open"), "default settings must not gain keys");
+        s.toggle_sidebar_section("hidden-drives");
+        let mut back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(!back.sidebar_section_folded("hidden-drives"), "kept across a restart");
+        assert!(back.sidebar_folded.is_empty());
+        back.toggle_sidebar_section("hidden-drives");
+        assert!(back.sidebar_section_folded("hidden-drives"));
     }
 
     #[test]

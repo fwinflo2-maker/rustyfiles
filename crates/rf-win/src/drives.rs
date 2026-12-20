@@ -102,6 +102,12 @@ pub fn visible_drives() -> Vec<Drive> {
     list_drives_except(hidden() | policy_hidden()).into_iter().filter(|d| !d.no_media).collect()
 }
 
+/// The drives of `mask` that are there now, with their names and sizes: the hidden ones, for the sidebar's "Hidden drives" group. Only
+/// for a group that is open: until then nothing asks a hidden drive anything (see [`visible_drives`]).
+pub fn drives_of_mask(mask: u32) -> Vec<Drive> {
+    list_drives_except(!mask)
+}
+
 /// Whether drive letter `letter` exists in the system at all right now (one call, nothing is read from the drive): a drive the user
 /// hides from the list still exists; an unplugged one does not.
 pub fn letter_present(letter: char) -> bool {
@@ -315,7 +321,7 @@ pub fn external_bus(letter: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{letter_bit, letters_of_mask, list_drives_except, mask_of_letters, policy_hidden};
+    use super::{drives_of_mask, letter_bit, letters_of_mask, list_drives_except, mask_of_letters, policy_hidden};
 
     /// Network paths are slow without touching the network; a file on the system disk is not.
     #[test]
@@ -342,6 +348,10 @@ mod tests {
         let without: Vec<char> = list_drives_except(letter_bit(first).unwrap()).into_iter().map(|d| d.letter).collect();
         assert_eq!(without, all[1..]);
         assert!(list_drives_except(0x03FF_FFFF).is_empty(), "every letter hidden: nothing is listed");
+        // ("Hidden drives" asks for exactly the ones left out)
+        let only: Vec<char> = drives_of_mask(letter_bit(first).unwrap()).into_iter().map(|d| d.letter).collect();
+        assert_eq!(only, [first]);
+        assert!(drives_of_mask(0).is_empty());
         // (reading Explorer's policy never fails: no value is no drive)
         assert_eq!(policy_hidden() & !0x03FF_FFFF, 0);
     }
