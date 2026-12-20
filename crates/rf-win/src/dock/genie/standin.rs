@@ -329,9 +329,17 @@ impl StandIn {
     /// Unregisters the thumbnail and forgets the armed window, without touching the overlay's place.
     pub fn drop_stand(&mut self) {
         // Forget the placement first, so a `pre_show` racing on another thread stops before it updates a thumbnail that is
-        // about to be unregistered.
-        ARMED.store(0, Ordering::SeqCst);
-        *PLACED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        // about to be unregistered. Only what still belongs to this stand-in is cleared: a stand-in whose engine is being
+        // torn down after a newer engine already started must not take the new one's armed window or placement with it.
+        if self.armed != 0 {
+            let _ = ARMED.compare_exchange(self.armed, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        {
+            let mut placed = PLACED.lock().unwrap_or_else(|p| p.into_inner());
+            if self.thumb != 0 && placed.is_some_and(|(thumb, _)| thumb == self.thumb) {
+                *placed = None;
+            }
+        }
         // Cloak before the thumbnail goes (MacDock `DropStand`): an uncloaked overlay with no thumbnail is a black
         // rectangle where the last window was, for the frame between the two calls.
         self.hide();
@@ -370,7 +378,9 @@ impl StandIn {
 impl Drop for StandIn {
     fn drop(&mut self) {
         self.drop_stand();
-        STANDIN.store(0, Ordering::SeqCst);
+        // Only clear the shared handle when it is still this stand-in: an old engine's thread finishing after
+        // `stop()`/`start()` must not hide the new engine's overlay from `pre_show`.
+        let _ = STANDIN.compare_exchange(self.hwnd.0 as isize, 0, Ordering::SeqCst, Ordering::SeqCst);
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 }

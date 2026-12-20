@@ -31,6 +31,7 @@ pub mod calm;
 pub mod cpu;
 pub mod flight;
 pub mod gpu;
+mod hooks;
 pub mod interop;
 pub mod motion;
 pub mod snapshot;
@@ -41,22 +42,19 @@ pub mod watch;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded, select};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_DOWN, VK_LWIN, VK_RWIN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HHOOK, IsIconic, IsZoomed, KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT,
-    SendMessageTimeoutW, SetWindowsHookExW, SMTO_ABORTIFHUNG, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_NCHITTEST, WM_SYSKEYDOWN,
-    WindowFromPoint,
+    GA_ROOT, GetAncestor, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsZoomed, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NCHITTEST, WindowFromPoint,
 };
 
 use self::flight::Flight;
+use self::hooks::HookEvent;
 use self::motion::MIN_COPY;
 use self::watch::{Watch, WatchEvent};
 use crate::dock::anchor;
@@ -74,6 +72,10 @@ enum Command {
 static STARTED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static COMMANDS: Mutex<Option<Sender<Command>>> = Mutex::new(None);
+/// The engine thread, kept so [`stop`] can wait for it to finish before a new engine starts. The shared statics below
+/// (the stand-in's handle, `ACTIVE`, the calmed windows) belong to whichever engine is current; an old thread still
+/// finishing after the next one started would otherwise clear the new engine's state.
+static ENGINE: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 /// Windows whose minimize the effect is ready for, and when the effect last had a picture for them. The shell hook asks
 /// [`owns_minimize`] from its own thread; the entry expires so a stale preparation cannot hide Windows' flight for ever.
 static PREPARED: Mutex<Vec<(isize, Instant)>> = Mutex::new(Vec::new());
@@ -92,11 +94,18 @@ pub fn start(gpu: bool) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    // The compositor side is built on the first flight, not here. If the previous start died while building it (the
+    // release build aborts on a panic), draw on the processor this run instead of taking the Dock down at every start.
+    let gpu = gpu && !gpu::starting_crashed();
     let (commands, receiver) = unbounded();
     *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = Some(commands);
-    if let Err(e) = thread::Builder::new().name("rf-genie-engine".into()).spawn(move || engine(receiver, gpu)) {
-        log::warn!("genie: the engine thread did not start: {e}");
-        *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    match thread::Builder::new().name("rf-genie-engine".into()).spawn(move || engine(receiver, gpu)) {
+        Ok(handle) => *ENGINE.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle),
+        Err(e) => {
+            log::warn!("genie: the engine thread did not start: {e}");
+            *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            STARTED.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -107,12 +116,32 @@ pub fn stop() {
         return;
     }
     ACTIVE.store(false, Ordering::SeqCst);
-    let Some(commands) = COMMANDS.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
-    let (done, wait) = bounded(1);
-    if commands.send(Command::Stop { done }).is_ok() {
-        let _ = wait.recv_timeout(Duration::from_secs(2));
+    if let Some(commands) = COMMANDS.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        let (done, wait) = bounded(1);
+        if commands.send(Command::Stop { done }).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        }
     }
+    // `done` is sent before the engine's cleanup drops the stand-in and the flight, so wait for the thread itself: the next
+    // `start` (switching the renderer, or the switch going off and on) must not race a thread that is still clearing the
+    // shared state.
+    wait_engine(Duration::from_secs(2));
     log::info!("genie: stopped");
+}
+
+/// Joins the engine thread if it finishes within `timeout`. When it does not, the handle is dropped (the thread detaches);
+/// the guarded clears in `StandIn` keep a late old thread from taking a newer engine's stand-in down.
+fn wait_engine(timeout: Duration) {
+    let Some(handle) = ENGINE.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
+    let deadline = Instant::now() + timeout;
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    } else {
+        log::warn!("genie: the engine thread did not finish in time");
+    }
 }
 
 /// Whether the effect can fly this window at all: its dock icon is known and the window is on the primary monitor. Off primary,
@@ -241,11 +270,13 @@ fn engine(commands: Receiver<Command>, gpu: bool) {
     calm::restore_session_animation();
     let Some(screen) = primary_monitor().map(|m| m.rect) else {
         log::error!("genie: no primary monitor");
+        STARTED.store(false, Ordering::SeqCst);
         *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return;
     };
     let Some((mut flight, ticks, copies)) = Flight::new(screen, gpu) else {
         log::warn!("genie: the flight surfaces could not be made; the native animation stays");
+        STARTED.store(false, Ordering::SeqCst);
         *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return;
     };
@@ -255,10 +286,16 @@ fn engine(commands: Receiver<Command>, gpu: bool) {
     if watch.is_none() {
         log::warn!("genie: the WinEvent watch did not start; only dock clicks prepare the effect");
     }
-    // The minimize button is pressed before Windows hides the window: this hook runs on this thread (the owner of the
-    // thumbnail) and puts the stand-in up at that moment, so no post-hide event race can leave the desktop on screen.
-    let mouse_hook = install_mouse_hook();
-    let key_hook = install_keyboard_hook();
+    // The low-level hooks run on a thread of their own (see `hooks`): they must never wait behind a frame or a screen copy.
+    // The copy worker takes the minimize button's mouse-up grab straight from the hook thread's channel.
+    let mut hooks = hooks::Hooks::start();
+    let grab_worker = hooks.take_grabs().and_then(|grabs| match thread::Builder::new().name("rf-genie-grab".into()).spawn(move || grab_worker(grabs)) {
+        Ok(worker) => Some(worker),
+        Err(e) => {
+            log::warn!("genie: the copy worker did not start: {e}");
+            None
+        }
+    });
     ACTIVE.store(true, Ordering::SeqCst);
     log::info!("genie: engine running");
     let mut last_source = 0isize;
@@ -290,6 +327,11 @@ fn engine(commands: Receiver<Command>, gpu: bool) {
                     handle_watch(&mut flight, event, &mut last_source);
                 }
             }
+            recv(hooks.events()) -> event => {
+                if let Ok(event) = event {
+                    handle_hook(event);
+                }
+            }
             // The composition dispatcher queue lives on this thread: keep its thread messages moving while no channel has
             // anything to say (the compositor's own work is on its clock; this is only the queue).
             default(Duration::from_millis(4)) => pump_thread_messages(),
@@ -311,87 +353,32 @@ fn engine(commands: Receiver<Command>, gpu: bool) {
         was_busy = busy;
     }
     ACTIVE.store(false, Ordering::SeqCst);
-    if let Some(hook) = mouse_hook {
-        let _ = unsafe { UnhookWindowsHookEx(hook) };
+    hooks.stop();
+    drop(hooks);
+    if let Some(worker) = grab_worker {
+        // The grab channel closes when the hooks' senders are dropped; the worker finishes its current copy and ends.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(2));
+        }
+        if worker.is_finished() {
+            let _ = worker.join();
+        } else {
+            log::warn!("genie: the copy worker did not finish in time");
+        }
     }
-    if let Some(hook) = key_hook {
-        let _ = unsafe { UnhookWindowsHookEx(hook) };
-    }
-    calm::uncalm_all();
+    calm::uncalm_calmed();
     drop(watch);
     drop(keep_watch_open);
     log::info!("genie: engine stopped");
 }
 
-/// Installs the left-button hook on the engine thread. `None`: the effect runs, but a title-bar minimize can still race the
-/// event by one frame.
-fn install_mouse_hook() -> Option<HHOOK> {
-    let module = unsafe { GetModuleHandleW(None) }.ok()?;
-    match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(minimize_mouse_hook), Some(HINSTANCE(module.0)), 0) } {
-        Ok(hook) => Some(hook),
-        Err(e) => {
-            log::warn!("genie: the minimize-button mouse hook did not install: {e}");
-            None
-        }
-    }
-}
-
-/// Installs the Win+Down hook on the engine thread. It runs before the key reaches the shell, which is the last moment to
-/// turn the foreground window's own transition off. `None`: the effect runs, but a Win+Down minimize can still fade.
-fn install_keyboard_hook() -> Option<HHOOK> {
-    let module = unsafe { GetModuleHandleW(None) }.ok()?;
-    match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(minimize_key_hook), Some(HINSTANCE(module.0)), 0) } {
-        Ok(hook) => Some(hook),
-        Err(e) => {
-            log::warn!("genie: the Win+Down keyboard hook did not install: {e}");
-            None
-        }
-    }
-}
-
-/// Win+Down minimizes the foreground window, and Windows starts the window's own transition while it handles the key. This
-/// runs before that: the armed stand-in goes up and the window's transitions go off, as the mouse hook does on the minimize
-/// button. A maximized window is left alone: Win+Down restores it first, it does not minimize it.
-unsafe extern "system" fn minimize_key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
-    if code >= 0 {
-        let message = wparam.0 as u32;
-        if message == WM_KEYDOWN || message == WM_SYSKEYDOWN {
-            let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            if info.vkCode == VK_DOWN.0 as u32 && win_held() {
-                let hwnd = unsafe { GetForegroundWindow() }.0 as isize;
-                if hwnd != 0
-                    && COVER_HWND.load(Ordering::SeqCst) != hwnd
-                    && !unsafe { IsZoomed(HWND(hwnd as *mut _)) }.as_bool()
-                    && eligible(hwnd)
-                    && standin::pre_show(hwnd)
-                {
-                    // Same order as the mouse press: show the live stand-in first, then stop the window's own
-                    // transition. `MINIMIZESTART` arrives after Windows has already begun the fade, and calming there
-                    // does not cancel the frame that is already on screen.
-                    calm::calm(hwnd);
-                    COVER_HWND.store(hwnd, Ordering::SeqCst);
-                    *PRE_COVER.lock().unwrap_or_else(|p| p.into_inner()) = Some((hwnd, Instant::now()));
-                }
-            }
-        }
-    }
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
-}
-
-fn win_held() -> bool {
-    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(key.0 as i32) & 0x8000u16 as i16 != 0 };
-    down(VK_LWIN) || down(VK_RWIN)
-}
-
-/// The left button going down on a window's minimize button shows its armed stand-in at once; the button coming up arms a
-/// short timer that takes it down again if the click did not turn into a minimize (MacDock's `Begin` uncloaked after the
-/// hide; this overlay has to be up before it).
-unsafe extern "system" fn minimize_mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> windows::Win32::Foundation::LRESULT {
-    if code >= 0 {
-        let message = wparam.0 as u32;
-        if message == WM_LBUTTONDOWN {
-            let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            if let Some(hwnd) = minimize_button_at(info.pt) {
+/// Handles what a hook callback saw, here on the engine thread: the minimize-button lookup, the armed stand-in and the
+/// window's transition. The callback itself only sent the event (see `hooks`), so none of this holds input.
+fn handle_hook(event: HookEvent) {
+    match event {
+        HookEvent::ButtonDown { x, y } => {
+            if let Some(hwnd) = minimize_button_at(POINT { x, y }) {
                 if eligible(hwnd) && standin::pre_show(hwnd) {
                     // The window's own DWM minimize transition starts when the button comes up. Disabling it now, while
                     // the button is still held, is the title-bar path's equivalent of the dock path's `CalmWindow` before
@@ -402,17 +389,39 @@ unsafe extern "system" fn minimize_mouse_hook(code: i32, wparam: WPARAM, lparam:
                     *PRE_COVER.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 }
             }
-        } else if message == WM_LBUTTONUP {
-            let hwnd = COVER_HWND.load(Ordering::SeqCst);
-            if hwnd != 0 {
-                // Still before the application sees the button come up, so the window is visible and the stand-in is up:
-                // this is the minimize moment's own picture.
-                button_up_copy(hwnd);
+        }
+        HookEvent::ButtonUp { hwnd } => {
+            if hwnd != 0 && COVER_HWND.load(Ordering::SeqCst) == hwnd {
+                // The press became a click: the stand-in it showed stays up until the minimize takes it over, or this timer
+                // takes it down again (see `end_pre_cover`).
+                *PRE_COVER.lock().unwrap_or_else(|p| p.into_inner()) = Some((hwnd, Instant::now()));
+            }
+        }
+        HookEvent::WinDown { hwnd } => {
+            // Win+Down minimizes the foreground window, and Windows starts the window's own transition while it handles the
+            // key. A maximized window is left alone: Win+Down restores it first, it does not minimize it.
+            if hwnd != 0
+                && COVER_HWND.load(Ordering::SeqCst) != hwnd
+                && !unsafe { IsZoomed(HWND(hwnd as *mut _)) }.as_bool()
+                && eligible(hwnd)
+                && standin::pre_show(hwnd)
+            {
+                // Same order as the mouse press: show the live stand-in first, then stop the window's own transition.
+                calm::calm(hwnd);
+                COVER_HWND.store(hwnd, Ordering::SeqCst);
                 *PRE_COVER.lock().unwrap_or_else(|p| p.into_inner()) = Some((hwnd, Instant::now()));
             }
         }
     }
-    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// The copy worker: takes the minimize moment's picture on the minimize button's mouse-up, while the window is still
+/// visible and the stand-in already shows the same moment. It runs on its own thread so the hook callback and the engine
+/// never wait for the screen copy.
+fn grab_worker(grabs: Receiver<isize>) {
+    for hwnd in grabs {
+        button_up_copy(hwnd);
+    }
 }
 
 /// The top-level window whose caption's right-hand button strip contains `at` (the minimize button is there for every
@@ -441,13 +450,16 @@ fn minimize_button_at(at: POINT) -> Option<isize> {
     if !(at.x >= rect.right - zone && at.x < rect.right && at.y >= rect.top && at.y < rect.top + strip) {
         return None;
     }
-    // The right-hand strip holds all three caption buttons. Only the minimize one gets the stand-in and the window's
-    // transitions turned off; a custom title bar answers `HTCLIENT`, and then the strip is the best signal there is.
+    // The right-hand strip holds all three caption buttons. A standard caption answers `HTMINBUTTON` only on the minimize
+    // button, so that is required; a window drawing its own title bar answers `HTCLIENT` there, and only for those is the
+    // strip the signal. A caption drag (`HTCAPTION`) or any other part of the strip must not arm the stand-in and the grab.
+    const HTCLIENT: usize = 1;
+    const HTMINBUTTON: usize = 8;
     let mut hit = 0usize;
     let lp = ((at.y as isize) << 16) | (at.x as isize & 0xFFFF);
     let _ = unsafe { SendMessageTimeoutW(root, WM_NCHITTEST, WPARAM(0), LPARAM(lp), SMTO_ABORTIFHUNG, 50, Some(&mut hit)) };
-    if hit == 0 || hit == 9 || hit == 20 {
-        return None; // nowhere/hung, HTMAXBUTTON, HTCLOSE
+    if hit != HTMINBUTTON && hit != HTCLIENT {
+        return None; // nowhere/hung, caption, maximize, close, borders: not the minimize button
     }
     Some(root.0 as isize)
 }

@@ -12,8 +12,10 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Foundation::TimeSpan;
@@ -51,6 +53,53 @@ use windows_future::AsyncActionCompletedHandler;
 use windows_numerics::{Matrix3x2, Matrix4x4, Vector2, Vector3};
 
 const CLASS: PCWSTR = w!("RustyfilesGenieGpu");
+
+/// The "genie starting" marker in `%TEMP%`, written when the compositor side begins to be built and removed when the build
+/// returns (whether it worked or failed cleanly).
+const STARTING: &str = "rustyfiles-genie-starting";
+/// How long a crash during the build keeps the compositor renderer off. After this the next start tries it again, so a driver
+/// update can bring the compositor back without the user having to find the marker.
+const STARTING_RETRY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+fn starting_marker() -> PathBuf {
+    std::env::temp_dir().join(STARTING)
+}
+
+/// Whether the previous start ended inside [`Gpu::new`] without returning. The release build aborts on a panic and the effect
+/// runs inside the Dock's process, so a driver/DComp fault while building the compositor side would otherwise take the Dock
+/// down at every start while the renderer setting stays on. A marker younger than [`STARTING_RETRY`] makes this run draw on
+/// the processor instead (the effect stays on); an older one is removed so the compositor is tried again.
+pub fn starting_crashed() -> bool {
+    let path = starting_marker();
+    let Ok(meta) = std::fs::metadata(&path) else { return false };
+    let fresh = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_none_or(|age| age < STARTING_RETRY);
+    if fresh {
+        log::warn!("genie: the last start stopped while building the compositor renderer; drawing on the processor this time");
+        return true;
+    }
+    let _ = std::fs::remove_file(&path);
+    false
+}
+
+/// Removes the starting marker on every return, graceful failure included. A crash never runs `Drop`, which is the point:
+/// the marker is what the next start finds.
+struct Starting(PathBuf);
+
+impl Starting {
+    fn write() -> Starting {
+        let path = starting_marker();
+        if let Err(e) = std::fs::write(&path, format!("{}\n", std::process::id())) {
+            log::debug!("genie: the starting marker could not be written: {e}");
+        }
+        Starting(path)
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// The compositor, its window and the strips of one flight.
 pub struct Gpu {
@@ -97,6 +146,9 @@ impl Gpu {
     /// Builds the device, the compositor, the window and the strip pool. `None`: this PC cannot do it; the caller draws on the
     /// processor instead.
     pub fn new(screen: Rect) -> Option<Gpu> {
+        // Before anything can fault: if the process dies in here (panic = abort in release), the marker stays in `%TEMP%`
+        // and the next start avoids the compositor (see `starting_crashed`).
+        let _starting = Starting::write();
         // MacDock's effect thread is STA; the compositor and its dispatcher queue expect that apartment.
         if unsafe { RoInitialize(RO_INIT_SINGLETHREADED) }.is_err() {
             log::warn!("genie: the effect thread could not be an STA; drawing on the processor");

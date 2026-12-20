@@ -61,7 +61,11 @@ pub struct Flight {
     screen: Rect,
     standin: StandIn,
     cpu: Cpu,
+    /// The compositor renderer: built lazily on the first flight that draws with it (see [`Flight::start_playing`]).
     gpu: Option<Gpu>,
+    /// Whether the compositor renderer is wanted: asked for at start and not yet failed. The copies taken before the first
+    /// flight use it to decide whether the processor's half-size levels are needed.
+    use_gpu: bool,
     cache: Cache,
     vsync: Vsync,
     copies: Sender<CopyResult>,
@@ -124,7 +128,8 @@ impl Flight {
         let standin = StandIn::new()?;
         let mut cpu = Cpu::new()?;
         cpu.prepare(screen);
-        let gpu = if use_gpu { Gpu::new(screen) } else { None };
+        // The compositor side is not built here but on the first flight: this runs inside the Dock's process, and a
+        // driver/DComp fault while building it would abort the Dock at every start while the renderer setting stays on.
         let (ticks_tx, ticks_rx) = unbounded();
         let (copies_tx, copies_rx) = unbounded();
         let vsync = Vsync::start(ticks_tx);
@@ -132,7 +137,8 @@ impl Flight {
             screen,
             standin,
             cpu,
-            gpu,
+            gpu: None,
+            use_gpu,
             cache: Cache::new(),
             vsync,
             copies: copies_tx,
@@ -325,7 +331,7 @@ impl Flight {
             return true;
         }
         let radius = self.corner_radius(hwnd, area);
-        let smaller = self.gpu.is_none();
+        let smaller = !self.use_gpu;
         let copies = self.copies.clone();
         let generation = self.generation;
         self.copying = true;
@@ -380,7 +386,7 @@ impl Flight {
     /// A new identity for a copy that is about to be uploaded; `None` when this PC has no compositor path (the identity
     /// means nothing to the processor renderer). MacDock's `Keep` compares the `Snap` object itself.
     fn allocate_keep(&mut self) -> Option<u64> {
-        if self.gpu.is_none() {
+        if !self.use_gpu {
             return None;
         }
         let keep = self.next_keep;
@@ -457,7 +463,7 @@ impl Flight {
             (Some(ready), _) => Some(ready),
             (None, Some(pixels)) => {
                 let radius = self.corner_radius(hwnd, self.rest);
-                snapshot::finish(pixels, self.rest.width() as usize, self.rest.height() as usize, self.rest, radius, self.gpu.is_none())
+                snapshot::finish(pixels, self.rest.width() as usize, self.rest.height() as usize, self.rest, radius, !self.use_gpu)
                     .map(|snapshot| (snapshot, None))
             }
             (None, None) => None,
@@ -475,7 +481,7 @@ impl Flight {
 
         let area = self.rest;
         let radius = self.corner_radius(hwnd, self.rest);
-        let smaller = self.gpu.is_none();
+        let smaller = !self.use_gpu;
         let copies = self.copies.clone();
         self.copying = true;
         let copied = thread::Builder::new().name("rf-genie-copy".into()).spawn(move || {
@@ -715,6 +721,18 @@ impl Flight {
         let total = if self.minimizing { self.minimize_ms } else { self.restore_ms };
         let under = self.under;
         self.keep = keep;
+        if self.use_gpu && self.gpu.is_none() {
+            match Gpu::new(self.screen) {
+                Some(gpu) => {
+                    self.gpu = Some(gpu);
+                    log::info!("genie: the compositor renderer is ready (built on the first flight)");
+                }
+                None => {
+                    self.use_gpu = false;
+                    log::warn!("genie: the compositor renderer could not be made; drawing on the processor from now on");
+                }
+            }
+        }
         if let Some(gpu) = self.gpu.as_mut() {
             if gpu.fly(snapshot, &self.motion, motion::ICON_SIZE, self.minimizing, self.style, total, under, keep) {
                 // The stand-in stays right under the strips until their first frame is certainly on screen (MacDock
@@ -739,11 +757,10 @@ impl Flight {
                 return true;
             }
             gpu.hide();
-        }
-        if self.gpu.is_some() {
             // MacDock disposes the compositor path after a failure and draws on the processor from then on (no retry every
             // flight against a device that has already refused).
             self.gpu = None;
+            self.use_gpu = false;
             log::warn!("genie: the compositor flight failed; drawing on the processor from then on");
         }
         // The layer is a screen picture: its buffers cover the canvas turned out of the plan, and its rows are read from the

@@ -31,7 +31,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, TranslateMessage, WM_NCHITTEST, WM_QUIT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 
-use super::calm;
 use crate::dock::anchor::{self, Target};
 use crate::dock::layout::Rect;
 
@@ -120,7 +119,10 @@ fn run(events: Sender<WatchEvent>, ready: std::sync::mpsc::Sender<u32>) {
     // `GetMessage` and does only cheap work, so it can sit above the dock's own threads without taking the CPU from them.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
     EVENTS.with(|e| *e.borrow_mut() = Some(events));
-    calm::uncalm_all(); // a helper that died, or an earlier session, may have left windows with their transition off
+    // (No sweep of every top-level window here: resetting `DWMWA_TRANSITIONS_FORCEDISABLED` on windows this process did
+    // not calm turns off flags other programs -- and the effect's own overlays -- set on purpose. The engine turns back
+    // only the windows it calmed when it stops; a window a crash left calmed gets its transitions back when it is next
+    // calmed and uncalmed by the effect, or when it is closed.)
     let hooks = register_hooks();
     // The window already in front has not moved: arm it now, so a click on a title bar that has not moved since the dock
     // started is prepared too (MacDock's Ready(GetForegroundWindow())).
