@@ -34,7 +34,7 @@ pub struct ImageDecoder;
 
 impl Decoder for ImageDecoder {
     fn decode(&self, path: &Path) -> anyhow::Result<Bgra> {
-        let d = crate::look::decode::decode_full(path, 16384)?;
+        let d = crate::look::decode::decode_wallpaper(path, 16384)?;
         let (first, _) = d.frames.into_iter().next().ok_or_else(|| anyhow::anyhow!("no frame"))?;
         Ok(first)
     }
@@ -212,9 +212,22 @@ pub struct RenderOptions<'a> {
 
 /// One bitmap per monitor of `wp`, in the same order. The pictures are decoded once each, however many monitors show them.
 pub fn render_all(wp: &Wallpaper, opts: &RenderOptions, decoder: &dyn Decoder, stamper: &dyn Stamper) -> Vec<MonitorBitmap> {
+    render_monitors(wp, opts, decoder, stamper, 0..wp.monitors.len())
+}
+
+/// Renders a single output with the placement geometry of the whole desktop.
+pub fn render_monitor(wp: &Wallpaper, opts: &RenderOptions, decoder: &dyn Decoder, stamper: &dyn Stamper, index: usize) -> Option<MonitorBitmap> {
+    if index >= wp.monitors.len() {
+        return None;
+    }
+    render_monitors(wp, opts, decoder, stamper, index..index + 1).pop()
+}
+
+fn render_monitors(wp: &Wallpaper, opts: &RenderOptions, decoder: &dyn Decoder, stamper: &dyn Stamper, indices: std::ops::Range<usize>) -> Vec<MonitorBitmap> {
     let rects: Vec<Rect> = wp.monitors.iter().map(|m| m.rect).collect();
     let vs = virtual_screen(&rects);
-    let mut out: Vec<Option<MonitorBitmap>> = (0..wp.monitors.len()).map(|_| None).collect();
+    let first = indices.start;
+    let mut out: Vec<Option<MonitorBitmap>> = indices.clone().map(|_| None).collect();
     let solid = |i: usize, note: Option<String>| {
         let m = &wp.monitors[i];
         let p = Plan::solid(m.rect.size());
@@ -227,7 +240,7 @@ pub fn render_all(wp: &Wallpaper, opts: &RenderOptions, decoder: &dyn Decoder, s
     let stamp_of = |p: &Path| *stamps.borrow_mut().entry(p.to_path_buf()).or_insert_with(|| stamper.stamp(p));
     // monitors by picture path, so each picture is decoded once
     let mut by_path: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
-    for (i, slot) in out.iter_mut().enumerate() {
+    for (i, slot) in indices.zip(&mut out) {
         // (the path is said too: "missing" alone left a black desktop unexplained, since which file Windows' settings name could not
         // be told from the log: Discord, 2026-12-16)
         let unreadable: std::cell::RefCell<Option<PathBuf>> = Default::default();
@@ -248,7 +261,7 @@ pub fn render_all(wp: &Wallpaper, opts: &RenderOptions, decoder: &dyn Decoder, s
         for &i in &monitors {
             match opts.cache.and_then(|c| c.get(&key_of(i))) {
                 Some(b) if (b.width, b.height) == (wp.monitors[i].rect.width() as u32, wp.monitors[i].rect.height() as u32) => {
-                    out[i] = Some(MonitorBitmap { device: wp.monitors[i].device.clone(), rect: wp.monitors[i].rect, bitmap: std::sync::Arc::new(b), from_cache: true, note: None });
+                    out[i - first] = Some(MonitorBitmap { device: wp.monitors[i].device.clone(), rect: wp.monitors[i].rect, bitmap: std::sync::Arc::new(b), from_cache: true, note: None });
                 }
                 _ => misses.push(i),
             }
@@ -266,13 +279,13 @@ pub fn render_all(wp: &Wallpaper, opts: &RenderOptions, decoder: &dyn Decoder, s
                     {
                         log::debug!("wallpaper cache not written: {e}");
                     }
-                    out[i] = Some(MonitorBitmap { device: wp.monitors[i].device.clone(), rect: wp.monitors[i].rect, bitmap: std::sync::Arc::new(bmp), from_cache: false, note: None });
+                    out[i - first] = Some(MonitorBitmap { device: wp.monitors[i].device.clone(), rect: wp.monitors[i].rect, bitmap: std::sync::Arc::new(bmp), from_cache: false, note: None });
                 }
                 // `pic` is dropped here: the full-size decode does not outlive its monitors
             }
             Err(e) => {
                 for i in misses {
-                    out[i] = Some(solid(i, Some(format!("the picture could not be decoded: {e:#}"))));
+                    out[i - first] = Some(solid(i, Some(format!("the picture could not be decoded: {e:#}"))));
                 }
             }
         }

@@ -483,6 +483,7 @@ fn shell_switch_on() -> bool {
 /// `start_early` started a second dock host when the first was not answering on its pipe yet. The two fought over the single
 /// instance, one exited with "clean" and the guard took Explorer back. Switched on in the middle of an Explorer session (it
 /// counts from the next sign-in) the dock is started as before.
+#[cfg(test)]
 fn shell_owns_the_dock(switch_on: bool, explorer_is_shell: bool) -> bool {
     switch_on && !explorer_is_shell
 }

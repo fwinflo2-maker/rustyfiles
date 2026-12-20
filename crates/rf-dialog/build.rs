@@ -2,6 +2,12 @@
 // Git runs with --no-optional-locks so `git status` doesn't rewrite .git/index; HEAD and the
 // branch ref are watched instead of the index (watching the index rebuilt this on every build).
 fn main() {
+    // COM loads these exports by name. They do not belong in the import library.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for symbol in ["DllCanUnloadNow", "DllGetClassObject"] {
+            println!("cargo:rustc-link-arg-cdylib=/EXPORT:{symbol},PRIVATE");
+        }
+    }
     #[cfg(windows)]
     version_resource("rustyfiles Open and Save dialogs", "rustyfiles_dialog.dll");
     let git = |args: &[&str]| {

@@ -2192,6 +2192,10 @@ pub struct Settings {
     /// All four corners of every monitor, black behind them (`rf_core::desktop::corners` for the bottom pixel row). An experiment
     /// to go with the dock's round islands.
     pub desktop_corner_radius: u8,
+    /// The effect used when the desktop wallpaper changes.
+    pub desktop_wallpaper_transition: crate::shell::desktop::transition::Effect,
+    /// Wallpaper transition duration in milliseconds.
+    pub desktop_wallpaper_transition_ms: u64,
     /// Leaves rustyfiles' desktop cover transparent so live wallpaper / widget apps (Wallpaper Engine, Lively, Rainmeter) show
     /// behind the icons, and starts the shell-mode `Progman` / `WorkerW` host when Explorer is not running (issues #1310, #961, #332).
     pub desktop_live_wallpaper: bool,
@@ -2714,6 +2718,8 @@ impl Default for Settings {
             desktop_icon_control_panel: Default::default(),
             desktop_show_icons: Default::default(),
             desktop_corner_radius: 0,
+            desktop_wallpaper_transition: Default::default(),
+            desktop_wallpaper_transition_ms: 1500,
             desktop_live_wallpaper: false,
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,
@@ -4849,6 +4855,7 @@ dock_own_notifications = 3
         let custom = Settings { reuse_window_on_launch: true, ..Default::default() };
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().reuse_window_on_launch);
     }
+    #[test]
     fn tc_confirm_ops_default_off_and_round_trips() {
         assert!(!Settings::default().tc_confirm_ops);
         let older = Settings::parse_lenient("theme = \"dark\"\n").unwrap();

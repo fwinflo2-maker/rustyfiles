@@ -11947,8 +11947,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
-
-[[patch.unused]]
-name = "gpui_bench_metrics"
-version = "0.3.0"
-source = "git+https://github.com/gelenmedya/rf-gpui?rev=554c317187cb72b63b8fdba12fe4bfba923784da#554c317187cb72b63b8fdba12fe4bfba923784da"

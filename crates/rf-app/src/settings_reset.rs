@@ -163,6 +163,7 @@ pub fn changed_all(settings: &Settings) -> Vec<&'static str> {
 /// [`fields_on`], [`KEEP_ALWAYS`], [`KEEP_PRIVATE`] and [`ONLY_RESET_ALL`] against, so a new field cannot slip in unlisted.
 /// Kept by hand because a struct field that serialises to nothing at its default leaves no key in the default's table to
 /// discover it from; the test also holds it against the default's table, so a serde rename fails loudly instead of silently.
+#[cfg(test)]
 const FIELD_NAMES: &[&str] = &[
 
     "theme", "language", "default_view", "default_row_size", "default_grid_size", "show_hidden", 
@@ -243,7 +244,7 @@ const FIELD_NAMES: &[&str] = &[
     "shell_tray_host", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", 
     "snip_autosave", "dock_one_switch", "parts_unnamed_in_old_file", "desktop_icon_this_pc", 
     "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", 
-    "desktop_icon_control_panel", "desktop_show_icons", "desktop_corner_radius", 
+    "desktop_icon_control_panel", "desktop_show_icons", "desktop_corner_radius", "desktop_wallpaper_transition", "desktop_wallpaper_transition_ms",
     "desktop_live_wallpaper", "live_wallpaper_offered", "live_wallpaper_notice_due", 
     "desktop_copy_windows", "ferry_enabled", "ferry_visibility", "ferry_name", "ferry_inbox", 
     "hd_downloads", "ferry_auto_accept_trusted", 
@@ -288,7 +289,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::DockLeft, &["dock_own_start", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_start_main_only", "dock_start_recommended", "dock_start_size", "dock_weather_location", "shell_clip_panel"]),
     (Sub::DockMiddle, &["dock_app_badges", "dock_app_menu", "dock_apps_where", "dock_compact_when_thin", "dock_hide_downloads", "dock_hide_recycle_bin", "dock_hover_previews", "dock_ignored_apps", "dock_pins_main_only", "dock_preview_middle_close", "dock_recent_apps", "dock_running_divider", "dock_thin_when_maximized", "dock_window_title_size"]),
     (Sub::DockRight, &["dock_battery_level", "dock_calendar_url", "dock_cc_hidden", "dock_clock_hide_date", "dock_clock_seconds", "dock_own_calendar", "dock_own_control_centre", "dock_own_notifications", "dock_status_hidden", "dock_status_order", "dock_volume_preview_sound", "dock_volume_right_click_menu"]),
-    (Sub::Desktop, &["desktop_copy_windows", "desktop_corner_radius", "desktop_icon_control_panel", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_this_pc", "desktop_icon_user_files", "desktop_live_wallpaper", "desktop_show_icons", "shell_desktop_cover"]),
+    (Sub::Desktop, &["desktop_copy_windows", "desktop_corner_radius", "desktop_wallpaper_transition", "desktop_wallpaper_transition_ms", "desktop_icon_control_panel", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_this_pc", "desktop_icon_user_files", "desktop_live_wallpaper", "desktop_show_icons", "shell_desktop_cover"]),
     (Sub::Integration, &["catch_explorer_windows", "dialog_windows_apps", "picker_see_through", "picker_sidebar_rail"]),
     (Sub::LookWindow, &["directlook_enabled", "look_pictures_open", "space_quicklook"]),
     (Sub::LookContent, &[]),

@@ -8,7 +8,10 @@
 //!
 //! The folder is the caller's choice (the app's local data folder, a temp folder in tests); this module never invents a path.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 use std::path::PathBuf;
 
 use rf_core::desktop::wallpaper::CacheKey;
@@ -19,6 +22,9 @@ use crate::thumbs::Bgra;
 const MAGIC: &[u8; 4] = b"RFWC";
 const FORMAT: u32 = 1;
 const HEADER: usize = 20;
+const MAX_CACHE_BYTES: u64 = 128 << 20;
+const TOUCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct DiskCache {
@@ -42,14 +48,19 @@ impl DiskCache {
         self.dir.join(format!("{name}.rfwall"))
     }
 
-    /// The bitmap for `key`, or `None` (also for a damaged file, which is deleted). A hit refreshes the file's time (for pruning).
+    /// The bitmap for `key`, or `None` (also for a damaged file, which is deleted). Hits refresh the file time at most once per touch interval.
     pub fn get(&self, key: &CacheKey) -> Option<Bgra> {
         let path = self.file_for(key);
-        let bytes = std::fs::read(&path).ok()?;
-        match parse(&bytes) {
+        let mut file = File::open(&path).ok()?;
+        let metadata = file.metadata().ok()?;
+        let bitmap = read_bitmap(&mut file, metadata.len());
+        drop(file);
+        match bitmap {
             Some(b) => {
-                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
-                    let _ = f.set_modified(std::time::SystemTime::now());
+                if metadata.modified().ok().and_then(|t| t.elapsed().ok()).is_none_or(|age| age >= TOUCH_INTERVAL)
+                    && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path)
+                {
+                    let _ = f.set_modified(SystemTime::now());
                 }
                 Some(b)
             }
@@ -61,9 +72,13 @@ impl DiskCache {
     }
 
     pub fn put(&self, key: &CacheKey, b: &Bgra) -> std::io::Result<()> {
+        if b.data.len() as u64 + HEADER as u64 > MAX_CACHE_BYTES {
+            return Ok(());
+        }
         std::fs::create_dir_all(&self.dir)?;
         let path = self.file_for(key);
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp{}-{serial}", std::process::id()));
         let r = (|| {
             let mut f = std::fs::File::create(&tmp)?;
             let mut head = Vec::with_capacity(HEADER);
@@ -88,11 +103,15 @@ impl DiskCache {
     /// Keeps the `max_entries` most recently used bitmaps; removes the rest and any leftover temporary files.
     pub fn prune(&self) {
         let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
-        let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        let mut files: Vec<(SystemTime, PathBuf, u64)> = Vec::new();
         for e in rd.flatten() {
             let p = e.path();
             match p.extension().and_then(|x| x.to_str()) {
-                Some("rfwall") => files.push((e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p)),
+                Some("rfwall") => {
+                    if let Ok(metadata) = e.metadata() {
+                        files.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), p, metadata.len()));
+                    }
+                }
                 Some(x) if x.starts_with("tmp") => {
                     // a temporary file of a writer that died; one being written right now is younger than a minute
                     let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 60);
@@ -104,23 +123,36 @@ impl DiskCache {
             }
         }
         files.sort_by(|a, b| b.cmp(a)); // newest first
-        for (_, p) in files.into_iter().skip(self.max_entries) {
-            let _ = std::fs::remove_file(p);
+        let mut bytes = 0;
+        for (index, (_, path, len)) in files.into_iter().enumerate() {
+            if index < self.max_entries && len <= MAX_CACHE_BYTES - bytes {
+                bytes += len;
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
 
-fn parse(bytes: &[u8]) -> Option<Bgra> {
-    if bytes.len() < HEADER || &bytes[..4] != MAGIC {
+fn read_bitmap(file: &mut File, file_len: u64) -> Option<Bgra> {
+    if !(HEADER as u64..=MAX_CACHE_BYTES).contains(&file_len) {
         return None;
     }
-    let u = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
-    let (format, w, h, crc) = (u(4), u(8), u(12), u(16));
+    let mut header = [0; HEADER];
+    file.read_exact(&mut header).ok()?;
+    if &header[..4] != MAGIC {
+        return None;
+    }
+    let read_u32 = |i: usize| Some(u32::from_le_bytes(header.get(i..i + 4)?.try_into().ok()?));
+    let (format, w, h, crc) = (read_u32(4)?, read_u32(8)?, read_u32(12)?, read_u32(16)?);
     let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
-    if format != FORMAT || w == 0 || h == 0 || bytes.len() != HEADER + len {
+    if format != FORMAT || len == 0 || file_len - HEADER as u64 != len as u64 {
         return None;
     }
-    let data = bytes[HEADER..].to_vec();
+    let mut data = Vec::new();
+    data.try_reserve_exact(len).ok()?;
+    data.resize(len, 0);
+    file.read_exact(&mut data).ok()?;
     (crc32fast::hash(&data) == crc).then_some(Bgra { width: w, height: h, data })
 }
 

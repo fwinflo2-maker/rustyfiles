@@ -126,7 +126,7 @@ fn decode_limits() -> image::Limits {
     image::Limits::default()
 }
 
-fn frames_of<'a>(frames: image::Frames<'a>, max_side: u32) -> anyhow::Result<Vec<(Bgra, u32)>> {
+fn frames_of<'a>(frames: image::Frames<'a>, max_side: u32, frame_limit: usize) -> anyhow::Result<Vec<(Bgra, u32)>> {
     let mut out = Vec::new();
     let mut kept = 0usize;
     for f in frames {
@@ -136,7 +136,7 @@ fn frames_of<'a>(frames: image::Frames<'a>, max_side: u32) -> anyhow::Result<Vec
         let frame = to_bgra(shrink(f.into_buffer(), max_side));
         kept = kept.saturating_add(frame.data.len());
         out.push((frame, ms));
-        if out.len() >= MAX_FRAMES || kept >= MAX_FRAME_BYTES {
+        if out.len() >= frame_limit || kept >= MAX_FRAME_BYTES {
             break;
         }
     }
@@ -144,21 +144,21 @@ fn frames_of<'a>(frames: image::Frames<'a>, max_side: u32) -> anyhow::Result<Vec
 }
 
 /// Animasyonlu GIF / APNG / WebP: birden çok kare varsa onları döner.
-fn animated(bytes: &[u8], format: image::ImageFormat, max_side: u32) -> Option<Vec<(Bgra, u32)>> {
+fn animated(bytes: &[u8], format: image::ImageFormat, max_side: u32, frame_limit: usize) -> Option<Vec<(Bgra, u32)>> {
     use image::ImageDecoder;
     use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
     let frames = match format {
         image::ImageFormat::Gif => {
             let mut d = GifDecoder::new(Cursor::new(bytes)).ok()?;
             d.set_limits(decode_limits()).ok()?;
-            frames_of(d.into_frames(), max_side).ok()?
+            frames_of(d.into_frames(), max_side, frame_limit).ok()?
         }
         image::ImageFormat::Png => {
             let d = PngDecoder::with_limits(Cursor::new(bytes), decode_limits()).ok()?;
             if !d.is_apng().ok()? {
                 return None;
             }
-            frames_of(d.apng().ok()?.into_frames(), max_side).ok()?
+            frames_of(d.apng().ok()?.into_frames(), max_side, frame_limit).ok()?
         }
         image::ImageFormat::WebP => {
             let mut d = WebPDecoder::new(Cursor::new(bytes)).ok()?;
@@ -166,11 +166,11 @@ fn animated(bytes: &[u8], format: image::ImageFormat, max_side: u32) -> Option<V
                 return None;
             }
             d.set_limits(decode_limits()).ok()?;
-            frames_of(d.into_frames(), max_side).ok()?
+            frames_of(d.into_frames(), max_side, frame_limit).ok()?
         }
         _ => return None,
     };
-    (frames.len() > 1).then_some(frames)
+    (frames.len() > 1 || frame_limit == 1 && !frames.is_empty()).then_some(frames)
 }
 
 fn with_image_crate(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
@@ -183,22 +183,21 @@ fn with_image_crate_oriented(
     default_orientation: u8,
     resize: fn(RgbaImage, u32) -> RgbaImage,
 ) -> anyhow::Result<Decoded> {
-    with_image_crate_frames(bytes, max_side, default_orientation, resize, true)
+    with_image_crate_frames(bytes, max_side, default_orientation, resize, MAX_FRAMES)
 }
 
-/// [`with_image_crate_oriented`]; with `animate` false an animation gives its first frame alone and no other is decoded (a
-/// thumbnail shows one picture).
+/// A frame limit of zero lets the still decoder choose the thumbnail; one reads the first animation frame only.
 fn with_image_crate_frames(
     bytes: &[u8],
     max_side: u32,
     default_orientation: u8,
     resize: fn(RgbaImage, u32) -> RgbaImage,
-    animate: bool,
+    frame_limit: usize,
 ) -> anyhow::Result<Decoded> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(decode_limits());
     let format = reader.format().ok_or_else(|| anyhow!("unknown format"))?;
-    if animate && let Some(frames) = animated(bytes, format, max_side) {
+    if frame_limit != 0 && let Some(frames) = animated(bytes, format, max_side, frame_limit) {
         let (width, height) = (frames[0].0.width, frames[0].0.height);
         return Ok(Decoded { source: DecodedSource::Image, frames, orientation: 1, exif: Vec::new(), width, height });
     }
@@ -622,14 +621,19 @@ fn jxl_size<R: Read + Seek>(r: &mut R) -> Option<(u32, u32)> {
 
 /// Resmi tam çözünürlükte (en uzun kenar en çok `max_side`) çözer; sırayla dener.
 pub fn decode_full(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
-    decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::Thumbnail))
+    decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::Thumbnail), true)
+}
+
+/// Reads only the first frame of a wallpaper, with the usual image and shell fallbacks.
+pub(crate) fn decode_wallpaper(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
+    decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::Thumbnail), false)
 }
 
 /// The picture of `path` at its own size, for the converter: the same decoders as [`decode_full`], but never the shell's thumbnail
 /// or icon in its place. A file nothing here can decode is an error: written out as a small thumbnail it would look like a
 /// conversion that worked.
 pub fn decode_whole(path: &Path) -> anyhow::Result<Decoded> {
-    decode_full_with_orientation(path, u32::MAX, None, None)
+    decode_full_with_orientation(path, u32::MAX, None, None, true)
 }
 
 /// An SVG file drawn for the converter at the size asked for (its longest side, up to 4096; a small drawing is drawn at 1024 at
@@ -640,7 +644,7 @@ pub fn decode_svg_whole(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
 }
 
 pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
-    decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::ThumbnailOnly))
+    decode_full_with_orientation(path, max_side, None, Some(crate::thumbs::Kind::ThumbnailOnly), true)
 }
 
 /// A camera RAW file's whole picture for the converter: through Windows' RAW codec only, turned as the camera says. An error, not the
@@ -654,7 +658,7 @@ pub fn decode_raw_whole(path: &Path) -> anyhow::Result<Decoded> {
 }
 
 pub fn decode_raw_detail(path: &Path, max_side: u32, preview_orientation: u8, preview_size: (u32, u32)) -> anyhow::Result<Decoded> {
-    decode_full_with_orientation(path, max_side, Some((preview_orientation, preview_size)), None)
+    decode_full_with_orientation(path, max_side, Some((preview_orientation, preview_size)), None, true)
 }
 
 // Allow for the rounding and border pixels of camera-generated previews.
@@ -699,7 +703,7 @@ pub(crate) fn own_picture_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let decoded = with_image_crate_frames(&bytes, size, 1, shrink, false).or_else(|_| wic(path, size)).ok()?;
+    let decoded = with_image_crate_frames(&bytes, size, 1, shrink, 0).or_else(|_| wic(path, size)).ok()?;
     decoded.frames.into_iter().next().map(|(b, _)| b)
 }
 
@@ -712,6 +716,7 @@ fn decode_full_with_orientation(
     max_side: u32,
     raw_preview: Option<(u8, (u32, u32))>,
     shell_fallback: Option<crate::thumbs::Kind>,
+    animate: bool,
 ) -> anyhow::Result<Decoded> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     // (before reading the file: a CorelDRAW file is tens of MB, its picture one small entry)
@@ -736,7 +741,12 @@ fn decode_full_with_orientation(
         return svg(&bytes, max_side);
     }
     if !raw {
-        if let Ok(d) = with_image_crate(&bytes, max_side) {
+        let decoded = if animate {
+            with_image_crate(&bytes, max_side)
+        } else {
+            with_image_crate_frames(&bytes, max_side, 1, shrink, 1)
+        };
+        if let Ok(d) = decoded {
             return Ok(d);
         }
     }
@@ -1015,9 +1025,9 @@ mod tests {
                 enc.encode_frame(frame).unwrap();
             }
         }
-        let all = with_image_crate_frames(&gif, 64, 1, shrink, true).unwrap();
+        let all = with_image_crate_frames(&gif, 64, 1, shrink, MAX_FRAMES).unwrap();
         assert_eq!(all.frames.len(), 6);
-        let one = with_image_crate_frames(&gif, 64, 1, shrink, false).unwrap();
+        let one = with_image_crate_frames(&gif, 64, 1, shrink, 1).unwrap();
         assert_eq!(one.frames.len(), 1);
         assert_eq!((one.width, one.height), (16, 12));
         // named as a PNG, the way Windows gives no thumbnail for it and ours is asked
