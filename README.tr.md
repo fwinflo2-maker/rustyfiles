@@ -8,7 +8,8 @@
   <a href="README.fr.md">Français</a> ·
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <a href="README.ru.md">Русский</a> ·
-  <b>Türkçe</b>
+  <b>Türkçe</b> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 <p align="center"><sub>Bu bir çeviridir; esas alınan metin İngilizce <a href="README.md">README</a>'dir.</sub></p>
 

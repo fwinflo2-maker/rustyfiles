@@ -10,7 +10,8 @@
   <a href="README.ru.md">Русский</a> ·
   <a href="README.tr.md">Türkçe</a> ·
   <a href="README.hi.md">हिन्दी</a> ·
-  <b>മലയാളം</b>
+  <b>മലയാളം</b> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center"><sub>ഇതൊരു പരിഭാഷയാണ്; ഇംഗ്ലീഷിലുള്ള <a href="README.md">README</a> ആണ് അടിസ്ഥാന രേഖ.</sub></p>

@@ -8,7 +8,8 @@
   <a href="README.fr.md">Français</a> ·
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <b>Русский</b> ·
-  <a href="README.tr.md">Türkçe</a>
+  <a href="README.tr.md">Türkçe</a> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center"><sub>Это перевод; основным считается английский <a href="README.md">README</a>.</sub></p>

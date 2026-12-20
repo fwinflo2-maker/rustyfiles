@@ -9,7 +9,8 @@
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <a href="README.ru.md">Русский</a> ·
   <a href="README.tr.md">Türkçe</a> ·
-  <b>हिन्दी</b>
+  <b>हिन्दी</b> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center"><sub>यह एक अनुवाद है; मुख्य संदर्भ अंग्रेज़ी <a href="README.md">README</a> है।</sub></p>

@@ -8,7 +8,8 @@
   <a href="README.fr.md">Français</a> ·
   <b>Português (Brasil)</b> ·
   <a href="README.ru.md">Русский</a> ·
-  <a href="README.tr.md">Türkçe</a>
+  <a href="README.tr.md">Türkçe</a> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center"><sub>Esta é uma tradução; a referência é o <a href="README.md">README</a> em inglês.</sub></p>

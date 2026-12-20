@@ -8,7 +8,8 @@
   <a href="README.fr.md">Français</a> ·
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <a href="README.ru.md">Русский</a> ·
-  <a href="README.tr.md">Türkçe</a>
+  <a href="README.tr.md">Türkçe</a> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center"><sub>本文為譯文，以英文版 <a href="README.md">README</a> 為準。</sub></p>

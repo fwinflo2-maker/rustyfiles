@@ -11,7 +11,8 @@
   <a href="README.tr.md">Türkçe</a> ·
   <a href="README.hi.md">हिन्दी</a> ·
   <a href="README.ml.md">മലയാളം</a> ·
-  <b>ગુજરાતી</b>
+  <b>ગુજરાતી</b> ·
+  <a href="README.ar.md">العربية</a>
 </p>
 
 <p align="center"><sub>આ એક અનુવાદ છે; અંગ્રેજીમાં રહેલ <a href="README.md">README</a> તેનો મુખ્ય સંદર્ભ છે.</sub></p>
