@@ -270,6 +270,7 @@ enum SettingsContent {
         case .sidebar:
             let a = appearancePool()
             return a.filter { if case .sidebarSectionOrder = $0 { true } else { false } }
+                + pick(a, ["Import pinned folders", "Preserve source order"])
                 + pick(a, ["Compact sidebar", "Sidebar text size", "Show drive space in numbers", "Hidden places", "Follow the open folder"])
         case .home:
             return pick(after(appearancePool(), String(localized: "Home sections")), titles: AppSettings.HomeSection.allCases.map(\.title))
