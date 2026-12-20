@@ -125,9 +125,6 @@ gpui_kit::actions!(
         OpenInIde,
         ToggleTheme,
         CloseAllTabs,
-        // (the two rows of a tab's menu as commands, so that a key can be given to them: issue 3950)
-        CloseTabsToRight,
-        CloseTabsToLeft,
         SplitPaneSideBySide,
         SplitPaneStacked,
         CloseActivePane,
@@ -472,6 +469,29 @@ fn bind_layout_shifted(cx: &mut App) {
     let mut bindings = Vec::new();
     let mut forms = Vec::new();
     for (vk, action) in wanted {
+        // XKB may report the shifted glyph with Shift already consumed or still set.
+        // Keep the digit bindings above and route aliases through the normal override filter.
+        #[cfg(target_os = "linux")]
+        {
+            let glyphs: &[&str] = match vk {
+                0x31 => &["!", "exclam"],
+                0x32 => &["\"", "@", "quotedbl", "at"],
+                0x33 => &["#", "numbersign"],
+                0x34 => &["$", "dollar"],
+                0x35 => &["%", "percent"],
+                0x36 => &["&", "^", "ampersand", "asciicircum"],
+                _ => &[],
+            };
+            for ch in glyphs {
+                for prefix in ["ctrl-", "ctrl-shift-"] {
+                    let keys = format!("{prefix}{ch}");
+                    if let Ok(binding) = KeyBinding::load(&keys, action(), None, false, None, cx) {
+                        bindings.push(binding);
+                        forms.push(keys);
+                    }
+                }
+            }
+        }
         let Some(ch) = rf_win::keys::shifted_char(vk) else { continue };
         // AZERTY: Shift+& gives "1"; binding ctrl-1 would steal a plain ctrl+digit shortcut
         if ch.chars().any(|c| c.is_alphanumeric()) {

@@ -151,7 +151,3 @@ circle-play
 file-down
 magnet
 circle-check
-chevron-left
-package
-menu
-bookmark

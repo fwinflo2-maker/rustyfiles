@@ -1030,8 +1030,6 @@ impl SidebarTree {
                     .size(px(16.))
                     .flex_shrink_0()
                     .child(match folder_picture.or(root_drive_icon) {
-                        // an animated pack icon plays only with an element id (scoped to this row's id)
-                        Some(picture) if picture.frame_count() > 1 => img(picture).size(px(16.)).id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(16.)).into_any_element(),
                         None if windows_home => crate::icons::windows_home_icon(px(16.)),
                         None => Icon::new(Self::row_icon(root, expanded))
@@ -1119,7 +1117,7 @@ impl SidebarTree {
                     crate::spring_load::hover(&dir, ev, inside, window, cx, &open);
                 }
             })
-            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, drop_dir.clone(), cx))
+            .on_drop(move |paths: &ExternalPaths, window, cx| drop_files(paths, drop_dir.clone(), window, cx))
             .into_any_element()
     }
 }

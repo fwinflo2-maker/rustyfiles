@@ -32,11 +32,6 @@ fn offered(mut cmds: Vec<Cmd>, terminal: bool) -> Vec<Cmd> {
         let ours = [crate::i18n::t("Terminalde aç"), crate::i18n::t("Terminalde yönetici olarak aç")];
         cmds.retain(|c| !ours.contains(&c.label));
     }
-    // (Linux has no administrator terminal to open: see `ctx_menu::with_admin_terminal`)
-    if cfg!(target_os = "linux") {
-        let admin = crate::i18n::t("Terminalde yönetici olarak aç");
-        cmds.retain(|c| c.label != admin);
-    }
     cmds
 }
 
@@ -51,9 +46,6 @@ fn commands() -> Vec<Cmd> {
         cmd!("Sekmeyi çoğalt", "Ctrl+Shift+K", L::Copy, DuplicateTab),
         cmd!("Diğer sekmeleri kapat", "", L::X, CloseOtherTabs),
         cmd!("Tüm sekmeleri kapat", "", L::X, CloseAllTabs),
-        // (no key of their own: in the list so that Settings › Keyboard shortcuts can give them one, issue 3950)
-        cmd!("Sağdaki sekmeleri kapat", "", L::X, CloseTabsToRight),
-        cmd!("Soldaki sekmeleri kapat", "", L::X, CloseTabsToLeft),
         cmd!("Kapatılan sekmeyi yeniden aç", "Ctrl+Shift+T", L::RotateCcw, ReopenClosedTab),
         cmd!("Yeni klasör", "Ctrl+Shift+N", L::FolderPlus, NewFolder),
         cmd!("Yeni metin belgesi", "", L::FilePlus, NewTextFile),
@@ -579,8 +571,7 @@ mod tests {
     #[test]
     fn the_terminal_commands_are_offered_only_where_a_terminal_can_start() {
         let all = commands().len();
-        // (on Linux the administrator one is never offered: there is no such terminal)
-        assert_eq!(offered(commands(), true).len(), all - usize::from(cfg!(target_os = "linux")));
+        assert_eq!(offered(commands(), true).len(), all);
         let without = offered(commands(), false);
         assert_eq!(without.len(), all - 2);
         for key in ["Terminalde aç", "Terminalde yönetici olarak aç"] {

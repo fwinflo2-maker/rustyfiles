@@ -1,0 +1,7 @@
+{
+  "uuid": "rustyfiles-glass@local",
+  "name": "RustyFiles Glass",
+  "description": "Dynamic background blur for RustyFiles windows",
+  "version": 2,
+  "shell-version": ["46"]
+}

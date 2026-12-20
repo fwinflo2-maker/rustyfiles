@@ -8,13 +8,13 @@ pub mod desktop_typeahead;
 #[cfg(target_os = "linux")]
 mod linux_stubs;
 #[cfg(target_os = "linux")]
-mod xwayland;
+mod linux_material;
 #[cfg(target_os = "linux")]
 pub use linux_stubs::{dock, shell, video_thumb};
 #[cfg(target_os = "linux")]
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
-    glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
+    glass_watch, gpui_platform_windows, installer, seer, shell_view, shellless, snip,
     taskbar_preview, update_splash, video_thumb_helper,
 };
 
@@ -110,11 +110,9 @@ mod open_rules_page;
 mod ops;
 mod multi_rename;
 mod organizer;
-#[cfg(windows)]
 mod picker;
 mod nav_touch;
 mod ui_stall;
-mod settings_find;
 mod places;
 mod settings;
 mod settings_merge;
@@ -172,7 +170,6 @@ mod rtl;
 pub(crate) mod toolbar_layout;
 mod theme;
 mod themes;
-mod theme_bundle;
 mod themes_market;
 mod thumb_cache;
 mod workspace;
@@ -317,6 +314,34 @@ pub(crate) fn install_panic_log() {
 
 /// Whether rustyfiles is registered as the default file manager (HKCU).
 pub static DEFAULT_FM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Home and Settings are rendered by workspace entities. Refresh them too,
+/// so a cached workspace cannot retain the old switch after registry work.
+pub(crate) fn refresh_default_fm_ui(cx: &mut gpui_kit::App) {
+    for (_, ws) in workspace::open_workspaces(cx) {
+        if let Some(ws) = ws.upgrade() {
+            ws.update(cx, |_, cx| cx.notify());
+        }
+    }
+    cx.refresh_windows();
+}
+
+#[cfg(target_os = "linux")]
+fn follow_default_fm(cx: &mut gpui_kit::App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let on = cx.background_executor().spawn(async {
+                rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES)
+            }).await;
+            let _ = cx.update(|cx| {
+                let changed = DEFAULT_FM.swap(on, std::sync::atomic::Ordering::Relaxed) != on;
+                if changed { refresh_default_fm_ui(cx); }
+            });
+            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+        }
+    }).detach();
+}
+
 /// rustyfiles answers other apps' Open/Save dialogs (registry state, read off the UI thread).
 pub static FILE_DIALOGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -368,6 +393,16 @@ pub(crate) fn file_dialogs_turned_off_by_hand() -> bool {
 /// the copy registered now is never deleted, all of it runs under a lock every rustyfiles process takes (two builds starting
 /// together, as at an update, deleted each other's copy), and a registration of ours whose DLL is gone, with no copy to point it at
 /// instead, is removed. Returns whether the registration changed.
+#[cfg(target_os = "linux")]
+pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
+    if mode == DialogReg::Enable {
+        rf_win::dialog_reg::enable("", rf_win::dialog_reg::CLASSES)?;
+        return Ok(true);
+    }
+    rf_win::dialog_reg::refresh()
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn dialog_registration(mode: DialogReg) -> anyhow::Result<bool> {
     use rf_win::dialog_reg as reg;
     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("no LOCALAPPDATA"))?).join("rustyfiles").join("dialog");
@@ -562,11 +597,7 @@ pub fn open_main_window_made(
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> bool {
-    let made = open_main_window_handle(start.into(), ipc, bounds, cx).is_some();
-    // (on Linux a window Wayland could not draw may be on its way through Xwayland: see `xwayland`)
-    #[cfg(target_os = "linux")]
-    let made = made || xwayland::switching();
-    made
+    open_main_window_handle(start.into(), ipc, bounds, cx).is_some()
 }
 
 /// A new main window for a key the running program caught itself (Win+E while rustyfiles is the default file manager), brought to
@@ -646,18 +677,7 @@ fn open_main_window_handle(
     bounds: Option<WindowBounds>,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
-    // (a window asked for meanwhile would open on no display server at all and draw nothing)
-    #[cfg(target_os = "linux")]
-    if xwayland::switching() {
-        return None;
-    }
-    #[cfg(target_os = "linux")]
-    let again = ipc.is_none().then(|| (start.clone(), bounds));
     activate_main_services(cx);
-    // (a window coming up while none is open is a start for the star and coffee strips' count, also when no process started for it)
-    if !workspace::any_main_window(cx) {
-        installer::count_window_from_none(cx);
-    }
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
@@ -669,7 +689,10 @@ fn open_main_window_handle(
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(MAIN_WINDOW_MIN_SIZE.0), px(MAIN_WINDOW_MIN_SIZE.1))),
+        #[cfg(not(target_os = "linux"))]
         window_background: crate::theme::window_material(WindowBackgroundAppearance::MicaBackdrop),
+        #[cfg(target_os = "linux")]
+        window_background: WindowBackgroundAppearance::Transparent,
         #[cfg(target_os = "linux")]
         app_id: Some(installer::window_app_id().into()),
         ..TitleBar::window_options()
@@ -679,11 +702,6 @@ fn open_main_window_handle(
         Err(e) => {
             log::error!("open window: {e:#}");
             rf_win::handover::trace("open window: failed");
-            // Wayland without a Vulkan driver: the same window through Xwayland
-            #[cfg(target_os = "linux")]
-            if let Some((start, bounds)) = again {
-                xwayland::open_on_x11(start, bounds, cx);
-            }
             None
         }
     }
@@ -1262,6 +1280,16 @@ pub fn main() {
     let open_look_settings = settings_arg.is_some();
     // `--pick <pipe>`: an app's Open/Save dialog (rustyfiles_dialog.dll) asks for a file
     let pick = (std::env::args().nth(1).as_deref() == Some("--pick")).then(|| std::env::args().nth(2)).flatten();
+    #[cfg(target_os = "linux")]
+    let startup_pick = if let Some(pipe) = pick.as_ref().filter(|_| std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_some()) {
+        match picker::read_startup_request(pipe) {
+            Ok((file, req)) => Some((pipe.clone(), file, req)),
+            Err(err) => {
+                eprintln!("[Picker] fix18: falha no pedido inicial: {err}");
+                return;
+            }
+        }
+    } else { None };
     // `--bar-preview`: our taskbar, as an ordinary window (see taskbar_preview)
     // `--desktop-preview`: our desktop, as an ordinary window (see shell::desktop); treated like the bar preview everywhere below
     let desktop_preview = std::env::args().nth(1).as_deref() == Some(shell::desktop::args::ARG);
@@ -1292,6 +1320,8 @@ pub fn main() {
         shell::note_host_start(&std::env::args().skip(1).collect::<Vec<_>>());
     }
     let arg = std::env::args().nth(1).map(|a| a.trim().trim_matches('"').to_string()).filter(|a| !a.is_empty());
+    #[cfg(target_os = "linux")]
+    let arg = arg.map(|a| rf_win::clipboard::local_uri(&a).and_then(|p|p.into_os_string().into_string().ok()).unwrap_or(a));
     let arg = arg.filter(|_| !open_look_settings && pick.is_none() && !bar_preview && !quick_search && !dock && !no_window && !background_start && !snip_only);
     // jump list task "New window"
     let new_window = arg.as_deref() == Some(rf_win::jumplist::NEW_WINDOW_ARG);
@@ -1363,16 +1393,7 @@ pub fn main() {
         } else {
             // a network server root (\\nas) isn't a "directory" to Rust, but we browse its shares
             // (an FTP address is browsed here too: it went to Explorer)
-            // an empty optical or removable drive root (e.g. D:\) also answers is_dir() == false: keep
-            // it here so we show the no-media view instead of handing it to Explorer's "Insert disk" box
-            let present_drive_root = {
-                let s = arg.strip_prefix(r"\\?\").unwrap_or(&arg);
-                let b = s.trim_end_matches(['\\', '/']).as_bytes();
-                b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && rf_win::drives::letter_present(b[0] as char)
-            };
-            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some()
-                || rf_win::ftp::is_remote(std::path::Path::new(&arg))
-                || present_drive_root;
+            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some() || rf_win::ftp::is_remote(std::path::Path::new(&arg));
             let is_dir = if shell_namespace {
                 Some(false)
             } else if server {
@@ -1399,7 +1420,12 @@ pub fn main() {
                     rf_win::default_fm::note_forward(&arg);
                     rf_win::handover::trace("main: handed to Explorer, this process ends");
                     rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
+                    #[cfg(windows)]
                     let _ = std::process::Command::new("explorer.exe").arg(&arg).spawn();
+                    #[cfg(target_os = "linux")]
+                    if std::path::Path::new(&arg).is_file() && let Err(e) = rf_win::shell::open(std::path::Path::new(&arg)) {
+                        log::warn!("Open {arg}: {e}");
+                    }
                     return;
                 }
                 if shell_namespace {
@@ -1456,6 +1482,7 @@ pub fn main() {
             }
         }
         FILE_DIALOGS.store(rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES), std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(target_os = "linux"))]
         DEFAULT_FM.store(
             rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES),
             std::sync::atomic::Ordering::Relaxed,
@@ -1579,6 +1606,8 @@ pub fn main() {
             // (the hand-over waits for the running instance's answer, and shows the folder here when that one is leaving: see rf_win::handover)
             match rf_win::handover::acquire(&message) {
                 rf_win::single_instance::Role::Forwarded => {
+                    #[cfg(target_os = "linux")]
+                    eprintln!("[Launch] Pedido encaminhado para uma instância RustyFiles já em execução.");
                     // the folder is on its way to the running window; the file to select follows
                     if let Some(msg) = shell_select.and_then(shell_selected) {
                         rf_win::handover::send_followup(&msg);
@@ -1706,7 +1735,26 @@ pub fn main() {
         // (the layout forms of Ctrl+Shift+digit follow the keyboard layout in use)
         cx.on_keyboard_layout_change(actions::rebind).detach();
         keymap_editor::init(cx);
+        #[cfg(target_os = "linux")]
+        if let Some((pipe, file, req)) = startup_pick {
+            eprintln!("[Picker] fix18: GPUI inicializado");
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            }).detach();
+            cx.spawn(async move |cx| {
+                cx.update(|cx| picker::open_startup_request(pipe, file, req, cx));
+            }).detach();
+            cx.activate(true);
+            return;
+        }
         theme::follow_system_accent(cx);
+        #[cfg(target_os = "linux")]
+        if !dock && pick.is_none() && !switcher_preview {
+            follow_default_fm(cx);
+        }
         if let Some(page) = &settings_arg {
             settings_view::open_place(settings_nav::place_from_arg(page), cx);
         }
@@ -1750,9 +1798,7 @@ pub fn main() {
                 installer::count_start(cx);
                 donate::refresh();
                 start_mark("opening the window");
-                let start = if win_e {
-                    workspace::win_e_folder(workspace::WIN_E_ARG, cx.global::<settings::Settings>()).or(start)
-                } else if explicit_this_pc {
+                let start = if explicit_this_pc {
                     start
                 } else {
                     start.filter(|l| !(*l == Location::Home && workspace::startup_folder(cx.global::<settings::Settings>()).is_some()))
@@ -1764,8 +1810,6 @@ pub fn main() {
                     let _ = cx.update(|cx| {
                         open_main_window(first, None, None, cx);
                         start_mark("window opened");
-                        // a new install: one question in this window, nothing taken over without it
-                        installer::ask_first_start(cx);
                 fast_start::remember(cx);
                     });
                 })
@@ -1867,7 +1911,6 @@ pub fn main() {
         if !elevated_one_shot {
             background::init(cx);
         }
-        last_window::start_gpu_log();
         quick_search::init(cx);
         usb_hotkey::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):

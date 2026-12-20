@@ -7,22 +7,12 @@
 #![cfg(target_os = "linux")]
 
 mod ops;
+pub mod clipboard;
 pub mod collate;
-pub mod convert_documents;
 mod devices;
 mod inotify;
 pub mod lockers;
-pub mod gvfs;
-// SFTP (issue 1379) and the translator of the shared crates' texts (issue 1225): the Windows build's own code, which is plain
-// Rust. The stubs that stood here left SFTP out and showed those texts in Turkish.
-#[path = "../../rf-win/src/sftp.rs"]
-pub mod sftp;
-#[path = "../../rf-win/src/tr.rs"]
-pub mod tr;
-pub mod openwith;
 pub mod platform;
-pub mod recent;
-pub mod search;
 mod stubs;
 mod thumbnails;
 
@@ -123,6 +113,6 @@ mod tests {
         let other = "[Default Applications]\ninode/directory=thunar.desktop\n";
         assert_eq!(default_fm::without_us(other), other);
         let entry = default_fm::entry_text("/usr/bin/rustyfiles");
-        assert!(entry.contains("MimeType=inode/directory;") && entry.contains("Exec=\"/usr/bin/rustyfiles\" %U"));
+        assert!(entry.contains("MimeType=inode/directory;") && entry.contains("Exec=\"/usr/bin/rustyfiles\" %F"));
     }
 }

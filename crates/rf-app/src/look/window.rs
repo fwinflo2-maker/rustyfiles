@@ -629,10 +629,7 @@ impl LookWindow {
                     });
                 }
             })))
-            // (Windows' share sheet: Linux has none, and the button did nothing there)
-            .children((!cfg!(target_os = "linux")).then(|| {
-                self.button("look-share", L::Share, t!("Paylaş").into(), false, p).on_click(cx.listener(|v, _, window, cx| v.share(window, cx)))
-            }))
+            .child(self.button("look-share", L::Share, t!("Paylaş").into(), false, p).on_click(cx.listener(|v, _, window, cx| v.share(window, cx))))
             .child(
                 self.button("look-openwith", L::SquareArrowOutUpRight, t!("Birlikte aç").into(), false, p)
                     .on_click(cx.listener(|v, _, _, _| v.open_with())),
@@ -997,12 +994,22 @@ pub(crate) fn open_root_window_now<V: gpui_kit::Render>(
 ) -> anyhow::Result<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<V>)> {
     use gpui_kit::AppContext as _;
     let built = std::rc::Rc::new(std::cell::RefCell::new(None));
+    #[cfg(target_os = "linux")]
+    let clear_root = options.app_id.as_deref() == Some(crate::installer::window_app_id());
     let window = cx.open_window_sync(options, {
         let built = built.clone();
         move |window, cx| {
             let view = build(window, cx);
             *built.borrow_mut() = Some(view.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+            cx.new(|cx| {
+                let root = gpui_kit::base::Root::new(view, window, cx);
+                #[cfg(target_os = "linux")]
+                if clear_root {
+                    use gpui_kit::Styled as _;
+                    return root.bg(gpui_kit::transparent_black());
+                }
+                root
+            })
         }
     })?;
     let view = built.borrow_mut().take().expect("open_window ran its build closure");

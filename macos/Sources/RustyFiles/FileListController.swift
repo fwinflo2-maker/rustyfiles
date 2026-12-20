@@ -60,7 +60,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     private let tileScroll = SwipeScrollView()
     private(set) var viewMode: ViewMode = AppSettings.defaultView
     /// The Settings page, shown in the card in place of the folder.
-    private(set) var settingsView: SettingsView?
+    private var settingsView: SettingsView?
     /// The Home page, the same way.
     private var homeView: HomeView?
     private var diskView: DiskUsageView?
@@ -2093,10 +2093,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         b.add(String(localized: "Open"), "square-arrow-out-up-right", key: "\r", mods: []) { [weak self] in self?.openSelected() }
         if let u = selectedPackageURL {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
-        }
-        // an alias or a link: its original, selected in its own folder, as Finder's Show Original (issue 3774)
-        if archive == nil, urls.count == 1, let original = FinderAlias.original(urls[0]) {
-            b.add(String(localized: "Show Original"), "folder-search") { [weak self] in self?.onReveal?(original) }
         }
         let singleArchive = archive == nil && items.count == 1 && !items[0].isDir && AppSettings.archivesAsFolders && urls.first.map { isArchive(path: $0.path) } == true
         if singleDir || singleArchive, let u = urls.first {

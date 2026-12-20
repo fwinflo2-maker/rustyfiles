@@ -315,13 +315,8 @@ impl Item {
 
     /// Shown at all: the dialogs need their DLL beside the program, the administrator switch a feature that uses it.
     fn offered(self, n: &Now) -> bool {
-        // Linux has no Explorer to replace or catch, no dock or HyperGlass, no Windows dialogs, archive page or start-up entry:
-        // a switch for one of them did nothing there
-        if cfg!(target_os = "linux") && self != Item::Background {
-            return false;
-        }
         match self {
-            Item::Dialogs => n.has_dialog_dll || n.dialogs,
+            Item::Dialogs => cfg!(target_os = "linux") || n.has_dialog_dll || n.dialogs,
             Item::Admin => crate::admin_helper::OFFERED || n.admin,
             _ => true,
         }
@@ -351,7 +346,7 @@ fn in_background(cx: &mut App, job: impl FnOnce() + Send + 'static) {
                 read_slow_facts();
             })
             .await;
-        let _ = cx.update(|cx| cx.refresh_windows());
+        let _ = cx.update(crate::refresh_default_fm_ui);
     })
     .detach();
 }
@@ -372,6 +367,8 @@ fn turn(item: Item, on: bool, cx: &mut App) {
             let r = if on { rf_win::default_fm::enable(&exe, classes) } else { rf_win::default_fm::disable(classes) };
             if let Err(e) = r {
                 log::warn!("default file manager: {e:#}");
+                #[cfg(target_os = "linux")]
+                rf_win::tray::notify("RustyFiles", &format!("{e:#}"));
             }
             crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), Relaxed);
         }),
@@ -418,34 +415,18 @@ fn turn(item: Item, on: bool, cx: &mut App) {
     }
 }
 
-/// The first start's question answered with Yes (`installer::ask_first_start`): what the rows of Quick setup do, in one go.
-pub(crate) fn open_folders_in_rustyfiles(dialogs: bool, cx: &mut App) {
-    turn(Item::FileManager, true, cx);
-    turn(Item::CatchExplorer, true, cx);
-    if dialogs {
-        turn(Item::Dialogs, true, cx);
-    }
-}
-
-/// Whether Home shows Quick setup: not when it was closed, nor when it would be empty (on Linux, with running in the
-/// background on, nothing is left in it).
+/// Whether Home shows Quick setup.
 pub fn quick_setup_shown(cx: &App) -> bool {
-    let s = cx.global::<Settings>();
-    !s.quick_setup_closed && !shown_items(s, &now()).is_empty()
-}
-
-/// The rows Quick setup shows.
-fn shown_items(s: &Settings, n: &Now) -> Vec<Item> {
-    // running in the background is on by default: its row is shown only while it is off, or it would be turned off by people who
-    // take a switch that is on already for one they do not need (the user, 2026-12-11)
-    ITEMS.into_iter().filter(|i| i.offered(n) && !(*i == Item::Background && s.run_in_background)).collect()
+    !cx.global::<Settings>().quick_setup_closed
 }
 
 /// Quick setup, at the top of Home: what makes the most of rustyfiles, each a click away; closed with its ✕.
 pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
     let s = cx.global::<Settings>();
     let n = now();
-    let items = shown_items(s, &n);
+    // running in the background is on by default: its row is shown only while it is off, or it would be turned off by people who
+    // take a switch that is on already for one they do not need (the user, 2026-12-11)
+    let items: Vec<Item> = ITEMS.into_iter().filter(|i| i.offered(&n) && !(*i == Item::Background && s.run_in_background)).collect();
     let done = items.iter().filter(|i| i.is_on(s, &n)).count();
     let cols = if width >= 900. { 2 } else { 1 };
     let mut grid = div().grid().grid_cols(cols).gap_x_4().gap_y_1();
@@ -456,6 +437,18 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
             crate::settings_view::button("qs-archives", p, t!("Seç"), |_, cx| turn(Item::Archives, true, cx))
         } else {
             crate::settings_view::switch(("qs", item as usize), p, on, move |window, cx| {
+                #[cfg(target_os = "linux")]
+                if item == Item::FileManager {
+                    crate::settings_view::set_linux_default_fm(!on, window, cx);
+                    window.refresh();
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if item == Item::Dialogs {
+                    crate::settings_view::set_linux_file_dialogs(!on, window, cx);
+                    window.refresh();
+                    return;
+                }
                 turn(item, !on, cx);
                 window.refresh();
             })
@@ -588,9 +581,19 @@ pub fn strip(p: &Palette, busy: bool, cx: &mut App) -> Option<AnyElement> {
             .when(take, |d| d.text_color(p.accent))
             .hover(|st| st.bg(p.hover))
             .child(label)
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 if take {
-                    tip.take(cx);
+                    #[cfg(target_os = "linux")]
+                    if tip == Tip::FileManager {
+                        crate::settings_view::set_linux_default_fm(true, window, cx);
+                    } else {
+                        tip.take(cx);
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = window;
+                        tip.take(cx);
+                    }
                 }
                 let now = chrono::Utc::now().timestamp_millis();
                 settings::update(cx, |s| answered(tip, s, now));

@@ -65,5 +65,3 @@ pub fn read_config(path: &std::path::Path) -> std::io::Result<String> {
 pub mod desktop;
 pub mod textload;
 pub mod wintags;
-#[cfg(kani)]
-mod proofs;

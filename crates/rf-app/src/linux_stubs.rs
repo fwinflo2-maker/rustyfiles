@@ -285,11 +285,6 @@ pub mod glass_watch {
         pub fn tick(&mut self) -> bool { false }
         pub fn release(&mut self) {}
     }
-    #[derive(Default)]
-    pub struct WindowGlass;
-    impl WindowGlass {
-        pub fn sync<T: 'static>(&mut self, _want: bool, _dark: bool, _base: WindowBackgroundAppearance, _window: &mut Window, _cx: &mut Context<T>, _field: fn(&mut T) -> &mut WindowGlass) {}
-    }
     pub fn watch<T: 'static>(_cx: &mut Context<T>, _glass: fn(&mut T) -> Option<&mut PopupGlass>) -> Task<()> {
         Task::ready(())
     }
@@ -297,47 +292,6 @@ pub mod glass_watch {
         let mut c: Hsla = rgb(if dark { 0x1C1C1E } else { 0xF5F5F7 }).into();
         c.a = 1.0;
         c
-    }
-}
-
-pub mod picker {
-    use std::cell::Cell;
-    use std::path::PathBuf;
-    use std::rc::Rc;
-    use gpui_kit::component::input::InputState;
-    use gpui_kit::*;
-    use rustyfiles_dialog::proto::{Mode, Request};
-    use crate::folder_view::FolderView;
-    use crate::theme::Palette;
-    use crate::workspace::Workspace;
-
-    pub const PICK_PREFIX: &str = "\u{1}pick:";
-
-    pub struct PickSession {
-        pub req: Request,
-        pub name: Entity<InputState>,
-        pub filter_ix: Cell<u32>,
-        pub touched: Cell<bool>,
-        pub ok_at: Rc<Cell<Option<Bounds<Pixels>>>>,
-    }
-    impl PickSession {
-        pub fn patterns(&self) -> String { String::new() }
-        pub fn folders_only(&self) -> bool { self.req.mode == Mode::Folder }
-    }
-
-    pub fn begin(_pipe: String, cx: &mut App) { cx.quit(); }
-    pub(crate) fn mirror_windows_apps(_apps: Vec<String>) {}
-    pub(crate) fn renamed_for_type(_name: &str, _old: &str, _new: &str) -> Option<String> { None }
-    pub(crate) fn cancel(_ws: &mut Workspace, _window: &mut Window) {}
-    pub(crate) fn answer_cancel(_ws: &mut Workspace) {}
-    pub(crate) fn pasted_text(_ws: &mut Workspace, _text: &str, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn picked(_ws: &mut Workspace, _paths: Vec<PathBuf>, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn accept(_ws: &mut Workspace, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn pick_address_file(_ws: &mut Workspace, _tab: Entity<FolderView>, _path: PathBuf, _window: &mut Window, _cx: &mut Context<Workspace>) {}
-    pub(crate) fn suggest_tab(_s: &PickSession, _window: &mut Window, _cx: &mut App) -> bool { false }
-    pub(crate) fn suggest_key(_s: &PickSession, _ev: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Workspace>) -> bool { false }
-    pub(crate) fn footer(_ws: &mut Workspace, _s: &Rc<PickSession>, _p: &Palette, _window: &mut Window, _cx: &mut Context<Workspace>) -> AnyElement {
-        div().into_any_element()
     }
 }
 
@@ -365,7 +319,6 @@ pub mod installer {
         UpToDate,
         Available(String),
         Downloading(String, u8),
-        Preparing(String),
         Ready(String),
         Failed(String),
     }
@@ -387,8 +340,6 @@ pub mod installer {
     pub fn restart_to_update() {}
     pub fn restart_to_update_saving(_cx: &mut App) {}
     pub fn count_start(_cx: &mut App) {}
-    pub fn count_window_from_none(_cx: &mut App) {}
-    pub fn ask_first_start(_cx: &mut App) {}
     pub fn donate_due(_s: &crate::settings::Settings) -> bool { false }
     pub fn star_due(_s: &crate::settings::Settings) -> bool { false }
     pub fn donate_answered(_s: &mut crate::settings::Settings, _donated: bool) {}
@@ -404,8 +355,6 @@ pub mod shell_view {
     pub fn copy_ftp(_cx: &mut gpui_kit::App, _items: Vec<(String, bool)>, _cut: bool) {}
     pub fn copy_items(_cx: &mut gpui_kit::App, _items: Vec<rf_win::shellfolder::ShellChild>, _cut: bool) {}
     pub fn device_copy_pending() -> bool { false }
-    // (cutting from a server and pasting there moves on the server; Linux keeps no pending server cut)
-    pub fn take_pending_server_cut(_dir_url: &str) -> Option<Vec<String>> { None }
     pub fn read_only_notice(_cx: &mut gpui_kit::App) {}
     pub fn sftp_read_only_notice(_cx: &mut gpui_kit::App) {}
     pub fn take_server_cut(_pasted: &[PathBuf], _dir_url: &str) -> Option<Vec<String>> { None }

@@ -111,17 +111,23 @@ fn exists(p: &Path) -> bool {
 /// Copies one file's bytes, permissions and times; a link as a link.
 fn copy_file(src: &Path, dst: &Path, run: &mut Run) -> std::io::Result<bool> {
     let md = std::fs::symlink_metadata(src)?;
+    struct Partial(PathBuf);
+    impl Drop for Partial {
+        fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dst.with_file_name(format!(".rf-part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     if md.file_type().is_symlink() {
-        let target = std::fs::read_link(src)?;
-        if exists(dst) {
-            std::fs::remove_file(dst)?;
-        }
-        std::os::unix::fs::symlink(target, dst)?;
+        std::os::unix::fs::symlink(std::fs::read_link(src)?, &tmp)?;
+        let _partial = Partial(tmp.clone());
+        std::fs::rename(&tmp, dst)?;
         return Ok(true);
     }
+    if !md.is_file() { return Err(std::io::Error::other("Cannot copy a special file")); }
     let mut from = std::fs::File::open(src)?;
-    let tmp = dst.with_file_name(format!(".{}.rf-part", dst.file_name().unwrap_or_default().to_string_lossy()));
-    let mut to = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let _partial = Partial(tmp.clone());
     let mut buf = vec![0u8; 1 << 20];
     let limit = run.tracker.limit.load(Ordering::Relaxed);
     let started = std::time::Instant::now();
@@ -129,7 +135,6 @@ fn copy_file(src: &Path, dst: &Path, run: &mut Run) -> std::io::Result<bool> {
     loop {
         if run.cancelled() {
             drop(to);
-            let _ = std::fs::remove_file(&tmp);
             return Ok(false);
         }
         let n = from.read(&mut buf)?;
@@ -151,7 +156,7 @@ fn copy_file(src: &Path, dst: &Path, run: &mut Run) -> std::io::Result<bool> {
     if let (Ok(a), Ok(m)) = (md.accessed(), md.modified()) {
         let _ = to.set_times(std::fs::FileTimes::new().set_accessed(a).set_modified(m));
     }
-    to.sync_all().ok();
+    to.sync_all()?;
     drop(to);
     std::fs::rename(&tmp, dst)?;
     Ok(true)
@@ -170,13 +175,11 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run) -> bool {
         }
     };
     if md.is_dir() {
+        if dst.is_symlink() || (exists(dst) && !dst.is_dir()) {
+            run.fail(dst, &std::io::Error::other("Cannot merge a directory into a link or file"));
+            return true;
+        }
         if !dst.is_dir() {
-            if exists(dst) {
-                if let Err(e) = std::fs::remove_file(dst) {
-                    run.fail(dst, &e);
-                    return true;
-                }
-            }
             if let Err(e) = std::fs::create_dir(dst) {
                 run.fail(dst, &e);
                 return true;
@@ -184,7 +187,10 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run) -> bool {
         }
         run.step(src);
         let entries: Vec<_> = match std::fs::read_dir(src) {
-            Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
+            Ok(rd) => match rd.map(|e| e.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>() {
+                Ok(entries) => entries,
+                Err(e) => { run.fail(src, &e); return true; }
+            },
             Err(e) => {
                 run.fail(src, &e);
                 return true;
@@ -199,12 +205,6 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run) -> bool {
         let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(md.mode() & 0o7777));
         true
     } else {
-        if dst.is_dir() && !md.file_type().is_symlink() {
-            if let Err(e) = std::fs::remove_dir_all(dst) {
-                run.fail(dst, &e);
-                return true;
-            }
-        }
         match copy_file(src, dst, run) {
             Ok(true) => {
                 run.step(src);
@@ -227,6 +227,12 @@ fn remove_any(p: &Path) -> std::io::Result<()> {
 /// Copy or move `sources` into `dest_dir`. Returns like `fileops::transfer_tracked`.
 pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker) -> anyhow::Result<bool> {
     std::fs::create_dir_all(dest_dir)?;
+    let resolved = dest_dir.canonicalize()?;
+    for src in sources {
+        if std::fs::symlink_metadata(src)?.is_dir() {
+            anyhow::ensure!(!resolved.starts_with(src.canonicalize()?), "Cannot transfer a folder into itself");
+        }
+    }
     // A source inside another source (a folder and something in it, from a search result or on
     // the shelf) is moved with it: left in the list, its turn comes after the folder has taken it
     // away and the move fails with "path not found" (issue 2498).
@@ -248,7 +254,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
     for src in &sources {
         let Some(name) = src.file_name() else { continue };
         let dst = dest_dir.join(name);
-        if dst == *src {
+        if dst == *src || src.parent().and_then(|p|p.canonicalize().ok()).as_ref() == Some(&resolved) {
             if kind == Transfer::Move {
                 continue;
             }
@@ -274,25 +280,21 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
         }
         plan.push((src.clone(), dst));
     }
-    // the conflicts in one question (no question asked: the existing items are replaced, as the shell would after asking)
+    // the conflicts in one question (keep both when there is no dialogue)
     if !conflicts.is_empty() {
         let answers = match &tracker.ask {
             Some(ask) => match ask(&conflicts) {
                 Some(a) => a,
                 None => return Ok(false),
             },
-            None => vec![Resolve::Replace; conflicts.len()],
+            None => vec![Resolve::KeepBoth; conflicts.len()],
         };
+        anyhow::ensure!(answers.len() == conflicts.len(), "Incomplete conflict response");
         for (c, r) in conflicts.iter().zip(answers) {
             let Some(i) = plan.iter().position(|(s, d)| *s == c.src && *d == c.dst) else { continue };
             match r {
                 Resolve::Replace => {
-                    // a folder over a folder merges; anything else is replaced
-                    if c.src_dir != c.dst_dir {
-                        if let Err(e) = remove_any(&c.dst) {
-                            anyhow::bail!("{}: {e}", c.dst.display());
-                        }
-                    }
+                    anyhow::ensure!(c.src_dir == c.dst_dir, "Cannot replace a folder with a file or vice versa");
                 }
                 Resolve::Skip => {
                     plan.remove(i);
@@ -302,6 +304,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
                     plan[i].1 = keep_both_name(dest_dir, &name, c.src_dir);
                 }
                 Resolve::As(name) => {
+                    anyhow::ensure!(Path::new(&name).file_name() == Some(std::ffi::OsStr::new(&name)) && !exists(&dest_dir.join(&name)), "Invalid or occupied destination");
                     plan[i].1 = dest_dir.join(name);
                 }
             }
@@ -338,12 +341,6 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
                 // A file renamed over a file replaces it in one step on Linux, so a rename that
                 // fails leaves the old file as it was; only a folder where a file goes (or the
                 // other way) has to go first, or the rename cannot work at all.
-                if exists(dst) && dst.is_dir() != src.is_dir() {
-                    if let Err(e) = remove_any(dst) {
-                        run.fail(dst, &e);
-                        continue;
-                    }
-                }
                 match std::fs::rename(src, dst) {
                     Ok(()) => {
                         let mut t = Totals::default();
@@ -366,6 +363,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
         if !copy_tree(src, dst, &mut run) {
             return Ok(false);
         }
+        if run.errors.len() != before { continue; }
         tracker.results.lock().unwrap().push((src.clone(), dst.clone()));
         // a move across file systems removes the source only when all of it arrived
         if kind == Transfer::Move && run.errors.len() == before {
@@ -418,6 +416,7 @@ fn delete_tree(p: &Path, run: &mut Run) -> bool {
 }
 
 pub fn delete_permanent(paths: &[PathBuf], tracker: &Tracker) -> anyhow::Result<bool> {
+    anyhow::ensure!(paths.iter().all(|p| p.file_name().is_some()), "Refusing to remove a filesystem root");
     let mut totals = Totals::default();
     for p in paths {
         measure(p, &mut totals);
@@ -437,6 +436,7 @@ pub fn delete_permanent(paths: &[PathBuf], tracker: &Tracker) -> anyhow::Result<
 /// Moves `paths` into `trash` (rf-core's freedesktop implementation), reporting each one like
 /// [`delete_permanent`] does and remembering where each went in `tracker.results` (the undo record).
 fn trash_into(trash: &rf_core::freedesktop_trash::Trash, paths: &[PathBuf], tracker: &Tracker) -> anyhow::Result<bool> {
+    anyhow::ensure!(paths.iter().all(|p| p.file_name().is_some()), "Refusing to remove a filesystem root");
     let mut totals = Totals::default();
     for p in paths {
         measure(p, &mut totals);
@@ -702,5 +702,32 @@ mod tests {
         assert!(transfer(Transfer::Move, &[src], &d.join("out"), &t).is_err());
         assert_eq!(std::fs::read(d.join("out/a")).unwrap(), b"old", "a failed move leaves the destination as it was");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reject_alias_recursion_and_preserve_collisions() {
+        let d = scratch("alias");
+        std::fs::create_dir(d.join("a")).unwrap();
+        std::os::unix::fs::symlink(d.join("a"),d.join("link")).unwrap();
+        assert!(transfer(Transfer::Copy,&[d.join("a")],&d.join("link"),&tracker()).is_err());
+        std::fs::write(d.join("a/test"),b"original").unwrap();
+        std::fs::write(d.join("test"),b"new").unwrap();
+        transfer(Transfer::Copy,&[d.join("test")],&d.join("a"),&tracker()).unwrap();
+        assert_eq!(std::fs::read(d.join("a/test")).unwrap(),b"original");
+        assert_eq!(std::fs::read(d.join("a/test (2)")).unwrap(),b"new");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn rename_preserves_existing_and_rejects_traversal() {
+        let d = scratch("rename");
+        std::fs::write(d.join("a"),b"original").unwrap();
+        std::fs::write(d.join("b"),b"other").unwrap();
+        assert!(crate::fileops::rename(&d.join("a"),"../bad").is_err());
+        assert!(crate::fileops::rename(&d.join("a"),"b").is_err());
+        assert!(crate::fileops::rename(&d.join("a"),"á nova").unwrap());
+        assert_eq!(std::fs::read(d.join("á nova")).unwrap(),b"original");
+        assert_eq!(std::fs::read(d.join("b")).unwrap(),b"other");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

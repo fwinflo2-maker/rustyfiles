@@ -145,11 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let wc = openWindow(at: home)
                 wc.openSettings(nil)
                 let page = env.split(separator: ":").dropFirst().first.map(String.init) ?? ""
-                if let p = SettingsPage.allCases.first(where: { "\($0)" == page }) {
-                    wc.showSettingsPage(p)
-                } else if let c = SettingsCategory.allCases.first(where: { "\($0)" == page }) {
-                    wc.list.settingsView?.show(category: c)
-                }
+                if let p = SettingsPage.allCases.first(where: { "\($0)" == page }) { wc.showSettingsPage(p) }
             } else if env == "downloads" {
                 // RF_START=downloads: HyperDownload's page
                 openWindow(at: BrowserTab.downloadsURL)

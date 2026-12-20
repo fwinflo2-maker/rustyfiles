@@ -38,7 +38,6 @@ pub const PROGRAM_KEYS: &[&str] = &[
 /// the weather city, and Ferry's name and inbox. Left out of an export (a private security report: an exported file shared with others
 /// carried them), and kept as they are at an import.
 pub const PRIVATE_KEYS: &[&str] = &[
-    "before_bundle",
     "search_history",
     "session_tabs",
     "session_panes",
@@ -186,7 +185,6 @@ s.recent_hidden = old.recent_hidden.clone();
                     s.toolbar_commands = old.toolbar_commands.clone();
                     s.app_icon = old.app_icon.clone();
                     s.theme_folder = old.theme_folder.clone();
-                    s.before_bundle = old.before_bundle.clone();
                     s.background_image = old.background_image.clone();
                     s.dock_start_icon = old.dock_start_icon.clone();
                     s.ferry_enabled = old.ferry_enabled;
