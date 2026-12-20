@@ -5323,4 +5323,8 @@ pub mod window {
     pub fn scale_at_screen(_x: i32, _y: i32) -> f32 { 1.0 }
     pub fn raise_no_activate(_hwnd: isize) {}
     pub fn root_window_at_screen_excluding(_x: i32, _y: i32, _skip: isize) -> isize { 0 }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CornerStyle { Default, Square, Small, Round }
+    pub fn set_corner_style(_hwnd: isize, _style: CornerStyle) {}
+    pub fn set_custom_corners_frame(_hwnd: isize, _on: bool) {}
 }

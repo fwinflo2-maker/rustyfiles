@@ -661,7 +661,28 @@ pub mod glass {
     }
     pub fn capture_mode() -> CaptureMode { CaptureMode::Off }
     pub fn state(_hwnd: isize) -> GlassState { GlassState::Off }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Shadow {
+        pub opacity: f32,
+        pub dy: f32,
+        pub blur: f32,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct GlassOptions {
+        pub dark: bool,
+        pub radius_px: Option<f32>,
+        pub cut_corners: bool,
+        pub shape: Option<[f32; 4]>,
+        pub shadow: Option<Shadow>,
+    }
+    impl GlassOptions {
+        pub const fn window(dark: bool) -> GlassOptions {
+            GlassOptions { dark, radius_px: None, cut_corners: false, shape: None, shadow: None }
+        }
+    }
     pub fn attach(_hwnd: isize, _dark: bool) -> bool { false }
+    pub fn attach_with(_hwnd: isize, _opts: GlassOptions) -> bool { false }
+    pub fn set_options(_hwnd: isize, _opts: GlassOptions) {}
     pub fn detach(_hwnd: isize) {}
     pub fn set_dark(_hwnd: isize, _dark: bool) {}
     pub fn set_look(_look: LookParams) {}

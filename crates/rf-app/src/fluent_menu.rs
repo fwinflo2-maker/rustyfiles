@@ -846,8 +846,13 @@ fn open_level(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
-    // Settings › "ClearType text": an opaque menu's window is opaque too
-    let os_corners = crate::settings::solid_cleartype();
+    let (popup_corners, popup_radius) = {
+        let s = cx.global::<crate::settings::Settings>();
+        (s.popup_corners.for_popup(opaque || liquid), s.popup_corner_radius)
+    };
+    let custom_corners = popup_corners == crate::settings::CornerPref::Custom;
+    // Settings › "ClearType text": an opaque menu's window is opaque too (not when software-cutting custom corners)
+    let os_corners = crate::settings::solid_cleartype() && !custom_corners;
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
@@ -879,18 +884,26 @@ fn open_level(
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = h.as_raw() {
-                if opaque && os_corners {
-                    rf_win::window::set_rounded_no_border(h.hwnd.get());
+                let hwnd = h.hwnd.get();
+                if custom_corners {
+                    rf_win::window::set_custom_corners_frame(hwnd, true);
+                } else if opaque && os_corners {
+                    rf_win::window::set_rounded_no_border(hwnd);
+                    if popup_corners != crate::settings::CornerPref::System {
+                        rf_win::window::set_corner_style(hwnd, popup_corners.dwm_style(popup_radius, true));
+                    }
+                } else if popup_corners != crate::settings::CornerPref::System {
+                    rf_win::window::set_corner_style(hwnd, popup_corners.dwm_style(popup_radius, true));
                 }
-                rf_win::window::set_dark_mode(h.hwnd.get(), dark);
-                crate::glass::keep_out_of_capture(h.hwnd.get());
+                rf_win::window::set_dark_mode(hwnd, dark);
+                crate::glass::keep_out_of_capture(hwnd);
                 // A submenu never takes the focus, and Windows draws an inactive window's Acrylic flat grey.
                 if !focus {
-                    rf_win::window::look_active(h.hwnd.get());
+                    rf_win::window::look_active(hwnd);
                 }
             }
         }
-        cx.new(|cx| LevelView::new(view, level, liquid.then_some(dark), opaque, w, cx))
+        cx.new(|cx| LevelView::new(view, level, liquid.then_some(dark), opaque, popup_corners, popup_radius, w, cx))
     });
     match r {
         Ok(h) => Some(h.into()),
@@ -906,6 +919,8 @@ struct LevelView {
     menu: Entity<MenuView>,
     level: usize,
     opaque: bool,
+    corners: crate::settings::CornerPref,
+    corner_radius: u8,
     focus: FocusHandle,
     /// The glass behind this level's window, in the liquid look.
     glass: Option<PopupGlass>,
@@ -915,11 +930,14 @@ struct LevelView {
 
 impl LevelView {
     /// `liquid`: `Some(dark)` to sit on glass, `None` for the Acrylic window.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         menu: Entity<MenuView>,
         level: usize,
         liquid: Option<bool>,
         opaque: bool,
+        corners: crate::settings::CornerPref,
+        corner_radius: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -944,9 +962,9 @@ impl LevelView {
         if level == 0 {
             window.focus(&focus, cx);
         }
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let glass = liquid.map(|dark| PopupGlass::start_menu(crate::look::window::hwnd_of(window), dark, corners, corner_radius, window.scale_factor()));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { menu, level, opaque, focus, glass, _watch: watch, _subs: subs }
+        Self { menu, level, opaque, corners, corner_radius, focus, glass, _watch: watch, _subs: subs }
     }
 }
 
@@ -963,12 +981,18 @@ impl Render for LevelView {
         if self.menu.read(cx).glide_busy(level) {
             window.request_animation_frame();
         }
+        if let Some(g) = &mut self.glass {
+            g.tick();
+        }
         // Solid menus take their colors from the theme.
         let surface = if self.opaque {
-            div().size_full().rounded(theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg()
+            let r = self.corners.popup_css_radius(self.corner_radius, f32::from(theme::RADIUS));
+            div().size_full().rounded(px(r)).overflow_hidden().bg(p.card_bg).border_1().border_color(p.border).shadow_lg()
         } else {
-            let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
-            div().size_full().when_some(fill, |d, f| d.bg(f))
+            let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.menu_fallback())).or_else(|| theme::popup_fill(&p));
+            let custom_r = (self.glass.is_some() && self.corners == crate::settings::CornerPref::Custom)
+                .then(|| self.corners.popup_css_radius(self.corner_radius, 4.0));
+            div().size_full().when_some(custom_r, |d, r| d.rounded(px(r)).overflow_hidden()).when_some(fill, |d, f| d.bg(f))
         };
         surface
             .track_focus(&self.focus)

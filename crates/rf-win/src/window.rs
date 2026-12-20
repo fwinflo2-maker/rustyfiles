@@ -213,6 +213,55 @@ pub fn set_round_corners(hwnd: isize) {
     }
 }
 
+/// Which Windows 11 DWM corner preference a window asks for. Ignored before Windows 11.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CornerStyle {
+    Default,
+    Square,
+    Small,
+    Round,
+}
+
+/// Sets the window's Windows 11 DWM corner preference. No-op when `hwnd == 0`. Ignored before Windows 11.
+pub fn set_corner_style(hwnd: isize, style: CornerStyle) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let v = match style {
+        CornerStyle::Default => DWMWCP_DEFAULT,
+        CornerStyle::Square => DWMWCP_DONOTROUND,
+        CornerStyle::Small => DWMWCP_ROUNDSMALL,
+        CornerStyle::Round => DWMWCP_ROUND,
+    };
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_WINDOW_CORNER_PREFERENCE, &v as *const _ as _, std::mem::size_of_val(&v) as u32);
+    }
+}
+
+/// Prepares a window that cuts its own rounded corners in software (clearing DWM's rounding, border, and non-client
+/// rendering when `on`, and restoring the system's defaults when `!on`). No-op when `hwnd == 0`. Ignored before Windows 11.
+pub fn set_custom_corners_frame(hwnd: isize, on: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMNCRP_DISABLED, DWMNCRP_USEWINDOWSTYLE, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut _);
+    let corners = if on { DWMWCP_DONOTROUND } else { DWMWCP_DEFAULT };
+    let border: u32 = if on { DWMWA_COLOR_NONE } else { DWMWA_COLOR_DEFAULT };
+    let nc_policy = if on { DWMNCRP_DISABLED } else { DWMNCRP_USEWINDOWSTYLE };
+    unsafe {
+        let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as _, std::mem::size_of_val(&corners) as u32);
+        let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &border as *const u32 as _, std::mem::size_of::<u32>() as u32);
+        let _ = DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY, &nc_policy as *const _ as _, std::mem::size_of_val(&nc_policy) as u32);
+    }
+}
+
 /// Makes `owner` (a window of another process, possibly) the owner of `hwnd`: it stays above
 /// it and minimizes with it, like the owner's own dialog.
 pub fn set_owner(hwnd: isize, owner: isize) {

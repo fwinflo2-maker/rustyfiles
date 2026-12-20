@@ -805,6 +805,8 @@ pub struct Workspace {
     frame_dark: Option<(bool, WindowAppearance)>,
     /// Background material last applied to the window.
     applied_backdrop: Option<crate::settings::BackdropPref>,
+    /// Window corner state last applied: (pref, clamped radius, maximized, glass_shown, scale_x100).
+    applied_corners: Option<(crate::settings::CornerPref, u8, bool, bool, u32)>,
     /// The backdrop setting last seen: a change of it lets Glass try again after a failure.
     backdrop_pref_seen: Option<crate::settings::BackdropPref>,
     /// This window's Glass: the HWND the engine was given (0: none), the tint it was given, and whether it failed (the window is on Mica).
@@ -2630,6 +2632,7 @@ impl Workspace {
             search_everywhere: false,
             frame_dark: None,
             applied_backdrop: None,
+            applied_corners: None,
             backdrop_pref_seen: None,
             glass_hwnd: 0,
             glass_dark: None,
@@ -5666,8 +5669,21 @@ impl Workspace {
         (tabs.into_any_element(), new_tab)
     }
 
+    fn custom_window_radius(&self, window: &Window, cx: &App) -> Option<f32> {
+        let s = cx.global::<crate::settings::Settings>();
+        s.window_corners.software_radius(
+            s.window_corner_radius,
+            crate::settings::WINDOW_CORNER_RADIUS_MAX,
+            window.is_maximized(),
+            self.glass_shown,
+        )
+    }
+
     fn render_titlebar(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let popups_open = self.popups_open(cx);
+        let custom_window_r = self.custom_window_radius(window, cx);
+        let safe_inset = corner_safe_inset(custom_window_r);
+        let close_extra_w = (safe_inset * 0.45).round();
         let vertical_tabs = cx.global::<crate::settings::Settings>().vertical_tabs && self.compact.is_none() && self.picker.is_none();
         let vtab_w = if vertical_tabs {
             let s = cx.global::<crate::settings::Settings>();
@@ -5718,49 +5734,122 @@ impl Workspace {
         let (tabs, new_tab): (Option<AnyElement>, Option<AnyElement>) = if vertical_tabs {
             (None, None)
         } else {
-            let tab_strip_w = titlebar_tabs_width(self.viewport_w, session_label_width, control_margin);
+            let tab_strip_w = (titlebar_tabs_width(self.viewport_w, session_label_width, control_margin) - safe_inset - close_extra_w).max(0.);
             let (tabs, plus) = self.render_top_tab_strip(p, tab_strip_w, control_margin, window, cx);
             (Some(tabs), Some(plus))
         };
 
-        TitleBar::new()
+        let content_w = if cfg!(target_os = "windows") {
+            (titlebar_content_width(self.viewport_w, vtab_w) - close_extra_w).max(0.)
+        } else {
+            titlebar_content_width(self.viewport_w, vtab_w)
+        };
+        let bar = TitleBar::new()
             .h(theme::titlebar_h())
-            .bg(p.titlebar_bg)
+            .bg(if cfg!(target_os = "windows") { gpui_kit::transparent_black() } else { p.titlebar_bg })
             .border_color(gpui_kit::transparent_black())
+            .when(cfg!(target_os = "windows"), |b| b.window_controls(false))
             .child(
                 h_flex()
                     .h_full()
-                    .w(px(titlebar_content_width(self.viewport_w, vtab_w)))
+                    .w(px(content_w))
                     .min_w_0()
                     .overflow_hidden()
                     .items_end()
                     .child(
                         // sidebar toggle in the corner (Files has the pane button here, no app name)
                         // centered over the Back button below (title bar pads 12 px, the nav row 8 px)
-                        h_flex().flex_shrink_0().w(px(TITLEBAR_LEAD)).h_full().items_end().child(
-                            div()
-                                .id("tab-actions")
-                                .role(Role::Button)
-                                .aria_label(t!("Sekme eylemleri"))
-                                .ml(px(-2.))
-                                .mb(px(2.))
-                                .size(px(28.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(theme::RADIUS_SM)
-                                .text_color(p.text_secondary)
-                                .hover(|s| s.bg(p.hover))
-                                .when(!popups_open, |d| d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Sekme eylemleri")).build(w, cx)))
-                                .child(Icon::new(if self.compact.is_some() { L::PictureInPicture2 } else { L::PanelLeft }).size(px(16.)))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, window, cx| this.tab_actions_menu(window, cx))),
-                        ),
+                        h_flex()
+                            .flex_shrink_0()
+                            .when(safe_inset > 0., |d| d.pl(px(safe_inset)))
+                            .w(px(TITLEBAR_LEAD + safe_inset))
+                            .h_full()
+                            .items_end()
+                            .child(
+                                div()
+                                    .id("tab-actions")
+                                    .role(Role::Button)
+                                    .aria_label(t!("Sekme eylemleri"))
+                                    .ml(px(-2.))
+                                    .mb(px(2.))
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme::RADIUS_SM)
+                                    .text_color(p.text_secondary)
+                                    .hover(|s| s.bg(p.hover))
+                                    .when(!popups_open, |d| d.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Sekme eylemleri")).build(w, cx)))
+                                    .child(Icon::new(if self.compact.is_some() { L::PictureInPicture2 } else { L::PanelLeft }).size(px(16.)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(|this, _, window, cx| this.tab_actions_menu(window, cx))),
+                            ),
                     )
                     .children(session_label)
                     .children(tabs)
                     .children(new_tab),
-            )
+            );
+        // Keep the Windows control buttons as a sibling of `TitleBar`: nesting them inside `TitleBar`'s `#bar` puts them under
+        // `WindowControlArea::Drag`, and GPUI's `on_hit_test_window_control` returns the first matching hitbox in paint order.
+        #[cfg(target_os = "windows")]
+        {
+            use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+            let th = cx.theme();
+            let hover_bg = th.secondary_hover;
+            let hover_fg = th.secondary_foreground;
+            let active_bg = th.secondary_active;
+            let close_hover_bg = th.danger;
+            let close_hover_fg = th.danger_foreground;
+            let close_active_bg = th.danger_active;
+            let max_icon = if window.is_maximized() { IconName::WindowRestore } else { IconName::WindowMaximize };
+            let btn = |id: &'static str, area: WindowControlArea, icon: IconName| {
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .flex()
+                    .w(px(34.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    .active(move |s| s.bg(active_bg).text_color(hover_fg))
+                    .window_control_area(area)
+                    .child(Icon::new(icon).small())
+            };
+            let close = div()
+                .id("close")
+                .role(Role::Button)
+                .flex()
+                .w(px(34. + close_extra_w))
+                .h_full()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .when(close_extra_w > 0., |d| d.pr(px(close_extra_w)))
+                .when_some(custom_window_r, |d, r| d.rounded_tr(px(r)))
+                .hover(move |s| s.bg(close_hover_bg).text_color(close_hover_fg))
+                .active(move |s| s.bg(close_active_bg).text_color(close_hover_fg))
+                .window_control_area(WindowControlArea::Close)
+                .child(Icon::new(IconName::WindowClose).small());
+            let win_controls = h_flex()
+                .h_full()
+                .flex_shrink_0()
+                .child(btn("minimize", WindowControlArea::Min, IconName::WindowMinimize))
+                .child(btn("maximize", WindowControlArea::Max, max_icon))
+                .child(close);
+            h_flex()
+                .flex_shrink_0()
+                .w_full()
+                .h(theme::titlebar_h())
+                .bg(p.titlebar_bg)
+                .child(div().flex_1().min_w_0().h_full().child(bar))
+                .child(win_controls)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            bar
+        }
     }
 
     /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
@@ -5826,10 +5915,12 @@ impl Workspace {
                 crate::settings::update(cx, |s| s.vertical_tabs_collapsed = !setting_collapsed);
             }))
         });
+        let safe_inset = corner_safe_inset(self.custom_window_radius(window, cx));
         let header = h_flex()
             .flex_shrink_0()
             .h(theme::titlebar_h())
             .px_1()
+            .when(safe_inset > 0., |d| d.pl(px(safe_inset)))
             .gap_1()
             .items_center()
             .when(!room_for_full, |d| d.justify_center())
@@ -9995,6 +10086,14 @@ const RAIL_OUT_MS: u64 = 240;
 const RAIL_BOUNCE: f32 = 0.18;
 const RAIL_IN_MS: u64 = 130;
 
+/// Extra titlebar inset (in CSS px) so leading and trailing controls clear large software-cut window corners.
+fn corner_safe_inset(custom_window_r: Option<f32>) -> f32 {
+    match custom_window_r {
+        Some(r) if r > 8.0 => ((r - 8.0) * 0.55).round().min(14.0),
+        _ => 0.0,
+    }
+}
+
 fn titlebar_content_width(viewport_width: f32, vertical_tabs_width: f32) -> f32 {
     (viewport_width - vertical_tabs_width - TITLEBAR_WINDOW_BUTTONS_W).max(0.)
 }
@@ -10888,12 +10987,27 @@ fn expand_env(s: &str) -> String {
 }
 
 impl Workspace {
+    fn glass_options_for(&self, dark: bool, window: &Window, cx: &App) -> rf_win::glass::GlassOptions {
+        let s = cx.global::<crate::settings::Settings>();
+        match s.window_corners.software_radius(s.window_corner_radius, crate::settings::WINDOW_CORNER_RADIUS_MAX, window.is_maximized(), true) {
+            Some(r_css) => rf_win::glass::GlassOptions {
+                dark,
+                radius_px: Some(r_css * window.scale_factor()),
+                cut_corners: true,
+                shape: None,
+                shadow: None,
+            },
+            None => rf_win::glass::GlassOptions::window(dark),
+        }
+    }
+
     /// Gives this window the glass (the window is already set transparent). A failure to even start is treated like a failure later:
     /// the window goes to Mica and the settings page says why.
     fn start_glass(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         let hwnd = crate::look::window::hwnd_of(window);
         self.glass_gen = self.glass_gen.wrapping_add(1);
-        let attached = hwnd != 0 && rf_win::glass::attach(hwnd, dark);
+        let opts = self.glass_options_for(dark, window, cx);
+        let attached = hwnd != 0 && rf_win::glass::attach_with(hwnd, opts);
         if !attached {
             let why = match rf_win::glass::state(hwnd) {
                 rf_win::glass::GlassState::Failed(why) => why,
@@ -11107,6 +11221,7 @@ impl Render for Workspace {
             }));
             // (a main window keeps the system's corners whatever the material: Acrylic asks for a popup's small ones, issue 385)
             rf_win::window::set_system_corners(crate::look::window::hwnd_of(window));
+            self.applied_corners = None;
             if backdrop == BackdropPref::Glass {
                 self.start_glass(p.dark, window, cx);
             }
@@ -11115,6 +11230,34 @@ impl Render for Workspace {
         if self.glass_hwnd != 0 && self.glass_dark != Some(p.dark) {
             self.glass_dark = Some(p.dark);
             rf_win::glass::set_dark(self.glass_hwnd, p.dark);
+        }
+        // Apply user-configured window corner preference (DWM or software-cut on HyperGlass).
+        let (w_corners, w_radius) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (s.window_corners, s.window_corner_radius.min(crate::settings::WINDOW_CORNER_RADIUS_MAX))
+        };
+        let maximized = window.is_maximized();
+        let glass_shown = self.glass_shown;
+        let scale_x100 = (window.scale_factor() * 100.0).round() as u32;
+        let corner_key = (w_corners, w_radius, maximized, glass_shown, scale_x100);
+        let custom_window_r = w_corners.software_radius(w_radius, crate::settings::WINDOW_CORNER_RADIUS_MAX, maximized, glass_shown);
+        if self.applied_corners != Some(corner_key) {
+            self.applied_corners = Some(corner_key);
+            let hwnd = crate::look::window::hwnd_of(window);
+            if custom_window_r.is_some() {
+                rf_win::window::set_custom_corners_frame(hwnd, true);
+                if self.glass_hwnd != 0 {
+                    rf_win::glass::set_options(self.glass_hwnd, self.glass_options_for(p.dark, window, cx));
+                }
+            } else {
+                rf_win::window::set_custom_corners_frame(hwnd, false);
+                if !maximized {
+                    rf_win::window::set_corner_style(hwnd, w_corners.for_popup(false).dwm_style(w_radius, false));
+                }
+                if self.glass_hwnd != 0 {
+                    rf_win::glass::set_options(self.glass_hwnd, rf_win::glass::GlassOptions::window(p.dark));
+                }
+            }
         }
         // background color tint and picture (under everything)
         let mut backdrop_layers: Vec<AnyElement> = Vec::new();
@@ -11803,6 +11946,7 @@ impl Render for Workspace {
             // phase's listeners run only for a pointer over the element, this one for a pointer outside it)
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.tab_released_outside(ev, window, cx)))
             .size_full()
+            .when_some(custom_window_r, |d, r| d.rounded(px(r)).overflow_hidden())
             .bg(p.window_bg)
             .text_color(p.text)
             // Windows 10 draws no top edge on a window without a title bar (Windows 11 does): the line is drawn here, as Windows
@@ -12923,6 +13067,16 @@ mod responsive_chrome_tests {
             titlebar_session_label_max_width(320., VTAB_COLLAPSED_W, true, 4.),
             320. - VTAB_COLLAPSED_W - TITLEBAR_WINDOW_BUTTONS_W - TITLEBAR_LEAD - 4.,
         );
+    }
+
+    #[test]
+    fn corner_safe_inset_clears_large_custom_radii() {
+        assert_eq!(super::corner_safe_inset(None), 0.0);
+        assert_eq!(super::corner_safe_inset(Some(0.0)), 0.0);
+        assert_eq!(super::corner_safe_inset(Some(8.0)), 0.0);
+        assert_eq!(super::corner_safe_inset(Some(12.0)), 2.0);
+        assert_eq!(super::corner_safe_inset(Some(28.0)), 11.0);
+        assert_eq!(super::corner_safe_inset(Some(60.0)), 14.0);
     }
 
     #[test]

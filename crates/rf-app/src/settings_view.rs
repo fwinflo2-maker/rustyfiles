@@ -383,8 +383,8 @@ fn note_setting(title: &str, desc: Option<&str>) {
 /// do not hold: the search finds the setting by them too, in English and in Turkish. Keyed by the setting's title (its Turkish
 /// source text, as drawn); a test checks that every title still exists.
 const SEARCH_WORDS: &[(&str, &str)] = &[
-    ("Arka plan malzemesi", "glass transparent see-through blur acrylic mica solid screenshot screen sharing cam şeffaf saydam bulanık ekran görüntüsü paylaşım"),
-    ("Açılır menü malzemesi", "glass transparent blur right-click context menu cam şeffaf saydam sağ tık"),
+    ("Pencere ayarları", "glass transparent see-through blur acrylic mica solid screenshot screen sharing corner radius cam şeffaf saydam bulanık ekran görüntüsü paylaşım köşe yarıçap"),
+    ("Açılır menü ayarları", "glass transparent blur right-click context menu corner radius cam şeffaf saydam sağ tık köşe yarıçap"),
     ("Düz arka plan", "glass transparent see-through blur opaque taskbar screenshot screen sharing cam şeffaf saydam bulanık görev çubuğu ekran görüntüsü"),
     ("Simge büyütme", "zoom magnify hover grow bigger animation icons taskbar yakınlaştır büyüt büyüme hover animasyon simge görev çubuğu"),
     ("Pencere büyütüldüğünde dock'u incelt", "zoom grow hover bigger smaller shrink taskbar animation maximized büyüme küçülme görev çubuğu animasyon"),
@@ -2903,7 +2903,7 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
     )
 }
 
-fn backdrop_card(p: &Palette, s: &Settings) -> AnyElement {
+fn backdrop_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     // On a Windows without materials (before Windows 11 22H2, issue 24) the windows are "Solid" whatever was chosen, and that is the
     // one choice shown: a list of four materials that all look the same would be a lie.
     let choices = if crate::settings::materials_available() {
@@ -2940,12 +2940,29 @@ fn backdrop_card(p: &Palette, s: &Settings) -> AnyElement {
             notes.push(t!("Cam başlatılamadı: {reason}. Mica kullanılıyor.").replace("{reason}", &why));
         }
     }
+    let window_cut = s.backdrop_in_use() == BackdropPref::Glass || crate::glass::forced();
+    let mut corner_rows: Vec<AnyElement> = vec![sub(
+        p,
+        t!("Pencere köşeleri"),
+        None,
+        dropdown(
+            "window-corners",
+            p,
+            if !window_cut && s.window_corners == settings::CornerPref::Custom { settings::CornerPref::System } else { s.window_corners },
+            corner_choices(window_cut),
+            |s, v| s.window_corners = v,
+        ),
+    )];
+    if window_cut && s.window_corners == settings::CornerPref::Custom {
+        let value = s.window_corner_radius.min(settings::WINDOW_CORNER_RADIUS_MAX);
+        corner_rows.push(corner_radius_row(20, p, t!("Pencere köşe yarıçapı"), value, settings::WINDOW_CORNER_RADIUS_MAX, |s, v| s.window_corner_radius = v, cx));
+    }
     shell(p)
         // (the line about Mica is left out where Windows has no Mica to choose)
         .child(card_body(
             p,
             L::Layers,
-            t!("Arka plan malzemesi").into(),
+            t!("Pencere ayarları").into(),
             crate::settings::materials_available().then(|| t!("Mica masaüstü renginden ton alır; Mica Alt daha renklidir.").into()),
             Some(control),
         ))
@@ -2959,6 +2976,8 @@ fn backdrop_card(p: &Palette, s: &Settings) -> AnyElement {
                 sw("solid-cleartype", p, s.solid_cleartype, |s, v| s.solid_cleartype = v),
             ))
         })
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(v_flex().py_1().children(corner_rows))
         .into_any_element()
 }
 
@@ -3341,6 +3360,87 @@ fn hyperglass_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
+fn corner_choices(custom: bool) -> Vec<(settings::CornerPref, String)> {
+    let mut c: Vec<(settings::CornerPref, String)> = vec![
+        (settings::CornerPref::System, t!("Sistem varsayılanı").into()),
+        (settings::CornerPref::Square, t!("Dik köşe").into()),
+        (settings::CornerPref::Small, t!("Küçük yuvarlak").into()),
+        (settings::CornerPref::Round, t!("Yuvarlak").into()),
+    ];
+    if custom {
+        c.push((settings::CornerPref::Custom, t!("Özel").into()));
+    }
+    c
+}
+
+fn corner_radius_row(id: usize, p: &Palette, title: &str, value: u8, max: u8, apply: fn(&mut Settings, u8), cx: &mut App) -> AnyElement {
+    let spec = SliderSpec {
+        id,
+        max,
+        big: 4,
+        get: std::rc::Rc::new(move |cx| if id == 20 { cx.global::<Settings>().window_corner_radius.min(max) } else { cx.global::<Settings>().popup_corner_radius.min(max) }),
+        apply: std::rc::Rc::new(move |v, cx| {
+            let now = if id == 20 { cx.global::<Settings>().window_corner_radius } else { cx.global::<Settings>().popup_corner_radius };
+            if now != v {
+                settings::update_live(cx, move |s| apply(s, v));
+            }
+        }),
+        release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
+    };
+    let control = h_flex()
+        .gap_3()
+        .items_center()
+        .child(slider_for(spec, p, value, hg_focus(cx, id), slider_dragged(cx, id)))
+        .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(format!("{value} px")))
+        .into_any_element();
+    sub(p, title, None, control)
+}
+
+/// The popup menu settings card: material and corner shape for context menus and dropdowns. "Custom" radius is offered only on
+/// glass and Solid panels; Mica and Acrylic use Windows' own corners.
+fn popup_menu_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    let popup_cut = match s.menu_material {
+        settings::MenuMaterial::Glass | settings::MenuMaterial::Solid => true,
+        settings::MenuMaterial::Automatic => matches!(s.backdrop_in_use(), BackdropPref::Glass | BackdropPref::Solid) || crate::glass::forced(),
+        _ => false,
+    };
+    let material_control = dropdown(
+        "menu-material",
+        p,
+        s.menu_material,
+        vec![
+            (settings::MenuMaterial::Automatic, t!("Otomatik").into()),
+            (settings::MenuMaterial::Mica, "Mica".into()),
+            (settings::MenuMaterial::MicaAlt, "Mica Alt".into()),
+            (settings::MenuMaterial::Acrylic, t!("Akrilik").into()),
+            (settings::MenuMaterial::Solid, t!("Düz").into()),
+            (settings::MenuMaterial::Glass, "HyperGlass".into()),
+        ],
+        |s, v| s.menu_material = v,
+    );
+    let mut rows: Vec<AnyElement> = vec![sub(
+        p,
+        t!("Menü ve açılır liste köşeleri"),
+        None,
+        dropdown("popup-corners", p, s.popup_corners.for_popup(popup_cut), corner_choices(popup_cut), |s, v| s.popup_corners = v),
+    )];
+    if popup_cut && s.popup_corners == settings::CornerPref::Custom {
+        let value = s.popup_corner_radius.min(settings::POPUP_CORNER_RADIUS_MAX);
+        rows.push(corner_radius_row(21, p, t!("Menü köşe yarıçapı"), value, settings::POPUP_CORNER_RADIUS_MAX, |s, v| s.popup_corner_radius = v, cx));
+    }
+    shell(p)
+        .child(card_body(
+            p,
+            L::Layers,
+            t!("Açılır menü ayarları").into(),
+            Some(t!("Bağlam menülerinin ve açılır listelerin arka planını ve köşe şeklini belirler. Renkler seçili temayı izler.").into()),
+            Some(material_control),
+        ))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(v_flex().py_1().children(rows))
+        .into_any_element()
+}
+
 /// The pointer motion blur's sliders: which setting, its slider id (0..=4 are HyperGlass, 5 and 6 the Dock's), its range.
 #[derive(Clone, Copy)]
 enum BlurKnob {
@@ -3498,27 +3598,8 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .children(icon_variant_dropdown(p))
                 .into_any_element(),
         )),
-        (ag(AppearanceGroup::Theme), backdrop_card(p, s)),
-        (ag(AppearanceGroup::Theme), card(
-            p,
-            L::Layers,
-            t!("Açılır menü malzemesi"),
-            Some(t!("Bağlam menülerinin ve açılır listelerin arka planını belirler. Renkler seçili temayı izler.")),
-            dropdown(
-                "menu-material",
-                p,
-                s.menu_material,
-                vec![
-                    (settings::MenuMaterial::Automatic, t!("Otomatik").into()),
-                    (settings::MenuMaterial::Mica, "Mica".into()),
-                    (settings::MenuMaterial::MicaAlt, "Mica Alt".into()),
-                    (settings::MenuMaterial::Acrylic, t!("Akrilik").into()),
-                    (settings::MenuMaterial::Solid, t!("Düz").into()),
-                    (settings::MenuMaterial::Glass, "HyperGlass".into()),
-                ],
-                |s, v| s.menu_material = v,
-            ),
-        )),
+        (ag(AppearanceGroup::Theme), backdrop_card(p, s, cx)),
+        (ag(AppearanceGroup::Theme), popup_menu_card(p, s, cx)),
         (ag(AppearanceGroup::Theme), accent_card(p, s)),
         (ag(AppearanceGroup::Tabs), card(
             p,

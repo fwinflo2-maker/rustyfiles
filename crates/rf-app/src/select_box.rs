@@ -257,9 +257,15 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     }
     close_open(cx);
     let search = choices.len() > SEARCH_FROM;
-    let material = cx.global::<crate::settings::Settings>().menu_material;
+    let (material, popup_corners, popup_radius) = {
+        let s = cx.global::<crate::settings::Settings>();
+        (s.menu_material, s.popup_corners, s.popup_corner_radius)
+    };
     let auto_liquid = crate::glass::liquid(crate::look::window::hwnd_of(window));
     let (liquid, background) = material.resolve(auto_liquid, false, crate::settings::materials_available(), crate::settings::glass_available());
+    // (software-cut Custom corners exist on glass and Solid panels only: Windows cuts a Mica / Acrylic one)
+    let popup_corners = popup_corners.for_popup(liquid || matches!(background, WindowBackgroundAppearance::Opaque));
+    let custom_corners = popup_corners == crate::settings::CornerPref::Custom;
     let m = liquid::metrics(liquid);
     // wide enough for the longest label (estimated: the popup is sized before it is drawn); the leading tick column adds its width
     let longest = choices.iter().map(|c| c.label.chars().count()).max().unwrap_or(0) as f32;
@@ -287,6 +293,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
         crate::settings::ThemePref::System => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
     };
     let main = window.window_handle();
+    let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
         display_id: crate::theme::popup_display(window, cx),
@@ -298,20 +305,30 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
         is_resizable: false,
         is_minimizable: false,
         // over glass the window is see-through and the glass engine draws behind it (the view paints its own fill until it does)
-        window_background: theme::window_material(background),
+        // solid menus with custom corners clear to transparent so their rounded surface can cut cleanly
+        window_background: if opaque && custom_corners {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            theme::window_material(background)
+        },
         ..Default::default()
     };
-    let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
     let key_open = key.clone();
     let opened = cx.open_window_sync(opts, move |w, cx| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = w.window_handle() {
             if let RawWindowHandle::Win32(h) = h.as_raw() {
-                rf_win::window::set_dark_mode(h.hwnd.get(), dark);
-                crate::glass::keep_out_of_capture(h.hwnd.get());
+                let hwnd = h.hwnd.get();
+                if custom_corners {
+                    rf_win::window::set_custom_corners_frame(hwnd, true);
+                } else if popup_corners != crate::settings::CornerPref::System {
+                    rf_win::window::set_corner_style(hwnd, popup_corners.dwm_style(popup_radius, true));
+                }
+                rf_win::window::set_dark_mode(hwnd, dark);
+                crate::glass::keep_out_of_capture(hwnd);
             }
         }
-        cx.new(|cx| SelectView::new(key_open, choices, search, main, liquid.then_some(dark), opaque, w, cx))
+        cx.new(|cx| SelectView::new(key_open, choices, search, main, liquid.then_some(dark), opaque, popup_corners, popup_radius, w, cx))
     });
     match opened {
         Ok(h) => {
@@ -363,6 +380,8 @@ struct SelectView {
     liquid: bool,
     glass: Option<PopupGlass>,
     opaque: bool,
+    corners: crate::settings::CornerPref,
+    corner_radius: u8,
     glide: Glide,
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -371,7 +390,7 @@ struct SelectView {
 impl SelectView {
     /// `liquid`: `Some(dark)` for the liquid look over glass (and which tint), `None` otherwise.
     #[allow(clippy::too_many_arguments)]
-    fn new(key: SharedString, choices: Vec<Choice>, search: bool, main: AnyWindowHandle, liquid: Option<bool>, opaque: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(key: SharedString, choices: Vec<Choice>, search: bool, main: AnyWindowHandle, liquid: Option<bool>, opaque: bool, corners: crate::settings::CornerPref, corner_radius: u8, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let labels: Vec<SharedString> = choices.iter().map(|c| c.label.clone()).collect();
         let shown: Vec<usize> = (0..choices.len()).collect();
         let hl = initial_hl(&shown, &choices);
@@ -422,7 +441,7 @@ impl SelectView {
         let m = liquid::metrics(is_liquid);
         let glide = Glide::at(liquid::highlight_top(hl as f32 * m.row_h, &m));
         // the glass of the popup: attached to its window, which is marked as a liquid one so its controls look the part
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let glass = liquid.map(|dark| PopupGlass::start_menu(crate::look::window::hwnd_of(window), dark, corners, corner_radius, window.scale_factor()));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         Self {
             key,
@@ -438,6 +457,8 @@ impl SelectView {
             liquid: is_liquid,
             glass,
             opaque,
+            corners,
+            corner_radius,
             glide,
             _watch: watch,
             _subs: subs,
@@ -630,16 +651,26 @@ impl Render for SelectView {
                     )
             });
         }
+        if let Some(g) = &mut self.glass {
+            g.tick();
+        }
         // the panel: over glass a wash (or the plain fill until the glass runs); over the Acrylic the menus' dense fill (`popup_fill`)
         let fill = if self.opaque {
             Some(p.card_bg)
         } else {
-            self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p))
+            self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.menu_fallback())).or_else(|| theme::popup_fill(&p))
         };
+        let custom_liquid_r = (!self.opaque && self.glass.is_some() && self.corners == crate::settings::CornerPref::Custom)
+            .then(|| self.corners.popup_css_radius(self.corner_radius, 4.0));
         v_flex()
             .size_full()
             .px(px(m.pad_x))
             .py(px(m.pad_y))
+            .when(self.opaque, |d| {
+                let r = self.corners.popup_css_radius(self.corner_radius, f32::from(theme::RADIUS));
+                d.rounded(px(r)).overflow_hidden().border_1().border_color(p.border)
+            })
+            .when_some(custom_liquid_r, |d, r| d.rounded(px(r)).overflow_hidden())
             .when_some(fill, |d, f| d.bg(f))
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(gpui_kit::component::theme::Theme::global(cx).font_family.clone())

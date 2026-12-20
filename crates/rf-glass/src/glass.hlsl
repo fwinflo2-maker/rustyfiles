@@ -372,8 +372,9 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
     float2 nw = nTrue * nTrue;
     float edgeRim = saturate(nw.x * wx + nw.y * wy);
     // STEP 7: edge coverage. Point mode: crisp, a pixel whose centre is 0.5 px or more inside is fully covered (the screenshot's clip).
-    // Smooth mode: a ramp one pixel wide centred on the contour (the pixel's covered share), so the outline has no steps.
-    float shapeCov = (uExt.w > 0.5) ? saturate(DE * s * 2.0) : saturate(DE * s + 0.5);
+    // Smooth mode: a smoothstep ramp centred on the contour (the pixel's covered share), so large custom corners have no stepped outer edge
+    // while pixels 0.5 px inside a straight edge stay fully opaque.
+    float shapeCov = (uExt.w > 0.5) ? saturate(DE * s * 2.0) : smoothstep(-0.5, 0.5, DE * s);
     // A window: the system cuts the corners itself, to its own curve. Cutting them here too leaves the pixels between the two curves empty.
     if (uOpt.x > 0.5) shapeCov = 1.0;
     // Optional progressive clip rectangle (window device px; x < 0 disables). Applied to BOTH glass coverage and outer drop shadow.
@@ -539,7 +540,7 @@ float4 PSGlass(float4 pos : SV_Position) : SV_Target
         float Dd = DE * s;                          // device px
         float rw = max(uC.z * s, 1.0);              // line at least 1 device px wide (the sheet's 0.3 px hairline is under a pixel; deliberate deviation)
         float glow = 0.55 * B * s;
-        float aa = saturate(Dd + 1.0);
+        float aa = (uExt.w > 0.5) ? saturate(Dd + 1.0) : smoothstep(-0.5, 0.75, Dd);
         float ln = exp(-(Dd / rw) * (Dd / rw)) * (0.22 + 0.78 * (lit + back));
         float soft = exp(-Dd / glow) * 0.22 * (lit + 0.6 * back);
         float alpha = min(1.0, (ln + soft) * aa * uC.y) * edgeRim;

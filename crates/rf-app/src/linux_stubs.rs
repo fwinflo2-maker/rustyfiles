@@ -278,8 +278,10 @@ pub mod glass_watch {
     pub struct PopupGlass;
     impl PopupGlass {
         pub fn start(_hwnd: isize, _dark: bool) -> Self { Self }
+        pub fn start_menu(_hwnd: isize, _dark: bool, _corners: crate::settings::CornerPref, _radius_css: u8, _scale: f32) -> Self { Self }
         pub fn start_panel(_hwnd: isize, _dark: bool) -> Self { Self }
         pub fn fallback(&self) -> bool { true }
+        pub fn menu_fallback(&self) -> bool { true }
         pub fn done(&self) -> bool { true }
         pub fn settled(&self) -> bool { false }
         pub fn tick(&mut self) -> bool { false }

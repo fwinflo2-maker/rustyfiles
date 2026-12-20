@@ -178,6 +178,39 @@ impl PopupGlass {
         Self::start_with_options(hwnd, dark, true, Some(opts))
     }
 
+    /// Starts glass for a popup menu or dropdown following the user's corner preference.
+    /// `Custom` clears DWM rounding/border and lets HyperGlass cut the exact radius in software;
+    /// the other choices ask DWM for the matching corner preference without resetting it to small corners.
+    pub fn start_menu(hwnd: isize, dark: bool, corners: crate::settings::CornerPref, radius_css: u8, scale: f32) -> PopupGlass {
+        if corners == crate::settings::CornerPref::Custom {
+            let r = (radius_css.min(crate::settings::POPUP_CORNER_RADIUS_MAX) as f32) * scale.max(1.0);
+            rf_win::window::set_custom_corners_frame(hwnd, true);
+            let opts = rf_win::glass::GlassOptions { dark, radius_px: Some(r), cut_corners: true, shape: None, shadow: None };
+            return Self::start_with_options(hwnd, dark, false, Some(opts));
+        }
+        let mut g = PopupGlass { hwnd, machine: Machine::default(), started: Instant::now(), attached: false, gave_up: false };
+        if hwnd == 0 || !crate::settings::glass_available() {
+            g.machine.attach_failed(0);
+            g.gave_up = true;
+            return g;
+        }
+        crate::glass::set_liquid_popup(hwnd, true);
+        rf_win::window::set_corner_style(hwnd, corners.dwm_style(radius_css, true));
+        if rf_win::glass::attach(hwnd, dark) {
+            g.attached = true;
+        } else {
+            let why = match rf_win::glass::state(hwnd) {
+                GlassState::Failed(why) => why,
+                _ => "the glass engine did not accept the window".into(),
+            };
+            log::warn!("popup glass: {why}");
+            rf_win::glass::detach(hwnd);
+            g.machine.attach_failed(0);
+            g.gave_up = true;
+        }
+        g
+    }
+
     /// [`start_panel`](Self::start_panel) for a popup of the dock: with "Flat background" on there is no glass, the popup keeps its
     /// solid fill ([`dock_panel_fill`]).
     pub fn start_dock_panel(hwnd: isize, dark: bool) -> PopupGlass {
@@ -257,6 +290,16 @@ impl PopupGlass {
 
     /// True while the popup has to paint its plain fill (the glass is starting, failed or never was).
     pub fn fallback(&self) -> bool {
+        self.machine.fallback()
+    }
+
+    /// Like [`fallback`](Self::fallback) for short-lived popup menus/dropdowns: while the engine is still starting
+    /// (first 120 ms after attach), paints the translucent glass wash instead of the dense fallback panel so Liquid Glass
+    /// menus don't flash opaque on open.
+    pub fn menu_fallback(&self) -> bool {
+        if self.attached && !self.gave_up && self.machine.phase == Phase::Starting && self.started.elapsed() < Duration::from_millis(120) {
+            return false;
+        }
         self.machine.fallback()
     }
 
@@ -471,7 +514,7 @@ impl Drop for WindowGlass {
 
 /// How often a popup looks at the engine: quickly until the glass runs, then slowly.
 pub fn poll_every(settled: bool) -> Duration {
-    Duration::from_millis(if settled { 500 } else { 50 })
+    Duration::from_millis(if settled { 500 } else { 8 })
 }
 
 /// A background task of a popup's view that watches its glass and redraws the view when its fill appears or goes. It ends when the
@@ -603,6 +646,38 @@ mod tests {
 
     #[test]
     fn a_popup_looks_quickly_until_the_glass_runs() {
+        assert_eq!(poll_every(false), Duration::from_millis(8));
         assert!(poll_every(false) < poll_every(true));
+    }
+
+    #[test]
+    fn menu_fallback_suppresses_opaque_flash_only_while_starting() {
+        let starting = PopupGlass {
+            hwnd: 1,
+            machine: Machine { phase: Phase::Starting, retries: 0 },
+            started: Instant::now(),
+            attached: true,
+            gave_up: false,
+        };
+        assert!(starting.fallback());
+        assert!(!starting.menu_fallback(), "starting glass paints the translucent wash instead of flashing opaque");
+
+        let failed = PopupGlass {
+            hwnd: 1,
+            machine: Machine { phase: Phase::Failed { at_ms: 0 }, retries: 0 },
+            started: Instant::now(),
+            attached: false,
+            gave_up: true,
+        };
+        assert!(failed.menu_fallback());
+
+        let stale = PopupGlass {
+            hwnd: 1,
+            machine: Machine { phase: Phase::Starting, retries: 0 },
+            started: Instant::now() - Duration::from_millis(200),
+            attached: true,
+            gave_up: false,
+        };
+        assert!(stale.menu_fallback(), "a stalled engine still falls back cleanly");
     }
 }

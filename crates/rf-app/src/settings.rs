@@ -487,6 +487,64 @@ impl MenuMaterial {
     }
 }
 
+pub const WINDOW_CORNER_RADIUS_DEFAULT: u8 = 12;
+pub const WINDOW_CORNER_RADIUS_MAX: u8 = 28;
+pub const POPUP_CORNER_RADIUS_DEFAULT: u8 = 12;
+pub const POPUP_CORNER_RADIUS_MAX: u8 = 24;
+
+/// Corner shape preference for main windows or popup menus/dropdowns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CornerPref {
+    #[default]
+    System,
+    Square,
+    Small,
+    Round,
+    Custom,
+}
+
+impl CornerPref {
+    /// Closest Windows 11 DWM corner preference for this choice.
+    pub fn dwm_style(self, custom_radius_css: u8, small_default: bool) -> rf_win::window::CornerStyle {
+        use rf_win::window::CornerStyle;
+        match self {
+            Self::System if small_default => CornerStyle::Small,
+            Self::System => CornerStyle::Default,
+            Self::Square => CornerStyle::Square,
+            Self::Small => CornerStyle::Small,
+            Self::Round => CornerStyle::Round,
+            Self::Custom => match custom_radius_css {
+                0 => CornerStyle::Square,
+                1..=5 => CornerStyle::Small,
+                _ => CornerStyle::Round,
+            },
+        }
+    }
+
+    /// Software-cut radius in CSS pixels when `Custom` is active and supported (never on maximized windows).
+    pub fn software_radius(self, custom_radius_css: u8, max_radius: u8, maximized: bool, supports_software_cut: bool) -> Option<f32> {
+        (self == Self::Custom && !maximized && supports_software_cut).then_some(custom_radius_css.min(max_radius) as f32)
+    }
+
+    /// Corner radius in CSS pixels used by popup menus and dropdowns when rendering their own rounded surface.
+    pub fn popup_css_radius(self, custom_radius_css: u8, default_css: f32) -> f32 {
+        match self {
+            Self::System => default_css,
+            Self::Square => 0.0,
+            Self::Small => 4.0,
+            Self::Round => 8.0,
+            Self::Custom => custom_radius_css.min(POPUP_CORNER_RADIUS_MAX) as f32,
+        }
+    }
+
+    /// What a popup honours: the software-cut `Custom` corners exist only on glass and Solid panels (`can_cut`). A Mica or Acrylic
+    /// popup is cut by Windows, so for it `Custom` means the system default.
+    pub fn for_popup(self, can_cut: bool) -> Self {
+        if self == Self::Custom && !can_cut { Self::System } else { self }
+    }
+}
+
 /// Hızlı Bakış penceresinin arka planı.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1379,6 +1437,10 @@ pub struct Settings {
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
     pub menu_material: MenuMaterial,
+    pub window_corners: CornerPref,
+    pub window_corner_radius: u8,
+    pub popup_corners: CornerPref,
+    pub popup_corner_radius: u8,
     /// "Compact window": the tab row, the address bar and the command bar are thinner and the content card has no margin or round
     /// corners at its right and bottom; icons and text keep their size (a Discord request, 2026-11-22: room on small laptop screens).
     #[serde(default)]
@@ -2365,6 +2427,10 @@ impl Default for Settings {
             folder_animations: FolderAnimPref::Off,
             windows_file_explorer_theme: false,
             menu_material: MenuMaterial::default(),
+            window_corners: CornerPref::System,
+            window_corner_radius: WINDOW_CORNER_RADIUS_DEFAULT,
+            popup_corners: CornerPref::System,
+            popup_corner_radius: POPUP_CORNER_RADIUS_DEFAULT,
             compact_window: false,
             explorer_metrics: false,
             compact_menus: false,
@@ -4815,6 +4881,61 @@ dock_own_notifications = 3
         let custom = Settings { hide_shortcut_extensions: true, ..Default::default() };
         let text = toml::to_string_pretty(&custom).unwrap();
         assert!(Settings::parse_lenient(&text).unwrap().hide_shortcut_extensions);
+    }
+
+    #[test]
+    fn corner_prefs_default_round_trip_and_resolve() {
+        use super::{CornerPref, POPUP_CORNER_RADIUS_DEFAULT, WINDOW_CORNER_RADIUS_DEFAULT, WINDOW_CORNER_RADIUS_MAX};
+        use rf_win::window::CornerStyle;
+
+        let d = Settings::default();
+        assert_eq!(d.window_corners, CornerPref::System);
+        assert_eq!(d.window_corner_radius, WINDOW_CORNER_RADIUS_DEFAULT);
+        assert_eq!(d.popup_corners, CornerPref::System);
+        assert_eq!(d.popup_corner_radius, POPUP_CORNER_RADIUS_DEFAULT);
+
+        let custom = Settings {
+            window_corners: CornerPref::Custom,
+            window_corner_radius: 18,
+            popup_corners: CornerPref::Square,
+            popup_corner_radius: 14,
+            ..Default::default()
+        };
+        let text = toml::to_string_pretty(&custom).unwrap();
+        assert!(text.contains("window_corners = \"custom\""), "{text}");
+        assert!(text.contains("popup_corners = \"square\""), "{text}");
+        let parsed = Settings::parse_lenient(&text).unwrap();
+        assert_eq!(parsed.window_corners, CornerPref::Custom);
+        assert_eq!(parsed.window_corner_radius, 18);
+        assert_eq!(parsed.popup_corners, CornerPref::Square);
+        assert_eq!(parsed.popup_corner_radius, 14);
+
+        assert_eq!(CornerPref::System.dwm_style(12, false), CornerStyle::Default);
+        assert_eq!(CornerPref::System.dwm_style(12, true), CornerStyle::Small);
+        assert_eq!(CornerPref::Square.dwm_style(12, false), CornerStyle::Square);
+        assert_eq!(CornerPref::Small.dwm_style(12, false), CornerStyle::Small);
+        assert_eq!(CornerPref::Round.dwm_style(12, true), CornerStyle::Round);
+        assert_eq!(CornerPref::Custom.dwm_style(0, false), CornerStyle::Square);
+        assert_eq!(CornerPref::Custom.dwm_style(4, false), CornerStyle::Small);
+        assert_eq!(CornerPref::Custom.dwm_style(16, false), CornerStyle::Round);
+
+        assert_eq!(CornerPref::System.software_radius(16, WINDOW_CORNER_RADIUS_MAX, false, true), None);
+        assert_eq!(CornerPref::Custom.software_radius(16, WINDOW_CORNER_RADIUS_MAX, true, true), None);
+        assert_eq!(CornerPref::Custom.software_radius(16, WINDOW_CORNER_RADIUS_MAX, false, false), None);
+        assert_eq!(CornerPref::Custom.software_radius(16, WINDOW_CORNER_RADIUS_MAX, false, true), Some(16.0));
+        assert_eq!(CornerPref::Custom.software_radius(99, WINDOW_CORNER_RADIUS_MAX, false, true), Some(WINDOW_CORNER_RADIUS_MAX as f32));
+
+        assert_eq!(CornerPref::System.popup_css_radius(12, 8.0), 8.0);
+        assert_eq!(CornerPref::Square.popup_css_radius(12, 8.0), 0.0);
+        assert_eq!(CornerPref::Small.popup_css_radius(12, 8.0), 4.0);
+        assert_eq!(CornerPref::Round.popup_css_radius(12, 4.0), 8.0);
+        assert_eq!(CornerPref::Custom.popup_css_radius(18, 8.0), 18.0);
+        assert_eq!(CornerPref::Custom.popup_css_radius(99, 8.0), 24.0);
+
+        // Mica / Acrylic popups are cut by Windows: Custom does not apply to them
+        assert_eq!(CornerPref::Custom.for_popup(true), CornerPref::Custom);
+        assert_eq!(CornerPref::Custom.for_popup(false), CornerPref::System);
+        assert_eq!(CornerPref::Round.for_popup(false), CornerPref::Round);
     }
 }
 
