@@ -10,6 +10,8 @@
 
 pub mod cache;
 pub mod cpu;
+pub mod gpu;
+pub mod interop;
 pub mod motion;
 pub mod snapshot;
 pub mod standin;
