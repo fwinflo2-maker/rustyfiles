@@ -287,6 +287,11 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
         crate::settings::ThemePref::System => matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark),
     };
     let main = window.window_handle();
+    let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
+    let animating = crate::settings::menu_animations().is_on();
+    // A Mica / Acrylic dropdown that animates opens without its system backdrop (it fills the whole window and a window region does
+    // not clip it): the app draws the panel while it expands and the backdrop comes on under it afterwards (`material_swap_step`).
+    let pending_material = (animating && !opaque && !liquid).then(|| theme::window_material(background));
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
         display_id: crate::theme::popup_display(window, cx),
@@ -298,10 +303,13 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
         is_resizable: false,
         is_minimizable: false,
         // over glass the window is see-through and the glass engine draws behind it (the view paints its own fill until it does)
-        window_background: theme::window_material(background),
+        window_background: if (opaque && animating) || pending_material.is_some() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            theme::window_material(background)
+        },
         ..Default::default()
     };
-    let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
     let key_open = key.clone();
     let opened = cx.open_window_sync(opts, move |w, cx| {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -311,7 +319,11 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
                 crate::glass::keep_out_of_capture(h.hwnd.get());
             }
         }
-        cx.new(|cx| SelectView::new(key_open, choices, search, main, liquid.then_some(dark), opaque, w, cx))
+        cx.new(|cx| {
+            let mut v = SelectView::new(key_open, choices, search, main, liquid.then_some(dark), opaque, w, cx);
+            v.pending_material = pending_material;
+            v
+        })
     });
     match opened {
         Ok(h) => {
@@ -363,6 +375,13 @@ struct SelectView {
     liquid: bool,
     glass: Option<PopupGlass>,
     opaque: bool,
+    opened_at: Instant,
+    anim_pref: crate::settings::MenuAnimPref,
+    anim_done: bool,
+    /// The backdrop a Mica / Acrylic dropdown still has to get once its opening animation is over (see `open`).
+    pending_material: Option<WindowBackgroundAppearance>,
+    /// When that backdrop was switched on: the panel the app drew meanwhile fades out from then.
+    swap_at: Option<Instant>,
     glide: Glide,
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -422,8 +441,10 @@ impl SelectView {
         let m = liquid::metrics(is_liquid);
         let glide = Glide::at(liquid::highlight_top(hl as f32 * m.row_h, &m));
         // the glass of the popup: attached to its window, which is marked as a liquid one so its controls look the part
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let hwnd = crate::look::window::hwnd_of(window);
+        let glass = liquid.map(|dark| PopupGlass::start(hwnd, dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
+        let anim_pref = crate::settings::menu_animations();
         Self {
             key,
             shown,
@@ -438,6 +459,11 @@ impl SelectView {
             liquid: is_liquid,
             glass,
             opaque,
+            opened_at: Instant::now(),
+            anim_pref,
+            anim_done: !anim_pref.is_on(),
+            pending_material: None,
+            swap_at: None,
             glide,
             _watch: watch,
             _subs: subs,
@@ -636,10 +662,44 @@ impl Render for SelectView {
         } else {
             self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p))
         };
-        v_flex()
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+        let anim_frame = if self.anim_pref.is_on() && !self.anim_done {
+            let dur = crate::fluent_menu::menu_anim_duration(self.anim_pref).as_secs_f32().max(0.001);
+            let raw_t = (self.opened_at.elapsed().as_secs_f32() / dur).clamp(0.0, 1.0);
+            let done = raw_t >= 1.0;
+            let frame = crate::fluent_menu::menu_anim_style(self.anim_pref, raw_t, vh);
+            crate::fluent_menu::apply_popup_window_anim(
+                crate::look::window::hwnd_of(window),
+                p.dark,
+                self.glass.is_some(),
+                self.opaque || self.pending_material.is_some(),
+                window.scale_factor(),
+                vw,
+                vh,
+                f32::from(theme::RADIUS),
+                frame,
+                done,
+                false,
+            );
+            if done {
+                self.anim_done = true;
+            } else {
+                window.request_animation_frame();
+            }
+            (!done).then_some(frame)
+        } else {
+            None
+        };
+        let stand_in = crate::fluent_menu::material_swap_step(&mut self.pending_material, &mut self.swap_at, anim_frame.is_some(), window);
+        let fill = stand_in.map(|a| crate::fluent_menu::material_stand_in_fill(p.dark, fill, a)).or(fill);
+        let stand_in_r = stand_in.map(|_| anim_frame.map_or(f32::from(theme::RADIUS), |f| crate::fluent_menu::anim_corner_radius(f32::from(theme::RADIUS), vw, vh, f)));
+        let panel = v_flex()
             .size_full()
             .px(px(m.pad_x))
             .py(px(m.pad_y))
+            .when_some(stand_in_r, |d, r| d.rounded(px(r)).overflow_hidden())
+            .when_some(stand_in, |d, a| d.border_1().border_color(Hsla { a: p.border.a * a, ..p.border }))
             .when_some(fill, |d, f| d.bg(f))
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(gpui_kit::component::theme::Theme::global(cx).font_family.clone())
@@ -653,7 +713,19 @@ impl Render for SelectView {
                     .mb(px(m.pad_y))
                     .child(crate::text_menu::input(input).prefix(Icon::new(L::Search).size(px((14. * crate::settings::text_scale()).round())).text_color(p.text_secondary)))
             }))
-            .child(list)
+            .child(list);
+        if let Some(frame) = anim_frame {
+            let anim_r = crate::fluent_menu::anim_corner_radius(f32::from(theme::RADIUS), vw, vh, frame);
+            panel
+                .when(self.opaque && frame.radius_boost_ratio > 0.0, |d| d.rounded(px(anim_r)))
+                .opacity(frame.opacity)
+                .when_some(frame.clip_h, |d, h| d.h(px(h)).overflow_hidden())
+                .when(frame.clip_w_scale < 0.999, |d| d.w(px((vw * frame.clip_w_scale).max(1.0))))
+                .when(frame.top_y != 0.0, |d| d.mt(px(frame.top_y)))
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        }
     }
 }
 

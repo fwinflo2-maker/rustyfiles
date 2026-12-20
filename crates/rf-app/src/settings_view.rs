@@ -20,7 +20,7 @@ use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, PlaceholderIconsPref,
+    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, MenuAnimPref, PlaceholderIconsPref,
     ProgramCommands, RendererPref, Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
@@ -3597,6 +3597,27 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     (FolderAnimPref::LeftToRight, t!("Soldan sağa").into()),
                 ],
                 |s, v| s.folder_animations = v,
+            ),
+        )),
+        (ag(AppearanceGroup::Window), card(
+            p,
+            L::Layers,
+            t!("Menü açılış animasyonları"),
+            Some(t!("Bağlam menüleri ve açılır listeler açılırken kullanılan animasyon."),),
+            dropdown(
+                "menu-animations",
+                p,
+                s.menu_animations,
+                vec![
+                    (MenuAnimPref::Off, t!("Kapalı").into()),
+                    (MenuAnimPref::WinUi, t!("WinUI (yukarıdan açılma)").into()),
+                    (MenuAnimPref::LiquidGlass, t!("Sıvı Cam (yay)").into()),
+                    (MenuAnimPref::SlideDown, t!("Yukarıdan kaydır").into()),
+                    (MenuAnimPref::SlideUp, t!("Aşağıdan kaydır").into()),
+                    (MenuAnimPref::Fade, t!("Belirme").into()),
+                    (MenuAnimPref::Snappy, t!("Hızlı açılma").into()),
+                ],
+                |s, v| s.menu_animations = v,
             ),
         )),
         (ag(AppearanceGroup::Window), card(

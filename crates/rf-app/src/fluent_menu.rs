@@ -846,8 +846,13 @@ fn open_level(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
-    // Settings › "ClearType text": an opaque menu's window is opaque too
-    let os_corners = crate::settings::solid_cleartype();
+    let animating = crate::settings::menu_animations().is_on();
+    // A Mica / Acrylic menu that animates opens without its system backdrop: that one fills the whole window (a window region does not
+    // clip it), so the full-size panel would show at once and the content would only catch up. The panel is drawn by the app while it
+    // expands, and the backdrop is switched on, under it, once it has its size (`material_swap_step`).
+    let pending_material = (animating && !opaque && !liquid).then(|| theme::window_material(background));
+    // Settings › "ClearType text": an opaque menu's window is opaque too (not while animating, so the panel expands cleanly)
+    let os_corners = crate::settings::solid_cleartype() && !animating;
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
@@ -863,7 +868,7 @@ fn open_level(
         // (`set_rounded_no_border` below).
         window_background: if opaque && os_corners {
             WindowBackgroundAppearance::Opaque
-        } else if opaque {
+        } else if opaque || pending_material.is_some() {
             WindowBackgroundAppearance::Transparent
         } else {
             theme::window_material(background)
@@ -890,7 +895,11 @@ fn open_level(
                 }
             }
         }
-        cx.new(|cx| LevelView::new(view, level, liquid.then_some(dark), opaque, w, cx))
+        cx.new(|cx| {
+            let mut v = LevelView::new(view, level, liquid.then_some(dark), opaque, w, cx);
+            v.pending_material = pending_material;
+            v
+        })
     });
     match r {
         Ok(h) => Some(h.into()),
@@ -901,11 +910,277 @@ fn open_level(
     }
 }
 
+/// How long the panel the app drew while a Mica / Acrylic menu opened takes to fade away over the system backdrop.
+const MATERIAL_FADE_S: f32 = 0.16;
+
+/// The colour of that stand-in panel blended from fully opaque (`alpha = 1.0`) down to `target`'s resting opacity (`alpha = 0.0`).
+/// When `target` is `None`, it fades out the plain popup fill from `1.0` to `0.0`.
+pub(crate) fn material_stand_in_fill(dark: bool, target: Option<Hsla>, alpha: f32) -> Hsla {
+    let t = alpha.clamp(0.0, 1.0);
+    if let Some(c) = target {
+        Hsla { a: c.a + (1.0 - c.a) * t, ..c }
+    } else {
+        let c: Hsla = gpui_kit::rgb(if dark { 0x2C2C2C } else { 0xF9F9F9 }).into();
+        Hsla { a: t, ..c }
+    }
+}
+
+/// The stand-in panel's opacity `elapsed_s` after the backdrop came on under it (cubic ease-out so the material blooms in smoothly).
+pub(crate) fn material_fade_alpha(elapsed_s: f32) -> f32 {
+    let u = (elapsed_s / MATERIAL_FADE_S).clamp(0.0, 1.0);
+    (1.0 - u).powi(3)
+}
+
+/// One frame of a Mica / Acrylic menu's opening: while it animates the stand-in panel is opaque (`Some(1.0)`); in the first frame after
+/// it the real backdrop is switched on under the panel, which then fades out. `None`: no stand-in is drawn (any more).
+pub(crate) fn material_swap_step(
+    pending: &mut Option<WindowBackgroundAppearance>,
+    swap_at: &mut Option<Instant>,
+    animating: bool,
+    window: &mut Window,
+) -> Option<f32> {
+    if pending.is_none() && swap_at.is_none() {
+        return None;
+    }
+    if animating {
+        return Some(1.0);
+    }
+    if let Some(material) = pending.take() {
+        // Clear ACCENT_ENABLE_TRANSPARENTGRADIENT set while opening Transparent so DWM's system backdrop is not masked out.
+        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        window.set_background_appearance(material);
+        *swap_at = Some(Instant::now());
+    }
+    let alpha = swap_at.map_or(0.0, |t| material_fade_alpha(t.elapsed().as_secs_f32()));
+    if alpha > 0.0 {
+        window.request_animation_frame();
+        Some(alpha)
+    } else {
+        *swap_at = None;
+        None
+    }
+}
+
+/// Exponential ease-out curve (strongly non-linear: fast launch, gentle settle).
+pub(crate) fn ease_out_expo(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 { 1.0 } else { 1.0 - 2.0_f32.powf(-10.0 * t) }
+}
+
+/// Underdamped harmonic oscillator step response starting at 0 with zero velocity and settling toward 1.
+fn damped_spring(t_sec: f32, stiffness: f32, damping_ratio: f32) -> f32 {
+    if t_sec <= 0.0 {
+        return 0.0;
+    }
+    let wn = stiffness.max(1e-3).sqrt();
+    let zeta = damping_ratio.clamp(0.01, 0.999);
+    let wd = wn * (1.0 - zeta * zeta).sqrt();
+    let env = (-zeta * wn * t_sec).exp();
+    1.0 - env * ((wd * t_sec).cos() + (zeta / (1.0 - zeta * zeta).sqrt()) * (wd * t_sec).sin())
+}
+
+/// Duration for the popup menu open animation preset.
+pub(crate) fn menu_anim_duration(pref: crate::settings::MenuAnimPref) -> Duration {
+    use crate::settings::MenuAnimPref;
+    match pref {
+        MenuAnimPref::Off => Duration::from_millis(0),
+        MenuAnimPref::WinUi => Duration::from_millis(240),
+        MenuAnimPref::Snappy => Duration::from_millis(130),
+        MenuAnimPref::SlideDown => Duration::from_millis(200),
+        MenuAnimPref::SlideUp => Duration::from_millis(240),
+        MenuAnimPref::Fade => Duration::from_millis(160),
+        MenuAnimPref::LiquidGlass => Duration::from_millis(340),
+    }
+}
+
+/// Evaluated geometry and opacity for one frame of a popup open animation (collapsed-rect-to-target-rect expansion,
+/// inspired by WinUI 3, breeze-shell, and FlClashX).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MenuAnimFrame {
+    pub opacity: f32,
+    pub top_y: f32,
+    pub clip_w_scale: f32,
+    pub clip_h: Option<f32>,
+    pub content_offset_y: f32,
+    /// Extra corner radius as a fraction of the menu's shorter side (decays to 0 as a Liquid Glass menu settles).
+    pub radius_boost_ratio: f32,
+}
+
+/// Evaluates the non-linear popup open animation at linear progress `raw_t` in `0.0..=1.0`.
+pub(crate) fn menu_anim_style(pref: crate::settings::MenuAnimPref, raw_t: f32, full_h: f32) -> MenuAnimFrame {
+    use crate::settings::MenuAnimPref;
+    let e = ease_out_expo(raw_t);
+    let full_h = full_h.max(1.0);
+    match pref {
+        MenuAnimPref::Off => MenuAnimFrame {
+            opacity: 1.0,
+            top_y: 0.0,
+            clip_w_scale: 1.0,
+            clip_h: None,
+            content_offset_y: 0.0,
+            radius_boost_ratio: 0.0,
+        },
+        MenuAnimPref::WinUi => {
+            let clip_h = (full_h * (0.12 + 0.88 * e)).max(1.0);
+            MenuAnimFrame {
+                opacity: 0.15 + 0.85 * e,
+                top_y: 0.0,
+                clip_w_scale: 0.94 + 0.06 * e,
+                clip_h: Some(clip_h),
+                content_offset_y: -16.0 * (1.0 - e),
+                radius_boost_ratio: 0.0,
+            }
+        }
+        MenuAnimPref::Snappy => {
+            let clip_h = (full_h * (0.22 + 0.78 * e)).max(1.0);
+            MenuAnimFrame {
+                opacity: 0.25 + 0.75 * e,
+                top_y: 0.0,
+                clip_w_scale: 0.96 + 0.04 * e,
+                clip_h: Some(clip_h),
+                content_offset_y: -10.0 * (1.0 - e),
+                radius_boost_ratio: 0.0,
+            }
+        }
+        MenuAnimPref::SlideDown => MenuAnimFrame {
+            opacity: e,
+            top_y: 0.0,
+            clip_w_scale: 1.0,
+            clip_h: None,
+            content_offset_y: -14.0 * (1.0 - e),
+            radius_boost_ratio: 0.0,
+        },
+        MenuAnimPref::SlideUp => {
+            let clip_h = (full_h * (0.12 + 0.88 * e)).max(1.0);
+            MenuAnimFrame {
+                opacity: 0.15 + 0.85 * e,
+                top_y: full_h - clip_h,
+                clip_w_scale: 0.94 + 0.06 * e,
+                clip_h: Some(clip_h),
+                content_offset_y: 14.0 * (1.0 - e),
+                radius_boost_ratio: 0.0,
+            }
+        }
+        MenuAnimPref::Fade => MenuAnimFrame {
+            opacity: e,
+            top_y: 0.0,
+            clip_w_scale: 1.0,
+            clip_h: None,
+            content_offset_y: 0.0,
+            radius_boost_ratio: 0.0,
+        },
+        MenuAnimPref::LiquidGlass => {
+            if raw_t >= 1.0 {
+                return MenuAnimFrame {
+                    opacity: 1.0,
+                    top_y: 0.0,
+                    clip_w_scale: 1.0,
+                    clip_h: Some(full_h),
+                    content_offset_y: 0.0,
+                    radius_boost_ratio: 0.0,
+                };
+            }
+            let t_sec = raw_t.clamp(0.0, 1.0) * 0.34;
+            let p = damped_spring(t_sec, 400.0, 0.754).clamp(0.0, 1.03);
+            let corners_t = (t_sec - 0.05).max(0.0);
+            let corners_rem = (1.0 - damped_spring(corners_t, 324.0, 0.75)).clamp(0.0, 1.0);
+            MenuAnimFrame {
+                opacity: (0.12 + 0.88 * ease_out_expo((raw_t * 1.6).min(1.0))).clamp(0.0, 1.0),
+                top_y: 0.0,
+                clip_w_scale: (0.86 + 0.14 * p).clamp(0.86, 1.0),
+                clip_h: Some((full_h * (0.38 + 0.62 * p)).clamp(1.0, full_h)),
+                content_offset_y: -10.0 * (1.0 - p.min(1.0)),
+                radius_boost_ratio: 0.24 * corners_rem,
+            }
+        }
+    }
+}
+
+/// Effective popup corner radius (CSS px) for the current animation frame.
+pub(crate) fn anim_corner_radius(base_radius_css: f32, full_w: f32, full_h: f32, frame: MenuAnimFrame) -> f32 {
+    let cur_w = (full_w * frame.clip_w_scale).max(1.0);
+    let cur_h = frame.clip_h.unwrap_or(full_h).max(1.0);
+    let r = base_radius_css + frame.radius_boost_ratio * full_w.min(full_h);
+    r.clamp(0.0, 0.5 * cur_w.min(cur_h))
+}
+
+/// Synchronizes the backing popup window / HyperGlass shape with the current animation frame without resizing the HWND.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_popup_window_anim(
+    hwnd: isize,
+    dark: bool,
+    liquid: bool,
+    opaque: bool,
+    scale: f32,
+    full_w: f32,
+    full_h: f32,
+    radius_css: f32,
+    frame: MenuAnimFrame,
+    done: bool,
+    keep_custom_frame: bool,
+) {
+    if hwnd == 0 {
+        return;
+    }
+    let scale = scale.max(1.0);
+    if liquid {
+        if !done {
+            let anim_radius_css = anim_corner_radius(radius_css, full_w, full_h, frame);
+            let w_px = (full_w * frame.clip_w_scale).max(1.0) * scale;
+            let h_px = frame.clip_h.unwrap_or(full_h).max(1.0) * scale;
+            let y_px = frame.top_y.max(0.0) * scale;
+            rf_win::glass::set_options(
+                hwnd,
+                rf_win::glass::GlassOptions {
+                    dark,
+                    radius_px: Some(anim_radius_css * scale),
+                    cut_corners: true,
+                    shape: Some([0.0, y_px, w_px, h_px]),
+                    shadow: None,
+                },
+            );
+            rf_win::glass::set_effects(hwnd, rf_win::glass::GlassEffects { opacity: frame.opacity, ..Default::default() });
+        } else {
+            let opts = if keep_custom_frame {
+                rf_win::glass::GlassOptions {
+                    dark,
+                    radius_px: Some(radius_css * scale),
+                    cut_corners: true,
+                    shape: None,
+                    shadow: None,
+                }
+            } else {
+                rf_win::window::set_small_corners(hwnd);
+                rf_win::glass::GlassOptions::window(dark)
+            };
+            rf_win::glass::set_options(hwnd, opts);
+            rf_win::glass::set_effects(hwnd, rf_win::glass::GlassEffects::default());
+        }
+    } else if !opaque {
+        if !done && (frame.clip_h.is_some() || frame.clip_w_scale < 0.999) {
+            let anim_radius_css = anim_corner_radius(radius_css, full_w, full_h, frame);
+            let y0 = (frame.top_y.max(0.0) * scale).round() as i32;
+            let w_px = ((full_w * frame.clip_w_scale).max(1.0) * scale).round() as i32;
+            let h_px = (frame.clip_h.unwrap_or(full_h).max(1.0) * scale).round() as i32;
+            rf_win::window::set_clip_rgn(hwnd, Some([0, y0, w_px, y0 + h_px]), anim_radius_css * scale);
+        } else {
+            rf_win::window::set_clip_rgn(hwnd, None, 0.0);
+        }
+    }
+}
+
 /// One level of a popup menu, filling its own Acrylic window.
 struct LevelView {
     menu: Entity<MenuView>,
     level: usize,
     opaque: bool,
+    opened_at: Instant,
+    anim_pref: crate::settings::MenuAnimPref,
+    anim_done: bool,
+    /// The backdrop a Mica / Acrylic menu still has to get once its opening animation is over (see `open_level`).
+    pending_material: Option<WindowBackgroundAppearance>,
+    /// When that backdrop was switched on: the panel the app drew meanwhile fades out from then.
+    swap_at: Option<Instant>,
     focus: FocusHandle,
     /// The glass behind this level's window, in the liquid look.
     glass: Option<PopupGlass>,
@@ -944,9 +1219,24 @@ impl LevelView {
         if level == 0 {
             window.focus(&focus, cx);
         }
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let hwnd = crate::look::window::hwnd_of(window);
+        let glass = liquid.map(|dark| PopupGlass::start(hwnd, dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { menu, level, opaque, focus, glass, _watch: watch, _subs: subs }
+        let anim_pref = crate::settings::menu_animations();
+        Self {
+            menu,
+            level,
+            opaque,
+            opened_at: Instant::now(),
+            anim_pref,
+            anim_done: !anim_pref.is_on(),
+            pending_material: None,
+            swap_at: None,
+            focus,
+            glass,
+            _watch: watch,
+            _subs: subs,
+        }
     }
 }
 
@@ -954,23 +1244,75 @@ impl Render for LevelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let level = self.level;
-        let vh = f32::from(window.viewport_size().height);
+        let vp = window.viewport_size();
+        let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
         let panel = self.menu.update(cx, |m, cx| {
             let levels = m.levels();
             levels.get(level).cloned().map(|items| m.render_level(level, &items, &p, Some(vh), cx))
         });
+        let anim_frame = if self.anim_pref.is_on() && !self.anim_done {
+            let dur = menu_anim_duration(self.anim_pref).as_secs_f32().max(0.001);
+            let raw_t = (self.opened_at.elapsed().as_secs_f32() / dur).clamp(0.0, 1.0);
+            let done = raw_t >= 1.0;
+            let frame = menu_anim_style(self.anim_pref, raw_t, vh);
+            apply_popup_window_anim(
+                crate::look::window::hwnd_of(window),
+                p.dark,
+                self.glass.is_some(),
+                self.opaque || self.pending_material.is_some(),
+                window.scale_factor(),
+                vw,
+                vh,
+                f32::from(theme::RADIUS),
+                frame,
+                done,
+                false,
+            );
+            if done {
+                self.anim_done = true;
+            } else {
+                window.request_animation_frame();
+            }
+            (!done).then_some(frame)
+        } else {
+            None
+        };
+        let swapping = self.pending_material.is_some() && anim_frame.is_none();
+        let stand_in = material_swap_step(&mut self.pending_material, &mut self.swap_at, anim_frame.is_some(), window);
+        if swapping && level > 0 {
+            // (a submenu never takes the focus, and Windows draws an inactive window's Acrylic flat grey)
+            rf_win::window::look_active(crate::look::window::hwnd_of(window));
+        }
         // the highlight capsule is still gliding: draw again next frame (and only then)
         if self.menu.read(cx).glide_busy(level) {
             window.request_animation_frame();
         }
         // Solid menus take their colors from the theme.
+        let solid_r = anim_frame.map_or(f32::from(theme::RADIUS), |f| anim_corner_radius(f32::from(theme::RADIUS), vw, vh, f));
         let surface = if self.opaque {
-            div().size_full().rounded(theme::RADIUS).bg(p.card_bg).border_1().border_color(p.border).shadow_lg()
+            div().size_full().rounded(px(solid_r)).bg(p.card_bg).border_1().border_color(p.border).shadow_lg()
         } else {
             let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
-            div().size_full().when_some(fill, |d, f| d.bg(f))
+            let fill = stand_in.map(|a| material_stand_in_fill(p.dark, fill, a)).or(fill);
+            let stand_in_r = stand_in.map(|_| anim_frame.map_or(f32::from(theme::RADIUS), |f| anim_corner_radius(f32::from(theme::RADIUS), vw, vh, f)));
+            div()
+                .size_full()
+                .when_some(stand_in_r, |d, r| d.rounded(px(r)).overflow_hidden())
+                .when_some(stand_in, |d, a| d.border_1().border_color(Hsla { a: p.border.a * a, ..p.border }))
+                .when_some(fill, |d, f| d.bg(f))
         };
-        surface
+        let content_offset_y = anim_frame.map_or(0.0, |f| f.content_offset_y);
+        let body: Vec<AnyElement> = panel
+            .into_iter()
+            .map(|el| {
+                if content_offset_y != 0.0 {
+                    div().w_full().mt(px(content_offset_y)).child(el).into_any_element()
+                } else {
+                    el
+                }
+            })
+            .collect();
+        let surface = surface
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(gpui_kit::component::theme::Theme::global(cx).font_family.clone())
@@ -978,7 +1320,17 @@ impl Render for LevelView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.menu.update(cx, |m, cx| m.on_key(ev, window, cx));
             }))
-            .children(panel)
+            .children(body);
+        if let Some(frame) = anim_frame {
+            surface
+                .opacity(frame.opacity)
+                .when_some(frame.clip_h, |d, h| d.h(px(h)).overflow_hidden())
+                .when(frame.clip_w_scale < 0.999, |d| d.w(px((vw * frame.clip_w_scale).max(1.0))))
+                .when(frame.top_y != 0.0, |d| d.mt(px(frame.top_y)))
+                .into_any_element()
+        } else {
+            surface.into_any_element()
+        }
     }
 }
 
@@ -2202,6 +2554,70 @@ mod tests {
         assert!(out.quick.is_empty());
         assert_eq!(out.items.len(), 2 + 1 + 2);
         assert!(matches!(out.items[2], Item::Separator));
+    }
+
+    #[test]
+    fn the_stand_in_panel_fades_out_after_the_backdrop_comes_on() {
+        use super::{material_fade_alpha, material_stand_in_fill};
+        assert_eq!(material_fade_alpha(0.0), 1.0);
+        assert!(material_fade_alpha(0.05) > 0.0 && material_fade_alpha(0.05) < 1.0);
+        assert_eq!(material_fade_alpha(1.0), 0.0);
+        assert_eq!(material_stand_in_fill(true, None, 0.5).a, 0.5);
+        assert_eq!(material_stand_in_fill(false, None, 2.0).a, 1.0);
+        let resting = gpui_kit::Hsla { a: 0.8, ..gpui_kit::rgb(0x2C2C2C).into() };
+        assert!((material_stand_in_fill(true, Some(resting), 1.0).a - 1.0).abs() < 1e-6);
+        assert!((material_stand_in_fill(true, Some(resting), 0.5).a - 0.9).abs() < 1e-6);
+        assert!((material_stand_in_fill(true, Some(resting), 0.0).a - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn menu_open_animation_presets_settle_cleanly() {
+        use super::{ease_out_expo, menu_anim_duration, menu_anim_style};
+        use crate::settings::MenuAnimPref;
+        assert!(ease_out_expo(0.25) > 0.75, "ease_out_expo launches fast");
+        assert!(ease_out_expo(0.5) > 0.95, "ease_out_expo settles gently");
+        assert!((ease_out_expo(1.0) - 1.0).abs() < 1e-5);
+        for mode in [
+            MenuAnimPref::Off,
+            MenuAnimPref::WinUi,
+            MenuAnimPref::SlideDown,
+            MenuAnimPref::SlideUp,
+            MenuAnimPref::Fade,
+            MenuAnimPref::Snappy,
+            MenuAnimPref::LiquidGlass,
+        ] {
+            let end = menu_anim_style(mode, 1.0, 240.0);
+            assert!((end.opacity - 1.0).abs() < 1e-5, "{mode:?} end opacity");
+            assert!(end.top_y.abs() < 1e-5, "{mode:?} end top_y");
+            assert!((end.clip_w_scale - 1.0).abs() < 1e-5, "{mode:?} end width scale");
+            assert!(end.content_offset_y.abs() < 1e-5, "{mode:?} end content offset");
+            assert!(end.radius_boost_ratio.abs() < 1e-5, "{mode:?} end radius boost");
+            if let Some(h) = end.clip_h {
+                assert!((h - 240.0).abs() < 1e-3, "{mode:?} end height");
+            }
+            if mode == MenuAnimPref::Off {
+                assert_eq!(menu_anim_duration(mode).as_millis(), 0);
+            } else {
+                assert!(menu_anim_duration(mode).as_millis() > 0);
+                let start = menu_anim_style(mode, 0.0, 240.0);
+                let mid = menu_anim_style(mode, 0.5, 240.0);
+                assert!(start.opacity < mid.opacity && mid.opacity < end.opacity, "{mode:?} opacity rises");
+                if let (Some(hs), Some(hm)) = (start.clip_h, mid.clip_h) {
+                    assert!(hs < hm && hm < 240.0, "{mode:?} height expands");
+                }
+                if mode == MenuAnimPref::LiquidGlass {
+                    assert!(start.radius_boost_ratio > mid.radius_boost_ratio && mid.radius_boost_ratio > 0.0, "radius morph relaxes toward target");
+                }
+                if mode == MenuAnimPref::WinUi || mode == MenuAnimPref::Snappy || mode == MenuAnimPref::SlideDown || mode == MenuAnimPref::LiquidGlass {
+                    assert!(start.content_offset_y < 0.0, "{mode:?} moves down from top");
+                } else if mode == MenuAnimPref::SlideUp {
+                    assert!(start.top_y > 0.0 && start.content_offset_y > 0.0, "{mode:?} expands upward from bottom");
+                } else {
+                    assert_eq!(start.top_y, 0.0, "{mode:?} fades in place");
+                    assert_eq!(start.content_offset_y, 0.0);
+                }
+            }
+        }
     }
 
     #[test]

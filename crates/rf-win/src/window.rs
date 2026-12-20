@@ -213,6 +213,32 @@ pub fn set_round_corners(hwnd: isize) {
     }
 }
 
+/// Clips a popup window to `rect` (`[x0, y0, x1, y1]` in device px) with `radius_px` rounded corners via `SetWindowRgn`
+/// without resizing the HWND or reallocating its surface. Passing `None` clears the region and restores DWM's native
+/// rounding and shadow. No-op when `hwnd == 0`.
+pub fn set_clip_rgn(hwnd: isize, rect: Option<[i32; 4]>, radius_px: f32) {
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn};
+    if hwnd == 0 {
+        return;
+    }
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        let Some([x0, y0, x1, y1]) = rect else {
+            let _ = SetWindowRgn(h, None, true);
+            return;
+        };
+        let d = (radius_px.max(0.0) * 2.0).round() as i32;
+        let hrgn = if d > 1 {
+            CreateRoundRectRgn(x0, y0, x1 + 1, y1 + 1, d, d)
+        } else {
+            CreateRectRgn(x0, y0, x1, y1)
+        };
+        if !hrgn.is_invalid() && SetWindowRgn(h, Some(hrgn), true) == 0 {
+            let _ = DeleteObject(HGDIOBJ(hrgn.0));
+        }
+    }
+}
+
 /// Makes `owner` (a window of another process, possibly) the owner of `hwnd`: it stays above
 /// it and minimizes with it, like the owner's own dialog.
 pub fn set_owner(hwnd: isize, owner: isize) {

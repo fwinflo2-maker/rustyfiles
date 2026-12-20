@@ -289,6 +289,57 @@ impl FolderAnimPref {
     }
 }
 
+/// Settings → Appearance → Window → Popup menu open animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum MenuAnimPref {
+    /// No popup menu open transition (default).
+    #[default]
+    Off,
+    /// WinUI-style top-down expand and slide-in.
+    WinUi,
+    /// Short slide down with fade.
+    SlideDown,
+    /// Short slide up with fade.
+    SlideUp,
+    /// Gentle fade-in only.
+    Fade,
+    /// Fast, crisp top-down expand.
+    Snappy,
+    /// Liquid Glass spring unfold with capsule-to-card corner morph (inspired by FlClashX).
+    LiquidGlass,
+}
+
+impl MenuAnimPref {
+    const fn to_u8(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::WinUi => 1,
+            Self::SlideDown => 2,
+            Self::SlideUp => 3,
+            Self::Fade => 4,
+            Self::Snappy => 5,
+            Self::LiquidGlass => 6,
+        }
+    }
+
+    const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::WinUi,
+            2 => Self::SlideDown,
+            3 => Self::SlideUp,
+            4 => Self::Fade,
+            5 => Self::Snappy,
+            6 => Self::LiquidGlass,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn is_on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
 /// Settings -> Dock: how much the dock's icons grow under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1376,6 +1427,8 @@ pub struct Settings {
     pub animations: AnimPref,
     /// Brief WinUI-style slide and fade transitions when navigating folders or switching tabs (off by default).
     pub folder_animations: FolderAnimPref,
+    /// Popup menu and dropdown open animation preset (off by default).
+    pub menu_animations: MenuAnimPref,
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
     pub menu_material: MenuMaterial,
@@ -2363,6 +2416,7 @@ impl Default for Settings {
             icon_theme_pack: String::new(),
             animations: AnimPref::System,
             folder_animations: FolderAnimPref::Off,
+            menu_animations: MenuAnimPref::Off,
             windows_file_explorer_theme: false,
             menu_material: MenuMaterial::default(),
             compact_window: false,
@@ -2731,6 +2785,7 @@ static MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 static ANIM: AtomicU8 = AtomicU8::new(0);
 static FOLDER_ANIM: AtomicU8 = AtomicU8::new(0);
+static MENU_ANIM: AtomicU8 = AtomicU8::new(0);
 
 /// [`Settings::dock_hypertask`], read by the Dock's actions (where there is no `App`).
 static DOCK_HYPERTASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2758,6 +2813,14 @@ pub fn folder_animations() -> FolderAnimPref {
         return FolderAnimPref::Off;
     }
     FolderAnimPref::from_u8(FOLDER_ANIM.load(Ordering::Relaxed))
+}
+
+/// Active popup menu and dropdown open animation mode (returns [`MenuAnimPref::Off`] whenever [`animations`] is off).
+pub fn menu_animations() -> MenuAnimPref {
+    if !animations() {
+        return MenuAnimPref::Off;
+    }
+    MenuAnimPref::from_u8(MENU_ANIM.load(Ordering::Relaxed))
 }
 
 /// "Solid" background material: the palette paints an opaque window background. Also on a Windows without materials, whatever the
@@ -3304,6 +3367,7 @@ impl Settings {
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
         ANIM.store(if dock_still { AnimPref::Off as u8 } else { self.animations as u8 }, Ordering::Relaxed);
         FOLDER_ANIM.store(self.folder_animations.to_u8(), Ordering::Relaxed);
+        MENU_ANIM.store(self.menu_animations.to_u8(), Ordering::Relaxed);
         SCROLLBAR_ALWAYS.store(self.scrollbar_always, Ordering::Relaxed);
         DOCK_HYPERTASK.store(self.dock_hypertask, Ordering::Relaxed);
         // HyperGlass: the engine redraws every glass window once when the look changes, and does nothing for the same look again
@@ -4815,6 +4879,27 @@ dock_own_notifications = 3
         let custom = Settings { hide_shortcut_extensions: true, ..Default::default() };
         let text = toml::to_string_pretty(&custom).unwrap();
         assert!(Settings::parse_lenient(&text).unwrap().hide_shortcut_extensions);
+    }
+
+    #[test]
+    fn menu_animations_defaults_off_and_round_trips_all_modes() {
+        use super::MenuAnimPref;
+        assert_eq!(Settings::default().menu_animations, MenuAnimPref::Off);
+        assert_eq!(Settings::parse_lenient("").unwrap().menu_animations, MenuAnimPref::Off);
+        for mode in [
+            MenuAnimPref::Off,
+            MenuAnimPref::WinUi,
+            MenuAnimPref::SlideDown,
+            MenuAnimPref::SlideUp,
+            MenuAnimPref::Fade,
+            MenuAnimPref::Snappy,
+            MenuAnimPref::LiquidGlass,
+        ] {
+            let s = Settings { menu_animations: mode, ..Default::default() };
+            let text = toml::to_string_pretty(&s).unwrap();
+            assert_eq!(Settings::parse_lenient(&text).unwrap().menu_animations, mode);
+            assert_eq!(MenuAnimPref::from_u8(mode.to_u8()), mode);
+        }
     }
 }
 

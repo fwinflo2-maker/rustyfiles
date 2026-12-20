@@ -3517,6 +3517,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Windows'ta {ext} dosyaları için bir önizleme işleyicisi kaydı var ama yüklü olmayan bir işleyiciyi gösteriyor. Bu dosyaları önizleyen programı onarmak veya yeniden yüklemek genellikle sorunu çözer.", "Windows has a preview handler entry for {ext} files, but it points to a handler that isn't installed. Repairing or reinstalling the program that previews these files usually fixes it."),
     ("Klasör geçiş animasyonları", "Folder transition animations"),
     ("Klasörler ve sekmeler arasında geçerken WinUI benzeri kısa kayma ve belirme animasyonu. Hiçbir işi geciktirmez.", "Brief WinUI-style slide and fade transitions when navigating folders or switching tabs. Never delays any work."),
+    ("Menü açılış animasyonları", "Menu open animations"),
+    ("Bağlam menüleri ve açılır listeler açılırken kullanılan animasyon.", "Animation preset used when context menus and dropdown lists open."),
+    ("WinUI (yukarıdan açılma)", "WinUI (top-down expand)"),
+    ("Yukarıdan kaydır", "Slide down"),
+    ("Aşağıdan kaydır", "Slide up"),
+    ("Belirme", "Fade"),
+    ("Hızlı açılma", "Snappy"),
     ("Otomatik (WinUI)", "Auto (WinUI)"),
     ("Alttan üste", "Bottom to top"),
     ("Üstten alta", "Top to bottom"),
@@ -3593,5 +3600,6 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    ("Sıvı Cam (yay)", "Liquid Glass (spring)"),
 ];
 
