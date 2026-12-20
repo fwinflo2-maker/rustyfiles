@@ -5460,7 +5460,7 @@ impl Workspace {
                                 })
                                 .child(Icon::new(L::SquareTerminal).size(px(12.)))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |_this, _, _, cx| {
+                                .on_click(cx.listener(move |_this, _, _, _cx| {
                                     let dir = dir.clone();
                                     // (inalterm when it is the terminal chosen, as the menu's row; a Discord report, 2026-12-19)
                                     crate::ctx_menu::open_terminal(dir);
@@ -6038,7 +6038,7 @@ impl Workspace {
                         })
                         .child(Icon::new(L::SquareTerminal).size(px(12.)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |_this, _, _, cx| {
+                        .on_click(cx.listener(move |_this, _, _, _cx| {
                             let dir = dir.clone();
                             // (inalterm when it is the terminal chosen, as the menu's row; a Discord report, 2026-12-19)
                             crate::ctx_menu::open_terminal(dir);

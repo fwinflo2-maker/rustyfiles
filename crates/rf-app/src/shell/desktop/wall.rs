@@ -14,7 +14,7 @@ use std::sync::Arc;
 use rf_core::desktop::geom::{Rect, Rgb, Size};
 use rf_core::desktop::placement::TileAnchor;
 use rf_core::desktop::wallpaper::{MonitorWallpaper, Source, Wallpaper};
-use rf_win::desktop::render::{ImageDecoder, RenderOptions, render_all};
+use rf_win::desktop::render::{ImageDecoder, RenderOptions, render_all, render_monitor};
 use rf_win::desktop::wallcache::DiskCache;
 use rf_win::desktop::wallpaper::DiskStamper;
 use rf_win::thumbs::Bgra;
@@ -123,13 +123,15 @@ pub fn render_cover(wp: &Wallpaper, target_rect: Rect, target_device: &str, fall
     let Some((resolved, idx)) = for_cover_with(wp, target_rect, target_device, fallback_canvas, &|p| p.exists()) else {
         return render(wp, fallback_canvas, size, cache_dir);
     };
-    let cache = cache_dir.map(|d| DiskCache::new(d, CACHE_ENTRIES));
-    let mut out = render_all(&resolved, &RenderOptions { anchor: TileAnchor::VirtualScreen, cache: cache.as_ref() }, &ImageDecoder, &DiskStamper);
-    if idx < out.len() && (out[idx].bitmap.width, out[idx].bitmap.height) == (size.w, size.h) {
-        let m = out.swap_remove(idx);
-        return Rendered { bitmap: m.bitmap, background: resolved.background, note: m.note };
+    if resolved.monitors[idx].rect.size() != size {
+        return render(&resolved, idx, size, None);
     }
-    render(&resolved, idx, size, None)
+    let cache = cache_dir.map(|d| DiskCache::new(d, CACHE_ENTRIES));
+    let opts = RenderOptions { anchor: TileAnchor::VirtualScreen, cache: cache.as_ref() };
+    match render_monitor(&resolved, &opts, &ImageDecoder, &DiskStamper, idx) {
+        Some(m) => Rendered { bitmap: m.bitmap, background: resolved.background, note: m.note },
+        None => render(&resolved, idx, size, None),
+    }
 }
 
 #[cfg(test)]
@@ -258,7 +260,9 @@ mod tests {
             slideshow: None,
             per_desktop: Vec::new(),
         };
-        let left = render_cover(&w, Rect::new(0, 0, 10, 10), "A", 0, Size::new(10, 10), None);
+        let cache = dir.join("cache");
+        let left = render_cover(&w, Rect::new(0, 0, 10, 10), "A", 0, Size::new(10, 10), Some(cache.clone()));
+        assert_eq!(std::fs::read_dir(cache).unwrap().count(), 1, "a render only caches the requested monitor");
         let right = render_cover(&w, Rect::new(10, 0, 20, 10), "B", 1, Size::new(10, 10), None);
         assert_eq!(&left.bitmap.data[..4], &[0, 0, 255, 255], "left half is red in BGRA");
         assert_eq!(&right.bitmap.data[..4], &[255, 0, 0, 255], "right half is blue in BGRA");

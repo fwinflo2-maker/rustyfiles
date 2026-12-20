@@ -247,6 +247,7 @@ impl Feedback {
     }
 
     /// A start of this app is under way (and has not timed out).
+    #[cfg(test)]
     pub fn start_pending(&self, key: &str, now: u64) -> bool {
         self.entries.get(key).and_then(|e| e.starting).is_some_and(|since| start_state(since, now, false, false) == StartEnd::Pending)
     }

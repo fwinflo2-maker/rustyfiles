@@ -20,6 +20,7 @@ use rf_core::desktop::virtuals::{IconChoice, VirtualKind};
 use crate::dock::parts::{self, Part};
 use crate::settings::Settings;
 use crate::settings_view::{card_body, dropdown, section, shell};
+use crate::shell::desktop::transition::Effect;
 use crate::t;
 use crate::theme::Palette;
 
@@ -48,6 +49,8 @@ pub(crate) enum Control {
     Choice(fn(&Settings) -> IconChoice, fn(&mut Settings, IconChoice)),
     /// A corner radius in logical px, one of [`RADII`].
     Radius(fn(&Settings) -> u8, fn(&mut Settings, u8)),
+    Transition(fn(&Settings) -> Effect, fn(&mut Settings, Effect)),
+    Duration(fn(&Settings) -> u64, fn(&mut Settings, u64)),
     /// On or off.
     Switch(fn(&Settings) -> bool, fn(&mut Settings, bool)),
 }
@@ -149,6 +152,26 @@ pub(crate) fn entries() -> Vec<Entry> {
         // Opt-in live wallpaper support (issues #1310, #961, #332): makes cover windows transparent and hosts
         // the Progman/WorkerW layer in shell mode when Explorer is not running.
         e(
+            "desktop-wallpaper-transition",
+            "desktop_wallpaper_transition",
+            General,
+            L::Settings,
+            t!("Duvar kâğıdı geçişi"),
+            t!("Masaüstü duvar kâğıdı değişirken kullanılan efekti seçin."),
+            None,
+            Control::Transition(|s| s.desktop_wallpaper_transition, |s, v| s.desktop_wallpaper_transition = v),
+        ),
+        e(
+            "desktop-wallpaper-transition-ms",
+            "desktop_wallpaper_transition_ms",
+            General,
+            L::Settings,
+            t!("Duvar kâğıdı geçiş süresi"),
+            t!("Duvar kâğıdı geçişinin ne kadar süreceğini seçin."),
+            None,
+            Control::Duration(|s| s.desktop_wallpaper_transition_ms, |s, v| s.desktop_wallpaper_transition_ms = v),
+        ),
+        e(
             "desktop-live-wallpaper",
             "desktop_live_wallpaper",
             General,
@@ -245,11 +268,51 @@ pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     out
 }
 
+fn transition_labels() -> Vec<(Effect, String)> {
+    [Effect::Off, Effect::Cycle, Effect::Random]
+        .into_iter()
+        .chain(Effect::PLAYABLE)
+        .map(|effect| {
+            let label = match effect {
+                Effect::Off => t!("Kapalı"),
+                Effect::Cycle => t!("Sırayla"),
+                Effect::Random => t!("Rastgele"),
+                Effect::Fade => t!("Solma"),
+                Effect::Wipe => t!("Süpürme"),
+                Effect::Disc => t!("Daire"),
+                Effect::Stripes => t!("Şeritler"),
+                Effect::Zoom => t!("Yakınlaşma"),
+                Effect::Honeycomb => t!("Petek"),
+                Effect::Vortex => t!("Girdap"),
+                Effect::Pixel => t!("Piksel"),
+                Effect::Diamond => t!("Baklava"),
+                Effect::Golden => t!("Altın sarmal"),
+                Effect::Melt => t!("Erime"),
+                Effect::Crt => t!("CRT"),
+                Effect::Push => t!("İtme"),
+                Effect::Shutters => t!("Panjurlar"),
+                Effect::Ripple => t!("Dalga"),
+            };
+            (effect, label.into())
+        })
+        .collect()
+}
+
+fn duration_labels(current: u64) -> Vec<(u64, String)> {
+    let mut durations = vec![500, 1000, 1500, 2000, 3000];
+    if let Err(index) = durations.binary_search(&current) {
+        durations.insert(index, current);
+    }
+    durations.into_iter().map(|ms| (ms, format!("{ms} ms"))).collect()
+}
+
 fn row(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
     // (the choices are only settings: they are saved before the desktop runs, so the row is usable with the dock off)
     let control = match e.control {
         Control::Choice(get, set) => dropdown(e.id, p, get(s), choice_labels(), set),
         Control::Radius(get, set) => dropdown(e.id, p, get(s), radius_labels(), set),
+        Control::Transition(get, set) => dropdown(e.id, p, get(s), transition_labels(), set),
+        Control::Duration(get, set) => dropdown(e.id, p, get(s), duration_labels(get(s)), set),
         Control::Switch(get, set) => crate::settings_view::sw(e.id, p, get(s), set),
     };
     // (the card notes its title and description for the Settings search)
@@ -262,7 +325,7 @@ mod tests {
 
     use rf_core::desktop::virtuals::{IconChoice, VirtualKind};
 
-    use super::{Control, Entry, Section, choice_labels, entries, grouped, intro, kept_line, layout_line, whose_line};
+    use super::{Effect, Control, Entry, Section, choice_labels, entries, grouped, intro, kept_line, layout_line, whose_line};
     use crate::dock::parts;
     use crate::dock_page::while_turkish;
     use crate::settings::Settings;
@@ -320,7 +383,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_wallpaper_transition", "desktop_wallpaper_transition_ms", "desktop_live_wallpaper", "desktop_copy_windows"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -357,6 +420,8 @@ mod tests {
             match e.control {
                 Control::Choice(_, set) => set(&mut s, IconChoice::Hide),
                 Control::Radius(_, set) => set(&mut s, 12),
+                Control::Transition(_, set) => set(&mut s, Effect::Fade),
+                Control::Duration(_, set) => set(&mut s, 500),
                 Control::Switch(get, set) => {
                     let now = get(&s);
                     set(&mut s, !now)
@@ -379,6 +444,8 @@ mod tests {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
+                Control::Transition(get, _) => assert_eq!(get(&d), Effect::Off),
+                Control::Duration(get, _) => assert_eq!(get(&d), 1500),
                 Control::Switch(get, _) => assert!(!get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
             }
         }
