@@ -76,6 +76,7 @@
 //!
 //! Everything that blocks (COM, the shell, the disk, other programs' windows) is documented as such and meant for a worker thread.
 
+pub mod anchor;
 pub mod appmenu;
 pub mod attention;
 pub mod badges;

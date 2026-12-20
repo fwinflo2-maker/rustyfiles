@@ -105,15 +105,36 @@ pub fn set_min_targets(island: u32, targets: Vec<(isize, [i32; 4])>) {
     }
 }
 
+/// The icon a window minimizes to, with the island that shows it: of the islands that show it, the one for which
+/// `on_windows_monitor` holds (the island on the monitor the window is on), else the first. `None`: no island shows this window.
+pub fn min_target_entry(all: &[(u32, Vec<(isize, [i32; 4])>)], hwnd: isize, on_windows_monitor: &dyn Fn(&[i32; 4]) -> bool) -> Option<(u32, [i32; 4])> {
+    let mut found = all.iter().flat_map(|(island, list)| list.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| (*island, *r)));
+    let first = found.next()?;
+    if on_windows_monitor(&first.1) {
+        return Some(first);
+    }
+    Some(found.find(|(_, r)| on_windows_monitor(r)).unwrap_or(first))
+}
+
 /// The icon a window minimizes to: of the islands that show it, the one for which `on_windows_monitor` holds (the island on the
 /// monitor the window is on), else the first. `None`: no island shows this window.
 pub fn min_target(all: &[(u32, Vec<(isize, [i32; 4])>)], hwnd: isize, on_windows_monitor: &dyn Fn(&[i32; 4]) -> bool) -> Option<[i32; 4]> {
-    let mut found = all.iter().filter_map(|(_, list)| list.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| *r));
-    let first = found.next()?;
-    if on_windows_monitor(&first) {
-        return Some(first);
+    min_target_entry(all, hwnd, on_windows_monitor).map(|(_, r)| r)
+}
+
+/// Where window `hwnd` goes when it is minimized, on the monitor the window is on, with the island that shows it: the same answer
+/// [`answer_min_rect`] gives Windows, read by the genie effect (`dock::anchor`). `None`: no island shows this window. An empty
+/// rectangle (`[0; 4]`) means the dock is away and no icon is on screen to fly to.
+pub fn min_target_of(hwnd: isize) -> Option<(u32, [i32; 4])> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromWindow};
+    if hwnd == 0 {
+        return None;
     }
-    Some(found.find(|r| on_windows_monitor(r)).unwrap_or(first))
+    let mon = unsafe { MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST) };
+    let same = |r: &[i32; 4]| unsafe { MonitorFromPoint(POINT { x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2 }, MONITOR_DEFAULTTONEAREST) } == mon;
+    let all = MIN_TARGETS.lock().unwrap_or_else(|p| p.into_inner());
+    min_target_entry(&all, hwnd, &same)
 }
 
 /// Answers `HSHELL_GETMINRECT`: fills the 16-bit rectangle in and says so. `false`: not a window of ours to place (Windows does

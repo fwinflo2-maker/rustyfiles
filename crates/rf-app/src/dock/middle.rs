@@ -1,4 +1,4 @@
-﻿//! The middle island, the dock itself: the apps pinned to the Windows taskbar in the taskbar's order, then the other running apps,
+//! The middle island, the dock itself: the apps pinned to the Windows taskbar in the taskbar's order, then the other running apps,
 //! a thin separator, the Recycle Bin and the Downloads folder. Icons are 44 px at rest. With the pointer over the dock they grow like
 //! the Mac's dock (`rf_win::dock::magnify`): by a smooth bell of the distance from the pointer to each icon's rest centre, up to 1.55
 //! times for the one under it (a setting: off / subtle 1.25 / full 1.55), standing on one baseline so they grow UP, over the glass's top
@@ -849,8 +849,13 @@ impl MiddleIsland {
     /// window to it). While the dock itself is away (auto-hide tucked, or a full-screen program in front) the icon it would fly to is
     /// not on screen, so the told place is empty: Windows drops the flight and fades the window there instead of flying it to a hidden
     /// icon, which reads as the animation being forgotten once the dock has hidden (issue 2759, the shell-mode twin of #1332).
-    /// Called on every frame, it does work only when the windows, the layout at rest, the glass's place or that away state changed.
+    /// The middle island window and the dock edge go to `dock::anchor` for the genie effect, which reads its rectangles from the
+    /// same table. Called on every frame, it does work only when the windows, the layout at rest, the glass's place or that away
+    /// state changed (the island and the edge are cheap and always told).
     fn tell_min_targets(&mut self, rest_width: f32, sq: &rf_win::dock::thin::Squeeze, compact: bool, cx: &App) {
+        let island = host::island_window_on(self.mon, Kind::Middle, cx).map_or(0, |(_, hwnd)| hwnd);
+        rf_win::dock::anchor::set_island(self.mon.0, island);
+        rf_win::dock::anchor::set_edge(host::dock_edge(cx));
         if compact && sq.grow > 0.0 && !sq.is_full() && self.min_told.is_some() {
             return;
         }
