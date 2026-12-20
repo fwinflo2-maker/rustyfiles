@@ -99,8 +99,8 @@ pub fn open_in_order(path: &Path, key: rf_core::sort::SortKey, ascending: bool) 
 }
 
 /// Splits files opened at once into those that go to Windows' default together (as File Explorer hands a selection to one program:
-/// issue 1363) and those opened one by one: a file `own` says has its own way (the user's program for its type, a picture Photos
-/// opens with its folder). Fewer than two for Windows: all one by one, as before. Pure.
+/// issue 1363) and those opened one by one: a file `own` says has its own way (the user's program
+/// for its type). Fewer than two for Windows: all one by one, as before. Pure.
 pub fn together_or_alone(files: Vec<std::path::PathBuf>, own: impl Fn(&Path) -> bool) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     if files.iter().filter(|f| !own(f)).count() < 2 {
         return (Vec::new(), files);
@@ -114,7 +114,8 @@ pub fn together_or_alone(files: Vec<std::path::PathBuf>, own: impl Fn(&Path) -> 
 /// the UI thread.
 pub fn open_many(files: Vec<std::path::PathBuf>, sort: SortSpec) {
     let rules = rules();
-    let own = |f: &Path| default_for(f, &rules, |p| p.is_dir()).is_some() || opens_with_its_folder(f);
+    // (several pictures go together too: opened one by one, each with its folder, Photos showed a window per picture)
+    let own = |f: &Path| default_for(f, &rules, |p| p.is_dir()).is_some();
     let (together, alone) = together_or_alone(files, own);
     let together = if together.is_empty() {
         together
@@ -139,7 +140,7 @@ pub fn open_many(files: Vec<std::path::PathBuf>, sort: SortSpec) {
             }
         }
     };
-    // Photos gets a separate folder query for each picture. Each needs the order of the list it came from (issue 2098).
+    // A picture opened here gets its own folder query, in the order of the list it came from (issue 2098).
     open_each(alone.into_iter().chain(together), sort, |f, key, ascending| {
         match open_in_order(f, key, ascending) {
             Ok(_) if f.is_file() => crate::shell::note_recent(f),
