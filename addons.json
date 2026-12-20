@@ -145,6 +145,26 @@
       "summary": "A tone control for all of Windows: bass, treble, width and a parametric curve, with its own audio engine",
       "description": "Bass, treble, stereo width and as many bands on a fully parametric curve as you like, for everything Windows plays. Its own audio engine, written from scratch in Rust, runs inside Windows' audio path, so it adds no latency, and a change of tone crossfades without a click. Corrections for about 6,000 headphones (AutoEq) and 1,100 loudspeakers (spinorama.org) by name, by-ear tests for speakers and rooms, undo, and an MCP server for AI assistants. Works with Equalizer APO too, if you use it.",
       "usage": "Open it with the Open button, then press \"Install rustyeq's engine\": Windows asks for administrator rights, and its sound stops for a moment while the audio service restarts. The engine menu (the dot in rustyeq's header) installs it on other outputs or removes it. The store updates this copy."
+    },
+    {
+      "id": "docklyrics",
+      "name": "DockLyrics",
+      "version": "0.1.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "vicode360",
+      "source": "https://github.com/vicode360/docklyrics",
+      "files": {
+        "x64": {
+          "url": "https://github.com/vicode360/docklyrics/releases/download/v0.1.0/docklyrics-0.1.0-x64.zip",
+          "sha256": "e0f3f84686a8d8bb8f5418b4dacb27041cc6f728e483c7fcca479ca562ff7b5b",
+          "size": 6651117
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/vicode360/docklyrics/v0.1.0/assets/icon.png",
+      "summary": "Synchronized music lyrics island beside the Dock for Spotify, Apple Music and YouTube Music",
+      "description": "Shows real-time synchronized lyrics (via Windows SMTC and LRCLIB, no API key needed) in a floating HyperGlass island right beside the Dock's left island. Follows dedicated music players and web music tabs while ignoring regular browser videos, features smooth slide-and-fade transitions, horizontal marquee scrolling for long verses and hover-expanded playback controls, and hides automatically when the Start panel opens or during full-screen apps.",
+      "usage": "Click Open on the Add-ons page to start DockLyrics and configure its settings (enable or disable the lyrics island, start automatically with Windows, or quit). Closing the settings window keeps DockLyrics running on the Dock; right-click the lyrics island anytime to reopen settings."
     }
   ]
 }
