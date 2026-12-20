@@ -113,15 +113,19 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
     if msg != message_id() {
         return unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
     }
-    if wp.0 == HSHELL_GETMINRECT && SUPPRESS_MIN_RECT.load(Ordering::Relaxed) && shell_now() == Shell::Explorer {
-        // Explorer's taskbar is hidden: the rectangle Windows would use is the hidden button's place. Writing an empty
-        // 16-bit rectangle (`SMALL_RECT`, not a 32-bit `RECT` — see `shellhook::ShellHookMinRect`) and returning TRUE
-        // makes Windows drop the flight cleanly on every monitor instead of flying to the hidden button or, at negative X
-        // coordinates, to the top edge of the screen.
-        unsafe {
-            crate::shellhost::shellhook::write_min_rect(lp.0, [0; 4]);
+    if wp.0 == HSHELL_GETMINRECT && shell_now() == Shell::Explorer && lp.0 != 0 {
+        let target = unsafe { crate::shellhost::shellhook::min_rect_window(lp.0) };
+        if SUPPRESS_MIN_RECT.load(Ordering::Relaxed) || crate::dock::genie::owns_minimize(target) {
+            // Explorer's taskbar is hidden, or the genie effect has this window's picture ready and plays the flight
+            // itself: the rectangle Windows would use is the hidden button's place. Writing an empty 16-bit rectangle
+            // (`SMALL_RECT`, not a 32-bit `RECT` — see `shellhook::ShellHookMinRect`) and returning TRUE makes Windows
+            // drop the flight cleanly on every monitor instead of flying to the hidden button or, at negative X
+            // coordinates, to the top edge of the screen.
+            unsafe {
+                crate::shellhost::shellhook::write_min_rect(lp.0, [0; 4]);
+            }
+            return LRESULT(1);
         }
-        return LRESULT(1);
     }
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let changed = {

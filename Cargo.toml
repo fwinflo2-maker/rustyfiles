@@ -86,6 +86,10 @@ windows = { version = "0.62", features = [
     "Storage",
     "Storage_Streams",
     "Foundation",
+    # the genie effect's compositor renderer (rf-win/dock/genie/gpu.rs)
+    "Foundation_Numerics",
+    "UI_Composition",
+    "UI_Composition_Desktop",
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
@@ -185,8 +189,12 @@ windows = { version = "0.62", features = [
     "Win32_Media_MediaFoundation",
 ] }
 windows-core = "0.62"
+# (already a dependency of the windows crate; the composition API names its Vector/Matrix types, so rf-win has to name them too)
+windows-numerics = "0.3.1"
 # IIterable / IVectorView for the window exclusion list of a capture session (windows-rs 0.62 does not ship them)
 windows-collections = "0.3"
+# the compositor's RequestCommitAsync names its IAsyncAction/AsyncActionCompletedHandler (already a dependency of windows 0.62)
+windows-future = "0.3"
 
 [profile.dev]
 # Keep debug builds snappy: optimize deps, keep our code debuggable.

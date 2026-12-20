@@ -7973,6 +7973,8 @@ dependencies = [
  "windows",
  "windows-collections",
  "windows-core",
+ "windows-future",
+ "windows-numerics",
  "windows-registry",
  "zip",
 ]

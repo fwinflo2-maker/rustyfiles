@@ -406,6 +406,10 @@ pub struct Host {
     /// The Dock's switch (`dock_enabled`) as this host last read it: a host that has seen it on stops when it reads it off
     /// ([`switch_stops`]).
     switch_on: bool,
+    /// The genie effect's state as this host last read it ([`genie_state`]): whether it runs, and whether it draws on the
+    /// graphics card. A change of either starts, stops or rebuilds the engine when the settings are read again.
+    genie_on: bool,
+    genie_gpu: bool,
     started: Instant,
     /// The size the Dock page's slider gives while it is dragged (see `rf_win::dock::size_live`): the dock follows the slider's messages
     /// and keeps the settings file from overruling it until the drag is over.
@@ -2507,6 +2511,19 @@ pub fn switch_stops(was_on: bool, now_on: bool) -> bool {
     was_on && !now_on
 }
 
+/// Whether the genie effect should run, and whether it draws on the graphics card: the Dock page's switch, the app's animation
+/// setting (Windows' own while that follows it), and the renderer chosen in Settings → Performance.
+fn genie_state(s: &Settings) -> (bool, bool) {
+    (s.dock_genie && crate::settings::animations(), genie_gpu(s))
+}
+
+/// Whether the effect draws on the graphics card: the renderer chosen in Settings → Performance, with Auto resolved as the dock
+/// resolves it (to the graphics card, so the dock never builds a software device on its own). Only the software choice sends the
+/// effect to the processor.
+fn genie_gpu(s: &Settings) -> bool {
+    crate::settings::renderer_mode(s.renderer, true) != gpui_platform_windows::hybrid::RendererMode::Cpu
+}
+
 /// What a reload read: `None` is a file that could not be read or understood right now - the dock keeps what it has and looks again
 /// when the file changes next.
 fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut App) {
@@ -2557,6 +2574,23 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     fresh.apply_side_effects();
     let new = Prefs::of(&fresh);
     cx.set_global(fresh);
+    // the genie effect follows its switch, the app's animation setting and the renderer: start it, stop it, or rebuild it when
+    // the renderer changed under a running engine
+    let (genie_on, genie_gpu) = genie_state(cx.global::<Settings>());
+    if let Some(host) = host_mut(cx) {
+        let was = (std::mem::replace(&mut host.genie_on, genie_on), std::mem::replace(&mut host.genie_gpu, genie_gpu));
+        if was != (genie_on, genie_gpu) {
+            if genie_on {
+                if was.0 && was.1 != genie_gpu {
+                    // (the engine's surfaces and its copy of the GPU device are made when it starts)
+                    rf_win::dock::genie::stop();
+                }
+                rf_win::dock::genie::start(genie_gpu);
+            } else if was.0 {
+                rf_win::dock::genie::stop();
+            }
+        }
+    }
     // the accent the user chose for rustyfiles is the dock's too: its colours are read again when it changed
     if let Some(env) = cx.try_global::<Env>()
         && env.accent != rf_win::accent::color()
@@ -2795,6 +2829,8 @@ pub fn shutdown(cx: &mut App) {
     if !cx.has_global::<Host>() {
         return;
     }
+    // the genie effect and its hidden windows go before the dock's own windows are torn down
+    rf_win::dock::genie::stop();
     super::corners::stop(cx);
     super::gaps::stop(cx);
     super::bin_feed::stop(cx);
@@ -2914,6 +2950,12 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         cx.quit();
         return;
     };
+    // the genie effect, when the Dock page's switch and the app's animation setting both allow it; started here with the dock
+    // (beside Explorer or as the shell at sign-in) and started or stopped again as the settings change
+    let (genie_on, genie_gpu) = genie_state(cx.global::<Settings>());
+    if genie_on {
+        rf_win::dock::genie::start(genie_gpu);
+    }
     let scale = monitor.scale();
     let size = fitted_factor(prefs.size, &monitor, prefs.position);
     let side_size = fitted_side_factor(&prefs, &monitor);
@@ -2979,6 +3021,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         prefs: prefs.clone(),
         settings_stamp: file_stamp(),
         switch_on: cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled),
+        genie_on,
+        genie_gpu,
         started: Instant::now(),
         live: SizeLive::new(prefs.size.permille()),
         secondary_watch: None,
@@ -3241,6 +3285,15 @@ mod tests {
         assert!(Settings::parse_lenient_pub("dock_enabled = true
 ").unwrap().dock_enabled);
     }
+    #[test]
+    fn a_genie_flight_follows_the_renderer_chosen_in_settings() {
+        use crate::settings::RendererPref;
+        let cpu = Settings { renderer: RendererPref::Cpu, ..Default::default() };
+        assert!(!super::genie_gpu(&cpu), "the software renderer: the processor draws the effect");
+        assert!(super::genie_gpu(&Settings { renderer: RendererPref::Gpu, ..cpu.clone() }));
+        assert!(super::genie_gpu(&Settings { renderer: RendererPref::Auto, ..cpu }), "the dock resolves Auto to the graphics card");
+    }
+
     #[test]
     fn a_region_given_again_after_a_layout_is_sent_even_when_its_pieces_are_the_same() {
         let grown = hit::parts([44.0, 12.0, 600.0, 72.0], 24.0, &[[200.0, 4.0, 68.0, 68.0]], 700, 100);
