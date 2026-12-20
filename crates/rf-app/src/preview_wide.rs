@@ -216,9 +216,11 @@ impl Preview {
             return None;
         }
         let path2 = path.to_path_buf();
-        Some(
+        // "Show metadata" beside it, for a file of its own (not one inside an archive)
+        let path3 = path.to_path_buf();
+        let meta_btn = crate::archive_view::split_inside(path).is_none().then(|| {
             div()
-                .id("hash-btn")
+                .id("meta-btn")
                 .px_3()
                 .py_1p5()
                 .rounded(theme::RADIUS_SM)
@@ -226,8 +228,27 @@ impl Preview {
                 .hover(|s| s.bg(p.pressed))
                 .cursor_pointer()
                 .text_sm()
-                .child(t!("Hash hesapla (MD5, SHA…)"))
-                .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), this.images.clone(), cx)))
+                .child(t!("Meta verileri göster"))
+                .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_metadata(path3.clone(), this.images.clone(), cx)))
+        });
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    div()
+                        .id("hash-btn")
+                        .px_3()
+                        .py_1p5()
+                        .rounded(theme::RADIUS_SM)
+                        .bg(p.hover)
+                        .hover(|s| s.bg(p.pressed))
+                        .cursor_pointer()
+                        .text_sm()
+                        .child(t!("Hash hesapla (MD5, SHA…)"))
+                        .on_click(cx.listener(move |this, _, _, cx| crate::properties_view::open_hashes(path2.clone(), this.images.clone(), cx))),
+                )
+                .children(meta_btn)
                 .into_any_element(),
         )
     }

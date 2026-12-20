@@ -25,6 +25,7 @@ pub mod ctxmenu;
 pub mod cursor_blur;
 pub mod extpin;
 pub mod memory;
+pub mod meta;
 pub mod menu_theme;
 pub mod default_fm;
 pub mod default_fm_undo;
