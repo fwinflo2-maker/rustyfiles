@@ -2,14 +2,16 @@
 mod plan;
 
 use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
-use gpui_kit::{*, component::{h_flex, v_flex}, prelude::FluentBuilder as _};
+use gpui_kit::{*, component::{h_flex, v_flex}};
 use rf_win::jumplists::quick_access;
 use crate::{settings::{self, Settings}, settings_view::button, t, theme::Palette};
 use plan::Preview;
 
-pub fn open(_: &mut Window, cx: &mut App) {
+pub fn open(window: &mut Window, cx: &mut App) {
+    let display_id = window.display(cx).map(|d| d.id());
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(size(px(720.), px(640.)), cx)),
+        display_id,
+        window_bounds: Some(WindowBounds::centered(display_id, size(px(720.), px(640.)), cx)),
         window_min_size: Some(size(px(480.), px(360.))),
         ..Default::default()
     };
