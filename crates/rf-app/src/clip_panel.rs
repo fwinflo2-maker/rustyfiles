@@ -8,7 +8,7 @@
 //!
 //! NOT SEEN ON A SCREEN YET: that a click on the pop-up leaves the foreground where it was (`make_no_activate`), where the caret is
 //! found in each program, the look on glass. Everything that can be decided without a window is a pure function below, with a test.
-//! Not in this slice: typing to filter, the emoji tab, pictures drawn in the rows.
+//! Not in this slice: typing to filter, the emoji tab.
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -34,6 +34,53 @@ use crate::t;
 const WIDTH: f32 = 360.0;
 const HEAD_H: f32 = 40.0;
 const ROW_H: f32 = 44.0;
+const LARGE_W: f32 = 304.0;
+const LARGE_H: f32 = 128.0;
+fn large_previews(cx: &App) -> bool {
+    cx.try_global::<Settings>().is_some_and(|settings| settings.shell_clip_preview_expanded)
+}
+
+const EXPANDED_ROWS: usize = 5;
+const EXPANDED_IMAGES: usize = 3;
+
+fn expanded_range(selected: usize, images: &[bool]) -> (usize, usize) {
+    if images.is_empty() {
+        return (0, 0);
+    }
+    let mut start = selected.min(images.len() - 1);
+    let mut end = start;
+    let mut count = 0;
+    while end < images.len() && end - start < EXPANDED_ROWS {
+        let next = count + usize::from(images[end]);
+        if next > EXPANDED_IMAGES {
+            break;
+        }
+        count = next;
+        end += 1;
+    }
+    while start > 0 && end - start < EXPANDED_ROWS {
+        let next = count + usize::from(images[start - 1]);
+        if next > EXPANDED_IMAGES {
+            break;
+        }
+        count = next;
+        start -= 1;
+    }
+    (start, end)
+}
+
+fn panel_height(selected_id: Option<u64>, fallback: usize, large: bool) -> f32 {
+    let store = history().lock();
+    if !large || store.len() == 0 {
+        return height_for(store.len());
+    }
+    let ids: Vec<_> = store.entries().map(|entry| entry.id).collect();
+    let images: Vec<_> = store.entries().map(|entry| matches!(&entry.kept, Kept::Image { .. })).collect();
+    let (start, end) = expanded_range(selected_index(&ids, selected_id, fallback), &images);
+    let images = images[start..end].iter().filter(|&&image| image).count();
+    HEAD_H + 2.0 * PAD + (end - start) as f32 * ROW_H + images as f32 * LARGE_H
+}
+
 const PAD: f32 = 8.0;
 const EMPTY_H: f32 = 56.0;
 const NOTE_H: f32 = 56.0;
@@ -120,6 +167,48 @@ pub fn image_size(bytes: &[u8], is_png: bool) -> Option<(u32, u32)> {
     let h = i32::from_le_bytes(bytes[8..12].try_into().ok()?);
     // (a positive height is bottom-up, a negative one top-down: the picture is as tall either way)
     Some((w.unsigned_abs(), h.unsigned_abs()))
+}
+
+/// Decode a small preview without retaining the full screenshot in the UI.
+fn thumbnail(bytes: &[u8], is_png: bool) -> Option<Arc<RenderImage>> {
+    let mut buf = if is_png {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 << 20);
+        reader.limits(limits);
+        let img = reader.decode().ok()?;
+        if img.width() == 0 || img.height() == 0 { return None; }
+        let scale = (LARGE_W as f64 / img.width() as f64).min(LARGE_H as f64 / img.height() as f64).min(1.0);
+        img.resize_exact((img.width() as f64 * scale).max(1.0) as u32, (img.height() as f64 * scale).max(1.0) as u32, image::imageops::FilterType::Triangle).to_rgba8()
+    } else {
+        // Clipboard DIB: support uncompressed 24- and 32-bit bitmaps.
+        let u16_at = |i: usize| Some(u16::from_le_bytes(bytes.get(i..i+2)?.try_into().ok()?));
+        let u32_at = |i: usize| Some(u32::from_le_bytes(bytes.get(i..i+4)?.try_into().ok()?));
+        if u32_at(0)? != 40 || u16_at(12)? != 1 || u32_at(16)? != 0 || u32_at(32)? != 0 { return None; }
+        let w = u32_at(4)? as i32;
+        let h = u32_at(8)? as i32;
+        let bpp = match u16_at(14)? { 24 => 3usize, 32 => 4, _ => return None };
+        if w <= 0 || h == 0 { return None; }
+        let (w, height) = (w as usize, h.unsigned_abs() as usize);
+        let stride = w.checked_mul(bpp)?.checked_add(3)? & !3;
+        if 40usize.checked_add(stride.checked_mul(height)?)? > bytes.len() { return None; }
+        let scale = (LARGE_W as f64 / w as f64).min(LARGE_H as f64 / height as f64).min(1.0);
+        let (tw, th) = ((w as f64 * scale).max(1.0) as u32, (height as f64 * scale).max(1.0) as u32);
+        let mut out = image::RgbaImage::new(tw, th);
+        for y in 0..th {
+            let sy = y as usize * height / th as usize;
+            let row = if h > 0 { height - 1 - sy } else { sy };
+            for x in 0..tw {
+                let i = 40 + row * stride + (x as usize * w / tw as usize) * bpp;
+                out.put_pixel(x, y, image::Rgba([bytes[i+2], bytes[i+1], bytes[i], 255]));
+            }
+        }
+        out
+    };
+    crate::icon_theme::to_bgra(buf.as_mut());
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
 /// What a refused paste tells the user, or `None` when nothing needs saying (it was sent, or it failed without a cause to name).
@@ -257,9 +346,16 @@ pub fn toggle(cx: &mut App) -> bool {
         return true;
     }
     let target = rf_win::window::foreground();
+    let pointer = cx.try_global::<Settings>()
+        .filter(|settings| settings.shell_clip_at_pointer)
+        .and_then(|_| rf_win::dock::panel::cursor());
     cx.spawn(async move |cx| {
         // (UI Automation may take its budget: off the UI thread)
-        let anchor = cx.background_executor().spawn(async move { caret::find_anchor(target) }).await;
+        let anchor = if let Some((x, y)) = pointer {
+            caret::Anchor { rect: (x, y, x, y), kind: caret::AnchorKind::Pointer }
+        } else {
+            cx.background_executor().spawn(async move { caret::find_anchor(target) }).await
+        };
         cx.update(|cx| {
             show(target, anchor, cx);
             OPENING.store(false, std::sync::atomic::Ordering::Release);
@@ -270,9 +366,8 @@ pub fn toggle(cx: &mut App) -> bool {
 }
 
 fn show(target: isize, anchor: caret::Anchor, cx: &mut App) {
-    let len = history().lock().len();
     let (scale, work) = caret::monitor_at(anchor.rect.0, anchor.rect.3).unwrap_or((1.0, (0, 0, 1920, 1080)));
-    let (w, h) = ((WIDTH * scale).round() as i32, (height_for(len) * scale).round() as i32);
+    let (w, h) = ((WIDTH * scale).round() as i32, (panel_height(None, 0, large_previews(cx)) * scale).round() as i32);
     let (x, y) = caret::place(&anchor, (w, h), work);
     let rect = Rect::from_xywh(x, y, w, h);
     let Some((handle, hwnd)) = ensure_window(rect, scale, cx) else { return };
@@ -345,7 +440,7 @@ pub fn key(k: ClipKey, cx: &mut App) {
                 w.selected = to;
                 w.selected_id = ids.get(to).copied();
             });
-            redraw(cx);
+            resize(cx);
         }
     }
 }
@@ -378,7 +473,7 @@ fn toggle_pin(id: u64, cx: &mut App) {
     history().lock().toggle_pin(id);
     // (a pinned entry moves to the top of the list: the selection goes with its entry)
     reselect(cx);
-    redraw(cx);
+    resize(cx);
 }
 
 fn clear_all(cx: &mut App) {
@@ -400,9 +495,10 @@ fn resize(cx: &mut App) {
     }
     let (hwnd, old) = (w.hwnd, w.rect);
     let scale = (old.width() as f32 / WIDTH).max(0.5);
-    let h = (height_for(history().lock().len()) * scale).round() as i32;
-    // (the top-left stays: a panel that stood above the cursor is a little off after a delete, which a look will tell)
-    let rect = Rect::from_xywh(old.left, old.top, old.width(), h);
+    let h = (panel_height(w.selected_id, w.selected, large_previews(cx)) * scale).round() as i32;
+    let top = caret::monitor_at(old.left, old.top)
+        .map_or(old.top, |(_, (_, top, _, bottom))| old.top.min(bottom - h).max(top));
+    let rect = Rect::from_xywh(old.left, top, old.width(), h);
     rf_win::dock::panel::show_at(hwnd, rect);
     cx.update_global::<ClipWin, _>(|w, _| w.rect = rect);
     redraw(cx);
@@ -464,6 +560,7 @@ fn show_note(note: &'static str, cx: &mut App) {
 // ---------------------------------------------------------------- the view
 
 pub struct ClipPanel {
+    thumbnails: std::collections::HashMap<u64, Option<Arc<RenderImage>>>,
     hwnd: isize,
     popup: Option<PopupGlass>,
     _glass: Option<Task<()>>,
@@ -472,7 +569,7 @@ pub struct ClipPanel {
 
 impl ClipPanel {
     fn new(window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        ClipPanel { hwnd: crate::look::window::hwnd_of(window), popup: None, _glass: None, _guard: None }
+        ClipPanel { thumbnails: Default::default(), hwnd: crate::look::window::hwnd_of(window), popup: None, _glass: None, _guard: None }
     }
 
     fn on_shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -494,6 +591,7 @@ impl ClipPanel {
     }
 
     fn on_hidden(&mut self, cx: &mut Context<Self>) {
+        self.thumbnails.clear();
         self.popup = None;
         self._glass = None;
         self._guard = None;
@@ -545,13 +643,31 @@ impl Render for ClipPanel {
         } else {
             // (what the rows need and no more, taken under the lock: not the entries' data, which may be megabytes and would be
             // copied on every frame)
-            let (len, selected, rows): (usize, usize, Vec<(usize, u64, bool, Preview)>) = {
+            let (len, selected, rows, pending): (usize, usize, Vec<(usize, u64, bool, Preview)>, Vec<(u64, Vec<u8>, bool)>) = {
                 let h = history().lock();
                 let order: Vec<u64> = h.entries().map(|e| e.id).collect();
+                self.thumbnails.retain(|id, _| order.contains(id));
                 let selected = selected_index(&order, win.selected_id, win.selected);
-                let (start, end) = visible_rows(selected, order.len());
-                (order.len(), selected, h.entries().enumerate().skip(start).take(end - start).map(|(i, e)| (i, e.id, e.pinned, preview(&e.kept))).collect())
+                let (start, end) = if large_previews(cx) {
+                    let images: Vec<_> = h.entries().map(|entry| matches!(&entry.kept, Kept::Image { .. })).collect();
+                    expanded_range(selected, &images)
+                } else {
+                    visible_rows(selected, order.len())
+                };
+                let visible = h.entries().enumerate().skip(start).take(end - start);
+                let mut rows = Vec::new();
+                let mut pending = Vec::new();
+                for (i, e) in visible {
+                    if !self.thumbnails.contains_key(&e.id) && let Kept::Image { png_or_dib, is_png } = &e.kept {
+                        pending.push((e.id, png_or_dib.clone(), *is_png));
+                    }
+                    rows.push((i, e.id, e.pinned, preview(&e.kept)));
+                }
+                (order.len(), selected, rows, pending)
             };
+            for (id, bytes, is_png) in pending {
+                self.thumbnails.insert(id, thumbnail(&bytes, is_png));
+            }
             let clear = div()
                 .id("clip-clear")
                 .h(px(28.))
@@ -571,13 +687,22 @@ impl Render for ClipPanel {
                     .px(px(8.))
                     .items_center()
                     .justify_between()
-                    .child(div().text_color(secondary).child(t!("Pano geçmişi")))
+                    .child(div().min_w_0().truncate().text_color(secondary).child(t!("Pano geçmişi")))
                     .when(len > 0, |d| d.child(clear)),
             );
             if len == 0 {
                 body = body.child(div().h(px(EMPTY_H)).flex().items_center().justify_center().text_color(secondary).child(t!("Henüz kopyalanan bir şey yok")));
             }
             for (i, id, pinned, shown) in rows {
+                let expanded = large_previews(cx) && matches!(&shown, Preview::Image(_));
+                let (max_w, max_h) = if expanded { (LARGE_W, LARGE_H) } else { (56., 32.) };
+                let (thumb_w, thumb_h) = match &shown {
+                    Preview::Image(Some((w, h))) if *w > 0 && *h > 0 => {
+                        let scale = (max_w / *w as f32).min(max_h / *h as f32);
+                        ((*w as f32 * scale).max(1.0), (*h as f32 * scale).max(1.0))
+                    }
+                    _ => (max_w, max_h),
+                };
                 let (icon, label) = match shown {
                     Preview::Text(s) => (L::FileText, s),
                     Preview::File(n) => (L::File, n),
@@ -588,9 +713,8 @@ impl Render for ClipPanel {
                 let small = |id: &'static str, icon: L| {
                     div().id((id, i)).size(px(26.)).flex().items_center().justify_center().rounded(px(6.)).cursor_pointer().hover(move |s| s.bg(pressed)).child(Icon::new(icon).size(px(14.)).text_color(secondary))
                 };
-                body = body.child(
-                    h_flex()
-                        .id(("clip-row", i))
+                let picture = self.thumbnails.get(&id).and_then(|picture| picture.clone());
+                let row = h_flex()
                         .h(px(ROW_H))
                         .px(px(8.))
                         .gap(px(8.))
@@ -599,7 +723,12 @@ impl Render for ClipPanel {
                         .cursor_pointer()
                         .when(i == selected, |d| d.bg(hover))
                         .hover(move |s| s.bg(hover))
-                        .child(Icon::new(icon).size(px(16.)).flex_shrink_0().text_color(text))
+                        .when(!expanded, |row| row.child(if let Some(picture) = picture.clone() {
+                            div().w(px(56.)).h(px(32.)).flex().items_center().justify_center().flex_shrink_0()
+                                .child(img(picture).w(px(thumb_w)).h(px(thumb_h))).into_any_element()
+                        } else {
+                            Icon::new(icon).size(px(16.)).flex_shrink_0().text_color(text).into_any_element()
+                        }))
                         .child(div().flex_1().min_w_0().truncate().child(label))
                         .child(small("clip-pin", if pinned { L::PinOff } else { L::Pin }).on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
@@ -608,12 +737,29 @@ impl Render for ClipPanel {
                         .child(small("clip-del", L::X).on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.defer(move |cx| delete(id, cx));
+                        })));
+                body = body.child(v_flex().id(("clip-row", i))
+                    .when(expanded, |row| row.child(h_flex().h(px(LARGE_H)).w_full().px(px(8.)).items_center()
+                        .child(if let Some(picture) = picture {
+                            img(picture).w(px(thumb_w)).h(px(thumb_h)).into_any_element()
+                        } else {
+                            Icon::new(icon).size(px(24.)).text_color(text).into_any_element()
                         })))
-                        .on_click(cx.listener(move |_, _, _, cx| cx.defer(move |cx| choose(id, cx)))),
-                );
+                    .child(row)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.defer(move |cx| choose(id, cx)))));
+
             }
         }
-        div().id("clip-panel").size_full().bg(fill).text_color(text).text_size(px(13.)).child(body).into_any_element()
+        div().id("clip-panel").size_full().bg(fill).text_color(text).text_size(px(13.))
+            .on_scroll(cx.listener(|_, event: &ScrollEvent, _, cx| {
+                let dy = f32::from(event.delta.pixel_delta(px(20.)).y);
+                if dy != 0.0 {
+                    cx.stop_propagation();
+                    let direction = if dy < 0.0 { ClipKey::Down } else { ClipKey::Up };
+                    cx.defer(move |cx| key(direction, cx));
+                }
+            }))
+            .child(body).into_any_element()
     }
 }
 
@@ -623,6 +769,22 @@ mod tests {
     use super::{ClipKey, Kept, MAX_ROWS, Preview, height_for, image_size, move_selection, note_for, preview, selected_index, visible_rows};
     use rf_win::cliphist::paste::PasteResult;
     use std::path::PathBuf;
+
+    #[test]
+    fn expanded_mode_keeps_selection_visible_with_five_rows_or_three_images() {
+        for len in 1..=50 {
+            for (images, limit) in [(vec![false; len], 5), (vec![true; len], 3)] {
+                for selected in 0..len {
+                    let (start, end) = super::expanded_range(selected, &images);
+                    assert!((start..end).contains(&selected));
+                    assert_eq!(end - start, len.min(limit));
+                }
+            }
+        }
+        let images = [true, false, true, false, true, true];
+        assert_eq!(super::expanded_range(0, &images), (0, 5));
+        assert_eq!(super::expanded_range(5, &images), (1, 6));
+    }
 
     #[test]
     fn the_selection_stays_on_its_entry_when_the_list_moves() {

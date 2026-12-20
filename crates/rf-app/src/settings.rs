@@ -2065,6 +2065,10 @@ pub struct Settings {
     /// Win+V opens rustyfiles' own clipboard history instead of Windows' panel (shell mode only, where the keyboard layer takes
     /// Win+V; off). The history is kept in memory only. See `clip_panel.rs`.
     pub shell_clip_panel: bool,
+    /// Show larger images above their dimensions in the clipboard history.
+    pub shell_clip_preview_expanded: bool,
+    /// Open clipboard history by the mouse pointer.
+    pub shell_clip_at_pointer: bool,
     /// The tray icons of the right island stand closer together (18 px a cell instead of 24; off). Issue 34.
     pub dock_tray_compact: bool,
     /// The tray icons in two rows at their usual size (off). Issue 34: compact was too small on a wide screen.
@@ -2667,6 +2671,8 @@ impl Default for Settings {
             dock_search_hypersearch: false,
             dock_win_search: false,
             shell_clip_panel: false,
+            shell_clip_preview_expanded: false,
+            shell_clip_at_pointer: false,
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_all_icons: false,
@@ -3755,6 +3761,17 @@ mod tests {
         s.shell_clip_panel = false;
         let back = Settings::parse_lenient(&toml::to_string_pretty(&s).unwrap()).unwrap();
         assert!(!back.shell_clip_panel);
+    }
+
+    #[test]
+    fn clipboard_preview_layout_survives_a_settings_round_trip() {
+        assert!(!Settings::parse_lenient("").unwrap().shell_clip_preview_expanded);
+        for expanded in [false, true] {
+            let settings = Settings { shell_clip_preview_expanded: expanded, shell_clip_at_pointer: expanded, ..Settings::default() };
+            let restored = Settings::parse_lenient(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+            assert_eq!(restored.shell_clip_preview_expanded, expanded);
+            assert_eq!(restored.shell_clip_at_pointer, expanded);
+        }
     }
 
     /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
