@@ -1,5 +1,7 @@
 // The genie minimize/restore effect is a port of MacDock, https://github.com/gadgetcue/MacDock, © 2026 gadgetcue, used
-// under the MIT License:
+// under the MIT License. The compositor renderer's strip layout and expressions also follow Muelle,
+// https://github.com/crafter-station/Muelle, MIT, © 2026 Muelle contributors (`apps/dock/src/flight.rs`), through MacDock's
+// port of it; the permission notice below covers both.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation
 // files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy,

@@ -3,7 +3,9 @@
 //!
 //! Ported from MacDock `GenieGpu.cs` on the experiment branch. The compositor runs the whole flight itself at the display's
 //! refresh rate: nothing is redrawn or copied per frame, so a frame can neither be late because the dock is busy nor show half
-//! old, half new. The strip layout and expressions follow MacDock's port of Muelle.
+//! old, half new. The strip layout and expressions follow Muelle (https://github.com/crafter-station/Muelle, MIT, © 2026
+//! Muelle contributors, `apps/dock/src/flight.rs`) through MacDock's port of it; Muelle's MIT terms are the same as the
+//! MacDock notice at the top of `mod.rs`.
 //!
 //! The C# version uses `Windows.UI.Composition`; this is the same API. The three interop interfaces windows-rs does not generate
 //! are in [`super::interop`].

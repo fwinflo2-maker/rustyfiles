@@ -7080,6 +7080,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                     ("windows-rs", "MIT / Apache-2.0"),
                     ("Lucide icons", "ISC"),
                     ("MacDock (genie minimize effect) — github.com/gadgetcue/MacDock", "MIT"),
+                    ("Muelle (genie strip layout) — github.com/crafter-station/Muelle", "MIT"),
                     ("zip, sevenz-rust2, tar, flate2, zstd", "MIT / Apache-2.0"),
                     ("notify", "CC0 / Artistic-2.0"),
                     ("chrono, serde, toml", "MIT / Apache-2.0"),
