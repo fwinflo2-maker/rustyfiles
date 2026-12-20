@@ -4,6 +4,11 @@ import AppKit
 extension AppSettings {
     private static var d: UserDefaults { .standard }
 
+    static var preservePinOrder: Bool {
+        get { flag("preservePinOrder", false) }
+        set { store(newValue, "preservePinOrder") }
+    }
+
     private static func flag(_ key: String, _ fallback: Bool) -> Bool {
         d.object(forKey: key) == nil ? fallback : d.bool(forKey: key)
     }
@@ -418,6 +423,12 @@ extension SettingsContent {
             ],
             buttons: [(String(localized: "Add command…"), { QuickCommands.edit(nil) })]))
         rows.append(.sidebarSectionOrder)
+        rows.append(.card(
+            title: String(localized: "Import pinned folders"), detail: String(localized: "Choose folders from Finder Favorites and review them before saving."), icon: "pin",
+            control: .buttons([(String(localized: "Import now…"), { PinImport.show() })])))
+        rows.append(.card(
+            title: String(localized: "Preserve source order"), detail: String(localized: "Use the order returned by the folder picker. When off, sort incoming folders by full path."), icon: nil,
+            control: .toggle(get: { AppSettings.preservePinOrder }, set: { AppSettings.preservePinOrder = $0 })))
         rows.append(.card(
             title: String(localized: "Compact sidebar"), detail: String(localized: "The sidebar's rows get thinner; more places show without scrolling"), icon: nil,
             control: .toggle(get: { AppSettings.compactSidebar }, set: { AppSettings.compactSidebar = $0 })))

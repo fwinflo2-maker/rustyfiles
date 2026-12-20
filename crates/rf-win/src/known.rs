@@ -69,8 +69,16 @@ impl KnownFolder {
     }
 
     pub fn path(self) -> Option<PathBuf> {
+        self.path_with(KF_FLAG_DEFAULT)
+    }
+
+    pub fn unverified_path(self) -> Option<PathBuf> {
+        self.path_with(windows::Win32::UI::Shell::KF_FLAG_DONT_VERIFY)
+    }
+
+    fn path_with(self, flags: windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG) -> Option<PathBuf> {
         unsafe {
-            let p = SHGetKnownFolderPath(&self.id(), KF_FLAG_DEFAULT, None).ok()?;
+            let p = SHGetKnownFolderPath(&self.id(), flags, None).ok()?;
             let s = p.to_string().ok();
             CoTaskMemFree(Some(p.0 as *const _));
             s.map(PathBuf::from)

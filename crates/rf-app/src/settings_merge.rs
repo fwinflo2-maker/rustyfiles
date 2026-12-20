@@ -210,6 +210,37 @@ pub fn save_with(path: &Path, baseline: &Table, mine: &Table) -> Saved {
         Plan::Write(t) => (t, false),
         Plan::ReplaceBroken(t) => (t, true),
     };
+    write_table(path, table, replaced)
+}
+
+fn import_table(path: &Path, allow_missing: bool) -> Option<Table> {
+    match rf_core::read_config(path) {
+        Ok(text) => toml::from_str(text.trim_start_matches('\u{feff}')).ok(),
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => Some(Table::new()),
+        Err(_) => None,
+    }
+}
+
+/// Retry must see other processes' edits without adopting unrelated settings
+/// or changing the live sidebar while the user is still reviewing (discussion #2411).
+pub fn pins_for_review(path: &Path, has_local_list: bool) -> Result<Option<Vec<std::path::PathBuf>>, ()> {
+    let mut table = import_table(path, !has_local_list).ok_or(())?;
+    table.remove("pinned").map(|value| value.try_into()).transpose().map_err(|_| ())
+}
+
+/// An import can remove pins. Check exactly what was reviewed under the same
+/// lock used by ordinary saves, and never repair or replace unreadable data (discussion #2411).
+pub fn import_pins(path: &Path, expected: Option<&Value>, next: Value) -> bool {
+    let resolved = resolved_path(path);
+    let path = &resolved;
+    let Some(_lock) = FileLock::acquire(path) else { return false };
+    let Some(mut table) = import_table(path, expected.is_none()) else { return false };
+    if table.get("pinned") != expected { return false }
+    table.insert("pinned".into(), next);
+    write_table(path, table, false) == Saved::Wrote
+}
+
+fn write_table(path: &Path, table: Table, replaced: bool) -> Saved {
     let text = match toml::to_string_pretty(&table) {
         Ok(t) => t,
         Err(e) => {
@@ -437,6 +468,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("settings.toml")
+    }
+
+    #[test]
+    fn retry_reads_the_other_writers_order_and_checks_it_again_on_save() {
+        let path = scratch("retry-pins");
+        let read = || super::pins_for_review(&path, true);
+        assert_eq!(super::pins_for_review(&path, false), Ok(None));
+        assert!(read().is_err());
+        std::fs::write(&path, "future = true").unwrap();
+        assert_eq!(read(), Ok(None));
+        std::fs::write(&path, "pinned = []").unwrap();
+        assert_eq!(read(), Ok(Some(vec![])));
+        let next = table("pinned = ['B', 'A', 'D']").remove("pinned").unwrap();
+        std::fs::write(&path, "pinned = ['A', 'B']").unwrap();
+        assert!(!super::import_pins(&path, Some(&Value::Array(vec![])), next.clone()));
+        let reviewed = read().unwrap().unwrap();
+        assert_eq!(reviewed, [std::path::PathBuf::from("A"), std::path::PathBuf::from("B")]);
+        std::fs::write(&path, "pinned = ['B', 'A']\nfuture = true").unwrap();
+        assert!(!super::import_pins(&path, Some(&Value::try_from(reviewed).unwrap()), next.clone()));
+        let refreshed = read().unwrap().unwrap();
+        assert!(super::import_pins(&path, Some(&Value::try_from(refreshed).unwrap()), next));
+        assert_eq!(table(&std::fs::read_to_string(&path).unwrap()), table("pinned = ['B', 'A', 'D']\nfuture = true"));
+        std::fs::write(&path, "pinned = 42").unwrap();
+        assert!(read().is_err());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn import_checks_the_reviewed_list_and_never_repairs_a_broken_file() {
+        let path = scratch("import-pins");
+        let pins = table("pinned = ['A']").remove("pinned").unwrap();
+        std::fs::write(&path, "future = true").unwrap();
+        assert!(super::import_pins(&path, None, pins.clone()));
+        assert!(!super::import_pins(&path, None, pins.clone()));
+        assert_eq!(table(&std::fs::read_to_string(&path).unwrap()), table("future = true\npinned = ['A']"));
+        std::fs::write(&path, "[").unwrap();
+        assert!(!super::import_pins(&path, None, pins));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

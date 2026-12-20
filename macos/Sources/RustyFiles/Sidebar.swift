@@ -343,6 +343,17 @@ final class SidebarListView: HoverView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 
+    private lazy var importButton: NSButton = {
+        let button = NSButton(title: "…", target: self, action: #selector(importPins))
+        button.isBordered = false
+        button.toolTip = String(localized: "Import pinned folders…")
+        button.setAccessibilityLabel(button.toolTip)
+        button.refusesFirstResponder = false
+        return button
+    }()
+
+    @objc private func importPins() { PinImport.show() }
+
     private var ejectIndicators: [String: EjectIndicator] = [:]
 
     func refreshEjectIndicators() {
@@ -353,6 +364,13 @@ final class SidebarListView: HoverView {
     override func layout() {
         super.layout()
         let rows = rects()
+        if let index = items.firstIndex(where: \.pinHeader), !fileDrag {
+            if importButton.superview == nil { addSubview(importButton) }
+            let row = rows[index]
+            importButton.frame = NSRect(x: row.maxX - 50, y: row.midY - 11, width: 26, height: 22)
+        } else {
+            importButton.removeFromSuperview()
+        }
         var active: Set<String> = []
         for (i, item) in items.enumerated() {
             guard item.ejectable, let url = item.url, SidebarView.isEjecting(url) else { continue }
@@ -458,7 +476,7 @@ final class SidebarListView: HoverView {
     }
 
     /// While files are dragged over the sidebar, the "Pinned" header says it takes them.
-    private var fileDrag = false { didSet { if fileDrag != oldValue { needsDisplay = true } } }
+    private var fileDrag = false { didSet { if fileDrag != oldValue { needsDisplay = true; needsLayout = true } } }
 
     private static func folders(_ urls: [URL]) -> [URL] {
         urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])).map { $0.isDirectory == true && $0.isPackage != true } ?? false }
@@ -536,7 +554,7 @@ final class SidebarListView: HoverView {
                 }
                 let y = r.minY + (AppSettings.compactSidebar ? 6 : 12)
                 let color = hot == i ? p.textSecondary : p.textTertiary
-                Draw.text(item.title, in: NSRect(x: r.minX + 8, y: y, width: r.width - 32, height: 16), font: Metrics.textXsSemibold, color: color)
+                Draw.text(item.title, in: NSRect(x: r.minX + 8, y: y, width: max(0, r.width - (item.pinHeader ? 60 : 32)), height: 16), font: Metrics.textXsSemibold, color: color)
                 Draw.icon(item.expanded ? "chevron-down" : "chevron-right",
                           in: NSRect(x: r.maxX - 20, y: y, width: 12, height: 16), size: 12, color: color)
                 continue
@@ -687,6 +705,11 @@ final class SidebarListView: HoverView {
     /// copy the path, Terminal; a drive that can be ejected also offers Eject. Home, Trash and
     /// Settings have none, as on Windows.
     override func menu(for event: NSEvent) -> NSMenu? {
+        if let index = rowIndex(at: convert(event.locationInWindow, from: nil)), items[index].pinHeader {
+            let menu = MenuBuilder()
+            menu.add(String(localized: "Import pinned folders…"), "pin") { PinImport.show() }
+            return menu.done()
+        }
         guard let i = index(at: convert(event.locationInWindow, from: nil)), let url = items[i].url, url.isFileURL,
             items[i].kind != .trash, let owner
         else { return nil }
@@ -713,16 +736,41 @@ final class SidebarListView: HoverView {
 enum Pins {
     private static let key = "pinned"
 
-    static func load() -> [URL] {
-        if let paths = UserDefaults.standard.stringArray(forKey: key) {
-            return paths.map { URL(fileURLWithPath: $0) }
-        }
+    static var stored: [String]? { UserDefaults.standard.stringArray(forKey: key) }
+
+    static var readable: Bool { UserDefaults.standard.object(forKey: key) == nil || stored != nil }
+    private static var pending: [URL]?
+
+    static func load() -> [URL] { pending ?? folders(stored) }
+
+    nonisolated static func folders(_ paths: [String]?) -> [URL] {
+        if let paths { return paths.map { URL(fileURLWithPath: $0, isDirectory: true) } }
         let fm = FileManager.default
         let dirs: [FileManager.SearchPathDirectory] = [.desktopDirectory, .downloadsDirectory, .documentDirectory, .picturesDirectory, .musicDirectory, .moviesDirectory]
         return dirs.compactMap { fm.urls(for: $0, in: .userDomainMask).first }.filter { fm.fileExists(atPath: $0.path) }
     }
 
+    /// All windows edit pins on the main actor. Publish a single array, and
+    /// never undo a later edit when a preferences flush fails (discussion #2411).
+    static func commit(_ urls: [URL], replacing old: [String]?, current: [URL]) async -> Bool {
+        guard !urls.isEmpty, pending == nil, readable, stored == old, !Task.isCancelled else { return false }
+        pending = current
+        let paths = urls.map(\.path)
+        UserDefaults.standard.set(paths, forKey: key)
+        let success = await Task.detached { UserDefaults.standard.synchronize() }.value
+        guard pending != nil else { return false }
+        pending = nil
+        guard stored == paths else { return false }
+        guard success else {
+            UserDefaults.standard.set(old, forKey: key)
+            return false
+        }
+        NotificationCenter.default.post(name: .rfPinsChanged, object: nil)
+        return true
+    }
+
     static func save(_ urls: [URL]) {
+        pending = nil
         UserDefaults.standard.set(urls.map(\.path), forKey: key)
     }
 

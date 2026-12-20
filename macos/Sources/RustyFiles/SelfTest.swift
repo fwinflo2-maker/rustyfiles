@@ -17,7 +17,34 @@ enum SelfTest {
         exit(failures == 0 ? 0 : 1)
     }
 
+    static func pinImports() {
+        let folders = ["A", "B", "C", "D", "E"].map { URL(fileURLWithPath: "/" + $0, isDirectory: true) }
+        let old = Array(folders.prefix(3))
+        let source = [folders[1], folders[3], folders[3], folders[4]]
+        func identify(_ url: URL) -> PinSelection.Identity? {
+            folders.firstIndex(of: url).map { PinSelection.Identity(device: 1, inode: ino_t($0 + 1)) }
+        }
+        guard let v = PinSelection(old: old, source: source, identify: identify) else {
+            check(false, "pin preview")
+            return
+        }
+        check(v.review(v.eligible, replace: false, preserve: true).folders == folders, "append only new pins")
+        let result = v.review(v.eligible, replace: true, preserve: true)
+        check(result.folders == [folders[1], folders[3], folders[4]] && result.removed == [folders[0], folders[2]], "replace with distinct selection")
+        check(v.review([0], replace: true, preserve: true).folders == [folders[1]], "retain a single existing pin")
+        check(!v.review([], replace: true, preserve: true).enabled, "never replace with nothing")
+        let repeatView = PinSelection(old: result.folders, source: source, identify: identify)
+        check(repeatView?.review(v.eligible, replace: true, preserve: true).enabled == false, "repeat is a no-op")
+        let reversed = PinSelection(old: [], source: Array(folders.reversed()), identify: identify)
+        check(reversed?.review(Set(folders.indices), replace: false, preserve: false).folders == folders, "sort by path")
+        let partial = PinSelection(old: old, source: source + [URL(string: "https://invalid.example")!], identify: identify)
+        check(partial?.review(v.eligible, replace: true, preserve: true).enabled == false, "incomplete source blocks replace")
+        check(PinSelection(old: [], source: Array(repeating: source[0], count: 2049), identify: identify) == nil, "oversized selection")
+        check(PinSelection(old: [], source: Array(repeating: source[0], count: 2048), identify: identify)?.eligible == [0], "large repeated selection")
+    }
+
     static func run() {
+        pinImports()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
         let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
