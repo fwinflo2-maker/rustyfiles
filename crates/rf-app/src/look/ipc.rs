@@ -27,6 +27,8 @@ const PAIR: char = '\u{1F}';
 pub enum Msg {
     /// Göster (komut satırı `--look`).
     Show(PathBuf, ShowOpts),
+    /// The search window anchors the preview even if the pointer moved to another display.
+    SearchPreview(PathBuf, isize),
     /// Açıksa kapat, değilse göster (rustyfiles'ta Boşluk).
     Toggle(PathBuf),
     /// Seçim değişti: açıksa bu dosyaya geç, değilse bir şey yapma.
@@ -50,6 +52,7 @@ impl Msg {
         let opts = |o: &ShowOpts| [(o.topmost, "top"), (o.pin, "pin")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<Vec<_>>().join(",");
         match self {
             Msg::Show(p, o) => format!("{PREFIX}show|{}|{}", opts(o), p.display()),
+            Msg::SearchPreview(p, hwnd) => format!("{PREFIX}search|{hwnd}|{}", p.display()),
             Msg::Toggle(p) => format!("{PREFIX}toggle|{}", p.display()),
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
@@ -81,6 +84,10 @@ impl Msg {
                     }
                 }
                 Msg::Show(PathBuf::from(path), o)
+            }
+            "search" => {
+                let (hwnd, path) = arg.split_once('|')?;
+                Msg::SearchPreview(PathBuf::from(path), hwnd.parse().ok()?)
             }
             "toggle" => Msg::Toggle(PathBuf::from(arg)),
             "follow" => Msg::Follow(PathBuf::from(arg)),
@@ -179,6 +186,7 @@ mod tests {
         let p = PathBuf::from(r"C:\a b\ş|x.mp4");
         for m in [
             Msg::Show(p.clone(), ShowOpts { topmost: true, pin: false }),
+            Msg::SearchPreview(p.clone(), 12345),
             Msg::Toggle(p.clone()),
             Msg::Follow(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),

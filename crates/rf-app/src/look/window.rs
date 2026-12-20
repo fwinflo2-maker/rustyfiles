@@ -53,6 +53,7 @@ pub struct LookWindow {
     pub(crate) title: SharedString,
     pub(crate) pinned: bool,
     pub(crate) topmost: bool,
+    pub(super) search_owner: Option<isize>,
     /// Başlık çubuğu içeriğin üstünde durur ve kendiliğinden gizlenir (resim, video).
     pub(crate) overlay_titlebar: bool,
     /// The bar over the content is on the screen (only for `overlay_titlebar`; the other bar is always there).
@@ -199,6 +200,7 @@ impl LookWindow {
     pub(crate) fn new(
         path: PathBuf,
         topmost: bool,
+        search_owner: Option<isize>,
         viewer: Box<dyn Viewer>,
         prepared: Prepared,
         window: &mut Window,
@@ -240,19 +242,55 @@ impl LookWindow {
             }
         }));
         let focus = cx.focus_handle();
-        if cx.global::<LookSettings>().look_focus_on_open {
+        let focus_on_open = search_owner.is_none() && cx.global::<LookSettings>().look_focus_on_open;
+        if focus_on_open {
             window.focus(&focus, cx);
         }
         let hwnd = hwnd_of(window);
         // Opened without the keyboard ("focus on open" off), the window is never active, so it never stops being active either and
         // "close when another window is activated" did nothing (issue 235). Until it has been in front once, the window that was in
         // front when it opened (the file manager) is watched instead: another one coming forward closes it.
-        if !cx.global::<LookSettings>().look_focus_on_open {
-            let opener = rf_win::window::foreground();
+        if !focus_on_open {
+            let opener = search_owner.unwrap_or_else(rf_win::window::foreground);
+            let mut panel = search_owner.and_then(rf_win::window::rect);
             cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                     let front = rf_win::window::foreground();
+                    // HyperSearch itself is topmost. Keep the preview above it only
+                    // while the search owns it, without changing Keep on top.
+                    if let Some(owner) = search_owner {
+                        let now = rf_win::window::rect(owner);
+                        if now.is_none() || front == hwnd {
+                            let close = this.update(cx, |v, cx| {
+                                v.search_owner = None;
+                                rf_win::look::win::set_topmost(hwnd, v.topmost);
+                                front != hwnd && !v.pinned && cx.global::<LookSettings>().look_close_on_lost_focus
+                            }).unwrap_or(false);
+                            if close {
+                                let _ = cx.update(|window, _| window.remove_window());
+                            }
+                            return;
+                        }
+                        if this.upgrade().is_none() {
+                            return;
+                        }
+                        // Returning from the actions menu raises the search again.
+                        if front == owner && rf_win::window::is_above(owner, hwnd) == Some(true) {
+                            rf_win::look::win::set_topmost(hwnd, true);
+                        }
+                        // Typing can grow or shrink the list. Keep the preview attached
+                        // until the user takes over its window.
+                        if panel != now {
+                            panel = now;
+                            if let Some((bounds, _)) = panel {
+                                let work = super::rect(rf_win::look::win::work_area_of(owner));
+                                let (r, scale) = super::search_rect(bounds, work);
+                                rf_win::look::win::set_rect(hwnd, [r.x, r.y, r.w, r.h], scale);
+                            }
+                        }
+                        continue;
+                    }
                     if front == hwnd {
                         // in front once: the activation observer above takes over
                         return;
@@ -279,6 +317,7 @@ impl LookWindow {
             title,
             pinned: false,
             topmost,
+            search_owner,
             overlay_titlebar: false,
             chrome_shown: false,
             more_open: false,

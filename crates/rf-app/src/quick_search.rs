@@ -1355,6 +1355,7 @@ struct DragPress {
 }
 
 pub struct QuickSearch {
+    hwnd: isize,
     input: Entity<InputState>,
     images: Entity<ImageCache>,
     items: Vec<Item>,
@@ -1436,6 +1437,7 @@ impl QuickSearch {
         let glass = glassy.then(|| crate::glass_watch::PopupGlass::start_panel(crate::look::window::hwnd_of(window), Palette::for_window(window).dark));
         let glass_watch = glass.is_some().then(|| crate::glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         let mut this = Self {
+            hwnd: crate::look::window::hwnd_of(window),
             input,
             images,
             items: Vec::new(),
@@ -1545,8 +1547,7 @@ impl QuickSearch {
                 cx.defer(move |cx| crate::workspace::route_ipc(msg, cx));
             }
             (Target::Path { path, .. }, How::Preview) => {
-                rf_win::look::win::allow_any_foreground();
-                crate::look::ipc::send(crate::look::ipc::Msg::Show(path.clone(), crate::look::ShowOpts::default()), true);
+                crate::look::ipc::send(crate::look::ipc::Msg::SearchPreview(path.clone(), self.hwnd), true);
             }
             (Target::Path { path, dir: true }, How::Open) => {
                 // a folder opens in rustyfiles

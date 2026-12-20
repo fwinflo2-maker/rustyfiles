@@ -65,6 +65,17 @@ pub fn relocate(old: Rect, new_size: (f32, f32), work: Rect) -> Rect {
     clamp(r, work)
 }
 
+/// Match the search panel's width. A long list can reach the taskbar, so let the
+/// preview cover its lower rows before shrinking it to an unreadable strip.
+pub fn below_search(search: Rect, work: Rect) -> Rect {
+    const GAP: f32 = 8.;
+    let bottom = work.y + work.h - GAP;
+    let y = search.y + search.h + GAP;
+    let h = (bottom - y).min(work.h * 0.48).max((work.h * 0.30).clamp(180., 280.)).min(work.h);
+    let w = search.w.max(320.).min(work.w);
+    clamp(Rect { x: search.x + (search.w - w) / 2., y: y.min(bottom - h), w, h }, work)
+}
+
 fn clamp(mut r: Rect, work: Rect) -> Rect {
     r.x = r.x.min(work.x + work.w - r.w).max(work.x);
     r.y = r.y.min(work.y + work.h - r.h).max(work.y);
@@ -89,6 +100,21 @@ mod tests {
     }
 
     #[test] fn fits_to_80_percent() { assert_eq!(fit((3840., 2160.), rect(0.,0.,1920.,1040.), 0.8), (1479.1, 832.0)); }
+    #[test]
+    fn search_preview_sits_below_the_list_on_its_own_monitor() {
+        let work = rect(-1600., 40., 1600., 1000.);
+        let r = below_search(rect(-1140., 260., 680., 260.), work);
+        assert_eq!(r, rect(-1140., 528., 680., 480.));
+    }
+
+    #[test]
+    fn a_full_list_still_leaves_a_readable_preview_above_the_taskbar() {
+        let r = below_search(rect(172., 158., 680., 538.), rect(0., 0., 1024., 720.));
+        assert!(r.y > 300. && r.y + r.h <= 720. && r.h >= 180.);
+        let narrow = below_search(rect(-40., 80., 680., 100.), rect(0., 0., 600., 500.));
+        assert_eq!((narrow.x, narrow.w), (0., 600.));
+    }
+
     #[test] fn small_stays_small() { assert_eq!(fit((400., 300.), rect(0.,0.,1920.,1040.), 0.8), (400., 300.)); }
     #[test] fn centered_first() { assert_eq!(first_rect((800., 600.), rect(0.,0.,1920.,1040.)), rect(560., 220., 800., 600.)); }
     #[test] fn keeps_center() { assert_eq!(relocate(rect(500.,200.,800.,600.), (400.,300.), rect(0.,0.,1920.,1040.)), rect(700.,350.,400.,300.)); }

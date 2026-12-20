@@ -61,6 +61,12 @@ fn native(path: PathBuf) -> PathBuf {
     if cfg!(windows) { PathBuf::from(path.to_string_lossy().replace('/', "\\")) } else { path }
 }
 
+fn search_rect([x, y, right, bottom]: [i32; 4], work: Rect) -> (Rect, f32) {
+    let scale = rf_win::window::scale_at_screen((x + right) / 2, (y + bottom) / 2);
+    let panel = rect([x as f32, y as f32, (right - x) as f32, (bottom - y) as f32].map(|n| n / scale));
+    (geometry::below_search(panel, work), scale)
+}
+
 impl LookManager {
     fn global(cx: &mut App) -> &mut LookManager {
         cx.default_global::<LookManager>()
@@ -108,6 +114,31 @@ impl LookManager {
         rf_win::look::hook::set_own_windows(hwnds);
     }
 
+    fn show_search(path: PathBuf, owner: isize, cx: &mut App) {
+        if !rf_win::window::exists(owner) {
+            return;
+        }
+        trace::start();
+        let path = native(path);
+        // Only reuse a preview attached to this search. Pinned previews are
+        // tracked separately and stay where the user put them.
+        if let Some(same) = Self::with_active(cx, |v, w, cx| {
+            if v.search_owner == Some(owner) {
+                v.set_path(path.clone(), w, cx);
+                rf_win::look::win::set_topmost(v.hwnd, true);
+                true
+            } else {
+                false
+            }
+        }) {
+            if same {
+                return;
+            }
+            Self::close(cx);
+        }
+        Self::open(path, ShowOpts::default(), None, Some(owner), cx);
+    }
+
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
         trace::start();
         let path = native(path);
@@ -126,16 +157,16 @@ impl LookManager {
         {
             return;
         }
-        Self::open(path, opts, None, cx);
+        Self::open(path, opts, None, None, cx);
         if opts.pin {
             Self::pin_current(cx);
         }
     }
 
     /// `other`: a second file, compared with `path` (see [`LookManager::compare`]).
-    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, cx: &mut App) {
+    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, search: Option<isize>, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
-        let work = rect(rf_win::look::win::work_area_at_cursor());
+        let work = rect(search.map_or_else(rf_win::look::win::work_area_at_cursor, rf_win::look::win::work_area_of));
         // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
         let slow = other.is_none() && rf_win::drives::slow_to_read(&path);
         let (viewer, prepared): (Box<dyn viewer::Viewer>, _) = match &other {
@@ -144,7 +175,12 @@ impl LookManager {
             None => window::prepare_viewer(&path, cx),
         };
         let size = geometry::fit(prepared.preferred, work, prepared.fit_ratio);
-        let r = geometry::first_rect(size, work);
+        let r = if let Some(owner) = search {
+            let Some((bounds, _)) = rf_win::window::rect(owner) else { return };
+            search_rect(bounds, work).0
+        } else {
+            geometry::first_rect(size, work)
+        };
         let topmost = opts.topmost || s.look_topmost;
         // imlecin monitörü: GPUI koordinatları o monitörün ölçeğiyle çevirsin (çok monitörlü, farklı DPI)
         let display_id = cx
@@ -160,7 +196,7 @@ impl LookManager {
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui_kit::size(px(r.w), px(r.h)) })),
             window_min_size: Some(gpui_kit::size(px(320.), px(180.))),
             window_background: backdrop(&s),
-            focus: s.look_focus_on_open,
+            focus: search.is_none() && s.look_focus_on_open,
             ..TitleBar::window_options()
         };
         // (a name of its own on Linux: the compositor's rules can float the preview instead of tiling it beside the list, issue 2)
@@ -170,11 +206,11 @@ impl LookManager {
         match cx.open_window_sync(options, move |window, cx| {
             let hwnd = window::hwnd_of(window);
             rf_win::look::win::set_show_in_taskbar(hwnd, show_in_taskbar);
-            if topmost {
+            if topmost || search.is_some() {
                 rf_win::look::win::set_topmost(hwnd, true);
             }
             cx.new(|cx| {
-                let mut w = LookWindow::new(path, topmost, viewer, prepared, window, cx);
+                let mut w = LookWindow::new(path, topmost, search, viewer, prepared, window, cx);
                 w.other = other;
                 w
             })
@@ -184,7 +220,7 @@ impl LookManager {
                 // the list (issues 1197 and 3030). With focus on open Windows can still refuse the foreground to this process
                 // and leave the preview behind the main window. Raised at once and again after the first frame since a covered
                 // window may not draw that frame until it is seen.
-                if !topmost {
+                if search.is_none() && !topmost {
                     let _ = h.update(cx, |v, window, _| {
                         let hwnd = v.hwnd;
                         rf_win::look::win::raise_without_focus(hwnd);
@@ -194,7 +230,7 @@ impl LookManager {
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
                 if slow {
-                    let _ = h.update(cx, |v, window, cx| v.load_in_background(true, window, cx));
+                    let _ = h.update(cx, |v, window, cx| v.load_in_background(search.is_none(), window, cx));
                 }
             }
             Err(e) => log::error!("look window: {e:#}"),
@@ -216,7 +252,7 @@ impl LookManager {
         {
             return;
         }
-        Self::open(left, ShowOpts::default(), Some(right), cx);
+        Self::open(left, ShowOpts::default(), Some(right), None, cx);
     }
 
     pub fn close(cx: &mut App) {

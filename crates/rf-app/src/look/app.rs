@@ -129,6 +129,7 @@ fn sync_tray(cx: &App) {
 fn handle(msg: Msg, cx: &mut App) {
     match msg {
         Msg::Show(p, o) => LookManager::show(p, o, cx),
+        Msg::SearchPreview(p, owner) => LookManager::show_search(p, owner, cx),
         Msg::Toggle(p) => {
             if LookManager::is_visible(cx) {
                 LookManager::close(cx);
