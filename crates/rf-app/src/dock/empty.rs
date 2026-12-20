@@ -59,11 +59,11 @@ pub fn right_controls(clock_width: f32, tray: Option<TrayShape>, tray_extra: f32
     if let Some(t) = tray {
         for j in 0..t.visible {
             // (one or two rows: `ts::cell_box`, in a block `ts::strip_h()` high centred in the island)
-            let [bx, by, bw, bh] = ts::cell_box(j);
+            let [bx, by, bw, bh] = ts::cell_box(j, t.chevron);
             out.push([x + bx, y(ts::strip_h()) + by, bw, bh]);
         }
         if t.chevron {
-            out.push([x + ts::chevron_x(t.visible), y(ts::CELL), ts::CHEVRON_W, ts::CELL]);
+            out.push([x, y(ts::CELL), ts::CHEVRON_W, ts::CELL]);
         }
         x += tray_extra;
     }
@@ -237,11 +237,11 @@ mod tests {
         assert_eq!(c.len(), 3 + 1 + 4);
         let w = plan::right_width(&lines) + extra;
         for j in 0..3 {
-            assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (8.0 + j as f32 * ts::CELL + 12.0, 24.0)), "cell {j}");
+            assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (8.0 + ts::CHEVRON_W + j as f32 * ts::CELL_W + 15.0, 24.0)), "cell {j}");
         }
-        assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (8.0 + 3.0 * ts::CELL + 12.0, 24.0)), "the chevron");
+        assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (8.0 + 12.0, 24.0)), "the chevron");
         // the thin separator after the strip and its gaps are glass
-        assert!(side_is_empty(w, SIDE_HEIGHT, &c, (8.0 + 3.0 * ts::CELL + ts::CHEVRON_W + 2.0, 24.0)));
+        assert!(side_is_empty(w, SIDE_HEIGHT, &c, (8.0 + 3.0 * ts::CELL_W + ts::CHEVRON_W + 2.0, 24.0)));
         // the first symbol starts after the strip, its separator and gaps; the bell still ends where the content does
         assert_eq!(c[4][0], 8.0 + extra);
         let bell = c.last().unwrap();

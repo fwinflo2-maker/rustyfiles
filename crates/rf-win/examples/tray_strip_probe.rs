@@ -45,10 +45,10 @@ fn main() {
     let [ml, mt, ..] = placements.right.margins();
     println!("-- client coordinates of the right island's window (device px, origin at the window's top left)");
     for j in 0..lay.visible.len() {
-        let c = ts::cell_rect(glass, scale, j);
+        let c = ts::cell_rect(glass, scale, j, lay.chevron);
         println!("cell {j}: x {}..{}  y {}..{}  (centre {}, {})", c.left - window.left, c.right - window.left, c.top - window.top, c.bottom - window.top, (c.left + c.right) / 2 - window.left, (c.top + c.bottom) / 2 - window.top);
     }
-    let ch = ts::chevron_rect(glass, scale, lay.visible.len());
+    let ch = ts::chevron_rect(glass, scale);
     println!("chevron: x {}..{}  y {}..{}  (centre {}, {})", ch.left - window.left, ch.right - window.left, ch.top - window.top, ch.bottom - window.top, (ch.left + ch.right) / 2 - window.left, (ch.top + ch.bottom) / 2 - window.top);
     println!("(the window's margin to the glass is {ml} px left, {mt} px top)");
 
@@ -63,7 +63,7 @@ fn main() {
 
     // a tip over the first cell
     if !lay.visible.is_empty() {
-        let c = ts::cell_rect(glass, scale, 0);
+        let c = ts::cell_rect(glass, scale, 0, lay.chevron);
         // (the dock measures the text in the tip's font; this probe has no font, so it takes a one-line text of 120 px)
         let size = tip::size(120.0, 1);
         let r = tip::rect((c.left + c.right) / 2, c.top, c.bottom, size, scale, work);

@@ -3,8 +3,8 @@
 //! lands, which click a pointer or a key means, and how the keyboard walks the strip and the panel. All of it pure and tested; the one
 //! call into Windows at the end only asks for the foreground.
 //!
-//! THE STRIP is a row of cells, [`CELL`] logical px wide (the 16 px picture centred in it), at the left end of the right island's
-//! content, then a chevron cell, then a thin separator, then the island's own symbols. As many cells as fit [`strip_limit`], the rest
+//! THE STRIP starts with the optional overflow chevron, then the app icons, a separator and the status symbols.
+//! As many cells as fit [`strip_limit`], the rest
 //! (and the icons the user hid) are in the overflow panel the chevron opens. The island is anchored at the right edge of the screen,
 //! so it grows to the LEFT by [`Layout::extra_width`] and everything that was there stays where it was.
 //!
@@ -18,8 +18,9 @@ use super::tray_order::Dest;
 
 /// The picture, logical px (at 100 %).
 pub const ICON: f32 = 16.0;
-/// A cell of the strip: the picture and room around it. The cell's HEIGHT always; its width unless the tray is compact.
+/// Cell height and regular width, in logical units.
 pub const CELL: f32 = 24.0;
+pub const CELL_W: f32 = 30.0;
 /// A cell's width in the compact tray: the 16 px picture and one px on each side (issue 34, with a picture of Windows' tray under a
 /// mod that sets "Tray icon width: 18": "Been using these mod and it makes tray compact").
 pub const CELL_COMPACT: f32 = 18.0;
@@ -30,7 +31,7 @@ static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 
 /// A cell's width for the setting.
 pub const fn cell_width_for(compact: bool) -> f32 {
-    if compact { CELL_COMPACT } else { CELL }
+    if compact { CELL_COMPACT } else { CELL_W }
 }
 
 /// Sets the compact tray on or off. True when that changed something (the strip has to be laid out again).
@@ -89,28 +90,29 @@ pub fn cell_box_for(j: usize, rows: usize, cell_w: f32) -> [f32; 4] {
 }
 
 /// Cell `j`'s box now.
-pub fn cell_box(j: usize) -> [f32; 4] {
-    cell_box_for(j, rows(), cell_w())
+pub fn cell_box(j: usize, chevron: bool) -> [f32; 4] {
+    let mut b = cell_box_for(j, rows(), cell_w());
+    if chevron { b[0] += CHEVRON_W; }
+    b
 }
 
-/// Where the chevron stands in the block (logical px from its left) after `visible` cells.
-pub fn chevron_x(visible: usize) -> f32 {
-    cols_for(visible, rows()) as f32 * cell_w()
-}
 /// The chevron's cell.
 pub const CHEVRON_W: f32 = 24.0;
 /// The most room the strip block (cells and chevron) may take, logical px.
 pub const MAX_STRIP_W: f32 = 240.0;
+/// Allow the original nine normal cells only where the wider strip has room.
+const WIDE_STRIP_W: f32 = CHEVRON_W + 9.0 * CELL_W;
 /// The island's padding before its first item (the same number as `rf-app`'s `plan::SIDE_PAD`; a test there keeps them equal).
 pub const SIDE_PAD: f32 = 8.0;
 /// Space on each side of the thin separator after the strip.
 pub const SEP_GAP: f32 = 8.0;
 pub const SEP_W: f32 = 1.0;
 
-/// How wide the strip block may be on a screen `work_width` logical px wide: a quarter of the screen, at most [`MAX_STRIP_W`], at
-/// least the chevron.
+/// Preserve the original budget on narrow screens and for compact cells.
+/// Larger screens can spend up to one sixth of their width to keep nine apps.
 pub fn strip_limit(work_width: f32) -> f32 {
-    MAX_STRIP_W.min(work_width * 0.25).max(CHEVRON_W)
+    let extra_room = if cell_w() == CELL_W { (work_width / 6.0).min(WIDE_STRIP_W) } else { 0.0 };
+    MAX_STRIP_W.max(extra_room).min(work_width * 0.25).max(CHEVRON_W)
 }
 
 /// The limit that caps nothing: every icon of the strip stands in it (the "Show all tray icons" switch, `TrayState::all_icons`). The
@@ -172,19 +174,20 @@ pub fn layout(all: &[usize], hidden: &[bool], limit: f32) -> Layout {
 // ---------------------------------------------------------------- where things are on the screen
 
 /// Cell `j` of the strip, device px, screen coordinates, in an island whose visible glass is `glass`: centred in the glass's height.
-pub fn cell_rect(glass: Rect, scale: f32, j: usize) -> Rect {
-    // (each cell rounded on its own and added up, as the strip always was)
-    let r = rows();
-    let (w, h) = (px(cell_w(), scale), px(cell_height_for(r), scale));
-    let block_top = glass.top + (glass.height() - r as i32 * h) / 2;
-    Rect::from_xywh(glass.left + px(SIDE_PAD, scale) + (j / r) as i32 * w, block_top + (j % r) as i32 * h, w, h)
+pub fn cell_rect(glass: Rect, scale: f32, j: usize, chevron: bool) -> Rect {
+    let [x, y, w, h] = cell_box(j, chevron);
+    let top = glass.top + (glass.height() - px(strip_h(), scale)) / 2;
+    let left = glass.left + px(SIDE_PAD + x, scale);
+    let right = glass.left + px(SIDE_PAD + x + w, scale);
+    Rect::from_xywh(left, top + px(y, scale), right - left, px(h, scale))
 }
 
-/// The chevron's cell when `visible` cells stand before it: one ordinary cell high, centred in the island.
-pub fn chevron_rect(glass: Rect, scale: f32, visible: usize) -> Rect {
+/// First control on the strip when there are hidden icons.
+pub fn chevron_rect(glass: Rect, scale: f32) -> Rect {
     let h = px(CELL, scale);
-    let left = glass.left + px(SIDE_PAD, scale) + cols_for(visible, rows()) as i32 * px(cell_w(), scale);
-    Rect::from_xywh(left, glass.top + (glass.height() - h) / 2, px(CHEVRON_W, scale), h)
+    let left = glass.left + px(SIDE_PAD, scale);
+    let right = glass.left + px(SIDE_PAD + CHEVRON_W, scale);
+    Rect::from_xywh(left, glass.top + (glass.height() - h) / 2, right - left, h)
 }
 
 /// Where a dragged icon would land.
@@ -226,26 +229,23 @@ pub fn drop_target(g: &Geometry, cursor: (i32, i32)) -> DropTarget {
     if y < g.glass.top || y >= g.glass.bottom {
         return DropTarget::Nowhere;
     }
-    let cell = px(cell_w(), g.scale).max(1);
-    let origin = g.glass.left + px(SIDE_PAD, g.scale);
-    let rows = rows();
-    let end = origin + cols_for(g.visible, rows) as i32 * cell;
-    if x >= g.glass.left && x < end {
-        let raw = if rows == 1 {
-            ((x - origin) as f32 / cell as f32 + 0.5).floor().max(0.0) as usize
-        } else {
-            // two rows: the cell under the pointer (its column, and the upper or lower half of the block), before it or after it by
-            // the nearer side
-            let block_top = g.glass.top + (g.glass.height() - px(strip_h(), g.scale)) / 2;
-            let col = ((x - origin).max(0) / cell) as usize;
-            let row = usize::from(y >= block_top + px(CELL_H2, g.scale));
-            let after = (x - origin).max(0) % cell > cell / 2;
-            col * rows + row + usize::from(after)
-        };
-        return DropTarget::Strip(raw.min(g.visible));
-    }
-    if g.chevron && x >= end && x < end + px(CHEVRON_W, g.scale) {
+    let chevron = chevron_rect(g.glass, g.scale);
+    if g.chevron && x >= chevron.left && x < chevron.right {
         return DropTarget::Chevron;
+    }
+    if x >= g.glass.left && x < chevron.left {
+        return DropTarget::Strip(0);
+    }
+    // Use the same rounded edges as the reported screen rectangles at fractional DPI.
+    let r = rows();
+    for col in 0..cols_for(g.visible, r) {
+        let first = col * r;
+        let cell = cell_rect(g.glass, g.scale, first, g.chevron);
+        if x >= cell.left && x < cell.right {
+            let row = usize::from(r == 2 && y >= cell.bottom);
+            let after = usize::from(2 * (x - cell.left) >= cell.width());
+            return DropTarget::Strip((first + row + after).min(g.visible));
+        }
     }
     if x >= g.glass.left && x < g.glass.right {
         return DropTarget::Island;
@@ -321,15 +321,15 @@ pub fn picture_size(wanted: f32, own_px: u32, scale: f32) -> f32 {
 mod picture_size_tests {
     use super::{ClickKind, PointerButton, asks_for_menu, keeps_panel_open, picture_size, pointer_click};
 
-    /// The compact tray: 18 px a cell instead of 24, the picture (16) still inside it. (The switch itself is one value for the whole
+    /// The compact tray: 18 px a cell instead of 30, the picture (16) still inside it. (The switch itself is one value for the whole
     /// process and is not flipped here: other tests of this file lay strips out at the same time.)
     #[test]
     fn a_compact_cell_is_narrower_and_still_holds_the_picture() {
-        assert_eq!((super::cell_width_for(false), super::cell_width_for(true)), (super::CELL, super::CELL_COMPACT));
+        assert_eq!((super::cell_width_for(false), super::cell_width_for(true)), (super::CELL_W, super::CELL_COMPACT));
         assert!(super::CELL_COMPACT >= super::ICON + 2.0 && super::CELL_COMPACT < super::CELL);
-        // (what the same room holds: a third more icons)
+        // (what the same room holds: more icons in compact mode)
         let room = 240.0 - super::CHEVRON_W;
-        assert_eq!(((room / super::CELL) as usize, (room / super::CELL_COMPACT) as usize), (9, 12));
+        assert_eq!(((room / super::CELL_W) as usize, (room / super::CELL_COMPACT) as usize), (7, 12));
     }
 
     #[test]
@@ -762,7 +762,7 @@ pub fn nav_key(key: &str, shift: bool, ctrl: bool, alt: bool) -> Option<NavKey> 
     })
 }
 
-/// What a key does in the strip. The cursor walks the `visible` cells and then the chevron (if there is one).
+/// What a key does in the strip. The leading chevron keeps its stable stop ID after the app IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StripOutcome {
     Stay,
@@ -788,13 +788,13 @@ pub fn strip_nav(key: NavKey, cursor: usize, visible: usize, chevron: bool) -> S
     }
     let cursor = cursor.min(n - 1);
     let on_icon = cursor < visible;
+    let pos = if chevron { (cursor + 1) % n } else { cursor };
+    let moved = |p: usize| StripOutcome::Moved(if chevron { (p + n - 1) % n } else { p });
     match key {
-        NavKey::Left if cursor > 0 => StripOutcome::Moved(cursor - 1),
-        NavKey::Right if cursor + 1 < n => StripOutcome::Moved(cursor + 1),
-        NavKey::Home if cursor > 0 => StripOutcome::Moved(0),
-        NavKey::End if cursor + 1 < n => StripOutcome::Moved(n - 1),
-        NavKey::Tab if cursor + 1 < n => StripOutcome::Moved(cursor + 1),
-        NavKey::ShiftTab if cursor > 0 => StripOutcome::Moved(cursor - 1),
+        NavKey::Left | NavKey::ShiftTab if pos > 0 => moved(pos - 1),
+        NavKey::Right | NavKey::Tab if pos + 1 < n => moved(pos + 1),
+        NavKey::Home if pos > 0 => moved(0),
+        NavKey::End if pos + 1 < n => moved(n - 1),
         NavKey::Tab | NavKey::ShiftTab | NavKey::Escape => StripOutcome::Leave,
         NavKey::Activate if on_icon => StripOutcome::Click(ClickKind::KeySelect, cursor),
         NavKey::Menu if on_icon => StripOutcome::Click(ClickKind::KeyContext, cursor),
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn no_icons_no_strip() {
-        let l = layout(&[], &[], 240.0);
+        let l = layout(&[], &[], WIDE_STRIP_W);
         assert_eq!(l, Layout::default());
         assert_eq!(l.extra_width(), 0.0);
         assert_eq!(l.block_width(), 0.0);
@@ -909,24 +909,24 @@ mod tests {
 
     #[test]
     fn a_few_icons_all_fit_and_nothing_waits_behind_a_chevron() {
-        let l = layout(&ids(3), &[false; 3], 240.0);
+        let l = layout(&ids(3), &[false; 3], WIDE_STRIP_W);
         assert_eq!(l.visible, vec![0, 1, 2]);
         assert!(l.overflow.is_empty());
         assert!(!l.chevron, "the panel holds nothing: there is no chevron");
-        assert_eq!(l.block_width(), 3.0 * 24.0);
-        assert_eq!(l.extra_width(), 72.0 + 8.0 + 1.0 + 8.0);
+        assert_eq!(l.block_width(), 3.0 * CELL_W);
+        assert_eq!(l.extra_width(), 3.0 * CELL_W + 8.0 + 1.0 + 8.0);
     }
 
     #[test]
     fn what_does_not_fit_goes_to_the_overflow_from_the_end() {
-        // 240 px: the chevron and nine cells
-        let l = layout(&ids(12), &[false; 12], 240.0);
+        // 294 px: the chevron and nine cells
+        let l = layout(&ids(12), &[false; 12], WIDE_STRIP_W);
         assert_eq!(l.visible, (0..9).collect::<Vec<_>>());
         assert_eq!(l.overflow, vec![9, 10, 11]);
-        assert!(l.block_width() <= 240.0);
+        assert!(l.block_width() <= WIDE_STRIP_W);
         // exactly nine fit; ten is one over
-        assert_eq!(layout(&ids(9), &[false; 9], 240.0).overflow, Vec::<usize>::new());
-        assert_eq!(layout(&ids(10), &[false; 10], 240.0).overflow, vec![9]);
+        assert_eq!(layout(&ids(9), &[false; 9], WIDE_STRIP_W).overflow, Vec::<usize>::new());
+        assert_eq!(layout(&ids(10), &[false; 10], WIDE_STRIP_W).overflow, vec![9]);
     }
 
     #[test]
@@ -936,7 +936,7 @@ mod tests {
         hidden[3] = true;
         // the user's order: 4 3 2 1 0
         let all = vec![4, 3, 2, 1, 0];
-        let l = layout(&all, &hidden, 240.0);
+        let l = layout(&all, &hidden, WIDE_STRIP_W);
         assert_eq!(l.visible, vec![4, 2, 0]);
         assert_eq!(l.overflow, vec![3, 1]);
     }
@@ -945,7 +945,7 @@ mod tests {
     fn hidden_and_too_many_together() {
         let mut hidden = vec![false; 14];
         hidden[0] = true;
-        let l = layout(&ids(14), &hidden, 240.0);
+        let l = layout(&ids(14), &hidden, WIDE_STRIP_W);
         assert_eq!(l.visible, (1..10).collect::<Vec<_>>());
         assert_eq!(l.overflow, vec![0, 10, 11, 12, 13], "in the user's order, hidden and cut alike");
     }
@@ -963,24 +963,27 @@ mod tests {
 
     #[test]
     fn the_limit_is_a_quarter_of_the_screen_but_never_more_than_the_cap() {
-        assert_eq!(strip_limit(2560.0), MAX_STRIP_W);
-        assert_eq!(strip_limit(1280.0), 240.0);
+        assert_eq!(strip_limit(2560.0), WIDE_STRIP_W);
+        assert_eq!(strip_limit(1920.0), WIDE_STRIP_W);
+        assert_eq!(strip_limit(1366.0), MAX_STRIP_W);
+        assert_eq!(capacity(strip_limit(1366.0)), 7);
+        assert_eq!(strip_limit(1280.0), MAX_STRIP_W);
         assert_eq!(strip_limit(800.0), 200.0);
         assert_eq!(strip_limit(40.0), CHEVRON_W, "never below the chevron");
     }
 
     #[test]
     fn the_uncapped_limit_holds_every_icon_and_nothing_goes_to_the_overflow() {
-        // the cap of a 2560 px screen is 240 px: nine cells, and a tenth overflows
-        assert_eq!(capacity(MAX_STRIP_W), 9);
-        assert_eq!(layout(&ids(12), &[false; 12], MAX_STRIP_W).overflow, vec![9, 10, 11]);
+        // the cap of a 2560 px screen is 294 px: nine cells, and a tenth overflows
+        assert_eq!(capacity(WIDE_STRIP_W), 9);
+        assert_eq!(layout(&ids(12), &[false; 12], WIDE_STRIP_W).overflow, vec![9, 10, 11]);
         // uncapped: all twelve stand, and with none hidden there is no chevron: nothing waits behind it
         let l = layout(&ids(12), &[false; 12], UNCAPPED);
         assert_eq!(l.visible, ids(12));
         assert!(l.overflow.is_empty());
         assert!(!l.chevron);
-        assert_eq!(l.block_width(), 12.0 * CELL);
-        assert_eq!(l.extra_width(), 12.0 * CELL + 2.0 * SEP_GAP + SEP_W);
+        assert_eq!(l.block_width(), 12.0 * CELL_W);
+        assert_eq!(l.extra_width(), 12.0 * CELL_W + 2.0 * SEP_GAP + SEP_W);
         // a hidden icon is still in the panel, and the chevron comes back for it
         let mut hidden = vec![false; 12];
         hidden[3] = true;
@@ -1001,15 +1004,15 @@ mod tests {
 
     #[test]
     fn cells_stand_after_the_islands_padding_centred_in_its_height() {
-        let r = cell_rect(glass(), 1.0, 0);
-        assert_eq!(r, Rect::new(2156, 1346, 2180, 1370));
-        assert_eq!(cell_rect(glass(), 1.0, 3).left, 2156 + 72);
-        let c = chevron_rect(glass(), 1.0, 3);
-        assert_eq!((c.left, c.width(), c.height()), (2156 + 72, 24, 24));
-        // 150 %: 36 px cells, 12 px padding
+        let r = cell_rect(glass(), 1.0, 0, false);
+        assert_eq!(r, Rect::new(2156, 1346, 2186, 1370));
+        assert_eq!(cell_rect(glass(), 1.0, 3, false).left, 2156 + 90);
+        let c = chevron_rect(glass(), 1.0);
+        assert_eq!((c.left, c.width(), c.height()), (2156, 24, 24));
+        assert_eq!(cell_rect(glass(), 1.0, 0, true).left, c.right);
         let g = Rect::new(3000, 2000, 3600, 2072);
-        let r = cell_rect(g, 1.5, 2);
-        assert_eq!((r.left, r.top, r.width()), (3000 + 12 + 72, 2000 + 18, 36));
+        let r = cell_rect(g, 1.5, 2, true);
+        assert_eq!((r.left, r.top, r.width()), (3000 + 12 + 36 + 90, 2000 + 18, 45));
     }
 
     fn geometry(visible: usize, overflow: Option<Rect>) -> Geometry {
@@ -1019,12 +1022,12 @@ mod tests {
     #[test]
     fn a_drop_in_the_strip_goes_to_the_nearer_gap() {
         let g = geometry(4, None);
-        let origin = 2156;
+        let origin = 2156 + 24;
         assert_eq!(drop_target(&g, (origin, 1350)), DropTarget::Strip(0));
-        assert_eq!(drop_target(&g, (origin + 11, 1350)), DropTarget::Strip(0), "left half of the first cell");
-        assert_eq!(drop_target(&g, (origin + 12, 1350)), DropTarget::Strip(1), "right half of the first cell");
-        assert_eq!(drop_target(&g, (origin + 60, 1350)), DropTarget::Strip(3));
-        assert_eq!(drop_target(&g, (origin + 95, 1350)), DropTarget::Strip(4), "the right half of the last cell: the end");
+        assert_eq!(drop_target(&g, (origin + 14, 1350)), DropTarget::Strip(0), "left half of the first cell");
+        assert_eq!(drop_target(&g, (origin + 15, 1350)), DropTarget::Strip(1), "right half of the first cell");
+        assert_eq!(drop_target(&g, (origin + 75, 1350)), DropTarget::Strip(3));
+        assert_eq!(drop_target(&g, (origin + 119, 1350)), DropTarget::Strip(4), "the right half of the last cell: the end");
         // the island's own padding before the first cell is the first gap
         assert_eq!(drop_target(&g, (2150, 1350)), DropTarget::Strip(0));
     }
@@ -1032,10 +1035,10 @@ mod tests {
     #[test]
     fn the_chevron_and_the_rest_of_the_island_take_a_drop() {
         let g = geometry(4, None);
-        let end = 2156 + 96;
-        assert_eq!(drop_target(&g, (end, 1350)), DropTarget::Chevron);
-        assert_eq!(drop_target(&g, (end + 23, 1350)), DropTarget::Chevron);
-        assert_eq!(drop_target(&g, (end + 24, 1350)), DropTarget::Island, "the separator and the symbols");
+        let end = 2156 + 24 + 4 * 30;
+        assert_eq!(drop_target(&g, (2156, 1350)), DropTarget::Chevron);
+        assert_eq!(drop_target(&g, (2156 + 23, 1350)), DropTarget::Chevron);
+        assert_eq!(drop_target(&g, (end, 1350)), DropTarget::Island, "the separator and the symbols");
         assert_eq!(drop_target(&g, (end + 200, 1350)), DropTarget::Island);
         assert_eq!(drop_target(&g, (g.glass.right - 1, 1350)), DropTarget::Island, "the clock");
         assert_eq!(drop_target(&g, (g.glass.right, 1350)), DropTarget::Nowhere, "right of the island");
@@ -1049,7 +1052,7 @@ mod tests {
     #[test]
     fn with_no_chevron_the_place_after_the_strip_is_the_island() {
         let g = Geometry { chevron: false, ..geometry(2, None) };
-        assert_eq!(drop_target(&g, (2156 + 48, 1350)), DropTarget::Island);
+        assert_eq!(drop_target(&g, (2156 + 60, 1350)), DropTarget::Island);
     }
 
     #[test]
@@ -1059,7 +1062,7 @@ mod tests {
         assert_eq!(drop_target(&g, (2400, 1200)), DropTarget::Overflow);
         assert_eq!(drop_target(&g, (2299, 1200)), DropTarget::Nowhere);
         // the strip still works with the panel open
-        assert_eq!(drop_target(&g, (2160, 1350)), DropTarget::Strip(0));
+        assert_eq!(drop_target(&g, (2181, 1350)), DropTarget::Strip(0));
     }
 
     #[test]
@@ -1103,8 +1106,8 @@ mod tests {
 
     #[test]
     fn an_icon_let_go_on_the_end_gap_of_a_full_strip_becomes_its_last_cell() {
-        // 9 cells fit (240 px) and 9 are shown: the end gap is gap 9
-        let cap = capacity(MAX_STRIP_W);
+        // 9 cells fit (294 px) and 9 are shown: the end gap is gap 9
+        let cap = capacity(WIDE_STRIP_W);
         assert_eq!(cap, 9);
         let shown: Vec<usize> = (0..9).collect();
         // an icon from the overflow (10) let go there: place 8, the last cell, not place 9, which is past the shown ones
@@ -1359,21 +1362,21 @@ mod tests {
         // 3 cells and a chevron: stops 0..=3
         assert_eq!(stops(3, true), 4);
         assert_eq!(strip_nav(NavKey::Right, 0, 3, true), StripOutcome::Moved(1));
-        assert_eq!(strip_nav(NavKey::Right, 2, 3, true), StripOutcome::Moved(3), "onto the chevron");
-        assert_eq!(strip_nav(NavKey::Right, 3, 3, true), StripOutcome::Stay, "no wrap");
-        assert_eq!(strip_nav(NavKey::Left, 0, 3, true), StripOutcome::Stay);
-        assert_eq!(strip_nav(NavKey::Left, 3, 3, true), StripOutcome::Moved(2));
-        assert_eq!(strip_nav(NavKey::Home, 2, 3, true), StripOutcome::Moved(0));
-        assert_eq!(strip_nav(NavKey::End, 0, 3, true), StripOutcome::Moved(3));
-        assert_eq!(strip_nav(NavKey::Home, 0, 3, true), StripOutcome::Stay);
+        assert_eq!(strip_nav(NavKey::Right, 2, 3, true), StripOutcome::Stay);
+        assert_eq!(strip_nav(NavKey::Right, 3, 3, true), StripOutcome::Moved(0));
+        assert_eq!(strip_nav(NavKey::Left, 0, 3, true), StripOutcome::Moved(3));
+        assert_eq!(strip_nav(NavKey::Left, 3, 3, true), StripOutcome::Stay);
+        assert_eq!(strip_nav(NavKey::Home, 2, 3, true), StripOutcome::Moved(3));
+        assert_eq!(strip_nav(NavKey::End, 0, 3, true), StripOutcome::Moved(2));
+        assert_eq!(strip_nav(NavKey::Home, 0, 3, true), StripOutcome::Moved(3));
     }
 
     #[test]
     fn tab_walks_on_and_leaves_at_either_end() {
         assert_eq!(strip_nav(NavKey::Tab, 0, 3, true), StripOutcome::Moved(1));
-        assert_eq!(strip_nav(NavKey::Tab, 3, 3, true), StripOutcome::Leave);
+        assert_eq!(strip_nav(NavKey::Tab, 2, 3, true), StripOutcome::Leave);
         assert_eq!(strip_nav(NavKey::ShiftTab, 2, 3, true), StripOutcome::Moved(1));
-        assert_eq!(strip_nav(NavKey::ShiftTab, 0, 3, true), StripOutcome::Leave);
+        assert_eq!(strip_nav(NavKey::ShiftTab, 3, 3, true), StripOutcome::Leave);
         assert_eq!(strip_nav(NavKey::Escape, 1, 3, true), StripOutcome::Leave);
     }
 

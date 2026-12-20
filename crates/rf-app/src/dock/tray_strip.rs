@@ -528,8 +528,8 @@ fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
     match src {
-        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect(glass, unit, j))),
-        Source::Chevron => st.lay.chevron.then(|| axes(ts::chevron_rect(glass, unit, st.lay.visible.len()))),
+        Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect(glass, unit, j, st.lay.chevron))),
+        Source::Chevron => st.lay.chevron.then(|| axes(ts::chevron_rect(glass, unit))),
         Source::Overflow(k) => {
             // the overflow panel is a window of its own: its cells are in the monitor's scale, not the dock's size
             let scale = host::home_work(cx)?.0;
@@ -588,9 +588,9 @@ pub fn report_rects(cx: &App) {
     let glass = axes(glass);
     let mut rects: Vec<(IconKey, Rect)> = Vec::with_capacity(snap.icons.len());
     for (j, &i) in st.lay.visible.iter().enumerate() {
-        rects.push((snap.icons[i].key, axes(ts::cell_rect(glass, unit, j))));
+        rects.push((snap.icons[i].key, axes(ts::cell_rect(glass, unit, j, st.lay.chevron))));
     }
-    let chevron = axes(ts::chevron_rect(glass, unit, st.lay.visible.len()));
+    let chevron = axes(ts::chevron_rect(glass, unit));
     for (k, &i) in st.lay.overflow.iter().enumerate() {
         let r = if overflow_rect(cx).is_some() { source_rect(Source::Overflow(k), cx).unwrap_or(chevron) } else { chevron };
         rects.push((snap.icons[i].key, r));
@@ -614,17 +614,23 @@ fn with_alpha(mut c: Hsla, a: f32) -> Hsla {
     c
 }
 
+// The normal strip uses a uniform picture even for apps supplying 16 px bitmaps.
+// Compact cells, two rows and the overflow keep native-pixel snapping.
+fn strip_picture_size(width: f32, height: f32, k: f32) -> Option<f32> {
+    (width >= ts::CELL && height >= ts::CELL).then_some(20.0 * k)
+}
+
 /// An icon's picture at `size` logical px: its bitmap, or its first letter on a plain square until (or if) it has one.
 /// `shadow` is how opaque the shadow under the picture is (`icon_shadow::opacity`), `None` for none.
-fn picture_of(st: &TrayState, i: usize, size: f32, scale: f32, pal: Palette, shadow: Option<f32>) -> AnyElement {
+fn picture_of(st: &TrayState, i: usize, size: f32, native_scale: Option<f32>, pal: Palette, shadow: Option<f32>) -> AnyElement {
     let Some(icon) = st.icons().get(i) else { return div().size(px(size)).into_any_element() };
     if let Some((_, img, under)) = st.images.get(&icon.key) {
         // (at its own pixels when they are close to the place: sharp, not scaled to a blur; `ts::picture_size`)
         let own = img.size(0).width.0.max(0) as u32;
-        let side = px(ts::picture_size(size, own, scale));
-        let picture = gpui_kit::img(img.clone()).size(side);
+        let side = px(native_scale.map_or(size, |scale| ts::picture_size(size, own, scale)));
+        let picture = gpui_kit::img(img.clone()).size(side).when(native_scale.is_none(), |p| p.flex_shrink_0());
         return match under.clone().zip(shadow) {
-            Some((s, o)) => div().relative().size(side).child(super::icon_shadow::layer(s, o)).child(picture).into_any_element(),
+            Some((s, o)) => div().relative().size(side).when(native_scale.is_none(), |d| d.flex_shrink_0()).child(super::icon_shadow::layer(s, o)).child(picture).into_any_element(),
             None => picture.into_any_element(),
         };
     }
@@ -682,7 +688,9 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         let key = st.icons()[i].key;
         let hot = dragging.is_none() && st.hover == Some(Source::Strip(j));
         let on_cursor = st.kb.as_ref().is_some_and(|k| k.cursor == j);
-        let [bx, by, bw, bh] = ts::cell_box(j);
+        let [bx, by, bw, bh] = ts::cell_box(j, st.lay.chevron);
+        let fixed = strip_picture_size(bw, bh, k);
+        let native_scale = fixed.is_none().then(|| host::monitor_work(cx).map_or(1.0, |(s, _)| s));
         let cell = div()
             .id(("tray-cell", j))
             .absolute()
@@ -698,7 +706,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
             .when(hot, |d| d.bg(hover_bg))
             .when(pressed == Some(Source::Strip(j)), |d| d.bg(press_bg))
             .when(dragging == Some(key), |d| d.opacity(0.35))
-            .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
+            .child(picture_of(st, i, fixed.unwrap_or(ts::ICON * k), native_scale, pal, shadow));
         row = row.child(wire(cell, Source::Strip(j)));
     }
     // where a dragged icon would land
@@ -711,7 +719,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
     };
     if let Some(drop_at) = mark {
         // (at the cell it goes before; after the last cell, at that cell's right edge)
-        let [bx, by, bw, bh] = if drop_at < n { ts::cell_box(drop_at) } else { n.checked_sub(1).map(ts::cell_box).map_or([0.0, 0.0, 0.0, ts::CELL], |b| [b[0] + b[2], b[1], 0.0, b[3]]) };
+        let [bx, by, bw, bh] = if drop_at < n { ts::cell_box(drop_at, st.lay.chevron) } else { n.checked_sub(1).map(|j| ts::cell_box(j, st.lay.chevron)).map_or([ts::CHEVRON_W, 0.0, 0.0, ts::CELL], |b| [b[0] + b[2], b[1], 0.0, b[3]]) };
         let _ = bw;
         row = row.child(div().absolute().when(!vertical, |d| d.left(px(bx * k - 1.0)).top(px((by + 2.) * k)).w(px(2.)).h(px((bh - 4.) * k))).when(vertical, |d| d.top(px(bx * k - 1.0)).left(px((by + 2.) * k)).h(px(2.)).w(px((bh - 4.) * k))).rounded_full().bg(ring));
     }
@@ -722,8 +730,8 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         let chevron = div()
             .id("tray-chevron")
             .absolute()
-            .when(!vertical, |d| d.left(px(ts::chevron_x(n) * k)).top(px((ts::strip_h() - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
-            .when(vertical, |d| d.top(px(ts::chevron_x(n) * k)).left(px((ts::strip_h() - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
+            .when(!vertical, |d| d.left(px(0.0)).top(px((ts::strip_h() - ts::CELL) / 2.0 * k)).w(px(ts::CHEVRON_W * k)).h(px(ts::CELL * k)))
+            .when(vertical, |d| d.top(px(0.0)).left(px((ts::strip_h() - ts::CELL) / 2.0 * k)).h(px(ts::CHEVRON_W * k)).w(px(ts::CELL * k)))
             .flex()
             .items_center()
             .justify_center()
@@ -811,7 +819,7 @@ pub fn overflow_size(cx: &App) -> (f32, f32) {
 /// The picture of the overflow panel's cell `k`.
 pub fn overflow_picture(k: usize, size: f32, pal: Palette, cx: &App) -> AnyElement {
     match cx.try_global::<TrayState>().and_then(|st| st.lay.overflow.get(k).map(|&i| (st, i))) {
-        Some((st, i)) => picture_of(st, i, size, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, super::icon_shadow::opacity(pal, cx)),
+        Some((st, i)) => picture_of(st, i, size, Some(host::monitor_work(cx).map_or(1.0, |(s, _)| s)), pal, super::icon_shadow::opacity(pal, cx)),
         None => div().size(px(size)).into_any_element(),
     }
 }
@@ -1129,9 +1137,10 @@ pub fn focus_strip(cx: &mut App) -> bool {
     // (the island has a focus handle once it has drawn a strip; before that there are no keys to give it)
     let Some(focus) = right.read(cx).focus_handle() else { return false };
     let previous = rf_win::dock::foreground_root();
-    let first = st.key_at_stop(0);
+    let cursor = if st.lay.chevron { st.lay.visible.len() } else { 0 };
+    let first = st.key_at_stop(cursor);
     cx.update_global::<TrayState, _>(|s, _| {
-        s.kb = Some(Keyboard { cursor: 0, on: first, previous: if previous == hwnd { 0 } else { previous }, opened_at: Instant::now(), been_front: false });
+        s.kb = Some(Keyboard { cursor, on: first, previous: if previous == hwnd { 0 } else { previous }, opened_at: Instant::now(), been_front: false });
     });
     sync_tip_block(cx);
     // (taking the foreground sends the window messages that the toolkit answers by updating the app: from a task, not from here)
@@ -1259,6 +1268,15 @@ pub fn key_down(ev: &KeyDownEvent, cx: &mut App) -> bool {
 mod tests {
     // (not `super::*`: that would bring in the toolkit's own `test` attribute, which shadows the standard one)
     use super::{Arrangement, Arc, Dest, DropTarget, Drag, HashMap, IconKey, Instant, Keyboard, Layout, Mutex, Source, StableId, TrayOrder, TrayState, WeakEntity, rules, to_image, tray_source, ts};
+
+    #[test]
+    fn regular_strip_uses_uniform_icons_without_changing_tight_layouts() {
+        use super::strip_picture_size;
+        assert_eq!(strip_picture_size(ts::CELL, ts::CELL, 0.85), Some(17.0));
+        assert_eq!(strip_picture_size(ts::CELL, ts::CELL, 1.0), Some(20.0));
+        assert_eq!(strip_picture_size(ts::CELL_COMPACT, ts::CELL, 0.85), None);
+        assert_eq!(strip_picture_size(ts::CELL, ts::CELL_H2, 0.85), None);
+    }
 
     #[test]
     fn with_no_host_a_refresh_does_nothing_and_the_order_file_is_read_only_when_the_first_snapshot_comes() {
@@ -1404,13 +1422,13 @@ mod tests {
         assert!(st.lay.overflow.is_empty());
         assert!(!st.lay.chevron, "the panel holds nothing: there is no chevron");
         assert_eq!(st.images.len(), 6);
-        assert_eq!(st.lay.extra_width(), 6.0 * 24.0 + 17.0);
+        assert_eq!(st.lay.extra_width(), 6.0 * ts::CELL_W + 17.0);
     }
 
     #[test]
     fn on_a_narrow_screen_the_last_icons_go_to_the_overflow() {
-        // 480 px work area: a quarter is 120 px: the chevron and four cells
-        let st = loaded(480.0);
+        // 576 px work area: a quarter is 144 px: the chevron and four cells
+        let st = loaded(576.0);
         assert_eq!(st.lay.visible, vec![0, 1, 2, 3]);
         assert_eq!(st.lay.overflow, vec![4, 5]);
         // the screen grows again: they come back
@@ -1421,8 +1439,8 @@ mod tests {
 
     #[test]
     fn with_every_icon_shown_the_narrow_screen_holds_them_all_and_the_wide_one_too() {
-        // the same six icons on a 480 px screen (four cells at the cap): with the switch on all six stand, none waits in the panel
-        let mut st = loaded(480.0);
+        // the same six icons on a 576 px screen (four cells at the cap): with the switch on all six stand, none waits in the panel
+        let mut st = loaded(576.0);
         assert_eq!((st.lay.visible.len(), st.lay.overflow.len()), (4, 2), "as before: the cap holds four");
         st.all_icons = true;
         st.limit = st.limit_for(None);
@@ -1430,10 +1448,10 @@ mod tests {
         assert_eq!(st.lay.visible, vec![0, 1, 2, 3, 4, 5]);
         assert!(st.lay.overflow.is_empty());
         assert!(!st.lay.chevron, "nothing waits in the panel: there is no chevron");
-        assert_eq!(st.lay.extra_width(), 6.0 * 24.0 + 17.0, "the island grows by the whole strip");
+        assert_eq!(st.lay.extra_width(), 6.0 * ts::CELL_W + 17.0, "the island grows by the whole strip");
         // and the switch off again puts the last two back in the panel, on the same narrow screen
         st.all_icons = false;
-        st.limit = st.limit_for(Some(480.0));
+        st.limit = st.limit_for(Some(576.0));
         st.rearrange();
         assert_eq!(st.lay.visible, vec![0, 1, 2, 3]);
         assert_eq!(st.lay.overflow, vec![4, 5]);
@@ -1544,8 +1562,8 @@ mod tests {
 
     #[test]
     fn dropping_an_overflow_icon_on_the_end_gap_of_a_full_strip_shows_it() {
-        // 480 px work area: a quarter is 120 px, the chevron and four cells; icons 4 and 5 are in the overflow
-        let mut st = loaded(480.0);
+        // 576 px work area: a quarter is 144 px, the chevron and four cells; icons 4 and 5 are in the overflow
+        let mut st = loaded(576.0);
         let cap = ts::capacity(st.limit);
         assert_eq!((cap, st.lay.visible.len()), (4, 4));
         assert_eq!(st.lay.overflow, vec![4, 5]);
@@ -1555,7 +1573,7 @@ mod tests {
         assert_eq!(st.lay.visible.last(), Some(&4), "as its last cell");
         assert_eq!(st.lay.overflow.len(), 2, "the last icon of the strip made room by going to the overflow");
         // (before: the place past the shown icons, which un-hid it and left it in the overflow panel)
-        let mut st = loaded(480.0);
+        let mut st = loaded(576.0);
         let (dest, at) = ts::drop_move(&st.lay.visible, 4, true, DropTarget::Strip(4), usize::MAX).unwrap();
         let _ = st.move_icon(4, dest, at);
         assert!(!st.lay.visible.contains(&4));

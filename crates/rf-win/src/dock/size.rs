@@ -245,9 +245,9 @@ mod tests {
         let glass = Rect::new(1000, 900, 1300, 1000);
         for (size, factor) in SIZES {
             let u = unit(1.0, factor);
-            let cell = tray_strip::cell_rect(glass, u, 2);
-            assert_eq!(cell.width(), px(tray_strip::CELL, u), "{size:?}");
-            assert_eq!(cell.left, glass.left + px(tray_strip::SIDE_PAD, u) + 2 * px(tray_strip::CELL, u));
+            let cell = tray_strip::cell_rect(glass, u, 2, false);
+            assert!((cell.width() - px(tray_strip::CELL_W, u)).abs() <= 1, "{size:?}");
+            assert_eq!(cell.left, glass.left + px(tray_strip::SIDE_PAD + 2.0 * tray_strip::CELL_W, u));
             // centred in the glass's height
             assert_eq!(cell.top, glass.top + (glass.height() - cell.height()) / 2);
         }
