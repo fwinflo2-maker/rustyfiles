@@ -12916,7 +12916,7 @@ pub(crate) fn sanitize_textarea_newlines(state: &Entity<gpui_kit::component::inp
 /// pixels exactly, not rounded up to some step: an icon made 176 px wide and drawn into 168 (medium tiles at 175 %) has every one
 /// of its pixels spread over two of the screen's and is soft; made 168 px wide it is drawn pixel for pixel (issue 253, "this is
 /// a valid issue in 1.0.0", which rounded up to 16).
-fn picture_px(step: u32, visual: Pixels, scale: f32) -> u32 {
+pub(crate) fn picture_px(step: u32, visual: Pixels, scale: f32) -> u32 {
     step.max((f32::from(visual) * scale).ceil() as u32)
 }
 

@@ -7819,6 +7819,23 @@ impl Workspace {
                     .child(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary))
                     .child(crate::rtl::selection(&search, rems(0.875), crate::text_menu::input(&search).appearance(false).cleanable(true))),
             )
+            // the layout switcher (issue 2296): the table, or tiles a deleted photo can be told by
+            .children(
+                [
+                    ("rb-layout-details", L::List, "Ayrıntılar", crate::settings::BinLayout::Details),
+                    ("rb-layout-grid", L::LayoutGrid, "Izgara", crate::settings::BinLayout::Grid),
+                    ("rb-layout-photos", L::Images, "Fotoğraflar", crate::settings::BinLayout::Photos),
+                ]
+                .into_iter()
+                .map(|(id, icon, label, layout)| {
+                    cmd(id, icon, label, true)
+                        .when(st.layout == layout, |b| b.bg(p.pressed))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.active_tab().clone().update(cx, |v, cx| v.bin_view(cx)).update(cx, |v, cx| v.set_layout(layout, cx));
+                        }))
+                        .into_any_element()
+                }),
+            )
             .child(
                 cmd("rb-settings", L::Settings, "Geri Dönüşüm Kutusu ayarları", true)
                     .on_click(cx.listener(|this, _, window, cx| {

@@ -24,9 +24,11 @@ use rf_win::recycle::RecycleItem;
 
 use crate::actions::{CutItems, DeleteItems, DeletePermanently, InvertSelection, SelectAll};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
+use crate::folder_view::{GRID_SIZES, picture_px};
 use crate::image_cache::ImageCache;
 use crate::recycle_settings_view::{BinDialogEvent, BinSettingsDialog, Store};
 use crate::recycle_text;
+use crate::settings::BinLayout;
 use crate::theme::{self, Palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub(crate) struct BinBar {
     pub total: u64,
     /// What the last command did, and whether it is a problem.
     pub status: Option<(String, bool)>,
+    /// The layout the page is drawn in, for the bar's own switcher.
+    pub layout: BinLayout,
 }
 
 struct ResizeGhost;
@@ -84,6 +88,71 @@ struct Band {
     start: Point<Pixels>,
     cur: Point<Pixels>,
     base: HashSet<usize>,
+}
+
+/// A tile's width, height and picture side in the two tile layouts (issue 2296): Photos is the
+/// larger, for telling one deleted picture from the next; Grid keeps the name and date readable.
+fn tile_size(layout: BinLayout) -> (f32, f32, f32) {
+    match layout {
+        BinLayout::Photos => (188., 212., 160.),
+        _ => (132., 156., 96.),
+    }
+}
+
+const TILE_GAP: f32 = 8.;
+
+/// How many tiles a line holds at `width` (the list's own width, padding included).
+fn tiles_per_row(width: f32, layout: BinLayout) -> usize {
+    let (tile_w, _, _) = tile_size(layout);
+    let room = (width - 12. + TILE_GAP).max(tile_w + TILE_GAP);
+    ((room / (tile_w + TILE_GAP)).floor() as usize).max(1)
+}
+
+/// Where an arrow key takes the selection from position `pos` in the shown order: left and right
+/// step one tile (in Details they do nothing, as in a folder's table), up and down a whole line
+/// of tiles (one row in Details). `None` at the edge it would cross, so the selection stays.
+fn arrow_target(pos: usize, key: &str, per_row: usize, len: usize, layout: BinLayout) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let per_row = per_row.max(1);
+    let target = match (key, layout) {
+        ("left", BinLayout::Details) | ("right", BinLayout::Details) => return None,
+        ("left", _) => pos.checked_sub(1)?,
+        ("right", _) => pos + 1,
+        ("up", BinLayout::Details) => pos.checked_sub(1)?,
+        ("down", BinLayout::Details) => pos + 1,
+        ("up", _) => pos.checked_sub(per_row)?,
+        ("down", _) => pos + per_row,
+        _ => return None,
+    };
+    (target < len).then_some(target)
+}
+
+/// The selection a box drawn over the tiles makes: the base it adds to, and every shown item
+/// whose tile the box touches. Coordinates are the list's content ones with its padding already
+/// taken off, as the table's band counts them.
+fn grid_band(order: &[usize], base: &HashSet<usize>, x0: f32, y0: f32, x1: f32, y1: f32, per_row: usize, layout: BinLayout) -> HashSet<usize> {
+    let (tile_w, tile_h, _) = tile_size(layout);
+    let (pitch_x, pitch_y) = (tile_w + TILE_GAP, tile_h + TILE_GAP);
+    let (lo_x, hi_x) = (x0.min(x1), x0.max(x1));
+    let (lo_y, hi_y) = (y0.min(y1), y0.max(y1));
+    let mut sel = base.clone();
+    if hi_x < 0. || hi_y < 0. {
+        return sel;
+    }
+    let first_col = ((lo_x.max(0.) / pitch_x).floor() as usize).min(per_row.saturating_sub(1));
+    let last_col = ((hi_x / pitch_x).floor() as usize).min(per_row.saturating_sub(1));
+    let first_row = (lo_y.max(0.) / pitch_y).floor() as usize;
+    let last_row = (hi_y / pitch_y).floor() as usize;
+    for row in first_row..=last_row {
+        for col in first_col..=last_col {
+            if let Some(&i) = order.get(row * per_row + col) {
+                sel.insert(i);
+            }
+        }
+    }
+    sel
 }
 
 pub struct RecycleView {
@@ -113,6 +182,14 @@ pub struct RecycleView {
     deleted_width: f32,
     size_width: f32,
     column_scroll: ScrollHandle,
+    /// The width the list was last drawn at, and how many tiles a grid line holds at that width:
+    /// the band selection and the arrow keys count by them between draws.
+    list_width: f32,
+    per_row: usize,
+    /// The layout as last drawn (the settings hold the choice; this is its copy for the bar and the keys).
+    current_layout: BinLayout,
+    /// The list's width as last painted, measured by a canvas over it (the grid counts its tiles by it).
+    width_cell: Rc<Cell<f32>>,
     column_resize: Option<ResizeColumn>,
     /// The search box (made at the first draw: it needs the window).
     search: Option<Entity<InputState>>,
@@ -258,6 +335,10 @@ impl RecycleView {
             deleted_width: 130.,
             size_width: 90.,
             column_scroll: ScrollHandle::new(),
+            list_width: 900.,
+            per_row: 1,
+            current_layout: BinLayout::Details,
+            width_cell: Rc::new(Cell::new(900.)),
             column_resize: None,
             search: None,
             _search_sub: None,
@@ -474,7 +555,51 @@ impl RecycleView {
             shown: self.order.len(),
             total: self.items.total,
             status: self.display_status(),
+            layout: self.layout(),
         }
+    }
+
+    fn layout(&self) -> BinLayout {
+        self.current_layout
+    }
+
+    /// The layout switcher (the bar's, the header's and the menu's all land here): the choice is
+    /// remembered in the settings, Details staying the unwritten default (issue 2296).
+    pub(crate) fn set_layout(&mut self, layout: BinLayout, cx: &mut Context<Self>) {
+        self.current_layout = layout;
+        crate::settings::update(cx, |s| s.recycle_layout = layout);
+        cx.notify();
+    }
+
+    /// The three layout buttons, as one segmented control.
+    fn layout_switcher(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let cur = self.current_layout;
+        let seg = |id: &'static str, icon: L, label: &'static str, layout: BinLayout, cx: &mut Context<Self>| {
+            let on = cur == layout;
+            h_flex()
+                .id(id)
+                .h(px(30.))
+                .px_2p5()
+                .gap_1p5()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .text_sm()
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.accent).text_color(p.accent_text))
+                .when(!on, |d| d.hover(|s| s.bg(p.hover)))
+                .child(Icon::new(icon).size(px(14.)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_layout(layout, cx)))
+        };
+        h_flex()
+            .gap_0p5()
+            .p_0p5()
+            .rounded(theme::RADIUS_SM)
+            .bg(p.hover)
+            .child(seg("rb-layout-details", L::List, t!("Ayrıntılar"), BinLayout::Details, cx))
+            .child(seg("rb-layout-grid", L::LayoutGrid, t!("Izgara"), BinLayout::Grid, cx))
+            .child(seg("rb-layout-photos", L::Images, t!("Fotoğraflar"), BinLayout::Photos, cx))
+            .into_any_element()
     }
 
     /// A click on a column's header: sorts by it; again for the other direction (dates and
@@ -752,6 +877,45 @@ impl RecycleView {
             );
         }
         items.push(Item::Separator);
+        // the layout and the sort, here as well as on the bar: in the tile layouts there are no
+        // column headers to click, and the bar can be switched off (issue 2296)
+        {
+            let cur = self.current_layout;
+            let view_items = [
+                (t!("Ayrıntılar"), L::List, BinLayout::Details),
+                (t!("Izgara"), L::LayoutGrid, BinLayout::Grid),
+                (t!("Fotoğraflar"), L::Images, BinLayout::Photos),
+            ]
+            .into_iter()
+            .map(|(label, icon, layout)| {
+                let me = me.clone();
+                Item::action(label, MenuIcon::Lucide(icon), move |_, cx| {
+                    let _ = me.update(cx, |v, cx| v.set_layout(layout, cx));
+                })
+                .checked(cur == layout)
+            })
+            .collect();
+            items.push(Item::sub(t!("Görünüm"), MenuIcon::Lucide(L::LayoutGrid), view_items));
+        }
+        {
+            let (sort_col, _) = self.sort;
+            let sort_items = [
+                (t!("Ad"), Col::Name),
+                (t!("Özgün konum"), Col::Location),
+                (t!("Silinme tarihi"), Col::Deleted),
+                (t!("Boyut"), Col::Size),
+            ]
+            .into_iter()
+            .map(|(label, col)| {
+                let me = me.clone();
+                Item::action(label, MenuIcon::None, move |_, cx| {
+                    let _ = me.update(cx, |v, cx| v.sort_by(col, cx));
+                })
+                .checked(sort_col == col)
+            })
+            .collect();
+            items.push(Item::sub(t!("Sırala"), MenuIcon::Lucide(L::ArrowUpDown), sort_items));
+        }
         items.push(Item::action(t!("Geri Dönüşüm Kutusu ayarları…"), MenuIcon::Lucide(L::Settings), move |window, cx| {
             let _ = me.update(cx, |v, cx| v.open_settings(window, cx));
         }));
@@ -817,6 +981,31 @@ fn bin_thumb(images: &Entity<ImageCache>, it: &RecycleItem, cx: &mut Context<Rec
     images.update(cx, |c, cx| c.thumbnail(dir, &entry, (ROW_PICTURE * 2.) as u32, cx))
 }
 
+/// The pixels a tile's picture is asked for, and the pixels its box has on this screen: the
+/// folder grid's own size steps and `picture_px` rule (issue 253), so a tile's icon or thumbnail
+/// is made for the box it is drawn in and not stretched from a row's small icon (issue 2296).
+fn tile_picture_sizes(layout: BinLayout, scale: f32) -> (u32, u32) {
+    let (_, _, picture) = tile_size(layout);
+    let step = match layout {
+        BinLayout::Photos => GRID_SIZES[3].2,
+        _ => GRID_SIZES[2].2,
+    };
+    (picture_px(step, px(picture), scale), (picture * scale).ceil() as u32)
+}
+
+/// A tile's picture (issue 2296), asked of the shared cache the way a folder's grid asks
+/// (`grid_cell`): `thumbnail_fit` at the tile's size, fitted to the box's screen pixels, or
+/// `icon_sized` at that size with thumbnails switched off.
+fn bin_tile_picture(images: &Entity<ImageCache>, it: &RecycleItem, layout: BinLayout, scale: f32, cx: &mut Context<RecycleView>) -> Option<std::sync::Arc<RenderImage>> {
+    let path = std::path::Path::new(&it.parsing_path);
+    let (dir, name) = (path.parent()?, path.file_name()?.to_str()?);
+    let kind = if it.is_dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File };
+    let entry = rf_core::Entry::new(name, kind, 0, 0, 0, 0);
+    let (thumb_px, box_px) = tile_picture_sizes(layout, scale);
+    let thumbs_on = cx.global::<crate::settings::Settings>().show_thumbnails;
+    images.update(cx, |c, cx| if thumbs_on { c.thumbnail_fit(dir, &entry, thumb_px, box_px, cx) } else { c.icon_sized(dir, &entry, thumb_px, cx) })
+}
+
 /// The picture of a deleted picture or video, under the pointer on its row (discussion 1235: a name alone does not tell which photo it
 /// was). Made from the item's stored copy in the bin (`$R...`) by the shared cache; the tip draws again when the picture arrives.
 struct BinPictureTip {
@@ -878,6 +1067,54 @@ fn picture_tip(images: &Entity<ImageCache>, it: &RecycleItem, cx: &App) -> Optio
 }
 
 impl RecycleView {
+    /// A left press on a row or a tile: plain, Ctrl and Shift selection, and the start of a
+    /// sweep or a drag out, exactly as the table has always done it.
+    fn press_item(&mut self, i: usize, pos: usize, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.row_hit = true;
+        window.focus(&self.focus, cx);
+        // a plain press on a selected item may begin a drag of the selection (issue 1817): it is kept until the
+        // pointer moves or the button is let go (`drag_rows_out`, `end_press`)
+        let plain = !ev.modifiers.control && !ev.modifiers.shift;
+        if plain && self.selected.contains(&i) {
+            self.drag_from = Some((i, ev.position));
+            self.sweep = None;
+            return;
+        }
+        let (selected, anchor) = rf_core::recycle_bin::click_selection(&self.order, &self.selected, self.anchor, i, ev.modifiers.control, ev.modifiers.shift);
+        (self.selected, self.anchor) = (selected, anchor);
+        self.sweep = plain.then_some(pos);
+        cx.notify();
+    }
+
+    fn move_over_item(&mut self, pos: usize, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if let Some((_, at)) = self.drag_from {
+            if ev.pressed_button != Some(MouseButton::Left) {
+                self.drag_from = None;
+            } else if (ev.position.x - at.x).abs() > px(4.) || (ev.position.y - at.y).abs() > px(4.) {
+                self.drag_from = None;
+                self.drag_rows_out(cx);
+            }
+            return;
+        }
+        let Some(from) = self.sweep else { return };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.sweep = None;
+            return;
+        }
+        let now = rf_core::recycle_bin::sweep_selection(&self.order, from, pos);
+        if now != self.selected {
+            self.selected = now;
+            cx.notify();
+        }
+    }
+
+    fn right_press_item(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // the page's own right click (the background menu) must not open a second menu over this one
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        self.context_menu(Some(i), window, cx);
+    }
+
     /// The selection box of item `i` (issue 3096): ticked while it is selected and shown while the pointer is over its row.
     /// A press on it adds the item to the selection or takes it out. The bin has its own list so it never drew this box.
     fn selection_check(&self, i: usize, selected: bool, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -910,6 +1147,140 @@ impl RecycleView {
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
+    /// The tile layouts (issue 2296): one uniform-list line is a row of tiles, each the item's
+    /// thumbnail (or its shell icon) over its name and the date it was deleted. Selection,
+    /// search, sort, the menu and dragging out are the table's own, by position in `order`.
+    fn render_tiles(&mut self, p: &Palette, checkboxes: bool, cx: &mut Context<Self>) -> AnyElement {
+        let layout = self.current_layout;
+        let (tile_w, tile_h, picture) = tile_size(layout);
+        let per_row = self.per_row.max(1);
+        let lines = self.order.len().div_ceil(per_row);
+        let images = self.images.clone();
+        let list = uniform_list(
+            "recycle-tiles",
+            lines,
+            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let p = Palette::for_window(window);
+                range
+                    .map(|line| {
+                        let tiles: Vec<AnyElement> = (0..per_row)
+                            .filter_map(|col| {
+                                let pos = line * per_row + col;
+                                this.order.get(pos).copied().map(|i| (pos, i))
+                            })
+                            .map(|(pos, i)| {
+                                let it = &this.items[i];
+                                let sel = this.selected.contains(&i);
+                                let thumb = bin_tile_picture(&images, it, layout, window.scale_factor(), cx);
+                                let tip = picture_tip(&images, it, cx);
+                                v_flex()
+                                    .id(("rb-tile", i))
+                                    .group("rbrow")
+                                    .relative()
+                                    .when_some(tip, |d, tip| d.tooltip(tip))
+                                    .w(px(tile_w))
+                                    .h(px(tile_h))
+                                    .flex_shrink_0()
+                                    .p_2()
+                                    .gap_1()
+                                    .items_center()
+                                    .rounded(theme::RADIUS_SM)
+                                    .text_sm()
+                                    .when(sel, |d| d.bg(p.selection))
+                                    .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
+                                    .when(checkboxes, |d| {
+                                        d.child(div().absolute().top_1().left_1().child(this.selection_check(i, sel, &p, cx)))
+                                    })
+                                    .child(
+                                        div().size(px(picture)).flex_shrink_0().flex().items_center().justify_center().child(match thumb {
+                                            Some(im) => img(im)
+                                                .max_w(px(picture))
+                                                .max_h(px(picture))
+                                                .object_fit(ObjectFit::Contain)
+                                                .rounded(px(4.))
+                                                .into_any_element(),
+                                            None => Icon::new(row_icon(it))
+                                                .size(px(picture * 0.6))
+                                                .text_color(theme::kind_color(row_category(it), p.dark))
+                                                .into_any_element(),
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_center()
+                                            .child(it.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_center()
+                                            .text_xs()
+                                            .text_color(p.text_secondary)
+                                            .child(format::datetime(it.deleted_ms)),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_item(i, window, cx)),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.press_item(i, pos, ev, window, cx)),
+                                    )
+                                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| this.move_over_item(pos, ev, cx)))
+                                    .into_any_element()
+                            })
+                            .collect();
+                        h_flex().gap(px(TILE_GAP)).pb(px(TILE_GAP)).children(tiles).into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full()
+        .p_1p5();
+        let width_cell = Rc::clone(&self.width_cell);
+        div()
+            .id("recycle-list")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    if std::mem::take(&mut this.row_hit) {
+                        return;
+                    }
+                    window.focus(&this.focus, cx);
+                    let at = this.content_point(ev.position);
+                    let base = if ev.modifiers.control || ev.modifiers.shift { this.selected.clone() } else { HashSet::new() };
+                    this.selected = base.clone();
+                    this.band = Some(Band { start: at, cur: at, base });
+                    cx.notify();
+                }),
+            )
+            .child(list)
+            .child(canvas(
+                move |bounds, window, _| {
+                    let w = f32::from(bounds.size.width);
+                    if (width_cell.get() - w).abs() > 1. {
+                        width_cell.set(w);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            ).absolute().inset_0())
+            .children(self.render_band(p))
+            .into_any_element()
+    }
+
     /// Opens DirectLook on the one selected item's stored copy (`$R...`), or closes the DirectLook that is open. False when there was
     /// nothing to do (no single item, a folder, DirectLook switched off).
     fn look_selected(&mut self, cx: &mut Context<Self>) -> bool {
@@ -927,6 +1298,36 @@ impl RecycleView {
         let Some(it) = self.items.get(i).filter(|it| !it.is_dir && !it.parsing_path.is_empty()) else { return false };
         crate::archive_view::look_send(std::path::PathBuf::from(&it.parsing_path), it.size, false);
         crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// An arrow key: the selection moves by a tile or a line of tiles (one row in Details),
+    /// Shift growing it from the row last clicked, as a Shift+click does. True when it moved.
+    fn arrow_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        if self.activity.blocked() || self.order.is_empty() {
+            return false;
+        }
+        let pos_of = |i: usize| self.order.iter().position(|&x| x == i);
+        let from = self.anchor.and_then(pos_of).or_else(|| self.selected.iter().filter_map(|&i| pos_of(i)).min());
+        let Some(from) = from else {
+            // nothing selected yet: the first shown item, as a folder list starts
+            self.selected = [self.order[0]].into_iter().collect();
+            self.anchor = Some(self.order[0]);
+            cx.notify();
+            return true;
+        };
+        let Some(to) = arrow_target(from, key, self.per_row, self.order.len(), self.current_layout) else { return false };
+        if shift {
+            let anchor_pos = self.anchor.and_then(pos_of).unwrap_or(from);
+            let (lo, hi) = (anchor_pos.min(to), anchor_pos.max(to));
+            self.selected = self.order[lo..=hi].iter().copied().collect();
+        } else {
+            self.selected = [self.order[to]].into_iter().collect();
+            self.anchor = Some(self.order[to]);
+        }
+        self.sweep = None;
+        self.drag_from = None;
+        cx.notify();
         true
     }
 
@@ -953,7 +1354,11 @@ impl RecycleView {
         b.cur = cur;
         // (the rows start under the list's padding)
         let pad = f32::from(LIST_PAD);
-        let now = rf_core::recycle_bin::band_selection(&self.order, &b.base, f32::from(b.start.y) - pad, f32::from(cur.y) - pad, f32::from(theme::ROW_H));
+        let now = if self.current_layout == BinLayout::Details {
+            rf_core::recycle_bin::band_selection(&self.order, &b.base, f32::from(b.start.y) - pad, f32::from(cur.y) - pad, f32::from(theme::ROW_H))
+        } else {
+            grid_band(&self.order, &b.base, f32::from(b.start.x) - pad, f32::from(b.start.y) - pad, f32::from(cur.x) - pad, f32::from(cur.y) - pad, self.per_row, self.current_layout)
+        };
         self.selected = now;
         cx.notify();
     }
@@ -998,6 +1403,11 @@ const LIST_PAD: Pixels = px(6.);
 impl Render for RecycleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.row_hit = false;
+        // the settings hold the layout choice; the page keeps its copy in step at every draw
+        self.current_layout = cx.global::<crate::settings::Settings>().recycle_layout;
+        self.list_width = self.width_cell.get();
+        self.per_row = tiles_per_row(self.list_width, self.current_layout);
+        let layout = self.current_layout;
         let p = Palette::for_window(window);
         let total: u64 = self.items.total;
         let has_sel = !self.selected.is_empty();
@@ -1090,6 +1500,7 @@ impl Render for RecycleView {
                         div().text_xs().text_color(if *problem { p.danger } else { p.text_secondary }).child(s.clone())
                     })),
             )
+            .child(self.layout_switcher(&p, cx))
             .child(
                 h_flex()
                     .w(px(220.))
@@ -1134,6 +1545,8 @@ impl Render for RecycleView {
                 .into_any_element()
         } else if self.order.is_empty() {
             div().p_6().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")).into_any_element()
+        } else if layout != BinLayout::Details {
+            self.render_tiles(&p, checkboxes, cx)
         } else {
             let n = self.order.len();
             let images = self.images.clone();
@@ -1204,54 +1617,13 @@ impl Render for RecycleView {
                                 )
                                 .on_mouse_down(
                                     MouseButton::Right,
-                                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                        // the page's own right click (the background menu) must not open a second menu over this one
-                                        cx.stop_propagation();
-                                        window.focus(&this.focus, cx);
-                                        this.context_menu(Some(i), window, cx);
-                                    }),
+                                    cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_item(i, window, cx)),
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                        this.row_hit = true;
-                                        window.focus(&this.focus, cx);
-                                        // a plain press on a selected row may begin a drag of the selection (issue 1817): it is kept until the
-                                        // pointer moves or the button is let go (`drag_rows_out`, `end_press`)
-                                        let plain = !ev.modifiers.control && !ev.modifiers.shift;
-                                        if plain && this.selected.contains(&i) {
-                                            this.drag_from = Some((i, ev.position));
-                                            this.sweep = None;
-                                            return;
-                                        }
-                                        // plain, Ctrl (one more or one less) and Shift (the run from the last clicked row), as in the folder list
-                                        let (selected, anchor) = rf_core::recycle_bin::click_selection(&this.order, &this.selected, this.anchor, i, ev.modifiers.control, ev.modifiers.shift);
-                                        (this.selected, this.anchor) = (selected, anchor);
-                                        this.sweep = (!ev.modifiers.control && !ev.modifiers.shift).then_some(row);
-                                        cx.notify();
-                                    }),
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.press_item(i, row, ev, window, cx)),
                                 )
-                                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                                    if let Some((_, at)) = this.drag_from {
-                                        if ev.pressed_button != Some(MouseButton::Left) {
-                                            this.drag_from = None;
-                                        } else if (ev.position.x - at.x).abs() > px(4.) || (ev.position.y - at.y).abs() > px(4.) {
-                                            this.drag_from = None;
-                                            this.drag_rows_out(cx);
-                                        }
-                                        return;
-                                    }
-                                    let Some(from) = this.sweep else { return };
-                                    if ev.pressed_button != Some(MouseButton::Left) {
-                                        this.sweep = None;
-                                        return;
-                                    }
-                                    let now = rf_core::recycle_bin::sweep_selection(&this.order, from, row);
-                                    if now != this.selected {
-                                        this.selected = now;
-                                        cx.notify();
-                                    }
-                                }))
+                                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| this.move_over_item(row, ev, cx)))
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>()
@@ -1282,6 +1654,21 @@ impl Render for RecycleView {
                     }),
                 )
                 .child(list)
+                .child({
+                    let width_cell = Rc::clone(&self.width_cell);
+                    canvas(
+                        move |bounds, window, _| {
+                            let w = f32::from(bounds.size.width);
+                            if (width_cell.get() - w).abs() > 1. {
+                                width_cell.set(w);
+                                window.refresh();
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                })
                 .children(self.render_band(&p))
                 .into_any_element()
         };
@@ -1297,8 +1684,18 @@ impl Render for RecycleView {
             .track_focus(&self.focus)
             // Space: DirectLook on the selected item's stored copy, as in a folder (a request in issue 1192's thread: "I have to restore
             // files back to see what they are"); Space again closes it. The file list's own Space does not see the bin's selection.
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let m = &ev.keystroke.modifiers;
+                if matches!(ev.keystroke.key.as_str(), "up" | "down" | "left" | "right") && !m.control && !m.alt && !m.platform {
+                    // typing in the search box keeps its own arrows
+                    if this.search.as_ref().is_some_and(|s| s.read(cx).focus_handle(cx).is_focused(window)) {
+                        return;
+                    }
+                    if this.arrow_key(&ev.keystroke.key, m.shift, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 if ev.keystroke.key != "space" || m.control || m.alt || m.shift || m.platform || ev.is_held {
                     return;
                 }
@@ -1366,8 +1763,19 @@ impl Render for RecycleView {
                 cx.notify();
             }))
             .children(header)
-            .child(if self.items.is_empty() {
-                body
+            .child(if self.items.is_empty() || layout != BinLayout::Details {
+                // the tile layouts have no columns to scroll sideways; their scrollbar is the list's own
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .when(layout != BinLayout::Details && !self.items.is_empty() && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
+                        d.child(Scrollbar::vertical(&self.scroll).id("recycle-scrollbar").mode(crate::folder_view::scrollbar_mode()))
+                    })
+                    .into_any_element()
             } else {
                 // Scroll the headers and rows together so widening a column keeps later columns reachable.
                 // (the wheel stays on its own axis: a plain wheel turned the rows AND moved the columns sideways, which GPUI does for a box
@@ -1511,6 +1919,64 @@ mod tests {
         z.name = "klasör".into();
         z.is_dir = true;
         assert!(matches!(row_icon(&z), L::Folder));
+    }
+
+    #[test]
+    fn tiles_fill_a_line_by_the_list_width() {
+        use super::{BinLayout, tiles_per_row};
+        // 132-wide tiles with an 8 gap in a 900-wide list: six, and never none however narrow
+        assert_eq!(tiles_per_row(900., BinLayout::Grid), 6);
+        assert_eq!(tiles_per_row(900., BinLayout::Photos), 4);
+        assert_eq!(tiles_per_row(100., BinLayout::Grid), 1);
+        assert_eq!(tiles_per_row(0., BinLayout::Photos), 1);
+    }
+
+    #[test]
+    fn tile_pictures_are_asked_for_at_the_boxs_screen_pixels() {
+        use super::{BinLayout, tile_picture_sizes};
+        // the folder grid's steps (128/192), raised to the box's own pixels past them (issue 253):
+        // at 125 % a Grid tile's 96 box has 120 screen pixels and its picture is asked for at 128,
+        // never at a row icon's 20 stretched over the tile
+        assert_eq!(tile_picture_sizes(BinLayout::Grid, 1.0), (128, 96));
+        assert_eq!(tile_picture_sizes(BinLayout::Grid, 1.25), (128, 120));
+        assert_eq!(tile_picture_sizes(BinLayout::Grid, 1.5), (144, 144));
+        assert_eq!(tile_picture_sizes(BinLayout::Photos, 1.25), (200, 200));
+        assert_eq!(tile_picture_sizes(BinLayout::Photos, 1.5), (240, 240));
+    }
+
+    #[test]
+    fn arrow_keys_step_by_tile_and_by_line() {
+        use super::{BinLayout, arrow_target};
+        // a line of four: right steps one, down a whole line, and the edges hold
+        assert_eq!(arrow_target(5, "right", 4, 20, BinLayout::Grid), Some(6));
+        assert_eq!(arrow_target(5, "left", 4, 20, BinLayout::Grid), Some(4));
+        assert_eq!(arrow_target(5, "down", 4, 20, BinLayout::Grid), Some(9));
+        assert_eq!(arrow_target(5, "up", 4, 20, BinLayout::Grid), Some(1));
+        assert_eq!(arrow_target(0, "left", 4, 20, BinLayout::Grid), None);
+        assert_eq!(arrow_target(2, "up", 4, 20, BinLayout::Grid), None);
+        assert_eq!(arrow_target(19, "right", 4, 20, BinLayout::Grid), None);
+        assert_eq!(arrow_target(17, "down", 4, 20, BinLayout::Grid), None);
+        // the table: up and down a row, left and right nothing
+        assert_eq!(arrow_target(5, "down", 4, 20, BinLayout::Details), Some(6));
+        assert_eq!(arrow_target(5, "up", 4, 20, BinLayout::Details), Some(4));
+        assert_eq!(arrow_target(5, "right", 4, 20, BinLayout::Details), None);
+        assert_eq!(arrow_target(0, "down", 4, 0, BinLayout::Grid), None);
+    }
+
+    #[test]
+    fn a_box_over_the_tiles_selects_the_ones_it_touches() {
+        use super::{BinLayout, grid_band};
+        use std::collections::HashSet;
+        let order: Vec<usize> = (0..20).collect();
+        // over the first two tiles of the first line and the first of the second (132+8 pitch, 156+8 down)
+        let sel = grid_band(&order, &HashSet::new(), 10., 10., 200., 200., 4, BinLayout::Grid);
+        assert_eq!(sel, [0, 1, 4, 5].into_iter().collect::<HashSet<_>>());
+        // drawn the other way, and adding to what was already selected
+        let base: HashSet<usize> = [19].into_iter().collect();
+        let sel = grid_band(&order, &base, 200., 200., 10., 10., 4, BinLayout::Grid);
+        assert_eq!(sel, [0, 1, 4, 5, 19].into_iter().collect::<HashSet<_>>());
+        // wholly above the tiles: the base alone
+        assert_eq!(grid_band(&order, &base, 10., -50., 200., -10., 4, BinLayout::Grid), base);
     }
 
     #[test]

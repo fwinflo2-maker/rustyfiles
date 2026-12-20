@@ -87,6 +87,23 @@ pub enum DefaultView {
     Adaptive,
 }
 
+/// How the Recycle Bin page shows its items (issue 2296): the table it always had, or tiles
+/// whose thumbnails let a deleted photo be told from its neighbours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BinLayout {
+    #[default]
+    Details,
+    Grid,
+    Photos,
+}
+
+impl BinLayout {
+    fn is_details(&self) -> bool {
+        matches!(self, Self::Details)
+    }
+}
+
 /// Checking copies after they are written (our engine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1068,6 +1085,9 @@ pub struct Settings {
     /// of the grid, as indexes of their size steps (0 the smallest, 4 the largest).
     pub default_row_size: u8,
     pub default_grid_size: u8,
+    /// The Recycle Bin page's layout (issue 2296); Details unless the user picks tiles there.
+    #[serde(skip_serializing_if = "BinLayout::is_details")]
+    pub recycle_layout: BinLayout,
     pub show_hidden: bool,
     pub preview_open: bool,
     /// The preview pane of the Open/Save dialogs, kept apart from the main windows' (shown until it is closed once: issue 87).
@@ -2279,6 +2299,7 @@ impl Default for Settings {
             default_view: DefaultView::Adaptive,
             default_row_size: 1,
             default_grid_size: 2,
+            recycle_layout: BinLayout::Details,
             show_hidden: false,
             preview_open: true,
             picker_preview_open: true,
@@ -3915,6 +3936,23 @@ mod tests {
         assert_eq!(back.sidebar_recycle_place, SidebarRecyclePlace::Pinned);
         assert_eq!(back.recycle_pin_position, Some(2));
         assert_eq!(back.sidebar_hidden, vec!["recycle"]);
+    }
+
+    #[test]
+    fn the_bin_layout_defaults_to_details_and_roundtrips() {
+        // a file from before the layout existed opens as the table it always was, and stays unwritten
+        let old = Settings::parse_migrated("").unwrap();
+        assert_eq!(old.recycle_layout, super::BinLayout::Details);
+        assert!(!toml::to_string(&old).unwrap().contains("recycle_layout"));
+        for (text, layout) in [("grid", super::BinLayout::Grid), ("photos", super::BinLayout::Photos)] {
+            let chosen = Settings::parse_migrated(&format!("recycle_layout = \"{text}\"\n")).unwrap();
+            assert_eq!(chosen.recycle_layout, layout);
+            let back = Settings::parse_migrated(&toml::to_string(&chosen).unwrap()).unwrap();
+            assert_eq!(back.recycle_layout, layout);
+        }
+        // a value this build does not know is dropped, not fatal to the whole file
+        let unknown = Settings::parse_lenient("recycle_layout = \"mosaic\"\n").unwrap();
+        assert_eq!(unknown.recycle_layout, super::BinLayout::Details);
     }
 
     #[test]
