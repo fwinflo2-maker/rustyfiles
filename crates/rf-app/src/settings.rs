@@ -2033,6 +2033,10 @@ pub struct Settings {
     /// HyperIsland (notes/design/2026-12-13-hyperisland.md): the middle island grows upwards for a moment when the volume, the
     /// brightness, a headset, the charger, the keyboard language or a drive changes. Off by default (a new setting), its own switch.
     pub dock_hyperisland: bool,
+    /// Minimizing or restoring a window flies it into its dock icon and back out (MacDock's genie effect; experimental, off). Only
+    /// windows on the primary monitor whose dock icon the dock knows, with the dock on the bottom or right edge; every other window
+    /// keeps Windows' own animation. The app's animation setting (Appearance) still turns it off with everything else.
+    pub dock_genie: bool,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
     /// A right click on an app's icon in the dock opens the dock's own app menu (on). Off: it does nothing, as before.
@@ -2622,6 +2626,7 @@ impl Default for Settings {
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
             dock_hyperisland: false,
+            dock_genie: false,
             dock_preview_middle_close: false,
             dock_app_menu: true,
             dock_gap_menu: false,
@@ -4418,6 +4423,7 @@ mod dock_tests {
     fn the_dock_is_off_keeps_windows_out_from_under_it_and_has_no_city() {
         let s = Settings::default();
         assert!(!s.dock_enabled, "experimental: off until asked for");
+        assert!(!s.dock_genie, "the genie effect is off until asked for");
         assert!(s.dock_reserve);
         assert!(s.dock_weather_city.is_empty(), "no city, so no weather request");
         // a settings file from before the dock has none of the keys: the same defaults

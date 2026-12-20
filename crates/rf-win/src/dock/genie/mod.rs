@@ -41,7 +41,7 @@ use self::flight::Flight;
 use self::motion::MIN_COPY;
 use self::watch::{Watch, WatchEvent};
 use crate::dock::anchor;
-use crate::dock::layout::{DockEdge, Rect};
+use crate::dock::layout::Rect;
 use crate::dock::system::primary_monitor;
 
 /// The dock's request to the engine thread.
@@ -66,26 +66,23 @@ static COVER_HWND: AtomicIsize = AtomicIsize::new(0);
 /// showed the same moment. The flight finishes it on the effect thread and uses it as its first picture.
 static PENDING_READY: Mutex<Option<(isize, Rect, Vec<u32>, Instant)>> = Mutex::new(None);
 
-/// Starts the in-process effect with the dock (beside Explorer or as the shell at sign-in). Nothing happens when
-/// `RUSTYFILES_GENIE=0`. Safe to call once; later calls do nothing.
-pub fn start() {
+/// Starts the in-process effect with the dock (beside Explorer or as the shell at sign-in), when the Dock page's switch and the
+/// app's animation setting allow it. `gpu`: draw with the compositor instead of on the processor (the renderer chosen in Settings).
+/// Safe to call while running (it does nothing) and again after [`stop`] (it builds a new engine).
+pub fn start(gpu: bool) {
     if STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if std::env::var("RUSTYFILES_GENIE").is_ok_and(|v| v.trim() == "0") {
-        log::info!("genie: RUSTYFILES_GENIE=0: the effect stays off");
         return;
     }
     let (commands, receiver) = unbounded();
     *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = Some(commands);
-    if let Err(e) = thread::Builder::new().name("rf-genie-engine".into()).spawn(move || engine(receiver)) {
+    if let Err(e) = thread::Builder::new().name("rf-genie-engine".into()).spawn(move || engine(receiver, gpu)) {
         log::warn!("genie: the engine thread did not start: {e}");
         *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 }
 
-/// Stops the engine and its hooks (the dock is ending). A pending minimize is still done; the surfaces go; a window whose
-/// restore was under way is put back.
+/// Stops the engine and its hooks (the dock is ending, or the effect's switch went off). A pending minimize is still done; the
+/// surfaces and the kept pictures go; a window whose restore was under way is put back.
 pub fn stop() {
     if !STARTED.swap(false, Ordering::SeqCst) {
         return;
@@ -99,15 +96,14 @@ pub fn stop() {
     log::info!("genie: stopped");
 }
 
-/// Whether the effect can fly this window at all: its dock icon is known, the dock is at the bottom, and the window is on the
-/// primary monitor. Off primary or on the right edge, the native flight (already aimed at the dock icon by the shell hook)
-/// stays.
+/// Whether the effect can fly this window at all: its dock icon is known and the window is on the primary monitor. Off primary,
+/// the native flight (already aimed at the dock icon by the shell hook) stays. Both dock edges are allowed: the target is the
+/// icon's screen point, so the funnel is aimed wherever the middle island is.
 pub fn eligible(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
-    let Some(target) = anchor::target(hwnd) else { return false };
-    if target.edge != DockEdge::Bottom {
+    if anchor::target(hwnd).is_none() {
         return false;
     }
     let Some(primary) = primary_monitor() else { return false };
@@ -222,14 +218,14 @@ fn pump_thread_messages() {
     }
 }
 
-fn engine(commands: Receiver<Command>) {
+fn engine(commands: Receiver<Command>, gpu: bool) {
     calm::restore_session_animation();
     let Some(screen) = primary_monitor().map(|m| m.rect) else {
         log::error!("genie: no primary monitor");
         *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return;
     };
-    let Some((mut flight, ticks, copies)) = Flight::new(screen) else {
+    let Some((mut flight, ticks, copies)) = Flight::new(screen, gpu) else {
         log::warn!("genie: the flight surfaces could not be made; the native animation stays");
         *COMMANDS.lock().unwrap_or_else(|p| p.into_inner()) = None;
         return;

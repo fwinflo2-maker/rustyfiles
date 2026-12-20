@@ -119,11 +119,10 @@ pub struct Flight {
 impl Flight {
     /// Builds the three surfaces and starts the display clock. `None`: the primary monitor or a window could not be made.
     /// The returned receivers are the display ticks and the copy results; the engine thread selects on them.
-    pub fn new(screen: Rect) -> Option<(Flight, Receiver<()>, Receiver<CopyResult>)> {
+    pub fn new(screen: Rect, use_gpu: bool) -> Option<(Flight, Receiver<()>, Receiver<CopyResult>)> {
         let standin = StandIn::new()?;
         let mut cpu = Cpu::new()?;
         cpu.prepare(screen);
-        let use_gpu = std::env::var("RUSTYFILES_GENIE_GPU").map_or(true, |v| v != "0");
         let gpu = if use_gpu { Gpu::new(screen) } else { None };
         let (ticks_tx, ticks_rx) = unbounded();
         let (copies_tx, copies_rx) = unbounded();
@@ -394,7 +393,6 @@ impl Flight {
         if self.phase != Phase::Idle || hwnd == 0 {
             return false;
         }
-        self.read_style();
         if seen.width() < MIN_COPY || seen.height() < MIN_COPY {
             return false;
         }
@@ -513,7 +511,6 @@ impl Flight {
         }
         self.standin.drop_stand();
         let Some((snapshot, keep)) = self.cache.take(hwnd, (at.width(), at.height())) else { return false };
-        self.read_style();
         self.full = at;
         self.rest = intersect(at, self.screen);
         if self.rest.width() < MIN_COPY || self.rest.height() < MIN_COPY {
@@ -704,13 +701,6 @@ impl Flight {
         self.generation = self.generation.wrapping_add(1);
         self.pose_dir = 1.0;
         self.pose = 0.0;
-    }
-
-    fn read_style(&mut self) {
-        self.style = Style::from_value(std::env::var("RUSTYFILES_GENIE_STYLE").ok().as_deref());
-        let speed = Speed::from_value(std::env::var("RUSTYFILES_GENIE_SPEED").ok().as_deref());
-        self.minimize_ms = speed.minimize_ms();
-        self.restore_ms = speed.restore_ms();
     }
 
     fn start_playing(&mut self, keep: Option<u64>) -> bool {

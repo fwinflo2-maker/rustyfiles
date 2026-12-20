@@ -41,7 +41,8 @@ pub const MIN_COPY: i32 = 40;
 /// The restore cache's budget (MacDock `CacheBudget`).
 pub const CACHE_BUDGET: u64 = 192 << 20;
 
-/// The three looks of the effect (`RUSTYFILES_GENIE_STYLE`).
+/// The three looks of the effect. The dock plays the genie; MacDock's other two stay with the ported renderer and its tests.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     /// The funnel: the sides bend into the icon and the picture slides in.
@@ -53,22 +54,14 @@ pub enum Style {
 }
 
 impl Style {
-    /// The style named by `RUSTYFILES_GENIE_STYLE`; anything else is the genie.
-    pub fn from_value(value: Option<&str>) -> Style {
-        match value {
-            Some("scale") => Style::Scale,
-            Some("fade") => Style::Fade,
-            _ => Style::Genie,
-        }
-    }
-
     /// Whether this style bends the sides into a funnel (the CPU and compositor paths share this test).
     pub fn is_genie(self) -> bool {
         self == Style::Genie
     }
 }
 
-/// The pace of the effect (`RUSTYFILES_GENIE_SPEED`).
+/// The pace of the effect. The dock plays the normal pace; MacDock's other steps stay with the ported renderer and its tests.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speed {
     Slow,
@@ -78,16 +71,6 @@ pub enum Speed {
 }
 
 impl Speed {
-    /// The speed named by `RUSTYFILES_GENIE_SPEED`; anything else is normal.
-    pub fn from_value(value: Option<&str>) -> Speed {
-        match value {
-            Some("slow") => Speed::Slow,
-            Some("fast") => Speed::Fast,
-            Some("veryfast") => Speed::VeryFast,
-            _ => Speed::Normal,
-        }
-    }
-
     /// How long a minimize takes, in milliseconds (MacDock `Durations`).
     pub fn minimize_ms(self) -> f64 {
         match self {
@@ -418,13 +401,9 @@ mod tests {
     }
 
     #[test]
-    fn the_speeds_are_macdocks_four_paces() {
-        assert_eq!(Speed::from_value(None).minimize_ms(), 380.0);
-        assert_eq!(Speed::from_value(None).restore_ms(), 330.0);
-        assert_eq!(Speed::from_value(Some("slow")).minimize_ms(), 550.0);
-        assert_eq!(Speed::from_value(Some("fast")).restore_ms(), 240.0);
-        assert_eq!(Speed::from_value(Some("veryfast")).minimize_ms(), 200.0);
-        assert_eq!(Speed::from_value(Some("other")).minimize_ms(), 380.0);
+    fn the_normal_pace_is_macdocks() {
+        assert_eq!(Speed::Normal.minimize_ms(), 380.0);
+        assert_eq!(Speed::Normal.restore_ms(), 330.0);
     }
 
     #[test]
