@@ -315,6 +315,9 @@ pub struct MenuView {
     liquid: bool,
     /// File-list context menus use Explorer-style icons when that theme is enabled.
     explorer_context: bool,
+    /// Windows 11's own panel for the menu (issue 4413): drawn with the liquid measures, and the
+    /// quick row without its dividers, as Explorer's menu feathers around its icon row.
+    win11_panel: bool,
     /// Windows' own glyphs for the menu's pictures: in the Explorer look, or asked for on their own (issue 407).
     windows_icons: bool,
     background: WindowBackgroundAppearance,
@@ -395,6 +398,15 @@ pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, 
     show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., window, cx)
 }
 
+/// [`show_context_holding`] with Windows 11's own panel (issue 4413): the Acrylic material no
+/// matter what Settings › Menu material says, unless the system has none (then the solid panel
+/// [`MenuMaterial::resolve`] gives). Its Automatic arm is forced so the Explorer look does not
+/// take the panel opaque either; an explicit material choice is kept.
+pub fn show_context_windows11(menu: Menu, pos: Point<Pixels>, hold: Option<&'static str>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+    let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+    show_ex_win11(menu, pos, explorer_context, hold, window, cx)
+}
+
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
@@ -424,6 +436,38 @@ fn show_ex(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
+    show_ex_impl(menu, pos, auto_liquid, explorer_context, original_icons, hold, min_w, false, window, cx)
+}
+
+/// [`show_ex`] with Windows 11's own panel (issue 4413): the Acrylic material no matter what
+/// Settings › Menu material says, unless the system has none (then the solid panel
+/// [`MenuMaterial::resolve`] gives). Its Automatic arm is forced so the Explorer look does not
+/// take the panel opaque either; an explicit material choice is kept.
+#[allow(clippy::too_many_arguments)]
+fn show_ex_win11(
+    menu: Menu,
+    pos: Point<Pixels>,
+    explorer_context: bool,
+    hold: Option<&'static str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<MenuView> {
+    show_ex_impl(menu, pos, Some(crate::settings::materials_available()), explorer_context, false, hold, 0., true, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_ex_impl(
+    menu: Menu,
+    pos: Point<Pixels>,
+    auto_liquid: Option<bool>,
+    explorer_context: bool,
+    original_icons: bool,
+    hold: Option<&'static str>,
+    min_w: f32,
+    win11_panel: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<MenuView> {
     if host(cx).is_some() {
         close(window, cx);
     }
@@ -449,6 +493,7 @@ fn show_ex(
         popup: None,
         liquid,
         explorer_context,
+        win11_panel,
         windows_icons: explorer_context || cx.global::<crate::settings::Settings>().menu_windows_icons,
         background,
         original_icons,
@@ -1091,6 +1136,79 @@ fn capsule_target(hl: Option<(usize, usize)>, open: &[usize], lv: usize, items: 
     if on_level.is_some() { Capsule::Hidden } else { Capsule::Gone }
 }
 
+/// A row's words as people read them: no access-key marks, no shortcut after a tab, no trailing
+/// ellipsis, lower case (the same comparison `ctx_menu::plain_title` makes for its twins).
+fn plain_words(s: &str) -> String {
+    let s = s.split('\t').next().unwrap_or("");
+    let s = s.replace('&', "");
+    // an access key written after the title in brackets ("Bandizip (&B)", issue 902)
+    let s = match s.trim_end().strip_suffix(')') {
+        Some(inner) if inner.rfind('(').is_some_and(|at| inner[at + 1..].starts_with('&') && inner[at + 2..].chars().count() == 1) => inner[..inner.rfind('(').unwrap()].trim_end(),
+        _ => s.trim_end(),
+    };
+    s.trim_end_matches("...").trim_end_matches('…').trim().to_lowercase()
+}
+
+fn row_words(it: &Item) -> Option<String> {
+    match it {
+        Item::Action { label, .. } | Item::Sub { label, .. } => Some(plain_words(label)),
+        Item::Pair { left, right } => Some(format!("{}|{}", plain_words(&left.label), plain_words(&right.label))),
+        Item::Separator => None,
+    }
+}
+
+/// Windows 11's first menu from the rows rustyfiles built (issue 4413): (top level, demoted).
+///
+/// Only an unmistakable first "Open" row stays at the top, followed by the packaged apps'
+/// commands (Windows 11's new menu's own) and Copy as path. Properties stands at the end, below
+/// Show more options; everything else of ours, including the background's View, Sort and Group
+/// rows when there is no Open, is demoted under Show more options, ahead of the classic commands.
+/// The "more" row itself is kept in the top level when it is there (the caller holds it back);
+/// without one no Show more options row is invented. Separators are tidied by the caller.
+fn windows11_top(root: Vec<Item>, packaged: Vec<Item>) -> (Vec<Item>, Vec<Item>) {
+    let is = |it: &Item, words: &[&str]| row_words(it).as_deref().is_some_and(|w| words.contains(&w));
+    let mut top: Vec<Item> = Vec::new();
+    let mut demoted: Vec<Item> = Vec::new();
+    let mut properties: Option<Item> = None;
+    let mut more: Option<Item> = None;
+    let mut copy_path: Option<Item> = None;
+    let mut idx = 0usize;
+    // Only an unmistakable first Open stays on top. A disabled or side-button Open is not the
+    // plain row Explorer shows, so demote it rather than guess.
+    if root.first().is_some_and(|it| is(it, &["aç", "open"])) {
+        if let Item::Action { enabled: true, side: None, .. } = root[0] {
+            top.push(root[0].clone());
+            idx = 1;
+        }
+    }
+    for it in root.into_iter().skip(idx) {
+        if is(&it, &["özellikler", "properties"]) {
+            properties.get_or_insert(it);
+        } else if is(&it, &["diğer seçenekleri göster", "show more options"]) {
+            more.get_or_insert(it);
+        } else if is(&it, &["öğe yolunu kopyala", "yolu kopyala", "copy as path", "copy path", "copy item path"]) {
+            copy_path.get_or_insert(it);
+        } else {
+            demoted.push(it);
+        }
+    }
+    // Copy as path follows Open and the packaged commands; without an Open it still stands at the
+    // top level (it is one of the few rows Explorer shows there), ahead of the demoted rest.
+    top.extend(packaged);
+    if let Some(cp) = copy_path {
+        top.push(cp);
+    }
+    if let Some(m) = more {
+        top.push(Item::Separator);
+        top.push(m);
+    }
+    if let Some(pr) = properties {
+        top.push(Item::Separator);
+        top.push(pr);
+    }
+    (top, demoted)
+}
+
 /// A list without separators at its ends or two in a row (what is left when a row between them goes).
 pub(crate) fn without_stray_separators(items: Vec<Item>) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::with_capacity(items.len());
@@ -1161,6 +1279,41 @@ impl MenuView {
         self.hl = None;
         self.glides.borrow_mut().clear();
         cx.notify();
+    }
+
+    /// Windows 11's own layout for the first menu (issue 4413): keep our Open row and the
+    /// "Show more options" row where they are, put the packaged apps' commands (Windows 11's new
+    /// menu's own) under Open, and Properties at the end below the separator; everything else of
+    /// ours is demoted under "Show more options", ahead of the classic commands it holds. The
+    /// "more" row is held back from open, so it comes back only when its (demoted) part arrived;
+    /// the packaged part joins at once. When `more` is a fallback (the shell could not build its
+    /// part) the demoted rows still join it, so nothing of ours is lost.
+    pub fn layout_windows11(&mut self, packaged: Vec<Item>, more: Pending, cx: &mut Context<Self>) {
+        let (top, demoted) = windows11_top((*self.root).clone(), packaged);
+        self.set_root(top, cx);
+        match more {
+            Pending::Ready(items) => {
+                let mut all = demoted;
+                let more_items = (*items).clone();
+                if !more_items.is_empty() {
+                    all.push(Item::Separator);
+                    all.extend(more_items);
+                }
+                self.set_pending("more", Pending::Ready(Rc::new(all)), cx);
+            }
+            Pending::Failed => {
+                self.pending.insert("more", Pending::Ready(Rc::new(demoted)));
+                if let Some(item) = self.held.remove("more") {
+                    let mut root: Vec<Item> = (*self.root).clone();
+                    root.push(Item::Separator);
+                    root.push(item);
+                    self.root = Rc::new(without_stray_separators(root));
+                    self.root_gen += 1;
+                    self.glides.borrow_mut().clear();
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// Replaces the lazy submenu `key` in the top level by its (loaded) items.
@@ -1472,7 +1625,9 @@ impl MenuView {
     }
 
     fn render_quick(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let m = liquid::metrics(self.liquid);
+        let m = liquid::metrics(self.liquid || self.win11_panel);
+        // Windows 11's own menu has no hairlines around its icon row (issue 4413)
+        let plain = self.win11_panel;
         let explorer_toolbar = self.explorer_context && self.quick.len() >= 4;
         let mut row = h_flex().h(px(quick_row_h())).px_1().items_center();
         if explorer_toolbar {
@@ -1510,15 +1665,15 @@ impl MenuView {
                         Icon::new(q.icon).size(icon_size()).into_any_element()
                     }),
             );
-            if explorer_toolbar && i + 1 < self.quick.len() {
+            if explorer_toolbar && !plain && i + 1 < self.quick.len() {
                 row = row.child(div().w(px(1.)).h(px(sized(30.))).bg(p.divider));
             }
         }
-        v_flex()
-            .child(row)
-            .child(div().h(px(1.)).mx(px(-m.pad_x)).bg(p.divider))
-            .child(div().h(px(quick_sep_bottom(&m))))
-            .into_any_element()
+        let mut col = v_flex().child(row);
+        if !plain {
+            col = col.child(div().h(px(1.)).mx(px(-m.pad_x)).bg(p.divider));
+        }
+        col.child(div().h(px(quick_sep_bottom(&m)))).into_any_element()
     }
 
     fn capsule_row(&self, lv: usize, items: &[Item]) -> Capsule {
@@ -1562,7 +1717,7 @@ impl MenuView {
     /// `column`: the level reserves the leading tick column (liquid look, some row ticked).
     fn render_row(&self, level: usize, ix: usize, item: &Item, column: bool, side_col: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let highlighted = self.hl == Some((level, ix)) || self.open.get(level) == Some(&ix);
-        let m = liquid::metrics(self.liquid);
+        let m = liquid::metrics(self.liquid || self.win11_panel);
         match item {
             // (no row shrinks: in a level that scrolls, the list squeezed its rows to fit instead, and a submenu then opened beside
             // where its row would have been; issue 175)
@@ -1913,7 +2068,7 @@ impl MenuView {
     /// before the first frame.
     fn layout(&self, area: Bounds<Pixels>, anchor: Point<Pixels>) -> Vec<Bounds<Pixels>> {
         let levels = self.levels();
-        let m = liquid::metrics(self.liquid);
+        let m = liquid::metrics(self.liquid || self.win11_panel);
         let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
         let (right, bottom) = (ax + f32::from(area.size.width), ay + f32::from(area.size.height));
         let max_h = (bottom - ay - 2. * EDGE).max(m.row_h);
@@ -1980,7 +2135,7 @@ impl MenuView {
 
     /// Content of one level (quick row + rows), scrolling when taller than `max_h`.
     fn render_level(&self, lv: usize, items: &Rc<Vec<Item>>, p: &Palette, max_h: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
-        let m = liquid::metrics(self.liquid);
+        let m = liquid::metrics(self.liquid || self.win11_panel);
         let quick = lv == 0 && !self.quick.is_empty();
         let full = level_height(items, quick, &m);
         // `max_h` is the window's height on the popup path, borders included (see `popup_height`): a level that exactly
@@ -2362,6 +2517,65 @@ mod tests {
         let m = super::liquid::metrics(false);
         assert_eq!(super::quick_sep_bottom(&m), (m.sep_h - 1.) / 2.);
         assert_eq!(super::quick_h(&m), super::quick_row_h() + 1. + (m.sep_h - 1.) / 2.);
+    }
+
+
+    /// Issue 4413: the Windows 11 layout keeps plain Open, the packaged commands and Copy as
+    /// path at the top, Properties last, and demotes everything else of ours under Show more
+    /// options (View, Sort and Group included when there is no Open).
+    #[test]
+    fn the_windows11_layout_puts_open_packaged_and_properties_first() {
+        use super::{windows11_top, row_words};
+        let act = |label: &str| Item::action(label, MenuIcon::None, |_, _| {});
+        let more = Item::Sub { hint: None, mnemonic: None, label: "Diğer seçenekleri göster".into(), icon: MenuIcon::None, items: super::Sub::Pending { key: "more", fallback: None }, click: None };
+        let root = vec![
+            act("Aç"),
+            act("Şununla aç"),
+            Item::Separator,
+            act("Öğe yolunu kopyala"),
+            act("Adı kopyala"),
+            act("Sıkıştır"),
+            Item::Separator,
+            more.clone(),
+            act("Özellikler"),
+        ];
+        let packaged = vec![act("Open in Terminal"), act("Edit with Notepad++")];
+        let (top, demoted) = windows11_top(root, packaged);
+        let words = |v: &[Item]| v.iter().map(row_words).collect::<Vec<_>>();
+        assert_eq!(
+            words(&top),
+            [Some("aç".into()), Some("open in terminal".into()), Some("edit with notepad++".into()), Some("öğe yolunu kopyala".into()), None, Some("diğer seçenekleri göster".into()), None, Some("özellikler".into())]
+        );
+        assert_eq!(
+            words(&demoted),
+            [Some("şununla aç".into()), None, Some("adı kopyala".into()), Some("sıkıştır".into()), None]
+        );
+
+        // without an Open (a folder background): View, Sort and Group are demoted too, and no
+        // Show more options row is invented when the built menu had none
+        let bg = vec![act("Sayfa düzeni"), act("Sırala"), act("Gruplandır"), act("Yenile"), more.clone()];
+        let (top, demoted) = windows11_top(bg, vec![]);
+        assert_eq!(words(&top), [None, Some("diğer seçenekleri göster".into())]);
+        assert_eq!(words(&demoted), [Some("sayfa düzeni".into()), Some("sırala".into()), Some("gruplandır".into()), Some("yenile".into())]);
+
+        let (top, demoted) = windows11_top(vec![act("Sayfa düzeni")], vec![]);
+        assert!(top.is_empty() && demoted.len() == 1, "no more row is invented");
+    }
+
+    /// Issue 4413: a disabled Open, or one carrying a side button, is not the plain row Explorer
+    /// shows, so it is demoted like everything else.
+    #[test]
+    fn a_disabled_or_side_button_open_is_demoted() {
+        use super::{windows11_top, row_words};
+        let disabled = Item::action("Aç", MenuIcon::None, |_, _| {}).enabled(false);
+        let (top, demoted) = windows11_top(vec![disabled], vec![]);
+        assert!(top.is_empty());
+        assert_eq!(demoted.iter().map(row_words).collect::<Vec<_>>(), [Some("aç".into())]);
+
+        let sided = Item::action("Aç", MenuIcon::None, |_, _| {}).side(super::L::SquarePlus, "Yeni sekmede aç", false, |_, _| {});
+        let (top, demoted) = windows11_top(vec![sided], vec![]);
+        assert!(top.is_empty());
+        assert_eq!(demoted.iter().map(row_words).collect::<Vec<_>>(), [Some("aç".into())]);
     }
 
     /// Issues 2115, 2756: a lazy submenu opened while loading degrades after the wait instead of
