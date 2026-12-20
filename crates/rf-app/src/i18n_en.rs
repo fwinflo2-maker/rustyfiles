@@ -324,6 +324,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Sekmeyi kapat\tCtrl+W", "Close tab\tCtrl+W"),
     ("Kapatılan sekmeyi yeniden aç\tCtrl+Shift+T", "Reopen closed tab\tCtrl+Shift+T"),
     ("Oluşturma tarihi", "Date created"),
+    ("İçindeki en yeni değişiklik", "Newest change inside"),
     ("Artan", "Ascending"),
     ("Azalan", "Descending"),
     ("Klasörler önce", "Folders first"),

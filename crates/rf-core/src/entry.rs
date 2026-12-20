@@ -45,6 +45,10 @@ pub struct Entry {
     /// mark their folders only with the tag, without the "online only" attributes, issue 1719: Huawei Family Storage) or it stands
     /// inside a registered sync root (a folder on this device has no tag left, issue 4222). Set by the folder listing.
     pub cloud: bool,
+    /// For a folder: the newest last-write time of anything inside it, at any depth (Unix ms), once a walk measured it; 0 until
+    /// then. A folder's own date moves only when its direct children are added, removed or renamed, so a file edited deeper down
+    /// leaves it behind; the "Newest change inside" column shows and sorts by this instead (see [`Entry::newest_inside_ms`]).
+    pub newest_ms: i64,
 }
 
 impl Entry {
@@ -53,7 +57,13 @@ impl Entry {
             Some(i) if kind == EntryKind::File && i > 0 && i + 1 < name.len() => shared_ext(&name[i + 1..]),
             _ => shared_ext(""),
         };
-        Self { name: name.into(), ext, kind, size, modified_ms, created_ms, attrs, label: None, link: false, cloud: false }
+        Self { name: name.into(), ext, kind, size, modified_ms, created_ms, attrs, label: None, link: false, cloud: false, newest_ms: 0 }
+    }
+
+    /// The newest change in or under the item: for a folder the later of its own date and the newest date inside (its own date
+    /// alone until that is measured; a folder emptied just now is newer than anything left in it), for a file its own date.
+    pub fn newest_inside_ms(&self) -> i64 {
+        if self.is_dir() { self.modified_ms.max(self.newest_ms) } else { self.modified_ms }
     }
 
     /// The name to show (and sort and type-select by): the localized one when there is one.

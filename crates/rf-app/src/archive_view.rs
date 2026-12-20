@@ -1069,7 +1069,7 @@ mod tests {
         ];
         let inner = Path::new(r"album\photos");
         let size = folder_size_from_members(&entries, inner, &|| false).unwrap();
-        assert_eq!(size, rf_win::foldersize::FolderSize { bytes: 29, files: 3, dirs: 4, allocated: None });
+        assert_eq!(size, rf_win::foldersize::FolderSize { bytes: 29, files: 3, dirs: 4, allocated: None, newest_ms: 0 });
         assert_eq!(folder_size_from_members(&entries, Path::new("album/photos/empty"), &|| false), Some(Default::default()));
         assert_eq!(folder_size_from_members(&entries, inner, &|| true), None);
     }

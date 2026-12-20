@@ -58,7 +58,8 @@ pub fn is_packaged_progid(progid: &str) -> bool {
 pub fn sort_property(key: rf_core::sort::SortKey) -> &'static str {
     use rf_core::sort::SortKey;
     match key {
-        SortKey::Modified => "System.DateModified",
+        // (for a file the newest change inside is its own date)
+        SortKey::Modified | SortKey::NewestInside => "System.DateModified",
         SortKey::Created => "System.DateCreated",
         SortKey::Size => "System.Size",
         SortKey::Type => "System.ItemTypeText",

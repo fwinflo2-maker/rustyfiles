@@ -21,6 +21,9 @@ pub enum SortKey {
     Path,
     /// By the sync column's state (online only, here, always here, no state last).
     Sync,
+    /// By the newest change in or under the item (`Entry::newest_inside_ms`): the folder one last worked in comes first, however
+    /// deep the edited file lies.
+    NewestInside,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -62,7 +65,7 @@ impl SortSpec {
             Self { dir: self.dir.flip(), ..self }
         } else {
             let dir = match key {
-                SortKey::Modified | SortKey::Created | SortKey::Size => SortDir::Desc,
+                SortKey::Modified | SortKey::Created | SortKey::Size | SortKey::NewestInside => SortDir::Desc,
                 _ => SortDir::Asc,
             };
             Self { key, dir, ..self }
@@ -124,6 +127,7 @@ impl SortSpec {
             SortKey::Size => a.size.cmp(&b.size),
             SortKey::Type => a.ext.cmp(&b.ext),
             SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
+            SortKey::NewestInside => a.newest_inside_ms().cmp(&b.newest_inside_ms()),
         };
         self.directed(primary.then_with(names))
     }
@@ -145,6 +149,7 @@ impl SortSpec {
             SortKey::Size => a.size.cmp(&b.size),
             SortKey::Type => a.ext.cmp(&b.ext),
             SortKey::Sync => crate::sortkeys::sync_rank(a).cmp(&crate::sortkeys::sync_rank(b)),
+            SortKey::NewestInside => a.newest_inside_ms().cmp(&b.newest_inside_ms()),
         };
         self.directed(primary)
     }
@@ -780,6 +785,32 @@ fn latin_base(l: char) -> Option<char> {
 mod tests {
     use super::*;
     use crate::entry::EntryKind;
+
+    /// A folder whose own date is old but holds a file edited lately sorts by that file's date; one not walked yet by its own date;
+    /// a file by its own date (the folder one last worked in comes first, newest first).
+    #[test]
+    fn newest_change_inside_sorts_a_folder_by_what_changed_in_it() {
+        let mut worked_in = Entry::new("Scripts", EntryKind::Dir, 0, 1_000, 0, 0);
+        worked_in.newest_ms = 9_000;
+        let mut emptied = Entry::new("Emptied", EntryKind::Dir, 0, 5_000, 0, 0);
+        emptied.newest_ms = 2_000;
+        let not_walked = Entry::new("Later", EntryKind::Dir, 0, 3_000, 0, 0);
+        let file = Entry::new("notes.txt", EntryKind::File, 1, 4_000, 0, 0);
+        assert_eq!(worked_in.newest_inside_ms(), 9_000);
+        assert_eq!(emptied.newest_inside_ms(), 5_000, "never older than the folder's own date");
+        assert_eq!(not_walked.newest_inside_ms(), 3_000);
+        let spec = SortSpec::default().toggled(SortKey::NewestInside);
+        assert_eq!(spec.dir, SortDir::Desc, "newest first, as the other dates");
+        let spec = SortSpec { dirs_first: false, ..spec };
+        let mut v = vec![file.clone(), not_walked.clone(), emptied.clone(), worked_in.clone()];
+        v.sort_by(|a, b| spec.compare(a, b));
+        let names: Vec<&str> = v.iter().map(|e| &*e.name).collect();
+        assert_eq!(names, ["Scripts", "Emptied", "notes.txt", "Later"]);
+        // sorting by Date modified is left as Windows has it
+        let by_modified = SortSpec { key: SortKey::Modified, dir: SortDir::Desc, dirs_first: false, files_first: false };
+        v.sort_by(|a, b| by_modified.compare(a, b));
+        assert_eq!(&*v[3].name, "Scripts");
+    }
 
     #[test]
     fn an_accented_latin_letter_sorts_by_its_letter_not_after_z() {

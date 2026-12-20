@@ -833,6 +833,10 @@ pub struct ColumnPrefs {
     pub extra_widths: [u16; 3],
     /// Width (px) of the heatmap's age column (`HeatStyle::Column`), dragged in the header.
     pub modified_age_width: u16,
+    /// The "Newest change inside" column: for a folder the newest date of anything inside it, at any depth (its own date moves
+    /// only when its direct children are added, removed or renamed). Off by default: showing it walks the folders, as folder sizes do.
+    pub newest_inside: bool,
+    pub newest_inside_width: u16,
     /// Files' commit columns (inside a repository): last commit message, author, date, hash.
     pub git_message: bool,
     pub git_author: bool,
@@ -901,6 +905,8 @@ impl Default for ColumnPrefs {
             sync: true,
             extra_widths: [130, 120, 150],
             modified_age_width: 84,
+            newest_inside: false,
+            newest_inside_width: 150,
             git_message: false,
             git_author: false,
             git_date: false,

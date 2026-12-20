@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -72,6 +72,10 @@ pub struct FolderSize {
     /// Approximate size on disk: every file rounded up to the volume cluster size. `None` when
     /// the cluster size could not be determined.
     pub allocated: Option<u64>,
+    /// Newest last-write time of anything inside (files and sub-folders, at any depth), in Unix milliseconds; 0 when nothing
+    /// inside has one. A folder's own date only moves when its direct children are added, removed or renamed, so a file edited
+    /// deep inside leaves it behind: Settings › "Folder date from its contents" shows this instead.
+    pub newest_ms: i64,
 }
 
 #[derive(Default)]
@@ -80,6 +84,7 @@ struct Counters {
     files: AtomicU64,
     dirs: AtomicU64,
     allocated: AtomicU64,
+    newest_ms: AtomicI64,
 }
 
 impl Counters {
@@ -89,6 +94,7 @@ impl Counters {
             files: self.files.load(Ordering::Relaxed),
             dirs: self.dirs.load(Ordering::Relaxed),
             allocated: track_alloc.then(|| self.allocated.load(Ordering::Relaxed)),
+            newest_ms: self.newest_ms.load(Ordering::Relaxed),
         }
     }
 }
@@ -289,6 +295,7 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
             slot.c.files.store(c.files, Ordering::Relaxed);
             slot.c.dirs.store(c.dirs, Ordering::Relaxed);
             slot.c.allocated.store(c.allocated.unwrap_or(0), Ordering::Relaxed);
+            slot.c.newest_ms.store(c.newest_ms, Ordering::Relaxed);
             let _ = slot.cluster.set(c.allocated.map(|_| 1));
             let _ = slot.mtime.set(dir_mtime(&job.root));
             slot.pending.store(0, Ordering::Release);
@@ -302,7 +309,7 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
         let _ = slot.cluster.set(cluster_size(&job.root));
     }
     let cluster = slot.cluster.get().copied().flatten();
-    let (mut bytes, mut files, mut alloc) = (0u64, 0u64, 0u64);
+    let (mut bytes, mut files, mut alloc, mut newest) = (0u64, 0u64, 0u64, 0i64);
     let mut subdirs = Vec::new();
     // Asking a file what it holds opens it: done for every larger file it made folder totals much slower on big trees. A
     // compacted folder is compacted as a whole (compact /exe, CompactGUI), so its first larger files tell: two that hold
@@ -318,6 +325,9 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
         if !counts_in_folder(a, tag) {
             return;
         }
+        // (a sub-folder's own date counts too: a file deleted from it moves that date and nothing else)
+        let ft = ((d.ftLastWriteTime.dwHighDateTime as u64) << 32) | d.ftLastWriteTime.dwLowDateTime as u64;
+        newest = newest.max(crate::propcols::filetime_to_unix_ms(ft));
         if a & attrs::DIRECTORY != 0 {
             let sub = dir.join(from_wide(n));
             if !wsl_not_on_disk(&sub) {
@@ -359,6 +369,7 @@ fn process(s: &Sched, job: &Job, dir: PathBuf) {
     slot.c.files.fetch_add(files, Ordering::Relaxed);
     slot.c.dirs.fetch_add(subdirs.len() as u64, Ordering::Relaxed);
     slot.c.allocated.fetch_add(alloc, Ordering::Relaxed);
+    slot.c.newest_ms.fetch_max(newest, Ordering::Relaxed);
     if !subdirs.is_empty() {
         slot.pending.fetch_add(subdirs.len(), Ordering::AcqRel);
         let n = subdirs.len();
@@ -640,7 +651,7 @@ impl FolderSizeCache {
             let n = kb.len().min(u16::MAX as usize);
             buf.extend_from_slice(&(n as u16).to_le_bytes());
             buf.extend_from_slice(&kb[..n]);
-            for v in [s.bytes, s.files, s.dirs, s.allocated.unwrap_or(NO_ALLOC)] {
+            for v in [s.bytes, s.files, s.dirs, s.allocated.unwrap_or(NO_ALLOC), s.newest_ms as u64] {
                 buf.extend_from_slice(&v.to_le_bytes());
             }
         }
@@ -710,7 +721,8 @@ impl FolderSizeCache {
     }
 }
 
-const FILE_MAGIC: &[u8; 8] = b"RFSIZE\x00\x01";
+// (version 2 added the newest date inside; a version 1 file is ignored and the sizes measured again)
+const FILE_MAGIC: &[u8; 8] = b"RFSIZE\x00\x02";
 /// Stored for "size on disk unknown".
 const NO_ALLOC: u64 = u64::MAX;
 
@@ -732,16 +744,16 @@ fn parse_file(data: &[u8]) -> Option<Vec<(String, FolderSize)>> {
         at += n;
         Some(r)
     };
-    // every row is at least 34 bytes: a huge count in a short file is rejected before allocating
-    let mut rows = Vec::with_capacity(count.min(body.len() / 34));
+    // every row is at least 42 bytes: a huge count in a short file is rejected before allocating
+    let mut rows = Vec::with_capacity(count.min(body.len() / 42));
     for _ in 0..count {
         let n = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
         let k = String::from_utf8(take(n)?.to_vec()).ok()?;
-        let mut v = [0u64; 4];
+        let mut v = [0u64; 5];
         for x in &mut v {
             *x = u64::from_le_bytes(take(8)?.try_into().ok()?);
         }
-        rows.push((k, FolderSize { bytes: v[0], files: v[1], dirs: v[2], allocated: (v[3] != NO_ALLOC).then_some(v[3]) }));
+        rows.push((k, FolderSize { bytes: v[0], files: v[1], dirs: v[2], allocated: (v[3] != NO_ALLOC).then_some(v[3]), newest_ms: v[4] as i64 }));
     }
     (at == body.len()).then_some(rows)
 }
@@ -805,6 +817,27 @@ mod tests {
         assert_eq!((s.bytes, s.files, s.dirs), (76_000, 3, 3));
         let alloc = s.allocated.expect("cluster size");
         assert!(alloc >= s.bytes && alloc < s.bytes + 3 * 64 * 1024);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file edited deep inside leaves the folder's own date where it was; the walk's newest date follows the file.
+    #[test]
+    fn newest_date_inside_follows_a_deep_edit() {
+        let root = tree("newest");
+        let set = |p: &str, t: SystemTime| {
+            use std::os::windows::fs::OpenOptionsExt;
+            // (FILE_FLAG_BACKUP_SEMANTICS: a folder can be opened to set its date too)
+            std::fs::File::options().write(true).custom_flags(0x0200_0000).open(root.join(p)).unwrap().set_modified(t).unwrap();
+        };
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        for p in ["x.bin", "a/y.bin", "a/b/z.bin", "a/b", "a", "empty"] {
+            set(p, old);
+        }
+        set("a/b/z.bin", SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+        let s = folder_size(&root, &|| false, &mut |_| {}).unwrap();
+        assert_eq!(s.newest_ms, 1_700_000_000_000);
+        let empty = folder_size(&root.join("empty"), &|| false, &mut |_| {}).unwrap();
+        assert_eq!(empty.newest_ms, 0, "nothing inside");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1036,7 +1069,7 @@ mod tests {
     }
 
     fn fs(bytes: u64) -> FolderSize {
-        FolderSize { bytes, files: 2, dirs: 1, allocated: Some(bytes + 100) }
+        FolderSize { bytes, files: 2, dirs: 1, allocated: Some(bytes + 100), newest_ms: 1_700_000_000_000 + bytes as i64 }
     }
 
     fn temp_file(tag: &str) -> PathBuf {
@@ -1083,6 +1116,12 @@ mod tests {
         flipped[20] ^= 0xFF;
         assert_eq!(load(&flipped), 0, "corrupt");
         assert_eq!(load(b"hello, this is not a cache file"), 0, "foreign");
+        // a file of the version before the newest date (rows one number shorter) is not misread
+        let mut v1 = good[..good.len() - 8].to_vec();
+        v1[7] = 1;
+        let sum = fnv1a(&v1);
+        v1.extend_from_slice(&sum.to_le_bytes());
+        assert_eq!(load(&v1), 0, "older version");
         assert_eq!(load(&[]), 0, "empty");
         // a huge row count in a short file must not allocate or crash
         let mut lie = good[..12].to_vec();

@@ -912,6 +912,8 @@ struct Cols {
     /// The heatmap's age column (see `heat_column`).
     modified_age: bool,
     created: bool,
+    /// "Newest change inside" (`NEWEST_COL`).
+    newest: bool,
     kind: bool,
     size: bool,
     tags: bool,
@@ -924,7 +926,7 @@ struct Cols {
 /// The widths the Details columns after Name are drawn at (see `FolderView::drawn_widths`).
 struct DrawnWidths {
     /// as `FolderView::col_widths`
-    cols: [f32; 12],
+    cols: [f32; 13],
     /// the Type column's (Location in results from several folders)
     kind: Pixels,
     /// the property columns', in their order
@@ -935,11 +937,13 @@ struct DrawnWidths {
 
 /// The heatmap's age column's index for the column drag (see `col_widths`).
 const AGE_COL: usize = 11;
-/// The Name column's index for the column drag (the other columns are 0..12, see `col_widths`).
-const NAME_COL: usize = 12;
+/// The "Newest change inside" column's index for the column drag (see `col_widths`).
+const NEWEST_COL: usize = 12;
+/// The Name column's index for the column drag (the other columns are 0..13, see `col_widths`).
+const NAME_COL: usize = 13;
 /// The Location column's index for the column drag: in search results it stands where the Type column stands in a folder, but it
 /// keeps a width of its own (`ColumnPrefs::location_width`, issue 2417).
-const LOCATION_COL: usize = 13;
+const LOCATION_COL: usize = 14;
 
 /// With the heatmap on and its style "column", Details shows the age as a coloured badge in a column of its own instead of
 /// tinting every row (issue 352 asked for the date column coloured by age, as One Commander's "Color File Age"); the other
@@ -982,13 +986,15 @@ pub(crate) enum ColKey {
     ModifiedAge,
     Modified,
     Created,
+    /// The newest change in or under the item (a folder's own date does not move when a file deeper down is edited).
+    NewestInside,
     Kind,
     Size,
 }
 
 impl ColKey {
     /// The order they always stood in.
-    pub(crate) const DEFAULT: [ColKey; 12] = [
+    pub(crate) const DEFAULT: [ColKey; 13] = [
         ColKey::Tags,
         ColKey::Git,
         ColKey::Sync,
@@ -999,6 +1005,7 @@ impl ColKey {
         ColKey::ModifiedAge,
         ColKey::Modified,
         ColKey::Created,
+        ColKey::NewestInside,
         ColKey::Kind,
         ColKey::Size,
     ];
@@ -1016,6 +1023,7 @@ impl ColKey {
             ColKey::ModifiedAge => "modified_age",
             ColKey::Modified => "modified",
             ColKey::Created => "created",
+            ColKey::NewestInside => "newest_inside",
             ColKey::Kind => "type",
             ColKey::Size => "size",
         }
@@ -1043,6 +1051,10 @@ pub(crate) fn col_order(saved: &[String]) -> Vec<ColKey> {
     // A saved layout from before the age column still keeps it next to the date.
     if !out.contains(&ColKey::ModifiedAge) && let Some(i) = out.iter().position(|k| *k == ColKey::Modified) {
         out.insert(i, ColKey::ModifiedAge);
+    }
+    // ...and the newest change inside next to the other dates.
+    if !out.contains(&ColKey::NewestInside) && let Some(i) = out.iter().rposition(|k| matches!(k, ColKey::Modified | ColKey::Created)) {
+        out.insert(i + 1, ColKey::NewestInside);
     }
     for k in ColKey::DEFAULT {
         if !out.contains(&k) {
@@ -1145,7 +1157,20 @@ mod col_order_tests {
     fn a_saved_layout_without_age_puts_it_before_the_modified_date() {
         let saved = ["type".to_string(), "modified".to_string(), "size".to_string()];
         let order = col_order(&saved);
-        assert_eq!(&order[..4], &[ColKey::Kind, ColKey::ModifiedAge, ColKey::Modified, ColKey::Size]);
+        assert_eq!(&order[..5], &[ColKey::Kind, ColKey::ModifiedAge, ColKey::Modified, ColKey::NewestInside, ColKey::Size]);
+    }
+
+    #[test]
+    fn a_saved_layout_without_the_newest_change_inside_puts_it_after_the_dates() {
+        let saved: Vec<String> = ["size", "created", "modified_age", "modified", "type"].iter().map(|s| s.to_string()).collect();
+        let order = col_order(&saved);
+        assert_eq!(&order[..6], &[ColKey::Size, ColKey::Created, ColKey::ModifiedAge, ColKey::Modified, ColKey::NewestInside, ColKey::Kind]);
+        assert_eq!(order.len(), ColKey::DEFAULT.len());
+    }
+
+    #[test]
+    fn the_newest_change_inside_column_is_off_until_asked_for() {
+        assert!(!crate::settings::ColumnPrefs::default().newest_inside);
     }
 
     #[test]
@@ -1644,7 +1669,7 @@ pub struct FolderView {
     row_size: u8,
     /// Column resize in progress: (column, mouse x at start, width at start), live widths.
     col_drag: Option<(usize, f32, f32)>,
-    col_live: Option<[f32; 12]>,
+    col_live: Option<[f32; 13]>,
     /// While the heatmap's age column shows, a redraw every 30 seconds, so that "5 min" does not stay "5 min".
     age_refresh: Option<Task<()>>,
     /// The grouped Grid's lines and, per visible index, the line its row of tiles starts at; with what they were made for (rows,
@@ -7978,6 +8003,12 @@ impl FolderView {
                     self.entries_gen += 1;
                     changed = true;
                 }
+                // (the newest change inside goes in too; only a sort by it moves rows for that, see `resort_for_sizes`)
+                if self.entries[i].newest_ms != s.newest_ms {
+                    self.entries[i].newest_ms = s.newest_ms;
+                    self.entries_gen += 1;
+                    changed = true;
+                }
             }
         }
         changed
@@ -7988,7 +8019,16 @@ impl FolderView {
         let on_disk = cx.global::<crate::settings::Settings>().folder_size_on_disk;
         // (chosen before the new sizes go in: a row whose size changes now is about to move, see `size_resort_anchor`)
         let anchor = (self.sort.key == SortKey::Size).then(|| self.size_resort_anchor(on_disk)).flatten();
-        if self.apply_dir_sizes(on_disk) && self.sort.key == SortKey::Size {
+        let changed = self.apply_dir_sizes(on_disk);
+        if changed && self.sort.key == SortKey::NewestInside {
+            // (sorted by the newest change inside, a folder whose walk ended moves to its place)
+            let cursor_ei = self.cursor.and_then(|c| self.visible.get(c).copied());
+            self.rebuild_visible();
+            if let Some(ei) = cursor_ei {
+                self.cursor = self.visible.iter().position(|&i| i == ei);
+            }
+        }
+        if changed && self.sort.key == SortKey::Size {
             // the row one is looking at stays where it is on the screen while the measured sizes move the others around (a user on
             // Discord, 2026-12-05: after Back in a big folder sorted by size the list stood "at a different area": the place was put
             // back in pixels, then the sizes that arrived after it reordered the rows under it)
@@ -8077,7 +8117,9 @@ impl FolderView {
     /// Sorted by Size with folder sizes on: every folder of the listing is measured, not only those on the screen, so the biggest
     /// one comes to the top without scrolling down to it first (issue 283: "Largest folder is somewhere on the list, but not on top").
     fn measure_all_for_size_sort(&mut self, cx: &mut Context<Self>) {
-        if self.sort.key != SortKey::Size || !(self.folder_sizes_here(cx) || cx.global::<crate::settings::Settings>().folder_sizes_everything) {
+        // (sorted by the newest change inside, likewise: the folder with the newest file comes to the top)
+        let by_newest = self.sort.key == SortKey::NewestInside && self.sizes_allowed_on_this_place(cx);
+        if !by_newest && (self.sort.key != SortKey::Size || !(self.folder_sizes_here(cx) || cx.global::<crate::settings::Settings>().folder_sizes_everything)) {
             return;
         }
         if self.location().path().is_some_and(crate::archive_view::is_browsable_path) {
@@ -8093,6 +8135,13 @@ impl FolderView {
     /// place is on the network is asked once per place (`net_place`).
     pub(crate) fn folder_sizes_here(&self, cx: &App) -> bool {
         cx.global::<crate::settings::Settings>().calculate_folder_sizes && self.sizes_allowed_on_this_place(cx)
+    }
+
+    /// Whether folders are walked for their newest change inside: the "Newest change inside" column shown, or the list sorted by it;
+    /// on a network drive only with "folder sizes on network" on, as for sizes. (A folder's own date moves only when its direct
+    /// children are added, removed or renamed: what changed deeper down is known only by walking it, as for its size.)
+    pub(crate) fn newest_inside_here(&self, cx: &App) -> bool {
+        (self.sort.key == SortKey::NewestInside || self.visible_cols(cx).newest) && self.sizes_allowed_on_this_place(cx)
     }
 
     /// The network half of `folder_sizes_here`: false on a network drive with "folder sizes on network" off.
@@ -8156,7 +8205,8 @@ impl FolderView {
         // what it does not know is walked only with "Calculate folder sizes" on, or when asked for by hand (walked as that setting
         // says, network drives included or not)
         let (everything, walk_unknown) = (cx.global::<crate::settings::Settings>().folder_sizes_everything, self.folder_sizes_here(cx));
-        if !everything {
+        // (Everything gives a folder's size but not the newest change inside it: for that the folder is walked)
+        if !everything || self.newest_inside_here(cx) {
             self.walk_sizes(dirs, cx);
             return;
         }
@@ -9056,12 +9106,12 @@ impl FolderView {
 
     /// Column widths (modified, created, type, size, tags, git, sync): the live drag, else Settings, with every column nobody has
     /// dragged at the width its content measures (`auto_cols.rs`).
-    /// …then the commit columns at 7..11 and the modified age at 11.
-    fn col_widths(&self, cx: &App) -> [f32; 12] {
+    /// …then the commit columns at 7..11, the modified age at 11 and the newest change inside at 12.
+    fn col_widths(&self, cx: &App) -> [f32; 13] {
         self.col_live.unwrap_or_else(|| {
             let c = self.col_prefs(cx);
             let (a, b, g) = (c.widths, c.extra_widths, c.git_widths);
-            self.auto_cols.apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3], c.modified_age_width].map(f32::from))
+            self.auto_cols.apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3], c.modified_age_width, c.newest_inside_width].map(f32::from))
         })
     }
 
@@ -9116,13 +9166,15 @@ impl FolderView {
         let tags = take(tags_col_shown(c.tags, self.is_search(), self.location().path().is_some(), self.auto_cols.tags_any), w[4]);
         let sync = take(cloud, w[6]);
         let created = take(c.created && !self.is_search(), w[1]);
+        // (not in results from many folders, as Date created: each hit would be walked)
+        let newest = take(c.newest_inside && !self.is_search(), w[NEWEST_COL]);
         let repo = self.git.is_some() && !self.is_search();
         let message = take(c.git_message && repo, w[7]);
         let date = take(c.git_date && repo, w[9]);
         let author = take(c.git_author && repo, w[8]);
         let hash = take(c.git_hash && repo, w[10]);
         let modified_age = heat_column(cx.global::<crate::settings::Settings>()) && self.view_mode == ViewMode::Details;
-        Cols { modified, modified_age, created, kind, size, tags, git, sync, commit: [message, author, date, hash] }
+        Cols { modified, modified_age, created, newest, kind, size, tags, git, sync, commit: [message, author, date, hash] }
     }
 
     /// The Details columns after Name, sideways: how wide they are together, and how much of that the pane shows beside the Name
@@ -9158,6 +9210,7 @@ impl FolderView {
                     ColKey::Modified => (vis.modified, 0),
                     ColKey::ModifiedAge => (vis.modified_age, AGE_COL),
                     ColKey::Created => (vis.created, 1),
+                    ColKey::NewestInside => (vis.newest, NEWEST_COL),
                     ColKey::Kind => (vis.kind, 2),
                     ColKey::Size => (vis.size, 3),
                 };
@@ -9201,7 +9254,7 @@ impl FolderView {
         let vis = self.visible_cols(cx);
         let w = self.col_widths(cx);
         let mut used = 0.;
-        for (on, width) in [(vis.modified, w[0]), (vis.modified_age, w[AGE_COL]), (vis.created, w[1]), (vis.size, w[3]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
+        for (on, width) in [(vis.modified, w[0]), (vis.modified_age, w[AGE_COL]), (vis.created, w[1]), (vis.newest, w[NEWEST_COL]), (vis.size, w[3]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
             if on {
                 used += width;
             }
@@ -9299,7 +9352,7 @@ impl FolderView {
         let vis = self.visible_cols(cx);
         let w = self.col_widths(cx);
         let mut used = 0.;
-        for (on, width) in [(vis.modified, w[0]), (vis.modified_age, w[AGE_COL]), (vis.created, w[1]), (vis.size, w[3]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
+        for (on, width) in [(vis.modified, w[0]), (vis.modified_age, w[AGE_COL]), (vis.created, w[1]), (vis.newest, w[NEWEST_COL]), (vis.size, w[3]), (vis.tags, w[4]), (vis.git, w[5]), (vis.sync, w[6])] {
             if on {
                 used += width;
             }
@@ -9478,6 +9531,9 @@ impl FolderView {
                 if vis.created {
                     cells.push((ColKey::Created, col("h-created", t!("Oluşturma tarihi"), SortKey::Created, Some(px(w[1])), false, cx).relative().child(handle(1, cx))));
                 }
+                if vis.newest {
+                    cells.push((ColKey::NewestInside, col("h-newest", t!("İçindeki en yeni değişiklik"), SortKey::NewestInside, Some(px(w[NEWEST_COL])), false, cx).relative().child(handle(NEWEST_COL, cx))));
+                }
                 if vis.kind {
                     // (in results from several folders this column is the folder, and it sorts by it)
                     let c = col("h-type", if search { t!("Konum") } else { t!("Tür") }, if search { SortKey::Path } else { SortKey::Type }, Some(drawn.kind), false, cx).relative();
@@ -9553,6 +9609,7 @@ impl FolderView {
             0..=3 => c.widths[ix] = width,
             4..=6 => c.extra_widths[ix - 4] = width,
             AGE_COL => c.modified_age_width = width,
+            NEWEST_COL => c.newest_inside_width = width,
             _ => c.git_widths[(ix - 7).min(3)] = width,
         }
     }
@@ -9653,6 +9710,7 @@ impl FolderView {
             0..=3 => d.widths[ix],
             4..=6 => d.extra_widths[ix - 4],
             AGE_COL => d.modified_age_width,
+            NEWEST_COL => d.newest_inside_width,
             _ => d.git_widths[(ix - 7).min(3)],
         };
         self.update_cols(cx, |c| Self::store_col_width(c, ix, stock));
@@ -9757,6 +9815,9 @@ impl FolderView {
         let show_date = vis.modified;
         let age_now = vis.modified_age.then(now_ms);
         let show_created = vis.created;
+        let show_newest = vis.newest;
+        // (the newest change inside a folder needs the folder walked: the column shown, or the list sorted by it)
+        let walk_newest = measurable && self.newest_inside_here(cx);
         let show_type = vis.kind;
         let show_size = vis.size;
         let drawn = self.drawn_widths(cx);
@@ -9831,6 +9892,14 @@ impl FolderView {
                 }
             });
             let calc_link = dir_path.filter(|_| dir_size.is_none());
+            // (a folder still being walked shows its date so far with "…", as a size being counted does)
+            let newest_pending = if walk_newest && self.entries[ei as usize].is_dir()
+                && let Some(p) = self.path_of(ei)
+            {
+                !matches!(self.folder_size(p, cx), DirSize::Done(_) | DirSize::Unknown)
+            } else {
+                false
+            };
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
             let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
@@ -10225,6 +10294,20 @@ impl FolderView {
                         .overflow_hidden()
                         .text_ellipsis()
                         .child(Self::held_text(format::datetime(e.created_ms), cx))
+                        .into_any_element()
+                    })));
+                    cells.extend(show_newest.then(|| (ColKey::NewestInside, {
+                    let when = format::datetime(e.newest_inside_ms());
+                    div()
+                        .w(px(cw[NEWEST_COL]))
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .text_color(p.text_secondary)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(Self::held_text(if newest_pending { format!("{when}…") } else { when }, cx))
                         .into_any_element()
                     })));
                     cells.extend(show_type.then(|| (ColKey::Kind,

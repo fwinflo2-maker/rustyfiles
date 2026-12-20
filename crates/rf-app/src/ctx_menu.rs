@@ -1171,6 +1171,7 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
         by(t!("Ad"), SortKey::Name),
         by(t!("Değiştirme tarihi"), SortKey::Modified),
         by(t!("Oluşturma tarihi"), SortKey::Created),
+        by(t!("İçindeki en yeni değişiklik"), SortKey::NewestInside),
         by(t!("Tür"), SortKey::Type),
         by(t!("Boyut"), SortKey::Size),
     ];

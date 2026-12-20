@@ -152,7 +152,7 @@ impl SortKey {
     /// Keys beyond the five a column of the file list always had. They are never written to the
     /// Settings file (see `make_layout_default`), and the layout file keeps them apart.
     pub fn is_extra(self) -> bool {
-        matches!(self, SortKey::Tag | SortKey::Path | SortKey::Sync)
+        matches!(self, SortKey::Tag | SortKey::Path | SortKey::Sync | SortKey::NewestInside)
     }
 
     /// The key needs one rank per entry made before the sort ([`NO_RANK`], [`rank_paths`]).
@@ -168,6 +168,8 @@ impl SortKey {
             SortKey::Tag => (SortKey::Name, Some("tag")),
             SortKey::Path => (SortKey::Name, Some("path")),
             SortKey::Sync => (SortKey::Name, Some("sync")),
+            // (an older build sorts by the folder's own date instead, the nearest key it knows)
+            SortKey::NewestInside => (SortKey::Modified, Some("newest_inside")),
             old => (old, None),
         }
     }
@@ -179,6 +181,7 @@ impl SortKey {
             Some("tag") => SortKey::Tag,
             Some("path") => SortKey::Path,
             Some("sync") => SortKey::Sync,
+            Some("newest_inside") => SortKey::NewestInside,
             _ => base,
         }
     }
@@ -384,6 +387,10 @@ mod tests {
             assert_eq!(SortKey::from_stored(k, None), k);
             assert!(!k.is_extra());
         }
+        // the newest change inside: an older build sorts by the folder's own date instead
+        assert_eq!(SortKey::NewestInside.stored(), (SortKey::Modified, Some("newest_inside")));
+        assert_eq!(SortKey::from_stored(SortKey::Modified, Some("newest_inside")), SortKey::NewestInside);
+        assert!(SortKey::NewestInside.is_extra() && !SortKey::NewestInside.needs_ranks());
         // a name from a later build: the key an older build would have read
         assert_eq!(SortKey::from_stored(SortKey::Size, Some("owner")), SortKey::Size);
         assert!(SortKey::Tag.needs_ranks() && SortKey::Path.needs_ranks());

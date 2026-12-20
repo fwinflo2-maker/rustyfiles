@@ -999,6 +999,7 @@ impl FolderView {
         let mut items = vec![
             fixed(t!("Değiştirme tarihi"), c.modified, |c| c.modified = !c.modified),
             fixed(t!("Oluşturma tarihi"), c.created, |c| c.created = !c.created),
+            fixed(t!("İçindeki en yeni değişiklik"), c.newest_inside, |c| c.newest_inside = !c.newest_inside),
             fixed(t!("Tür"), c.kind, |c| c.kind = !c.kind),
             fixed(t!("Boyut"), c.size, |c| c.size = !c.size),
         ];
