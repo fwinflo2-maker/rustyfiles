@@ -340,12 +340,10 @@ impl Flight {
         hwnd != 0 && self.hovered_for == hwnd && self.hovered_at.elapsed() <= Duration::from_millis(ms)
     }
 
-    /// Whether a minimize of this window is worth taking now: a fresh copy is ready, or the pointer was on its title bar a
-    /// moment ago (the copy may be a few milliseconds behind the click).
+    /// Whether a minimize of this window is worth taking now: the pointer was on its title bar a moment ago and its stand-in
+    /// is armed (MacDock's `Armed` + `HoveredRecently`). A copy may still be on its way; the stand-in covers the wait.
     pub fn can_take_minimize(&self, hwnd: isize) -> bool {
-        self.phase == Phase::Idle
-            && ((self.ready_window == hwnd && self.ready.is_some() && self.ready_at.elapsed() <= Duration::from_millis(2600))
-                || self.hovered_recently(hwnd, 1500))
+        self.hovered_recently(hwnd, 1500) && self.standin.armed(hwnd).is_some()
     }
 
     /// Where the armed stand-in of `hwnd` is, if its size still matches what the thumbnail reports (MacDock `Armed`).

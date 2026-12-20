@@ -161,6 +161,18 @@ unsafe fn answer_min_rect(lp: isize) -> bool {
     }
 }
 
+/// The window an `HSHELL_GETMINRECT` message is about: the handle at the start of the buffer Windows passes in `lParam` (see
+/// [`ShellHookMinRect`]). `0` when `lp` is null.
+///
+/// # Safety
+/// When non-zero, `lp` must point to the buffer Windows passed in `lParam` of an `HSHELL_GETMINRECT` shell-hook message.
+pub(crate) unsafe fn min_rect_window(lp: isize) -> isize {
+    if lp == 0 {
+        return 0;
+    }
+    unsafe { (*(lp as *const ShellHookMinRect)).hwnd.0 as isize }
+}
+
 /// The hook window and its threads. Dropping it stops them.
 pub struct ShellHook {
     hwnd: isize,
@@ -428,6 +440,15 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             m if m == (*ptr).message => {
                 if wp.0 == HSHELL_APPCOMMAND {
                     let _ = (*ptr).tx.send(appcmd::command_of_lparam(lp.0));
+                }
+                if wp.0 == HSHELL_GETMINRECT && lp.0 != 0 {
+                    let target = min_rect_window(lp.0);
+                    if crate::dock::genie::owns_minimize(target) {
+                        // The genie effect has this window's picture ready and plays the flight itself: an empty 16-bit
+                        // rectangle makes Windows drop its own flight (see `ShellHookMinRect`).
+                        write_min_rect(lp.0, [0; 4]);
+                        return LRESULT(1);
+                    }
                 }
                 if wp.0 == HSHELL_GETMINRECT && answer_min_rect(lp.0) {
                     return LRESULT(1);

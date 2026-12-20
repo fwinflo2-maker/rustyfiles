@@ -2748,6 +2748,8 @@ pub fn shutdown(cx: &mut App) {
     if !cx.has_global::<Host>() {
         return;
     }
+    // the genie effect and its hidden windows go before the dock's own windows are torn down
+    rf_win::dock::genie::stop();
     super::corners::stop(cx);
     super::gaps::stop(cx);
     super::bin_feed::stop(cx);
@@ -2867,6 +2869,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         cx.quit();
         return;
     };
+    // the genie effect lives with the dock, however it was started (beside Explorer or as the shell at sign-in)
+    rf_win::dock::genie::start();
     let scale = monitor.scale();
     let size = fitted_factor(prefs.size, &monitor, prefs.position);
     let side_size = fitted_side_factor(&prefs, &monitor);
