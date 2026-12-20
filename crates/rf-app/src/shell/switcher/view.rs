@@ -17,17 +17,43 @@ use gpui_kit::*;
 use rf_win::dock::icons::icon_bgra_chain;
 use rf_win::dock::panel as geo;
 use rf_win::dock::winmove::Screen;
-use rf_win::switcher::chord::{Chord, Effect};
+use rf_win::shellhost::desktops::{DesktopSummary, MAX_DESKTOPS};
+use rf_win::switcher::chord::{Chord, Effect, Scope};
 use rf_win::switcher::layout::Layout;
 use rf_win::switcher::session::{Session, Step};
 use rf_win::switcher::thumbs::{Dwm, Picture, ThumbSet};
-use rf_win::switcher::watch;
+use rf_win::switcher::{ComRoute, Options, watch};
 
 use super::{Closing, keys};
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::glass_watch::{self, PopupGlass};
+use crate::shell::desktops;
 use crate::t;
 use crate::theme::Palette as ThemePalette;
+
+/// Payload dragged from a window card onto a virtual desktop pill (or "+ New desktop") in Task View.
+#[derive(Clone)]
+struct DragWindow {
+    hwnd: isize,
+    title: String,
+    dark: bool,
+}
+
+impl Render for DragWindow {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = if self.dark { ThemePalette::dark() } else { ThemePalette::light() };
+        div()
+            .px(px(10.))
+            .py(px(6.))
+            .max_w(px(220.))
+            .rounded(px(8.))
+            .bg(with_alpha(theme.accent, 0.92))
+            .text_color(gpui_kit::white())
+            .text_size(px(12.))
+            .truncate()
+            .child(self.title.clone())
+    }
+}
 
 thread_local! {
     /// The icons already drawn once, kept between two openings so that the next one does not wait for the shell again. A few dozen
@@ -88,6 +114,10 @@ pub struct SwitcherView {
     _guard: Option<Task<()>>,
     /// The keys come from the host's keyboard hook: only a click outside puts the window away on its own.
     hooked: bool,
+    /// Opened as Task View (shows the virtual desktops strip at the bottom when shell-mode virtual desktops are active).
+    task_view: bool,
+    /// Snapshot of virtual desktops shown in the Task View footer strip (empty for plain Alt+Tab or beside Explorer).
+    desktops: Vec<DesktopSummary>,
     /// While a target window is being moved on a background thread, ignore transient deactivation until this deadline.
     moving_until: Option<Instant>,
     /// The side, in px, the icons are asked for (part of their key: another monitor's scale is another bitmap).
@@ -164,7 +194,18 @@ fn should_dismiss_on_deactivation(hooked: bool, been_active: bool, held_open: bo
 
 impl SwitcherView {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(session: Session, layout: Layout, work: rf_win::dock::Rect, previous: isize, dark: bool, hooked: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Session,
+        layout: Layout,
+        work: rf_win::dock::Rect,
+        previous: isize,
+        dark: bool,
+        hooked: bool,
+        task_view: bool,
+        desktops: Vec<DesktopSummary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut chord = Chord::new();
         chord.open_by_command();
         // losing the activation (the user clicked another window, an app took the foreground) puts the switcher away, once it has
@@ -200,6 +241,8 @@ impl SwitcherView {
             _watch: None,
             _guard: None,
             hooked,
+            task_view,
+            desktops,
             moving_until: None,
             icon_px,
             icons: HashMap::new(),
@@ -251,6 +294,9 @@ impl SwitcherView {
         }
         self.load_icons(cx);
         self.start_guard(cx);
+        if self.task_view && desktops::available() {
+            desktops::refresh_async(cx);
+        }
         cx.notify();
     }
 
@@ -269,13 +315,13 @@ impl SwitcherView {
     /// switcher that never got the keyboard from sitting over the monitor for ever. (The decision is `watch::should_dismiss`.)
     fn start_guard(&mut self, cx: &mut Context<Self>) {
         let mut grace_since = std::time::Instant::now();
-        let (hwnd, rect) = (self.hwnd, self.layout.window);
+        let hwnd = self.hwnd;
         self._guard = Some(cx.spawn(async move |this, cx| {
             let mut was_down = geo::any_button_down();
             let mut been_front = false;
             loop {
                 cx.background_executor().timer(WATCH_EVERY).await;
-                let Ok((hooked, held)) = this.update(cx, |this, cx| (this.hooked, this.hold_open(cx))) else {
+                let Ok((hooked, held, rect)) = this.update(cx, |this, cx| (this.hooked, this.hold_open(cx), this.layout.window)) else {
                     break;
                 };
                 if held {
@@ -335,6 +381,59 @@ impl SwitcherView {
                 }
             });
             self._tasks.push(task);
+        }
+    }
+
+    /// Keeps Task View open briefly while Windows performs a native virtual desktop switch or window move (which can transiently
+    /// shift foreground activation to the destination desktop before `refresh_windows` restores Task View).
+    pub(super) fn hold_for_desktop_change(&mut self) {
+        self.moving_until = Some(Instant::now() + Duration::from_millis(700));
+    }
+
+    /// Refreshes the window cards and virtual desktops strip in place (called after switching desktops or moving a window).
+    pub fn refresh_windows(&mut self, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let listing = rf_win::switcher::list(ComRoute::ShellThread, Options::default());
+        self.desktops = if self.task_view && desktops::available() {
+            desktops::cached_summaries()
+        } else {
+            Vec::new()
+        };
+        let mut session = Session::open_from(listing.items, Scope::AllWindows, false, listing.front_listed);
+        let plan = self.plan_for(session.items().len());
+        session.fit(&plan);
+        self.session = session;
+        self.layout = plan;
+        self.show_pictures();
+        self.load_icons(cx);
+        let me = self.hwnd;
+        let hooked = self.hooked;
+        cx.spawn(async move |this, cx| {
+            geo::show_at(me, plan.window);
+            if !hooked {
+                rf_win::window::bring_to_front_quietly(me);
+            }
+            let _ = this.update(cx, |this, _| {
+                this.moving_until = None;
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn plan_for(&self, count: usize) -> Layout {
+        if !self.desktops.is_empty() {
+            rf_win::switcher::layout::plan_with_footer(
+                count,
+                self.work,
+                self.layout.scale,
+                super::DESKTOP_STRIP_H,
+                super::desktop_strip_min_w(self.desktops.len()),
+            )
+        } else {
+            rf_win::switcher::layout::plan(count, self.work, self.layout.scale)
         }
     }
 
@@ -438,28 +537,59 @@ impl SwitcherView {
         let screens = rf_win::dock::winmove::screens();
         let current = rf_win::dock::monitors::monitor_of_window(hwnd);
         let me = cx.entity().downgrade();
-        let items: Vec<Item> = card_menu_plan(&screens, current)
-            .into_iter()
-            .map(|row| match row {
-                CardMenuRow::MoveToMonitor { number, primary, current } => {
-                    let me2 = me.clone();
-                    let label = t!("{n}. ekrana taşı").replace("{n}", &number.to_string());
-                    let item = Item::action(label, MenuIcon::Lucide(L::Monitor), move |_, cx| {
-                        let _ = me2.update(cx, |this, cx| this.move_window_to_monitor(hwnd, number, cx));
-                    })
-                    .checked(current)
-                    .enabled(!current);
-                    if primary { item.hint(t!("Ana ekran")) } else { item }
+        let mut items: Vec<Item> = Vec::new();
+        if desktops::available() {
+            let summaries = desktops::cached_summaries();
+            let active_id = desktops::active_id();
+            let pinned = desktops::is_pinned(hwnd);
+            for d in &summaries {
+                if d.id == active_id {
+                    continue;
                 }
-                CardMenuRow::Separator => Item::Separator,
-                CardMenuRow::CloseWindow => {
-                    let me2 = me.clone();
-                    Item::action(t!("Pencereyi kapat"), MenuIcon::Lucide(L::X), move |_, cx| {
-                        let _ = me2.update(cx, |this, cx| this.close_hwnd(hwnd, cx));
-                    })
-                }
-            })
-            .collect();
+                let id = d.id;
+                let me2 = me.clone();
+                let label = t!("Move to {name}").replace("{name}", &desktops::label_of(d));
+                items.push(Item::action(label, MenuIcon::Lucide(L::Layers), move |_, cx| {
+                    let _ = me2.update(cx, |this, _| this.hold_for_desktop_change());
+                    desktops::move_window(hwnd, id, cx);
+                }));
+            }
+            if summaries.len() < MAX_DESKTOPS {
+                let me2 = me.clone();
+                items.push(Item::action(t!("Move to new desktop"), MenuIcon::Lucide(L::Plus), move |_, cx| {
+                    let _ = me2.update(cx, |this, _| this.hold_for_desktop_change());
+                    desktops::move_window_to_new_desktop(hwnd, cx);
+                }));
+            }
+            let me2 = me.clone();
+            items.push(
+                Item::action(t!("Show on all desktops"), MenuIcon::Lucide(if pinned { L::PinOff } else { L::Pin }), move |_, cx| {
+                    let _ = me2.update(cx, |this, _| this.hold_for_desktop_change());
+                    desktops::toggle_pin_window(hwnd, cx);
+                })
+                .checked(pinned),
+            );
+            items.push(Item::Separator);
+        }
+        items.extend(card_menu_plan(&screens, current).into_iter().map(|row| match row {
+            CardMenuRow::MoveToMonitor { number, primary, current } => {
+                let me2 = me.clone();
+                let label = t!("{n}. ekrana taşı").replace("{n}", &number.to_string());
+                let item = Item::action(label, MenuIcon::Lucide(L::Monitor), move |_, cx| {
+                    let _ = me2.update(cx, |this, cx| this.move_window_to_monitor(hwnd, number, cx));
+                })
+                .checked(current)
+                .enabled(!current);
+                if primary { item.hint(t!("Ana ekran")) } else { item }
+            }
+            CardMenuRow::Separator => Item::Separator,
+            CardMenuRow::CloseWindow => {
+                let me2 = me.clone();
+                Item::action(t!("Pencereyi kapat"), MenuIcon::Lucide(L::X), move |_, cx| {
+                    let _ = me2.update(cx, |this, cx| this.close_hwnd(hwnd, cx));
+                })
+            }
+        }));
         fluent_menu::show_on_glass(Menu { quick: Vec::new(), items }, pos, window, cx);
         let me2 = me;
         fluent_menu::on_dismiss_for(
@@ -473,16 +603,19 @@ impl SwitcherView {
 
     /// A card went out of the session: its window is asked to close the way its own close button asks (the program may still ask
     /// about unsaved work, behind the switcher), and the cards that are left are laid out anew in the same window, which takes the
-    /// new layout's place and size. With no card left the switcher goes. `RUSTYFILES_SWITCHER_DRY_CLOSE` (any value) leaves the
-    /// window alone: for a look at the new layout without closing anybody's window.
+    /// new layout's place and size. With no card left the switcher goes (except in Task View with virtual desktops, where the
+    /// desktop strip stays available). `RUSTYFILES_SWITCHER_DRY_CLOSE` (any value) leaves the window alone.
     fn after_close(&mut self, hwnd: isize, pid: u32, cx: &mut Context<Self>) {
         if std::env::var_os("RUSTYFILES_SWITCHER_DRY_CLOSE").is_none() {
             rf_win::dock::winops::close_window(rf_win::dock::winops::WinRef { hwnd, pid });
         }
-        if self.session.is_empty() {
+        if self.session.is_empty() && self.desktops.is_empty() {
             return self.finish(Closing::Cancelled, cx);
         }
-        let plan = rf_win::switcher::layout::plan(self.session.items().len(), self.work, self.layout.scale);
+        if self.task_view && desktops::available() {
+            desktops::refresh_async(cx);
+        }
+        let plan = self.plan_for(self.session.items().len());
         self.session.fit(&plan);
         self.layout = plan;
         self.show_pictures();
@@ -574,7 +707,27 @@ impl Render for SwitcherView {
             .key_context("Switcher")
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.key_down(ev, cx)));
 
+        let footer_rect = self.layout.footer();
         if self.session.is_empty() {
+            if let Some(f) = footer_rect {
+                let empty_h = f.top.max(0);
+                root = root
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .w_full()
+                            .h(lg(empty_h))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme.text_secondary)
+                            .child(t!("Açık pencere yok")),
+                    )
+                    .child(self.render_desktop_strip(f, scale, theme, wash, cx));
+                return root.into_any_element();
+            }
             return root
                 .flex()
                 .items_center()
@@ -583,6 +736,7 @@ impl Render for SwitcherView {
                 .into_any_element();
         }
 
+        let can_drag = self.task_view && !self.desktops.is_empty();
         for (i, item) in self.session.items().iter().enumerate() {
             let card = self.layout.card(i);
             let pic = self.layout.picture(i);
@@ -593,6 +747,11 @@ impl Render for SwitcherView {
             let icon_side = self.layout.small_icon();
             let big = self.layout.large_icon();
             let title: SharedString = if item.title.trim().is_empty() { t!("(adsız)").into() } else { item.title.clone().into() };
+            let drag_payload = can_drag.then(|| DragWindow {
+                hwnd: item.hwnd,
+                title: title.to_string(),
+                dark: self.dark,
+            });
             let picture_box = div()
                 .absolute()
                 .left(lg(pic.left - card.left))
@@ -657,6 +816,7 @@ impl Render for SwitcherView {
                     .when(!is_selected, |d| d.hover(|s| s.bg(with_alpha(theme.accent, 0.10))))
                     .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(i, cx)))
                     .cursor_pointer()
+                    .when_some(drag_payload, |d, payload| d.on_drag(payload, |p: &DragWindow, _, _, cx| cx.new(|_| p.clone())))
                     .on_click(cx.listener(move |this, _, _, cx| this.click(i, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| this.close_card(i, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -670,7 +830,150 @@ impl Render for SwitcherView {
                     .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border_2().border_color(if is_selected { theme.accent } else { transparent_black() })),
             );
         }
+        if let Some(f) = footer_rect {
+            root = root.child(self.render_desktop_strip(f, scale, theme, wash, cx));
+        }
         root.into_any_element()
+    }
+}
+
+impl SwitcherView {
+    /// Virtual desktops strip rendered inside `layout.footer()` in shell-mode Task View (issues 3343, 4151).
+    /// Supports clicking to switch desktops, closing desktops, creating a new desktop, and dragging window cards onto desktops.
+    fn render_desktop_strip(
+        &self,
+        rect: rf_win::dock::Rect,
+        scale: f32,
+        theme: ThemePalette,
+        wash: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lg = move |v: i32| px(v as f32 / scale);
+        let divider = if self.dark { with_alpha(rgb(0xFFFFFF).into(), 0.12) } else { with_alpha(rgb(0x000000).into(), 0.10) };
+        let accent = theme.accent;
+        let can_close = self.desktops.len() > 1;
+        let can_add = self.desktops.len() < MAX_DESKTOPS;
+
+        let mut row = div()
+            .id("switcher-desktops")
+            .absolute()
+            .left(lg(rect.left))
+            .top(lg(rect.top))
+            .w(lg(rect.width()))
+            .h(lg(rect.height()))
+            .border_t_1()
+            .border_color(divider)
+            .pt(px(10.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .overflow_x_hidden();
+
+        for (idx, d) in self.desktops.iter().enumerate() {
+            let id = d.id;
+            let active = d.active;
+            let label = desktops::label_of(d);
+            let count = d.window_count;
+            let mut pill = div()
+                .id(("switcher-desktop", idx))
+                .h(px(38.))
+                .px(px(12.))
+                .rounded(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .bg(if active { with_alpha(accent, 0.24) } else { wash })
+                .border_2()
+                .border_color(if active { accent } else { transparent_black() })
+                .when(!active, |s| s.hover(move |h| h.bg(with_alpha(accent, 0.12))))
+                .drag_over::<DragWindow>(move |s, _, _, _| s.bg(with_alpha(accent, 0.34)).border_color(accent))
+                .on_drop(cx.listener(move |this, drag: &DragWindow, _, cx| {
+                    cx.stop_propagation();
+                    this.hold_for_desktop_change();
+                    desktops::move_window(drag.hwnd, id, cx);
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if active {
+                        this.finish(Closing::Cancelled, cx);
+                    } else {
+                        this.hold_for_desktop_change();
+                        desktops::switch_to(id, cx);
+                    }
+                }))
+                .child(gpui_kit::component::Icon::new(L::Layers).size(px(14.)).text_color(if active { accent } else { theme.text_secondary }))
+                .child(div().text_size(px(12.5)).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label))
+                .when(count > 0, |s| {
+                    s.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(if self.dark { with_alpha(rgb(0xFFFFFF).into(), 0.12) } else { with_alpha(rgb(0x000000).into(), 0.08) })
+                            .text_size(px(11.))
+                            .text_color(theme.text_secondary)
+                            .child(count.to_string()),
+                    )
+                });
+            if can_close {
+                pill = pill.child(
+                    div()
+                        .id(("switcher-desktop-close", idx))
+                        .size(px(18.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.text_secondary)
+                        .hover(move |s| s.bg(theme.danger).text_color(gpui_kit::white()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.hold_for_desktop_change();
+                            desktops::close_desktop(id, cx);
+                        }))
+                        .child(gpui_kit::component::Icon::new(L::X).size(px(11.))),
+                );
+            }
+            row = row.child(pill);
+        }
+
+        if can_add {
+            row = row.child(
+                div()
+                    .id("switcher-desktop-new")
+                    .h(px(38.))
+                    .px(px(12.))
+                    .rounded(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .bg(wash)
+                    .border_2()
+                    .border_color(transparent_black())
+                    .hover(move |h| h.bg(with_alpha(accent, 0.14)))
+                    .drag_over::<DragWindow>(move |s, _, _, _| s.bg(with_alpha(accent, 0.34)).border_color(accent))
+                    .on_drop(cx.listener(move |this, drag: &DragWindow, _, cx| {
+                        cx.stop_propagation();
+                        this.hold_for_desktop_change();
+                        desktops::move_window_to_new_desktop(drag.hwnd, cx);
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.hold_for_desktop_change();
+                        desktops::create_desktop(true, cx);
+                    }))
+                    .child(gpui_kit::component::Icon::new(L::Plus).size(px(14.)).text_color(theme.text_secondary))
+                    .child(div().text_size(px(12.5)).text_color(theme.text_secondary).child(t!("New desktop"))),
+            );
+        }
+
+        row.into_any_element()
     }
 }
 

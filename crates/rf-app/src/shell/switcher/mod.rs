@@ -48,6 +48,9 @@ pub struct OpenRequest {
     /// front: only a click outside puts it away on its own (the host ends it on Alt's release, Escape and so on). False for a
     /// switcher opened by a command, which also goes when the foreground stays somebody else's.
     pub hooked: bool,
+    /// Opened as Task View (Win+Tab or the Dock's Task View button): in shell mode without Explorer, includes the bottom virtual
+    /// desktops strip (issues 3343, 4151).
+    pub task_view: bool,
     /// Called once, after the switcher has closed for ANY reason (a card chosen, Escape, a click, the foreground lost), so that a
     /// host can tell its chord (`Chord::closed_elsewhere`): otherwise its chord would stay open and go on swallowing Tab, the
     /// arrows, Enter and Escape for a switcher that is gone.
@@ -56,8 +59,16 @@ pub struct OpenRequest {
 
 impl Default for OpenRequest {
     fn default() -> Self {
-        OpenRequest { scope: Scope::AllWindows, backwards: false, hooked: false, on_closed: None }
+        OpenRequest { scope: Scope::AllWindows, backwards: false, hooked: false, task_view: false, on_closed: None }
     }
+}
+
+/// Height (logical px) reserved at the bottom of the Task View panel for the virtual desktops strip.
+pub(super) const DESKTOP_STRIP_H: f32 = 64.0;
+
+/// Minimum width (logical px) of the Task View panel so the virtual desktops strip fits comfortably even on an empty desktop.
+pub(super) fn desktop_strip_min_w(desktop_count: usize) -> f32 {
+    ((desktop_count.max(1) as f32) * 144.0 + 160.0 + 48.0).clamp(440.0, 960.0)
 }
 
 /// Why the switcher closes.
@@ -88,7 +99,7 @@ pub fn open_preview(cx: &mut App) -> bool {
     open(OpenRequest::default(), cx)
 }
 
-/// Win+Tab with no Explorer (issue 4366): the first press opens the switcher to stay and every later press while it is open
+/// Win+Tab with no Explorer (issue 4366): the first press opens Task View to stay and every later press while it is open
 /// steps the selection forward. The keyboard layer takes each Win+Tab press before the switcher window can see the Tab key
 /// so a later press that only asked to open again left the selection where it was.
 pub fn open_task_view(cx: &mut App) -> bool {
@@ -96,7 +107,28 @@ pub fn open_task_view(cx: &mut App) -> bool {
         apply_effect(Effect::Step { backwards: false }, cx);
         return true;
     }
-    open(OpenRequest::default(), cx)
+    open(OpenRequest { task_view: true, ..OpenRequest::default() }, cx)
+}
+
+/// Clicking the Dock's Task View button in shell mode (issues 3343, 4151): toggles Task View open/closed.
+pub fn toggle_task_view(cx: &mut App) -> bool {
+    if is_open(cx) {
+        close(Closing::Cancelled, cx);
+        return true;
+    }
+    open(OpenRequest { task_view: true, ..OpenRequest::default() }, cx)
+}
+
+/// Holds an open Task View briefly against activation loss while a native Windows desktop switch is in flight.
+pub fn hold_for_desktop_change(cx: &mut App) {
+    let Some(active) = cx.try_global::<Active>().map(|a| a.handle) else { return };
+    let _ = active.update(cx, |v, _, _| v.hold_for_desktop_change());
+}
+
+/// Refreshes the open switcher / Task View in place after a virtual desktop switch or window move.
+pub fn refresh_if_open(cx: &mut App) {
+    let Some(active) = cx.try_global::<Active>().map(|a| a.handle) else { return };
+    let _ = active.update(cx, |v, _, cx| v.refresh_windows(cx));
 }
 
 /// Opens the switcher (does nothing when it is open). The windows are listed now, the panel is made on the monitor under the
@@ -115,7 +147,16 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
     let listed_at = started.elapsed();
     let previous = rf_win::dock::foreground_root();
     let mut session = Session::open_from(listing.items, req.scope, req.backwards, listing.front_listed);
-    let plan = layout::plan(session.items().len(), mon.work, mon.scale());
+    let desktops = if req.task_view && super::desktops::available() {
+        super::desktops::cached_summaries()
+    } else {
+        Vec::new()
+    };
+    let plan = if !desktops.is_empty() {
+        layout::plan_with_footer(session.items().len(), mon.work, mon.scale(), DESKTOP_STRIP_H, desktop_strip_min_w(desktops.len()))
+    } else {
+        layout::plan(session.items().len(), mon.work, mon.scale())
+    };
     session.fit(&plan);
     let dark = rf_win::accent::system_is_dark();
 
@@ -136,7 +177,8 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
         ..Default::default()
     };
     let hooked = req.hooked;
-    let opened = cx.open_window_sync(opts, move |window, cx| cx.new(|cx| SwitcherView::new(session, plan, mon.work, previous, dark, hooked, window, cx)));
+    let task_view = req.task_view;
+    let opened = cx.open_window_sync(opts, move |window, cx| cx.new(|cx| SwitcherView::new(session, plan, mon.work, previous, dark, hooked, task_view, desktops, window, cx)));
     let handle = match opened {
         Ok(h) => h,
         Err(e) => {
@@ -153,6 +195,10 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
         rf_win::switcher::mark_shell_window(hwnd);
+        if task_view {
+            // Keep Task View visible on all virtual desktops while switching native Windows desktops underneath it.
+            rf_win::shellhost::desktops::mark_all_desktops_tool_window(hwnd);
+        }
         geo::show_at(hwnd, plan.window);
         // Again: on a monitor whose scale is not the one the window was made at, the first move changes the window's DPI, and the
         // size Windows suggests for the new DPI (which GPUI takes) is the old one scaled, so the cards were cut off (issue 282:

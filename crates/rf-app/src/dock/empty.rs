@@ -12,23 +12,46 @@ use rf_win::dock::tray_strip as ts;
 
 use super::plan;
 
-/// The left island's controls: the logo and the search field, centred in the island's height.
+/// The left island's controls: the logo, the search field, and the optional Task View button, centred in the island's height.
 pub fn left_controls() -> Vec<Box4> {
     left_controls_secondary(rf_win::dock::monitors::Search::Field)
 }
 
-/// A secondary monitor's left island's controls: the logo and the search (a field, or a button as big as the logo).
+/// A secondary monitor's left island's controls: the logo, the search (a field, or a button as big as the logo), and the optional
+/// Task View button.
 pub fn left_controls_secondary(search: rf_win::dock::monitors::Search) -> Vec<Box4> {
+    left_controls_for(search, true, plan::task_view())
+}
+
+/// [`left_controls_secondary`] with explicit logo and Task View button states (pure, for tests and secondary monitors).
+pub fn left_controls_for(search: rf_win::dock::monitors::Search, show_logo: bool, show_task_view: bool) -> Vec<Box4> {
     use rf_win::dock::monitors::Search;
     let y = |h: f32| (SIDE_HEIGHT - h) / 2.0;
-    let logo = [plan::SIDE_PAD, y(plan::LOGO), plan::LOGO, plan::LOGO];
+    let mut out = Vec::new();
+    let mut x = plan::SIDE_PAD;
+    if show_logo {
+        out.push([x, y(plan::LOGO), plan::LOGO, plan::LOGO]);
+        x += plan::LOGO;
+    }
     // (the search as the setting shows it: none when it is hidden, see `plan::shown_search`)
-    let (w, h) = match plan::shown_search(search) {
-        Some(Search::Field) => (plan::SEARCH_W, plan::SEARCH_H),
-        Some(Search::Button) => (plan::SEARCH_BUTTON, plan::SEARCH_BUTTON),
-        None => return vec![logo],
-    };
-    vec![logo, [plan::SIDE_PAD + plan::LOGO + plan::LOGO_GAP, y(h), w, h]]
+    if let Some(s) = plan::shown_search(search) {
+        let (w, h) = match s {
+            Search::Field => (plan::SEARCH_W, plan::SEARCH_H),
+            Search::Button => (plan::SEARCH_BUTTON, plan::SEARCH_BUTTON),
+        };
+        if !out.is_empty() {
+            x += plan::LOGO_GAP;
+        }
+        out.push([x, y(h), w, h]);
+        x += w;
+    }
+    if show_task_view {
+        if !out.is_empty() {
+            x += plan::LOGO_GAP;
+        }
+        out.push([x, y(plan::TASK_VIEW_BUTTON), plan::TASK_VIEW_BUTTON, plan::TASK_VIEW_BUTTON]);
+    }
+    out
 }
 
 /// A secondary monitor's right island's controls: the clock and, when there is one, the bell, in the order and at the distances
@@ -205,6 +228,24 @@ mod tests {
         assert_eq!(c[1], [48.0, 8.0, 220.0, 32.0]);
         // the field ends where the island's content does, without the weather
         assert_eq!(c[1][0] + c[1][2] + plan::SIDE_PAD, plan::left_width(None));
+    }
+
+    #[test]
+    fn the_task_view_button_is_a_control_after_search_with_or_without_logo() {
+        use rf_win::dock::monitors::Search;
+        let c = left_controls_for(Search::Field, true, true);
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[2], [276.0, 8.0, 32.0, 32.0]);
+        let w = plan::left_width_with_task_view(Some(Search::Field), None, None, true);
+        assert_eq!(c[2][0] + c[2][2] + plan::SIDE_PAD, w);
+        assert!(!side_is_empty(w, SIDE_HEIGHT, &c, (292.0, 24.0)));
+        assert!(side_is_empty(w, SIDE_HEIGHT, &c, (272.0, 24.0)));
+
+        // secondary monitor without Start logo: search starts at SIDE_PAD, Task View follows after LOGO_GAP
+        let c_no_logo = left_controls_for(Search::Button, false, true);
+        assert_eq!(c_no_logo.len(), 2);
+        assert_eq!(c_no_logo[0], [8.0, 8.0, 32.0, 32.0]);
+        assert_eq!(c_no_logo[1], [48.0, 8.0, 32.0, 32.0]);
     }
 
     #[test]

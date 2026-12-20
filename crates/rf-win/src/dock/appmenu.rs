@@ -34,6 +34,10 @@ pub enum Fixed {
     MoveToMonitor(u32),
     /// Bring the app's window inside the work area of the monitor it is on (`winmove::fitted_rect`).
     FitToScreen,
+    /// Move the app's running window(s) to 1-based virtual desktop `number` (issues 3343, 4151).
+    MoveToDesktop(usize),
+    /// Toggle "Show on all desktops" for the app's running window(s) (true: currently pinned).
+    PinAllDesktops(bool),
     /// Ask the app's one window to close.
     CloseWindow,
     /// Ask all of the app's windows (the count) to close.
@@ -106,6 +110,23 @@ pub fn with_window_rows(mut rows: Vec<Fixed>, monitors: &[u32]) -> Vec<Fixed> {
         None if rows.contains(&Fixed::Open) => rows.extend(on_monitors),
         None => {}
     }
+    rows
+}
+
+/// Inserts virtual-desktop actions for a running app before the close rows: one "Move to Desktop" per other desktop, plus
+/// "Show on all desktops" (when at least 2 desktops exist). Pure.
+pub fn with_desktop_rows(mut rows: Vec<Fixed>, other_desktops: &[usize], pinned: bool) -> Vec<Fixed> {
+    if other_desktops.is_empty() && !pinned {
+        return rows;
+    }
+    let Some(at) = rows.iter().position(|r| matches!(r, Fixed::CloseWindow | Fixed::CloseAll(_))) else {
+        return rows;
+    };
+    let extra = other_desktops
+        .iter()
+        .map(|&n| Fixed::MoveToDesktop(n))
+        .chain(std::iter::once(Fixed::PinAllDesktops(pinned)));
+    rows.splice(at..at, extra);
     rows
 }
 
@@ -349,6 +370,21 @@ mod tests {
     #[test]
     fn a_running_app_with_one_window_gets_open_pin_and_close() {
         assert_eq!(fixed_rows(true, false, true, false, 1, false), vec![Fixed::Open, Fixed::Pin, Fixed::CloseWindow]);
+    }
+
+    #[test]
+    fn desktop_rows_appear_before_close_rows_only_for_running_apps() {
+        let running = with_desktop_rows(fixed_rows(true, false, true, true, 1, false), &[2, 3], false);
+        assert_eq!(
+            running,
+            vec![Fixed::Open, Fixed::Unpin, Fixed::MoveToDesktop(2), Fixed::MoveToDesktop(3), Fixed::PinAllDesktops(false), Fixed::CloseWindow]
+        );
+        // not running -> no desktop rows
+        let idle = with_desktop_rows(fixed_rows(true, false, true, true, 0, false), &[2], false);
+        assert_eq!(idle, vec![Fixed::Open, Fixed::Unpin]);
+        // single desktop and unpinned -> no desktop rows
+        let single = with_desktop_rows(fixed_rows(true, false, true, true, 1, false), &[], false);
+        assert_eq!(single, vec![Fixed::Open, Fixed::Unpin, Fixed::CloseWindow]);
     }
 
     #[test]

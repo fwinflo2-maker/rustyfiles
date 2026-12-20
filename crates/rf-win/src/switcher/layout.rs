@@ -51,6 +51,10 @@ pub struct Layout {
     row_h: i32,
     /// The number of cards in the last row (1..=cols).
     last_row: usize,
+    /// Horizontal offset added when the window is widened past the card grid (e.g. for a Task View footer strip).
+    grid_x: i32,
+    /// Space reserved below the card grid for an optional footer strip (device px; 0 for plain Alt+Tab).
+    footer_h: i32,
 }
 
 fn columns_for(n: usize, avail_w: f32, card_w: f32) -> usize {
@@ -62,10 +66,19 @@ fn columns_for(n: usize, avail_w: f32, card_w: f32) -> usize {
 
 /// The layout of `n` cards in `work` (device px) at `scale`.
 pub fn plan(n: usize, work: Rect, scale: f32) -> Layout {
+    plan_with_footer(n, work, scale, 0.0, 0.0)
+}
+
+/// [`plan`] with an optional footer strip of `footer_h` logical px below the cards and a minimum window width of `min_w`
+/// logical px (used by shell-mode Task View to host the virtual desktops bar without overlapping DWM thumbnails).
+pub fn plan_with_footer(n: usize, work: Rect, scale: f32, footer_h: f32, min_w: f32) -> Layout {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     let n = n.max(1);
+    let footer_h = footer_h.max(0.0);
+    let min_w = min_w.max(0.0);
     let (work_w, work_h) = (work.width() as f32 / scale, work.height() as f32 / scale);
     let (max_w, max_h) = (work_w * MAX_WIDTH_SHARE, work_h * MAX_HEIGHT_SHARE);
+    let cards_max_h = (max_h - footer_h).max(CARD_H * MIN_FACTOR + 2.0 * PAD);
     let avail_w = max_w - 2.0 * PAD;
     let mut factor = 1.0f32;
     let (mut cols, mut rows);
@@ -75,7 +88,7 @@ pub fn plan(n: usize, work: Rect, scale: f32) -> Layout {
         rows = n.div_ceil(cols);
         let height = rows as f32 * CARD_H * factor + (rows - 1) as f32 * GAP + 2.0 * PAD;
         let width = cols as f32 * cw + (cols - 1) as f32 * GAP + 2.0 * PAD;
-        if (height <= max_h && width <= max_w) || factor <= MIN_FACTOR + 1e-4 {
+        if (height <= cards_max_h && width <= max_w) || factor <= MIN_FACTOR + 1e-4 {
             break;
         }
         factor = (factor - FACTOR_STEP).max(MIN_FACTOR);
@@ -86,17 +99,20 @@ pub fn plan(n: usize, work: Rect, scale: f32) -> Layout {
     // what fits at this size, when even half size is not enough
     let mut visible = n;
     let height_of = |r: usize| r as f32 * CARD_H * factor + (r.saturating_sub(1)) as f32 * GAP + 2.0 * PAD;
-    if height_of(rows) > max_h {
+    if height_of(rows) > cards_max_h {
         let mut r = rows;
-        while r > 1 && height_of(r) > max_h {
+        while r > 1 && height_of(r) > cards_max_h {
             r -= 1;
         }
         rows = r;
         visible = (rows * cols).min(n);
     }
     let last_row = visible - (rows - 1) * cols;
-    let w = cols as i32 * card_w + (cols as i32 - 1) * gap + 2 * pad;
-    let h = rows as i32 * card_h + (rows as i32 - 1) * gap + 2 * pad;
+    let grid_w = cols as i32 * card_w + (cols as i32 - 1) * gap + 2 * pad;
+    let w = grid_w.max(px(min_w.min(max_w), scale));
+    let footer_px = if footer_h > 0.0 { px(footer_h, scale) } else { 0 };
+    let h = rows as i32 * card_h + (rows as i32 - 1) * gap + 2 * pad + footer_px;
+    let grid_x = (w - grid_w) / 2;
     let left = work.left + (work.width() - w) / 2;
     let top = work.top + (work.height() - h) / 2;
     Layout {
@@ -114,6 +130,8 @@ pub fn plan(n: usize, work: Rect, scale: f32) -> Layout {
         thumb_h: px(THUMB_H * factor, scale),
         row_h: px(ROW_H * factor, scale),
         last_row,
+        grid_x,
+        footer_h: footer_px,
     }
 }
 
@@ -124,9 +142,17 @@ impl Layout {
         let in_row = if row + 1 == self.rows { self.last_row } else { self.cols };
         // a row that is not full is centred
         let shift = (self.cols - in_row) as i32 * (self.card_w + self.gap) / 2;
-        let x = self.pad + shift + col as i32 * (self.card_w + self.gap);
+        let x = self.grid_x + self.pad + shift + col as i32 * (self.card_w + self.gap);
         let y = self.pad + row as i32 * (self.card_h + self.gap);
         Rect::from_xywh(x, y, self.card_w, self.card_h)
+    }
+
+    /// The footer strip rectangle in panel client coordinates (device px), when [`plan_with_footer`] reserved one.
+    pub fn footer(&self) -> Option<Rect> {
+        (self.footer_h > 0).then(|| {
+            let y = self.window.height() - self.footer_h - self.pad / 2;
+            Rect::from_xywh(self.pad, y.max(0), (self.window.width() - 2 * self.pad).max(0), self.footer_h)
+        })
     }
 
     /// The box the live picture (or the large icon) goes in, panel client coordinates: under the row.
@@ -308,6 +334,23 @@ mod tests {
         let l = plan(0, FHD, 0.0);
         assert_eq!(l.visible, 1);
         assert!(l.window.width() > 0);
+        assert_eq!(l.footer(), None);
+    }
+
+    #[test]
+    fn footer_reserves_space_below_cards_without_overlapping() {
+        let plain = plan(4, FHD, 1.0);
+        let with_strip = plan_with_footer(4, FHD, 1.0, 64.0, 500.0);
+        assert_eq!(with_strip.window.height(), plain.window.height() + 64);
+        let f = with_strip.footer().expect("footer rect present");
+        let last_card = with_strip.card(3);
+        assert!(f.top >= last_card.bottom, "footer {f:?} must sit below cards {last_card:?}");
+        assert!(FHD.covers(&with_strip.window));
+
+        // empty desktop with footer still honours min_w
+        let empty = plan_with_footer(0, FHD, 1.0, 64.0, 520.0);
+        assert!(empty.window.width() >= 520);
+        assert!(empty.footer().is_some());
     }
 
     #[test]

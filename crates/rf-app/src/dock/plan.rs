@@ -75,15 +75,26 @@ pub fn left_width_lines(temp: Option<&str>, condition: Option<&str>) -> f32 {
 }
 
 /// The left island's width for a search shown as `search` (none: hidden): the padding, the logo, the search with its gap, the
-/// weather with its gap, the padding.
+/// optional Task View button with its gap, the weather with its gap, the padding.
 pub fn left_width_with(search: Option<rf_win::dock::monitors::Search>, temp: Option<&str>, condition: Option<&str>) -> f32 {
+    left_width_with_task_view(search, temp, condition, task_view())
+}
+
+/// [`left_width_with`] with an explicit Task View button state (pure, for tests and layout).
+pub fn left_width_with_task_view(
+    search: Option<rf_win::dock::monitors::Search>,
+    temp: Option<&str>,
+    condition: Option<&str>,
+    show_task_view: bool,
+) -> f32 {
     use rf_win::dock::monitors::Search;
     let search_part = match search {
         Some(Search::Field) => LOGO_GAP + SEARCH_W,
         Some(Search::Button) => LOGO_GAP + SEARCH_BUTTON,
         None => 0.0,
     };
-    SIDE_PAD + LOGO + search_part + temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition)) + SIDE_PAD
+    let task_view_part = if show_task_view { LOGO_GAP + TASK_VIEW_BUTTON } else { 0.0 };
+    SIDE_PAD + LOGO + search_part + task_view_part + temp.map_or(0.0, |t| WEATHER_GAP + weather_width_lines(t, condition)) + SIDE_PAD
 }
 
 /// The search setting as the dock process runs it (0 field, 1 icon, 2 hidden; set from the settings by the host).
@@ -119,6 +130,8 @@ pub fn search_for(mode: crate::settings::DockSearch, room: rf_win::dock::monitor
 
 /// The search shrunk to a button on a narrow secondary monitor: as big as the logo, with the search picture in it.
 pub const SEARCH_BUTTON: f32 = LOGO;
+/// The optional Task View button on the left island: as big as the logo (issue 3343).
+pub const TASK_VIEW_BUTTON: f32 = LOGO;
 
 /// A secondary monitor's left island: the logo and the search (a field, or a button on a narrow monitor), no weather (the weather is
 /// the primary monitor's). Dock units.
@@ -150,16 +163,27 @@ pub fn start_main_only() -> bool {
     START_MAIN_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// "Task View button" (`Settings::dock_task_view`, issue 3343), as the dock process runs it (set from the settings by the host).
+static TASK_VIEW_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_task_view(on: bool) {
+    TASK_VIEW_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn task_view() -> bool {
+    TASK_VIEW_ON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a secondary monitor's left island shows the Start button: not with "Start only on the main screen", unless the island
 /// would hold nothing at all then (its search hidden too).
 pub fn secondary_logo(search: Option<rf_win::dock::monitors::Search>) -> bool {
     !start_main_only() || search.is_none()
 }
 
-/// A secondary left island with its search and no Start button: the padding, the search, the padding.
+/// A secondary left island with its search and no Start button: the padding, the search, optional Task View button, the padding.
 fn width_without_logo(search: rf_win::dock::monitors::Search) -> f32 {
     use rf_win::dock::monitors::Search;
-    SIDE_PAD + if search == Search::Field { SEARCH_W } else { SEARCH_BUTTON } + SIDE_PAD
+    SIDE_PAD + if search == Search::Field { SEARCH_W } else { SEARCH_BUTTON } + if task_view() { LOGO_GAP + TASK_VIEW_BUTTON } else { 0.0 } + SIDE_PAD
 }
 
 /// Whether the condition line may be shown on this display: with it, the middle island must still fit, whole, between the left island
@@ -1089,6 +1113,23 @@ mod tests {
         assert_eq!(width_without_logo(Search::Button), left_width_with(Some(Search::Button), None, None) - LOGO - LOGO_GAP);
         set_start_main_only(false);
         assert!(secondary_logo(Some(Search::Field)));
+    }
+
+    #[test]
+    fn the_task_view_button_adds_its_own_slot_and_gap() {
+        use rf_win::dock::monitors::Search;
+        assert_eq!(
+            left_width_with_task_view(Some(Search::Field), None, None, true),
+            left_width_with_task_view(Some(Search::Field), None, None, false) + LOGO_GAP + TASK_VIEW_BUTTON
+        );
+        assert_eq!(
+            left_width_with_task_view(Some(Search::Button), None, None, true),
+            left_width_with_task_view(Some(Search::Button), None, None, false) + LOGO_GAP + TASK_VIEW_BUTTON
+        );
+        assert_eq!(
+            left_width_with_task_view(None, None, None, true),
+            left_width_with_task_view(None, None, None, false) + LOGO_GAP + TASK_VIEW_BUTTON
+        );
     }
 
     #[test]

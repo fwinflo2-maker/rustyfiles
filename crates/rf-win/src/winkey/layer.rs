@@ -78,7 +78,7 @@ pub struct KeyLayer {
     /// None while up, otherwise whether we took the first press. Repeats and release follow it.
     remote_keys: [Option<bool>; 2],
     /// The keys whose press was swallowed and whose release is still to come, indexed by `combo_slot`.
-    combo_down: [bool; 23],
+    combo_down: [bool; 26],
     /// The mask key was sent for the current Windows-key hold because a chord of ours took a key.
     combo_masked: bool,
     /// The clipboard panel's keys whose press was swallowed and whose release is still to come, indexed by `ClipKey::index`.
@@ -102,7 +102,7 @@ impl KeyLayer {
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
             remote_win: [false; 2],
             remote_keys: [None; 2],
-            combo_down: [false; 23],
+            combo_down: [false; 26],
             combo_masked: false,
             clip_down: [false; 9],
             task_manager_down: false,
@@ -233,7 +233,7 @@ impl KeyLayer {
             let shell_combos = win_key && self.shared.combos_on();
             // About to decide on a chord with a Windows key believed down: ask the keyboard once.
             // If neither Windows key is down, the belief is stale, so let the typing pass.
-            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (shell_combos || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_SPACE | super::machine::VK_TAB)) &&
+            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (shell_combos || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_SPACE | super::machine::VK_TAB | super::machine::VK_LEFT | super::machine::VK_RIGHT | super::machine::VK_F4)) &&
                 self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
                 self.win.forget_held();
                 self.held.lwin = false;
@@ -244,7 +244,9 @@ impl KeyLayer {
             let modifier_held = k.mods.shift() || k.mods.ctrl() || alt;
             // (Win+Shift+S needs to know that Shift is the ONLY modifier held)
             let shift_only = k.mods.shift() && !k.mods.ctrl() && !alt;
-            match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, shell_combos) {
+            // (Win+Ctrl+D / Left / Right / F4 need Ctrl to be the ONLY modifier held)
+            let ctrl_only = k.mods.ctrl() && !k.mods.shift() && !alt;
+            match self.win.feed_mods(k.vk, k.down, k.injected(), modifier_held, shift_only, ctrl_only, shell_combos) {
                 WinOutcome::Tap if win_key => {
                     // the mask goes in BEFORE the release is let through; in log-only mode nothing is sent
                     self.send_mask(log_only);
@@ -472,6 +474,10 @@ fn combo_slot(vk: u32) -> Option<usize> {
         // (Win+A and Win+N: the dock's control centre and notifications)
         super::machine::VK_A => Some(21),
         super::machine::VK_N => Some(22),
+        // (Win+Ctrl+Left / Right / F4: virtual desktops in shell mode; Win+Ctrl+D reuses VK_D slot 1)
+        super::machine::VK_LEFT => Some(23),
+        super::machine::VK_RIGHT => Some(24),
+        super::machine::VK_F4 => Some(25),
         _ => None,
     }
 }

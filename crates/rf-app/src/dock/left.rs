@@ -363,13 +363,18 @@ impl LeftIsland {
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let vertical = super::host::vertical(cx);
         let point = if vertical { (point.1, point.0) } else { point };
+        let show_logo = self.mon.is_home() || plan::secondary_logo(plan::shown_search(self.search));
         let controls = if vertical {
-            let mut c = super::empty::left_controls_secondary(Search::Button);
+            let mut c = super::empty::left_controls_for(Search::Button, show_logo, plan::task_view());
             let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
             c.extend((0..self.pins_n).map(|i| [start + i as f32 * (PIN + PIN_GAP), (rf_win::dock::layout::SIDE_HEIGHT - PIN) / 2.0, PIN, PIN]));
             c
         } else {
-            let mut c = if self.mon.is_home() { super::empty::left_controls() } else { super::empty::left_controls_secondary(self.search) };
+            let mut c = if self.mon.is_home() {
+                super::empty::left_controls()
+            } else {
+                super::empty::left_controls_for(self.search, show_logo, plan::task_view())
+            };
             c.extend(self.pin_boxes());
             c
         };
@@ -387,11 +392,26 @@ impl LeftIsland {
 
     fn wanted_length(&self, cx: &App) -> f32 {
         if !super::host::vertical(cx) { return self.width(); }
-        let search = plan::shown_search(self.search).is_some();
-        2.0 * plan::SIDE_PAD + plan::LOGO
-            + if search { plan::LOGO_GAP + plan::SEARCH_BUTTON } else { 0.0 }
-            + if self.weather.is_some() { plan::WEATHER_GAP + 36.0 } else { 0.0 }
-            + pins_extra(self.pins_n)
+        let shown = plan::shown_search(self.search);
+        let show_logo = self.mon.is_home() || plan::secondary_logo(shown);
+        let search = shown.is_some();
+        let task_view = plan::task_view();
+        let mut len = 2.0 * plan::SIDE_PAD;
+        let mut count = 0usize;
+        if show_logo {
+            len += plan::LOGO;
+            count += 1;
+        }
+        if search {
+            if count > 0 { len += plan::LOGO_GAP; }
+            len += plan::SEARCH_BUTTON;
+            count += 1;
+        }
+        if task_view {
+            if count > 0 { len += plan::LOGO_GAP; }
+            len += plan::TASK_VIEW_BUTTON;
+        }
+        len + if self.weather.is_some() { plan::WEATHER_GAP + 36.0 } else { 0.0 } + pins_extra(self.pins_n)
     }
 
     fn report_width(&mut self, cx: &mut Context<Self>) {
@@ -535,6 +555,16 @@ pub(super) fn press_start(mon: MonId, cx: &mut App) {
         super::panel::toggle_start_on(mon, cx);
     } else {
         rf_win::dock::triggers::start_menu();
+    }
+}
+
+/// What a click on the Task View button does (issues 3343, 4151): in shell mode without Explorer toggles rustyfiles' Task View
+/// backed by Windows' native virtual desktops; beside Explorer sends Win+Tab to open Windows' Task View.
+fn press_task_view(cx: &mut App) {
+    if crate::shell::desktops::shell_mode() {
+        crate::shell::switcher::toggle_task_view(cx);
+    } else {
+        rf_win::dock::triggers::task_view();
     }
 }
 
@@ -751,6 +781,83 @@ impl Render for LeftIsland {
                 }))
             }));
 
+        // Optional Task View / virtual desktops button beside Start and search (issues 3343, 4151).
+        // Beside Explorer a click sends Win+Tab; in shell mode without Explorer it toggles rustyfiles' Task View, middle-click
+        // creates a new desktop, and scrolling the wheel steps between desktops.
+        let show_task_view = plan::task_view();
+        let shell_desktops = crate::shell::desktops::available();
+        let desktop_count = if shell_desktops { crate::shell::desktops::desktop_count() } else { 1 };
+        let desktop_num = if shell_desktops { crate::shell::desktops::active_number() } else { 1 };
+        let badge_bg = pal.running_dot(true).hsla();
+        let task_view_btn = show_task_view.then(|| {
+            h_flex()
+                .id("dock-task-view")
+                .relative()
+                .when(!vertical && (show_logo || shown.is_some()), |d| d.ml(px(plan::LOGO_GAP * k)))
+                .when(vertical && (show_logo || shown.is_some()), |d| d.mt(px(plan::LOGO_GAP * k)))
+                .w(px(plan::TASK_VIEW_BUTTON * k))
+                .h(px(plan::TASK_VIEW_BUTTON * k))
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(pal.field_fill().hsla())
+                .cursor_pointer()
+                .hover(move |s| s.bg(pressed))
+                .active(move |s| s.bg(plate))
+                .child(Icon::new(L::Layers).size(px(plan::FIELD_ICON * k)).flex_shrink_0().text_color(secondary))
+                .when(desktop_count > 1, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(1. * k))
+                            .right(px(1. * k))
+                            .min_w(px(13. * k))
+                            .h(px(13. * k))
+                            .px(px(2.5 * k))
+                            .rounded_full()
+                            .bg(badge_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(8.5 * k))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(gpui_kit::white())
+                            .child(desktop_num.to_string()),
+                    )
+                })
+                .on_click(move |ev, _, cx| {
+                    if is_left_click(ev) {
+                        press_task_view(cx);
+                    }
+                })
+                .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                    if crate::shell::desktops::available() {
+                        cx.stop_propagation();
+                        crate::shell::desktops::create_desktop(true, cx);
+                    }
+                })
+                .on_scroll(move |ev: &ScrollEvent, _, cx| {
+                    if !crate::shell::desktops::available() || crate::shell::desktops::desktop_count() <= 1 {
+                        return;
+                    }
+                    let dy = match ev.delta {
+                        ScrollDelta::Lines(p) => p.y,
+                        ScrollDelta::Pixels(p) => f32::from(p.y),
+                    };
+                    if dy > 0.0 {
+                        cx.stop_propagation();
+                        crate::shell::desktops::switch_adjacent(-1, cx);
+                    } else if dy < 0.0 {
+                        cx.stop_propagation();
+                        crate::shell::desktops::switch_adjacent(1, cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Right, cx.listener(|me, _, _, cx| {
+                    cx.stop_propagation();
+                    me.open_glass_menu(cx);
+                }))
+        });
+
         // the picture at the left of the temperature and, when the display has room, the condition in words under it
         let words = if vertical { None } else { self.condition_text() };
         let weather = self.weather.map(|o| {
@@ -878,7 +985,7 @@ impl Render for LeftIsland {
             // the desktop, or the Start panel, whose classic apps are dragged as their shortcut files). The island lights up under it.
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))
             .on_drop(cx.listener(|_, paths: &ExternalPaths, _, cx| super::own_pins::pin_left_paths(paths.paths().to_vec(), cx)))
-            .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(weather).children(launchers))
+            .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(task_view_btn).children(weather).children(launchers))
     }
 }
 

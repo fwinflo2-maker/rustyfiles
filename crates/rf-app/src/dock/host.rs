@@ -120,6 +120,8 @@ pub struct Prefs {
     pub search: crate::settings::DockSearch,
     /// Start is the main screen's only (`Settings::dock_start_main_only`).
     pub start_main_only: bool,
+    /// Show the Task View / virtual desktops button on the left island (`Settings::dock_task_view`, issue 3343).
+    pub task_view: bool,
     /// The dock hides at the bottom edge until the pointer reaches it.
     pub autohide: bool,
     /// The islands on a solid fill, without glass.
@@ -172,6 +174,7 @@ impl Prefs {
             status: [s.dock_status_order.clone(), s.dock_status_hidden.clone()],
             search: s.dock_search,
             start_main_only: s.dock_start_main_only,
+            task_view: s.dock_task_view,
             autohide: s.dock_autohide,
             opaque: s.dock_opaque || s.dock_performance,
             window_titles: super::thin::titles_wanted(s),
@@ -236,7 +239,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         side: old.side_tall != new.side_tall || old.radius != new.radius || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
-        search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
+        search: old.search != new.search || old.start_main_only != new.start_main_only || old.task_view != new.task_view || old.position != new.position,
         autohide: old.autohide != new.autohide,
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
@@ -1890,6 +1893,14 @@ fn refresh_apps(cx: &mut App) {
     }
 }
 
+/// Shell-mode virtual desktops changed: update every left island's desktop indicator and refresh each middle island's app list.
+pub(super) fn notify_desktop_changed(cx: &mut App) {
+    for island in left_islands(cx) {
+        island.update(cx, |_, cx| cx.notify());
+    }
+    refresh_apps(cx);
+}
+
 /// A full-screen program on a secondary monitor hides that monitor's dock only. The home dock's is the system watcher's; this looks at the
 /// others, twice a second, only while there is a secondary dock.
 fn sync_secondary_watch(cx: &mut App) {
@@ -2659,6 +2670,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         // every monitor's left island is drawn again and tells its new width
         super::plan::set_search_mode(new.search);
         super::plan::set_start_main_only(new.start_main_only);
+        super::plan::set_task_view(new.task_view);
         for island in left_islands(cx) {
             island.update(cx, |v, cx| v.search_setting_changed(cx));
         }
@@ -2834,6 +2846,8 @@ pub fn shutdown(cx: &mut App) {
     crate::shell::keylayer::stop(cx);
     // Explorer's taskbar comes back before anything else is torn down
     crate::shell::taskbar_hide::stop(cx);
+    // stop watching Windows' native virtual desktops registry key
+    crate::shell::desktops::stop();
     // the media-key window goes, and a work area the host set itself is put back
     crate::shell::live::stop(cx);
     // the tray host's window goes next: Explorer's tray window is the first again and programs are asked to add their icons again
@@ -2924,6 +2938,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     // (before the islands are made: their widths depend on it)
     super::plan::set_search_mode(prefs.search);
     super::plan::set_start_main_only(prefs.start_main_only);
+    super::plan::set_task_view(prefs.task_view);
     let (tx, mut events) = futures::channel::mpsc::unbounded::<SystemEvent>();
     let system = match DockSystem::start(move |e| {
         let _ = tx.unbounded_send(e);
@@ -3079,6 +3094,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::parts_status::start(cx);
     // the parts that depend on who owns the shell window (see shell::live)
     crate::shell::live::start(cx);
+    // native Windows virtual desktops: probe ImmersiveShell and watch for desktop changes
+    crate::shell::desktops::start(cx);
     // The guard that started this host as the Windows shell waits for word that the desktop is usable (issue 757: the word never
     // came, so every sign-in ended in the guard's fall-back to Explorer). Queued after the windows' setup job above, so it comes once
     // they exist. Nothing happens in a dock the file manager started (the guard's variable is not there).
@@ -3303,7 +3320,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, task_view: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
     }
 
     #[test]

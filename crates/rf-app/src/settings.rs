@@ -1957,6 +1957,10 @@ pub struct Settings {
     /// With a dock on every monitor: the Start button is on the main screen's dock only, and Start (its button, the Windows key, the
     /// corner, a search) always opens there (off; issue 907, as Windows' taskbar can be set).
     pub dock_start_main_only: bool,
+    /// Show a Task View / virtual desktops button on the left island beside Start and search (off; issues 3343, 4151). Beside
+    /// Explorer it sends Win+Tab to open Windows' Task View; in shell mode without Explorer it opens rustyfiles' Task View with
+    /// virtual desktops.
+    pub dock_task_view: bool,
     /// Published calendar addresses (iCal: Google Calendar's "secret address in iCal format", Outlook's or Apple's published link),
     /// one per line: their events are shown together in the Dock's calendar, read-only (empty: none, and nothing is fetched). Secrets:
     /// never logged.
@@ -2635,6 +2639,7 @@ impl Default for Settings {
             dock_autohide_delay: 9,
             dock_autohide_slide: false,
             dock_start_main_only: false,
+            dock_task_view: false,
             dock_calendar_url: String::new(),
             dock_reveal_delay: 0,
             dock_opaque: false,

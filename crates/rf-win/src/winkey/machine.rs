@@ -58,6 +58,14 @@ pub enum Combo {
     /// Win+Tab: Explorer's Task View, which nothing answers with no Explorer (issue 2731): our window switcher, opened to stay. Taken
     /// only while no Explorer is the shell.
     TaskView,
+    /// Win+Ctrl+D: create a new virtual desktop and switch to it (shell mode without Explorer, issues 3343, 4151).
+    DesktopNew,
+    /// Win+Ctrl+Left: switch to the previous virtual desktop (shell mode without Explorer).
+    DesktopPrev,
+    /// Win+Ctrl+Right: switch to the next virtual desktop (shell mode without Explorer).
+    DesktopNext,
+    /// Win+Ctrl+F4: close the current virtual desktop (shell mode without Explorer).
+    DesktopClose,
 }
 
 pub const VK_E: u32 = 0x45;
@@ -73,13 +81,24 @@ pub const VK_Q: u32 = 0x51;
 pub const VK_A: u32 = 0x41;
 pub const VK_N: u32 = 0x4E;
 pub const VK_TAB: u32 = 0x09;
+pub const VK_LEFT: u32 = 0x25;
+pub const VK_RIGHT: u32 = 0x27;
+pub const VK_F4: u32 = 0x73;
 pub const VK_SHIFT: u32 = 0x10;
 pub const VK_LSHIFT: u32 = 0xA0;
 pub const VK_RSHIFT: u32 = 0xA1;
+pub const VK_CONTROL: u32 = 0x11;
+pub const VK_LCONTROL: u32 = 0xA2;
+pub const VK_RCONTROL: u32 = 0xA3;
 
 /// Whether `vk` is one of the Shift keys.
 pub const fn is_shift(vk: u32) -> bool {
     vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT
+}
+
+/// Whether `vk` is one of the Ctrl keys.
+pub const fn is_ctrl(vk: u32) -> bool {
+    vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL
 }
 
 /// The chord a key makes with a Windows key alone, if it is one of ours (Win+Shift+S needs the Shift and is decided in
@@ -135,16 +154,19 @@ pub struct WinMachine {
     last_combo: Option<u32>,
     /// Win+Shift+S is still possible: no Ctrl or Alt was held at the press, nothing but Shift keys has been pressed since.
     snip_ok: bool,
+    /// Win+Ctrl+D / Left / Right / F4 is still possible: no Shift or Alt was held at the press, nothing but Ctrl and virtual-desktop
+    /// chord keys has been pressed since.
+    desktop_ok: bool,
 }
 
 impl WinMachine {
     pub const fn new() -> WinMachine {
-        WinMachine { left: false, right: false, armed: false, clean: false, combo_ok: false, last_combo: None, snip_ok: false }
+        WinMachine { left: false, right: false, armed: false, clean: false, combo_ok: false, last_combo: None, snip_ok: false, desktop_ok: false }
     }
 
     /// The hook came up (or came up again) with these Windows keys already down: their releases are not taps.
     pub const fn seeded(left_down: bool, right_down: bool) -> WinMachine {
-        WinMachine { left: left_down, right: right_down, armed: false, clean: false, combo_ok: false, last_combo: None, snip_ok: false }
+        WinMachine { left: left_down, right: right_down, armed: false, clean: false, combo_ok: false, last_combo: None, snip_ok: false, desktop_ok: false }
     }
 
     /// A key event while the layer is NOT looking (it stands down, or the setting is off). The machine only learns which Windows keys
@@ -165,6 +187,7 @@ impl WinMachine {
         self.combo_ok = false;
         self.last_combo = None;
         self.snip_ok = false;
+        self.desktop_ok = false;
     }
 
     /// The keyboard says no Windows key is down although this machine believed one was (a release it never saw): forget the hold, so
@@ -187,6 +210,13 @@ impl WinMachine {
     /// not), which is what Win+Shift+S needs at the press of the Windows key and again at the press of S.
     /// Beside Explorer, its panel keys count as other keys during the hold (issue 1097).
     pub fn feed_ex(&mut self, vk: u32, down: bool, injected: bool, modifier_held: bool, shift_only: bool, input_panels: bool) -> WinOutcome {
+        self.feed_mods(vk, down, injected, modifier_held, shift_only, false, input_panels)
+    }
+
+    /// [`feed_ex`](Self::feed_ex) that also knows whether Ctrl ALONE is held (`ctrl_only`), for virtual-desktop chords
+    /// (`Win+Ctrl+D`, `Win+Ctrl+Left`, `Win+Ctrl+Right`, `Win+Ctrl+F4`) when Explorer is not the shell.
+    #[allow(clippy::too_many_arguments)]
+    pub fn feed_mods(&mut self, vk: u32, down: bool, injected: bool, modifier_held: bool, shift_only: bool, ctrl_only: bool, input_panels: bool) -> WinOutcome {
         if injected {
             // A key another program sends (press or release) while a Windows key is held still makes the hold a chord: a hotkey
             // daemon such as whkd or PowerToys Run swallows the chord's own key and sends a dummy key (0xE8, 0xFF, VK_CONTROL) in
@@ -226,6 +256,7 @@ impl WinMachine {
                     if is_shift(vk) {
                         // (Shift after the Windows key: not a chord of E or D any more, but still possibly Win+Shift+S)
                         self.combo_ok = false;
+                        self.desktop_ok = false;
                         return WinOutcome::Nothing;
                     }
                     if vk == VK_S && shift_only {
@@ -233,8 +264,32 @@ impl WinMachine {
                         return WinOutcome::Combo(Combo::Snip);
                     }
                 }
+                if self.desktop_ok && self.left != self.right {
+                    if is_ctrl(vk) {
+                        // (Ctrl after the Windows key: still possibly Win+Ctrl+D / Left / Right / F4)
+                        self.combo_ok = false;
+                        self.snip_ok = false;
+                        return WinOutcome::Nothing;
+                    }
+                    if ctrl_only && input_panels {
+                        let desktop = match vk {
+                            VK_D => Some(Combo::DesktopNew),
+                            VK_LEFT => Some(Combo::DesktopPrev),
+                            VK_RIGHT => Some(Combo::DesktopNext),
+                            VK_F4 => Some(Combo::DesktopClose),
+                            _ => None,
+                        };
+                        if let Some(c) = desktop {
+                            self.combo_ok = false;
+                            self.snip_ok = false;
+                            self.last_combo = Some(vk);
+                            return WinOutcome::Combo(c);
+                        }
+                    }
+                }
                 self.combo_ok = false;
                 self.snip_ok = false;
+                self.desktop_ok = false;
             }
             return WinOutcome::Nothing;
         }
@@ -255,12 +310,14 @@ impl WinMachine {
                 self.clean = !modifier_held;
                 self.combo_ok = !modifier_held;
                 self.snip_ok = !modifier_held || shift_only;
+                self.desktop_ok = !modifier_held || ctrl_only;
                 self.last_combo = None;
             } else {
                 // the second Windows key while the first is held
                 self.clean = false;
                 self.combo_ok = false;
                 self.snip_ok = false;
+                self.desktop_ok = false;
             }
             return WinOutcome::Nothing;
         }
@@ -278,6 +335,7 @@ impl WinMachine {
         self.clean = false;
         self.combo_ok = false;
         self.snip_ok = false;
+        self.desktop_ok = false;
         self.last_combo = None;
         if tap { WinOutcome::Tap } else { WinOutcome::Nothing }
     }
@@ -640,6 +698,39 @@ mod tests {
         m.feed_ex(VK_LWIN, true, false, false, false, false);
         m.feed_ex(VK_LSHIFT, true, false, false, false, false);
         assert_eq!(m.feed_ex(KEY_S, true, true, true, true, false), WinOutcome::Nothing);
+    }
+
+    #[test]
+    fn win_ctrl_desktop_chords_work_in_shell_mode_and_allow_repeated_steps() {
+        let mut m = WinMachine::new();
+        // Win down, then Ctrl down, then Right twice, then Left, then D, then F4
+        assert_eq!(m.feed_mods(VK_LWIN, true, false, false, false, false, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_LCONTROL, true, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_RIGHT, true, false, true, false, true, true), WinOutcome::Combo(Combo::DesktopNext));
+        assert_eq!(m.feed_mods(VK_RIGHT, true, false, true, false, true, true), WinOutcome::Nothing, "auto-repeat ignored");
+        assert_eq!(m.feed_mods(VK_RIGHT, false, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_RIGHT, true, false, true, false, true, true), WinOutcome::Combo(Combo::DesktopNext));
+        assert_eq!(m.feed_mods(VK_RIGHT, false, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_LEFT, true, false, true, false, true, true), WinOutcome::Combo(Combo::DesktopPrev));
+        assert_eq!(m.feed_mods(VK_LEFT, false, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_D, true, false, true, false, true, true), WinOutcome::Combo(Combo::DesktopNew));
+        assert_eq!(m.feed_mods(VK_D, false, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_F4, true, false, true, false, true, true), WinOutcome::Combo(Combo::DesktopClose));
+        assert_eq!(m.feed_mods(VK_F4, false, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_LCONTROL, false, false, false, false, false, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_LWIN, false, false, false, false, false, true), WinOutcome::Nothing, "never a Start tap");
+
+        // Ctrl held BEFORE Win works too (Ctrl+Win+Right)
+        let mut m = WinMachine::new();
+        assert_eq!(m.feed_mods(VK_LWIN, true, false, true, false, true, true), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_RIGHT, true, false, true, false, true, true), WinOutcome::Combo(Combo::DesktopNext));
+
+        // Beside Explorer (input_panels = false), Win+Ctrl+D/Right are left to Windows
+        let mut m = WinMachine::new();
+        assert_eq!(m.feed_mods(VK_LWIN, true, false, false, false, false, false), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_LCONTROL, true, false, true, false, true, false), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_D, true, false, true, false, true, false), WinOutcome::Nothing);
+        assert_eq!(m.feed_mods(VK_RIGHT, true, false, true, false, true, false), WinOutcome::Nothing);
     }
 
     #[test]
