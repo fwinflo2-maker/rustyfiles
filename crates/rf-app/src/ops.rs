@@ -2085,11 +2085,19 @@ impl FolderView {
         // cannot take, so a drop on the sidebar did nothing. Up to a size they are extracted first and dragged as real files, as WinRAR
         // and 7-Zip do; dropping them anywhere then copies them there.
         if items.iter().any(|p| crate::archive_view::split(p).is_some() && !p.exists()) {
+            // (Linux: the drag inside the window has to start while the button is held, and the extraction would end after it)
+            if cfg!(target_os = "linux") {
+                return;
+            }
             let bytes: u64 = self.selected.iter().filter_map(|&i| self.entries.get(i as usize)).map(|e| e.size).sum();
             if bytes <= DRAG_EXTRACT_MAX {
                 drag_archive_items_out(items);
                 return;
             }
+        }
+        // (Linux: a server's items have no local file to hand over, and a download would end after the button is let go)
+        if cfg!(target_os = "linux") && items.iter().any(|p| rf_win::ftp::is_remote(p)) {
+            return;
         }
         // An FTP server's items: Windows' FTP folder hands them over as virtual files too (and our own windows take none), so up to
         // the same size they are downloaded first and dragged as real files that may only be copied (issue 223).
@@ -2100,6 +2108,9 @@ impl FolderView {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        start_file_drag_in_window(items, _window, _cx);
+        #[cfg(not(target_os = "linux"))]
         drag_paths_out(items);
     }
 }
@@ -2258,7 +2269,14 @@ pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
     });
 }
 
+/// Linux: the drag of files that `rf_win::dnd::drag_out` (OLE, a stub there) starts on Windows, inside the window (`drag_ghost`).
+#[cfg(target_os = "linux")]
+pub(crate) fn start_file_drag_in_window(items: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
+    crate::drag_ghost::start(items, window, cx);
+}
+
 /// An OLE drag of `items` out of the window (the selection, or a recent item of the Home page).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn drag_paths_out(items: Vec<PathBuf>) {
     {
         if items.is_empty() {

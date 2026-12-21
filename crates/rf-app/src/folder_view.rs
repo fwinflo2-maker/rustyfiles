@@ -12103,7 +12103,7 @@ impl FolderView {
                         let target = target.clone();
                         cx.listener(move |this, ev: &MouseDownEvent, _, _| this.home_press = Some((target.clone(), ev.position)))
                     })
-                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, _| {
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, _cx| {
                         let Some((path, at)) = this.home_press.as_ref() else { return };
                         if ev.pressed_button != Some(MouseButton::Left) {
                             this.home_press = None;
@@ -12114,7 +12114,11 @@ impl FolderView {
                             let path = path.clone();
                             this.home_press = None;
                             let shown = this.home_groups.iter().find(|g| g.kind == 5).map(|g| g.items.as_slice()).unwrap_or(&[]);
-                            crate::ops::drag_paths_out(recent_drag_paths(&path, &this.recent_selected, shown));
+                            let paths = recent_drag_paths(&path, &this.recent_selected, shown);
+                            #[cfg(target_os = "linux")]
+                            crate::ops::start_file_drag_in_window(paths, _window, _cx);
+                            #[cfg(not(target_os = "linux"))]
+                            crate::ops::drag_paths_out(paths);
                         }
                     }))
                     // a right click: the item selected and Windows' menu for it (copy, delete, Open with, Properties…), issue 440
