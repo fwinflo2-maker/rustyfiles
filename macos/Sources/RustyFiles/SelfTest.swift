@@ -79,6 +79,17 @@ enum SelfTest {
         }
         check(buttonHit == true, "the privacy settings button receives hits above the file view")
 
+        let shut = root.appendingPathComponent("shut")
+        try? fm.createDirectory(at: shut, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0], ofItemAtPath: shut.path)
+        check(!BrowserWindowController.describe(FsError.PermissionDenied(path: shut.path), at: shut).needsAccess
+                && BrowserWindowController.describe(FsError.PrivacyDenied(path: shut.path), at: shut).needsAccess,
+              "Full Disk Access is offered for a folder macOS keeps private, not for one its permissions keep shut")
+        check(BrowserWindowController.isOutOfReach(shut.appendingPathComponent("inner"))
+                && !BrowserWindowController.isOutOfReach(root.appendingPathComponent("nope")),
+              "a typed path in a folder that can't be searched is told from one that is not there")
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path)
+
         check(AppSettings.normalizedPackageExtension(" .APP ") == "app" && AppSettings.normalizedPackageExtension("xcodeproj") == "xcodeproj",
               "package extension entries normalize case and accept an optional leading dot")
         check([" ", ".", "..app", "bad/path", "app, bundle"].allSatisfy { AppSettings.normalizedPackageExtension($0) == nil },
@@ -93,6 +104,18 @@ enum SelfTest {
                   && !ItemDisplay.isPackageDirectory(named: custom, extraExtensions: []),
               "custom extensions supplement rather than alter the cached system result")
 
+        let display = ItemDisplay()
+        let unread = FileItem(
+            name: "a.txt", ext: "txt", isDir: false, size: 0, modifiedMs: 0, createdMs: 0, hidden: false, link: false, unread: true)
+        check(display.size(unread).isEmpty && Grouping.title(unread, by: .size, display: display) == String(localized: "Unknown"),
+              "a file whose size is unknown is not shown as an empty one")
+        let sealed = root.appendingPathComponent("sealed")
+        try? fm.createDirectory(at: sealed, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sealed.path)
+        let sealedText = PreviewPane.containsText(sealed)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sealed.path)
+        check(sealedText == String(localized: "Unknown"), "the preview pane does not say 0 items for a folder that can't be listed")
+
         let tileItem = TileItem()
         tileItem.tile.hoverPoint = NSPoint(x: 10, y: 10)
         tileItem.tile.hovered = true
@@ -102,6 +125,13 @@ enum SelfTest {
         var crc = CRC32()
         crc.update(Data("123456789".utf8))
         check(crc.value == 0xCBF4_3926, "CRC32 gives the standard check value")
+        check(PropertiesWindow.mode(0, giving: 6, shift: 6, folder: true) == 0o700
+                && PropertiesWindow.mode(0o700, giving: 2, shift: 3, folder: true) == 0o730
+                && PropertiesWindow.mode(0o755, giving: 0, shift: 0, folder: true) == 0o750,
+              "a folder given any access lets the items in it be reached, one given none does not")
+        check(PropertiesWindow.mode(0o644, giving: 6, shift: 3, folder: false) == 0o664
+                && PropertiesWindow.mode(0o755, giving: 4, shift: 6, folder: false) == 0o555,
+              "a file keeps its run bit when its access changes")
         check(PropertiesWindow.normalizedHash(" 0xAB-CD:ef 12 ") == "abcdef12", "a pasted hash is compared without spaces, dashes and 0x")
         let sample = """
             <!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -131,6 +161,16 @@ enum SelfTest {
         let tq = { (q: String) in TagQuery.eval(TagQuery.parse(TagQuery.expression(q) ?? ""), with: { tagged[$0] ?? [] }, all: { ["/a", "/b", "/c"] }) }
         check(tq("tag:red AND work") == ["/b"] && tq("tag:red OR work NOT done") == ["/a", "/b"] && tq("etiket:değil done") == ["/a", "/b"],
               "tag searches with AND, OR and NOT read left to right")
+        let coreErrors: [Error] = [
+            ArchiveError.Failed(message: "no"), FerryError.Io(message: "no"), FsError.Other(path: "/a", message: "no"),
+        ]
+        check(coreErrors.allSatisfy { $0.localizedDescription == "no" }, "an error of the Rust core is shown as its message")
+        // (Ferry itself is not started here: it would announce this Mac on the network)
+        var presence = FerryPresence(chosen: .off)
+        presence.forPage = true
+        check(presence.now == .everyone && presence.chosen == .off, "the Ferry page shows this Mac to everyone and keeps the choice")
+        presence.chosen = .trusted
+        check(presence.now == .trusted, "a choice made on the Ferry page holds at once")
         let held = root.appendingPathComponent("held.txt")
         try? "x".write(to: held, atomically: true, encoding: .utf8)
         let holder = Process()

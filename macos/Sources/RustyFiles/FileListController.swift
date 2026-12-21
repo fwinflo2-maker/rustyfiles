@@ -1153,7 +1153,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         }
         var text = rows.count == 1 ? String(localized: "1 item selected") : String(localized: "\(rows.count) items selected")
         let files = rows.compactMap { folder.item(row: UInt32($0)) }.filter { !$0.isDir }
-        if !files.isEmpty { text += "  " + formatSize(bytes: files.reduce(0) { $0 + $1.size }) }
+        if !files.isEmpty, !files.contains(where: \.unread) { text += "  " + formatSize(bytes: files.reduce(0) { $0 + $1.size }) }
         status.selection = text
     }
 
@@ -2467,7 +2467,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             cell.text = (dir as NSString).abbreviatingWithTildeInPath
         case .type: cell.text = display.kind(item)
         case .size:
-            if item.isDir && archive != nil {
+            if item.isDir && (archive != nil || item.unread) {
                 cell.text = ""
             } else if item.isDir, let path = folder.childPath(row: UInt32(row)) {
                 // App bundles are directories too: they must get a folder size rather than
