@@ -129,7 +129,7 @@ pub struct Options {
     pub only: Vec<String>,
     /// Extraction only: the most bytes written in all. A member whose stream turns out bigger than its header said stops the
     /// extraction with an error, whatever the header claimed (a private security report: a small crafted archive selected for the
-    /// preview could fill the temp folder). `None`: no limit (an extraction the user asked for, with its progress and its Cancel).
+    /// preview could fill the temp folder). `None` uses the process ceiling. Explicit limits can only lower it.
     pub max_bytes: Option<u64>,
     /// Extraction only: what becomes of files whose names the destination has already, by their path in it. A file that is not in
     /// here keeps both.
@@ -173,6 +173,15 @@ pub enum Place {
 thread_local! {
     /// [`Options::max_bytes`] of the extraction running on this thread (the writers read it where the options do not reach).
     static MAX_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// Per extraction, in bytes. Larger engineering archives can opt in to a higher ceiling
+/// with RUSTYFILES_EXTRACT_MAX_BYTES before starting the application.
+const DEFAULT_EXTRACT_BYTES: u64 = 32 << 30;
+
+fn extraction_limit(requested: Option<u64>, configured: Option<&str>) -> u64 {
+    let ceiling = configured.and_then(|s| s.parse::<u64>().ok()).unwrap_or(DEFAULT_EXTRACT_BYTES);
+    requested.unwrap_or(ceiling).min(ceiling)
 }
 
 /// The error an extraction stops with when it writes more than [`Options::max_bytes`].
@@ -1116,12 +1125,12 @@ impl<'a> Extractor<'a> {
                 if k == 0 {
                     break;
                 }
+                if k as u64 > self.max.saturating_sub(self.written_all).saturating_sub(n) {
+                    return Err(too_big());
+                }
                 w.write_all(&self.buf[..k]).with_context(|| crate::tr::tr("Yazılamadı: {path}").replace("{path}", &target.display().to_string()))?;
                 n += k as u64;
                 self.done += k as u64;
-                if self.written_all.saturating_add(n) > self.max {
-                    return Err(too_big());
-                }
                 self.emit(display, false);
             }
             w.flush()?;
@@ -1180,7 +1189,9 @@ pub fn extract_with(
             MAX_BYTES.with(|m| m.set(self.0));
         }
     }
-    let _limit = Limit(MAX_BYTES.with(|m| m.replace(opts.max_bytes.unwrap_or(u64::MAX))));
+    let configured = std::env::var("RUSTYFILES_EXTRACT_MAX_BYTES").ok();
+    let ceiling = extraction_limit(opts.max_bytes, configured.as_deref());
+    let _limit = Limit(MAX_BYTES.with(|m| m.replace(ceiling)));
     match kind {
         Kind::Zip => extract_zip(archive, dest_dir, opts, progress, cancelled),
         Kind::SevenZ => extract_7z(archive, dest_dir, opts, progress, cancelled),
@@ -1708,8 +1719,6 @@ fn extract_tar(
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter)?);
     // small files are written by a pool while the stream keeps decoding (see parwrite)
     let pw = parwrite::ParWriter::new(parwrite::threads());
-    // bytes of the small members already handed to the pool (those writers never see `Options`)
-    let mut pooled = 0u64;
     let res = (|| -> Result<()> {
         for e in ar.entries().context(crate::tr::tr("Tar okunamadı"))? {
             let mut e = e.context(crate::tr::tr("Tar girdisi okunamadı"))?;
@@ -1736,12 +1745,11 @@ fn extract_tar(
                         ex.read_failed = true;
                         return Err(anyhow::Error::new(err).context(crate::tr::tr("Arşiv girdisi okunamadı: {name}").replace("{name}", &name.to_string())));
                     }
-                    // the pool writes on other threads, so `max_bytes` (what keeps a crafted archive from filling TEMP for
-                    // the preview) has to count these bytes here, together with the big members `Extractor` wrote itself
-                    if ex.max != u64::MAX && ex.written_all.saturating_add(pooled).saturating_add(data.len() as u64) > ex.max {
+                    // Reserve before dispatch so the next streamed member sees the same remaining budget.
+                    if data.len() as u64 > ex.max.saturating_sub(ex.written_all) {
                         return Err(too_big());
                     }
-                    pooled += data.len() as u64;
+                    ex.written_all += data.len() as u64;
                     ex.emit(&name, false);
                     pw.submit(dest.join(ex.unlinked(&rel, false)?), data, mt)?;
                 } else {
@@ -3051,6 +3059,45 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn extraction_ceiling_never_raises_a_preview_limit() {
+        assert_eq!(extraction_limit(None, None), 32 << 30);
+        assert_eq!(extraction_limit(None, Some("bad")), DEFAULT_EXTRACT_BYTES);
+        assert_eq!(extraction_limit(Some(9), Some("4")), 4);
+        assert_eq!(extraction_limit(Some(4), Some("9")), 4);
+        assert_eq!(extraction_limit(None, Some("0")), 0);
+        assert_eq!(extraction_limit(None, Some("68719476736")), 64 << 30);
+    }
+
+    #[test]
+    fn mixed_tar_writers_share_one_limit_in_both_orders() {
+        let out = tmp("mixed-budget");
+        let big = parwrite::SMALL + 1;
+        for (i, sizes) in [[1, big], [big, 1]].into_iter().enumerate() {
+            let path = out.join(format!("{i}.tar"));
+            {
+                let mut tar = tar::Builder::new(File::create(&path).unwrap());
+                for (name, size) in ["first", "second"].into_iter().zip(sizes) {
+                    let mut h = tar::Header::new_gnu();
+                    h.set_size(size);
+                    h.set_mode(0o644);
+                    tar.append_data(&mut h, name, vec![0u8; size as usize].as_slice()).unwrap();
+                }
+                tar.finish().unwrap();
+            }
+            let dest = out.join(format!("short-{i}"));
+            let mut opts = Options { max_bytes: Some(big), ..Default::default() };
+            let err = extract_with(&path, &dest, &opts, &mut |_| {}, &|| false).unwrap_err();
+            assert!(format!("{err:#}").contains("büyük"), "{err:#}");
+            assert!(!dest.join("second").exists());
+            opts.max_bytes = Some(big + 1);
+            let exact = out.join(format!("exact-{i}"));
+            let stats = extract_with(&path, &exact, &opts, &mut |_| {}, &|| false).unwrap();
+            assert_eq!((stats.files, stats.bytes), (2, big + 1));
+        }
+        let _ = fs::remove_dir_all(out);
+    }
+
     /// A tar's small files go through the writer pool; `Options::max_bytes` must count those too, or a crafted `.tar.gz`
     /// of many small files fills TEMP for the preview (the pool once wrote them without looking at the limit).
     #[test]
@@ -3078,7 +3125,7 @@ mod tests {
     }
 
     /// A member that writes more than the extraction may (a private security report: a small archive decoding to gigabytes for the
-    /// preview) stops it, and leaves no half file; the same archive extracts without a limit.
+    /// preview) stops it, and leaves no half file; the same archive fits the default ceiling.
     #[test]
     fn a_limit_on_the_bytes_written_stops_the_extraction() {
         let out = tmp("bomb");
