@@ -6,9 +6,15 @@ name: Release
 # A BETA is a tag whose version has a hyphen (v0.7.0-beta.1). It is published as a GitHub
 # PRE-RELEASE: installed copies leave pre-releases out when they look for updates (unless their
 # beta switch is on, or they are a beta themselves), so nobody is moved to a beta by itself.
+#
+# A NIGHTLY is a tag like v1.3.4-nightly.20261222.abc1234, made by nightly.yml once a day from
+# main. It is a pre-release like a beta, and only copies on the Nightly update channel take it.
 on:
   push:
     tags: ["v*"]
+  # The Nightly workflow tags main once a day and dispatches this workflow on that tag:
+  # a tag pushed with the workflow token starts no workflow by itself.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -83,7 +89,7 @@ jobs:
       # SIGNPATH_API_TOKEN and the repository variable SIGNPATH_POLICY (the signing policy: release-signing) are both set; without
       # either the release is built unsigned, as before. Every signing request waits for the maintainer's approval in SignPath (the
       # Foundation's rule for release signing): a release stops at each "Sign" step until it is approved there.
-      SIGNPATH_API_TOKEN: ${{ vars.SIGNPATH_POLICY != '' && secrets.SIGNPATH_API_TOKEN || '' }}
+      SIGNPATH_API_TOKEN: ${{ vars.SIGNPATH_POLICY != '' && !contains(github.ref_name, '-nightly.') && secrets.SIGNPATH_API_TOKEN || '' }}
       SIGNPATH_ORGANIZATION_ID: 20e56ca1-e084-442d-95a5-748dbdfdc22c
       SIGNPATH_PROJECT: rustyfiles
       SIGNPATH_POLICY: ${{ vars.SIGNPATH_POLICY }}
@@ -374,7 +380,9 @@ jobs:
 
   virustotal:
     # The installers go to VirusTotal and the report links into the release notes: see virustotal.yml (needs VT_API_KEY)
+    # A nightly skips it: a daily build must not spend the VirusTotal quota.
     needs: release
+    if: ${{ !contains(github.ref_name, '-nightly.') }}
     uses: ./.github/workflows/virustotal.yml
     with:
       tag: ${{ github.ref_name }}
