@@ -45,6 +45,8 @@ pub struct Entry {
     /// mark their folders only with the tag, without the "online only" attributes, issue 1719: Huawei Family Storage) or it stands
     /// inside a registered sync root (a folder on this device has no tag left, issue 4222). Set by the folder listing.
     pub cloud: bool,
+    /// Linux: an execute bit is set (issue 4512), read from the same metadata as the size. Always false on Windows.
+    pub executable: bool,
 }
 
 impl Entry {
@@ -53,7 +55,7 @@ impl Entry {
             Some(i) if kind == EntryKind::File && i > 0 && i + 1 < name.len() => shared_ext(&name[i + 1..]),
             _ => shared_ext(""),
         };
-        Self { name: name.into(), ext, kind, size, modified_ms, created_ms, attrs, label: None, link: false, cloud: false }
+        Self { name: name.into(), ext, kind, size, modified_ms, created_ms, attrs, label: None, link: false, cloud: false, executable: false }
     }
 
     /// The name to show (and sort and type-select by): the localized one when there is one.

@@ -449,7 +449,11 @@ pub struct PropsView {
     signatures: Option<rf_win::signature::Signatures>,
     sig_sel: usize,
     security: Option<Result<rf_win::security::Security, String>>,
+    #[cfg(not(target_os = "linux"))]
     sec_sel: usize,
+    /// Linux: the Security tab's executable checkbox, as shown now and as loaded (issue 4512).
+    executable: Option<bool>,
+    executable_loaded: Option<bool>,
     link: Option<rf_win::shortcut::Details>,
     link_loaded: Option<rf_win::shortcut::Details>,
     link_inputs: Option<LinkInputs>,
@@ -578,7 +582,10 @@ impl PropsView {
             signatures: None,
             sig_sel: 0,
             security: None,
+            #[cfg(not(target_os = "linux"))]
             sec_sel: 0,
+            executable: None,
+            executable_loaded: None,
             link: None,
             link_loaded: None,
             link_inputs: None,
@@ -827,6 +834,12 @@ impl PropsView {
         cx.spawn(async move |this, cx| {
             let r = task.await;
             let _ = this.update(cx, |v, cx| {
+                #[cfg(target_os = "linux")]
+                if let Ok(s) = &r {
+                    let exec = rf_win::security::is_executable(s.mode);
+                    v.executable = Some(exec);
+                    v.executable_loaded = Some(exec);
+                }
                 v.security = Some(r);
                 cx.notify();
             });
@@ -905,6 +918,7 @@ impl PropsView {
             || self.folder_icon != self.folder_icon_loaded
             || self.desc_now(cx) != self.desc_loaded
             || self.label_now(cx).is_some()
+            || self.executable != self.executable_loaded
     }
 
     fn dirty(&self, cx: &App) -> bool {
@@ -966,6 +980,12 @@ impl PropsView {
             _ => None,
         };
         let label = self.label_now(cx);
+        // Linux: the Security tab's executable checkbox (issue 4512).
+        #[cfg(target_os = "linux")]
+        let new_mode = match (self.executable, self.executable_loaded, &self.security) {
+            (Some(on), Some(was), Some(Ok(s))) if on != was => Some(rf_win::security::executable_mode(s.mode, on)),
+            _ => None,
+        };
         // a mapped network drive's share: its name is changed as Explorer's Rename does, not on the server (issue 729)
         let network_share =
             self.drive.as_ref().filter(|d| d.kind == rf_win::drives::DriveKind::Network).and_then(|d| rf_win::drives::share_of(d.letter));
@@ -1015,6 +1035,12 @@ impl PropsView {
                         r.map_err(|e| named(it, &e))?;
                     }
                 }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(mode) = new_mode
+                && let Some(p) = paths.first()
+            {
+                rf_win::security::set_mode(p, mode).map_err(|e| named(p, &e))?;
             }
             let mut saved_web = None;
             if let Some((shortcut, url)) = &web_shortcut {
@@ -1071,6 +1097,12 @@ impl PropsView {
                 v.busy = false;
                 match r {
                     Ok((paths, renamed, saved_web)) => {
+                        #[cfg(target_os = "linux")]
+                        if let (Some(on), Some(was), Some(Ok(s))) = (v.executable, v.executable_loaded, &mut v.security)
+                            && on != was
+                        {
+                            s.mode = rf_win::security::executable_mode(s.mode, on);
+                        }
                         if let Some(shortcut) = saved_web { v.web_shortcut = Some(Ok(shortcut)); }
                         if let Some((from, to)) = renamed {
                             crate::undo::push(crate::undo::UndoOp::Renamed { from, to });
@@ -1089,6 +1121,7 @@ impl PropsView {
                         v.link_loaded = v.link_now(cx);
                         v.link = v.link_loaded.clone();
                         v.compat_loaded = v.compat.clone();
+                        v.executable_loaded = v.executable;
                         v.folder_icon_loaded = v.folder_icon.clone();
                         if v.desc_inputs.is_some() {
                             v.desc_loaded = v.desc_now(cx);
@@ -1742,6 +1775,33 @@ impl PropsView {
         out
     }
 
+    /// Linux's permissions: owner, group, the mode, and a checkbox for the executable bit (issue 4512).
+    #[cfg(target_os = "linux")]
+    fn render_security(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let s = match &self.security {
+            None => return vec![note(p, t!("Yükleniyor…"))],
+            Some(Err(e)) => return vec![card(p, vec![row(p, t!("Hata"), e.clone())]), self.win_props_link(p, cx)],
+            Some(Ok(s)) => s,
+        };
+        let mut out = posix_security(p, &self.paths[0], s);
+        if !self.is_dir() {
+            let on = self.executable.unwrap_or_else(|| rf_win::security::is_executable(s.mode));
+            out.push(card(
+                p,
+                vec![
+                    check_row(p, "sec-exec", t!("Executable"), Some(on), cx.listener(move |v, _, _, cx| {
+                        v.executable = Some(!on);
+                        cx.notify();
+                    })),
+                    note(p, t!("Turning it on lets the owner, and everyone who can read the file, run it. Turning it off removes the execute bits.")),
+                ],
+            ));
+        }
+        out
+    }
+
+    /// Who may do what in the Windows ACL, and the owner.
+    #[cfg(not(target_os = "linux"))]
     fn render_security(&self, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use rf_win::security::{RIGHTS, Right};
         let s = match &self.security {
@@ -1749,10 +1809,6 @@ impl PropsView {
             Some(Err(e)) => return vec![card(p, vec![row(p, t!("Hata"), e.clone())]), self.win_props_link(p, cx)],
             Some(Ok(s)) => s,
         };
-        // (Linux files have no permission list to tick through: their security is who owns them and the nine permission bits)
-        if cfg!(target_os = "linux") {
-            return posix_security(p, &self.paths[0], s);
-        }
         let is_dir = self.is_dir();
         let mut out = vec![card(
             p,
@@ -2207,11 +2263,6 @@ fn posix_security(p: &Palette, path: &std::path::Path, s: &rf_win::security::Sec
             row(p, t!("İzinler"), rf_win::security::format_mode(s.mode)),
         ],
     )]
-}
-
-#[cfg(not(target_os = "linux"))]
-fn posix_security(_p: &Palette, _path: &std::path::Path, _s: &rf_win::security::Security) -> Vec<AnyElement> {
-    Vec::new()
 }
 
 fn row(p: &Palette, k: &'static str, v: String) -> AnyElement {

@@ -1164,6 +1164,22 @@ pub mod security {
         }
     }
 
+    /// Whether any execute bit is set (issue 4512).
+    pub fn is_executable(mode: u32) -> bool {
+        mode & 0o111 != 0
+    }
+
+    /// The mode to write for the executable checkbox. Turning it on adds execute for the owner and for everyone who can
+    /// already read the file, so a private 0600 script stays private (0700) and no other bit changes; off takes the
+    /// execute bits off the rest.
+    pub fn executable_mode(current: u32, on: bool) -> u32 {
+        if on {
+            current | ((current & 0o444) >> 2) | 0o100
+        } else {
+            current & !0o111
+        }
+    }
+
     pub fn read(path: &Path) -> anyhow::Result<Security> {
         let m = std::fs::metadata(path)?;
         let uid = m.uid();
@@ -1188,6 +1204,33 @@ pub mod security {
     }
 
     pub fn ticks(_mask: u32, _is_dir: bool) -> Vec<Right> { Vec::new() }
+
+    #[cfg(test)]
+    mod executable_tests {
+        use super::*;
+
+        #[test]
+        fn executable_mode_adds_and_clears_only_the_execute_bits() {
+            assert!(!is_executable(0o644));
+            assert!(is_executable(0o755));
+            assert_eq!(executable_mode(0o644, true), 0o755);
+            assert_eq!(executable_mode(0o600, true), 0o700);
+            assert_eq!(executable_mode(0o666, true), 0o777);
+            assert_eq!(executable_mode(0o640, true), 0o750);
+            assert_eq!(executable_mode(0o200, true), 0o300);
+            assert_eq!(executable_mode(0o4644, true), 0o4755);
+            assert_eq!(executable_mode(0o775, false), 0o664);
+            let p = std::env::temp_dir().join(format!("rf-exec-mode-{}", std::process::id()));
+            let _ = std::fs::remove_file(&p);
+            std::fs::write(&p, b"x").unwrap();
+            set_mode(&p, executable_mode(read(&p).unwrap().mode, true)).unwrap();
+            assert_eq!(read(&p).unwrap().mode & 0o777, 0o755);
+            assert_eq!(format_mode(read(&p).unwrap().mode), "rwxr-xr-x (0755)");
+            set_mode(&p, executable_mode(read(&p).unwrap().mode, false)).unwrap();
+            assert_eq!(read(&p).unwrap().mode & 0o777, 0o644);
+            std::fs::remove_file(&p).unwrap();
+        }
+    }
 }
 
 pub mod sendto {
