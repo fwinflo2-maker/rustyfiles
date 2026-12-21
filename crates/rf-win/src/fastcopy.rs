@@ -1004,11 +1004,9 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         let t = leftover_tracker(tracker);
         ok &= absorb_no_shell(crate::fileops::transfer_tracked(kind, &fs, &d, t), fs.len(), &mut left)?;
     }
-    // checks: asked for, or a move about to delete its sources
-    let mode = match (tracker.verify_mode(), kind) {
-        (Verify::Off, Transfer::Move) => Verify::Quick,
-        (m, _) => m,
-    };
+    // A move discards the original. Matching timestamps and sizes alone cannot justify that,
+    // including when an older journal resumes with verification disabled.
+    let mode = if kind == Transfer::Move { Verify::Full } else { tracker.verify_mode() };
     let bad = check(&out.copied, mode, tracker);
     if tracker.cancel.load(Ordering::Relaxed) {
         return Ok(false);
@@ -2283,6 +2281,37 @@ mod tests {
         assert!(resume(&journal, Arc::new(tracker())).unwrap());
         assert_eq!(std::fs::read(&dst_file).unwrap(), b"AAAA", "unrecorded replace with same size+mtime must not be skipped");
         assert!(!src_file.exists(), "move deletes verified source after replacing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resumed_move_keeps_source_when_only_contents_differ() {
+        let base = base("resume-content-mismatch");
+        let (src, dst) = (base.join("original.bin"), base.join("dest"));
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(&src, b"good").unwrap();
+        let target = dst.join("original.bin");
+        set_journal_dir(std::env::temp_dir().join("rf-journals-test"));
+        for mode in [Verify::Off, Verify::Quick, Verify::Full] {
+            let sources = std::slice::from_ref(&src);
+            let p = plan(sources, &dst, false);
+            assert_eq!(p.jobs.len(), 1);
+            let jr = journal_start(Transfer::Move, false, mode, sources, &dst, &p).unwrap();
+            std::fs::copy(&src, &target).unwrap();
+            jr.done(0);
+            jr.sync();
+            let journal = jr.path.clone();
+            drop(jr);
+
+            std::fs::write(&target, b"oops").unwrap();
+            let time = std::fs::metadata(&src).unwrap().modified().unwrap();
+            std::fs::File::options().write(true).open(&target).unwrap().set_modified(time).unwrap();
+            assert!(same_meta(&src, &target));
+            let err = resume(&journal, Arc::new(tracker())).unwrap_err();
+            assert!(err.to_string().contains(NOT_VERIFIED));
+            assert_eq!(std::fs::read(&src).unwrap(), b"good");
+            std::fs::remove_file(&target).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 
