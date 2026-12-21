@@ -629,6 +629,25 @@ pub fn acquire(message: &str) -> Role {
     acquire_in(&instance_name(), message, &LIMITS)
 }
 
+/// Sends `message` to the running primary instance and waits up to `timeout` for an explicit `"ok"` reply proving
+/// that the UI thread actually opened the location/selection. Returns `false` on timeout, refusal, dropped pipe,
+/// or missing pipe (unlike [`send_followup`], never treats a one-way legacy pipe as confirmed).
+pub fn send_confirmed(message: &str, timeout: Duration) -> bool {
+    let (_, pipe_name) = names_for(&instance_name());
+    let lim = Limits { connect: Duration::from_millis(1_000), stall: timeout, exit_wait: Duration::ZERO };
+    let begun = Instant::now();
+    loop {
+        match request(&pipe_name, message, &lim) {
+            Sent::Handed => return true,
+            Sent::NoPipe if begun.elapsed() < Duration::from_millis(500) => std::thread::sleep(Duration::from_millis(20)),
+            other => {
+                trace(&format!("confirmed send not acknowledged ({other:?})"));
+                return false;
+            }
+        }
+    }
+}
+
 /// A second message to the running instance after [`acquire`] returned [`Role::Forwarded`] (the file to select in the folder just
 /// handed over). It goes through the same conversation, so it counts as a request in flight in the first instance (a quit cannot
 /// pass it) and is waited for. False when the first instance did not take it (it is leaving, or gone): the folder it belonged to is

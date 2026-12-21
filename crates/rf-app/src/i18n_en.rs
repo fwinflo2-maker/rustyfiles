@@ -3633,5 +3633,20 @@ pub const EN: &[(&str, &str)] = &[
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
+    // Explorer/PDM exclusions and transactional shell/mode errors: English in both places (Turkish left for the maintainer)
+    ("Leave SOLIDWORKS PDM vaults to File Explorer", "Leave SOLIDWORKS PDM vaults to File Explorer"),
+    ("Automatically detect SOLIDWORKS PDM vault folders and keep them in File Explorer for both window catching and direct folder associations.", "Automatically detect SOLIDWORKS PDM vault folders and keep them in File Explorer for both window catching and direct folder associations."),
+    ("Folders kept in File Explorer", "Folders kept in File Explorer"),
+    ("Add folder…", "Add folder…"),
+    ("Folder kept in File Explorer", "Folder kept in File Explorer"),
+    ("This folder and its subfolders stay in File Explorer.", "This folder and its subfolders stay in File Explorer."),
+    ("Apps kept in File Explorer", "Apps kept in File Explorer"),
+    ("App whose Explorer windows stay in File Explorer", "App whose Explorer windows stay in File Explorer"),
+    ("Explorer windows opened by this app stay in File Explorer.", "Explorer windows opened by this app stay in File Explorer."),
+    ("Windows shell switch failed", "Windows shell switch failed"),
+    ("Could not verify rustyfiles-shellguard.exe before enabling shell mode; nothing was changed:", "Could not verify rustyfiles-shellguard.exe before enabling shell mode; nothing was changed:"),
+    ("Could not switch mode; all previous changes were rolled back:", "Could not switch mode; all previous changes were rolled back:"),
+    ("Could not switch mode, and rolling back earlier changes also failed. Please check Windows settings:", "Could not switch mode, and rolling back earlier changes also failed. Please check Windows settings:"),
+    ("Could not turn off the Windows shell switch:", "Could not turn off the Windows shell switch:"),
 ];
 

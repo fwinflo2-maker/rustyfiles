@@ -1875,14 +1875,101 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
     ]
 }
 
-/// The shell switch off: Explorer is the shell again from the next sign-in.
-fn shell_off(guard: &std::path::Path) {
-    if let Err(e) = rf_win::shell_switch::set(guard, false) {
-        log::warn!("shell switch off: {e}");
+/// The shell switch off: Explorer is the shell again from the next sign-in. Reports failures instead of silently continuing.
+fn shell_off(guard: &std::path::Path, window: &mut Window, cx: &mut App) {
+    let guard = guard.to_path_buf();
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move { rf_win::shell_switch::set(&guard, false).map_err(|e| format!("{e:#}")) })
+            .await;
+        match res {
+            Ok(()) => {
+                if let Some(dir) = crate::settings::app_dir() {
+                    std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
+                }
+                cx.update(|cx| cx.refresh_windows());
+            }
+            Err(e) => {
+                log::warn!("shell switch off: {e}");
+                let _ = cx.update_window(handle, |_, window, cx| {
+                    crate::prompt::notice(
+                        t!("Windows shell switch failed"),
+                        format!("{}\n\n{e}", t!("Could not turn off the Windows shell switch:")),
+                        window,
+                        cx,
+                    );
+                });
+                cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
+}
+
+/// Real Windows/platform system operations for transactional [`crate::run_mode::execute_system_plan`].
+struct RealRunModeOps {
+    exe: std::path::PathBuf,
+    guard: Option<std::path::PathBuf>,
+}
+
+impl crate::run_mode::SystemOps for RealRunModeOps {
+    fn set_shell(&mut self, on: bool) -> Result<(), String> {
+        let Some(guard) = self.guard.as_deref() else {
+            return Err("rustyfiles-shellguard.exe is missing".into());
+        };
+        if on {
+            rf_win::shell_switch::verify_guard_ready(&self.exe, guard, env!("CARGO_PKG_VERSION"))?;
+        }
+        rf_win::shell_switch::set(guard, on).map_err(|e| format!("{e:#}"))?;
+        if !on {
+            if let Some(dir) = crate::settings::app_dir() {
+                let _ = rf_win::desktop_colour::give_back(&dir);
+            }
+        }
+        Ok(())
     }
-    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
-    if let Some(dir) = crate::settings::app_dir() {
-        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
+
+    fn set_default_fm(&mut self, on: bool) -> Result<(), String> {
+        let classes = rf_win::default_fm::CLASSES;
+        let res = if on {
+            rf_win::default_fm::enable(&self.exe.display().to_string(), classes)
+        } else {
+            rf_win::default_fm::disable(classes)
+        };
+        crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
+        res.map_err(|e| format!("{e:#}"))
+    }
+
+    fn set_start_with_windows(&mut self, on: bool) -> Result<(), String> {
+        rf_win::dialogs::set_start_with_windows(&self.exe, on).map_err(|e| e.to_string())
+    }
+}
+
+fn show_transition_error(res: crate::run_mode::TransitionResult, window: &mut Window, cx: &mut App) {
+    match res {
+        crate::run_mode::TransitionResult::Applied => {}
+        crate::run_mode::TransitionResult::RolledBack { step, error } => {
+            crate::prompt::notice(
+                t!("Windows shell switch failed"),
+                format!("{}\n\n{step}: {error}", t!("Could not switch mode; all previous changes were rolled back:")),
+                window,
+                cx,
+            );
+        }
+        crate::run_mode::TransitionResult::RollbackFailed { step, error, rollback_errors } => {
+            crate::prompt::notice(
+                t!("Windows shell switch failed"),
+                format!(
+                    "{}\n\n{step}: {error}\n\nRollback errors:\n{}",
+                    t!("Could not switch mode, and rolling back earlier changes also failed. Please check Windows settings:"),
+                    rollback_errors.join("\n")
+                ),
+                window,
+                cx,
+            );
+        }
     }
 }
 
@@ -1899,9 +1986,10 @@ fn shell_prompt_body(has_runtime: bool) -> String {
     body
 }
 
-/// The shell switch on, asked once more first (it changes what Windows starts at the next sign-in); `then` runs after a "yes".
-fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    #[cfg(windows)]
+/// The shell switch on, asked once more first (it changes what Windows starts at the next sign-in).
+/// Runs preflight verification (`verify_guard_ready`) and transactional registry updates off the UI thread;
+/// if any step fails, rolls back earlier steps, changes NO settings/Dock state, and notifies the user.
+fn ask_shell_on(guard: std::path::PathBuf, plan: crate::run_mode::Plan, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let handle = window.window_handle();
     let rx = crate::prompt::pick_rich(
         t!("rustyfiles Windows kabuğu olsun mu?"),
@@ -1913,20 +2001,54 @@ fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, th
     );
     cx.spawn(async move |cx| {
         if rx.await == Ok(0) {
-            let set = rf_win::shell_switch::set(&guard, true);
-            if let Err(e) = &set {
-                log::warn!("shell switch on: {e}");
+            let mut full_plan = plan;
+            full_plan.shell = Some(true);
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let exe = std::env::current_exe()
+                        .map(|e| rf_win::package::launch_path(&e))
+                        .map_err(|e| format!("cannot locate rustyfiles.exe: {e}"))?;
+                    if let Err(e) = rf_win::shell_switch::verify_guard_ready(&exe, &guard, env!("CARGO_PKG_VERSION")) {
+                        return Err(e);
+                    }
+                    let mut ops = RealRunModeOps { exe, guard: Some(guard) };
+                    Ok(crate::run_mode::execute_system_plan(&full_plan, &mut ops))
+                })
+                .await;
+            match res {
+                Err(preflight_err) => {
+                    log::warn!("shell switch preflight failed: {preflight_err}");
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        crate::prompt::notice(
+                            t!("Windows shell switch failed"),
+                            format!("{}\n\n{preflight_err}", t!("Could not verify rustyfiles-shellguard.exe before enabling shell mode; nothing was changed:")),
+                            window,
+                            cx,
+                        );
+                    });
+                    cx.update(|cx| cx.refresh_windows());
+                    return;
+                }
+                Ok(crate::run_mode::TransitionResult::Applied) => {
+                    cx.update(|cx| {
+                        // Only after preflight and all system steps succeeded: turn on Dock and apply plain settings (issue 1085).
+                        crate::dock_page::switch_on_for_shell(cx);
+                        then(cx);
+                        cx.refresh_windows();
+                    });
+                }
+                Ok(err_res) => {
+                    log::warn!("shell switch failed: {err_res:?}");
+                    let _ = cx.update_window(handle, |_, window, cx| show_transition_error(err_res, window, cx));
+                    cx.update(|cx| cx.refresh_windows());
+                    return;
+                }
             }
-            cx.update(|cx| {
-                // the Dock is the shell then: its switch goes on with this one (issue 1085)
-                crate::dock_page::switch_on_for_shell(cx);
-                then(cx);
-                cx.refresh_windows()
-            });
             // The switch only takes effect at the next sign-in and Explorer keeps running until then: the sign-out is offered here
             // instead of being left for people to guess (they waited for Explorer to close).
             #[cfg(windows)]
-            if set.is_ok() && rf_win::shell_switch::explorer_is_shell() {
+            if rf_win::shell_switch::explorer_is_shell() {
                 let ask = cx.update_window(handle, |_, window, cx| {
                     crate::prompt::pick_rich(
                         t!("Oturumu şimdi kapatalım mı?"),
@@ -2069,49 +2191,60 @@ fn run_mode_card(p: &Palette, s: &Settings) -> AnyElement {
         .into_any_element()
 }
 
-/// Sets what a mode of [`run_mode_card`] changes: the plain settings at once, what lives in Windows' registry off this thread, the
-/// shell switch through its own question.
+/// Sets what a mode of [`run_mode_card`] changes transactionally: runs all system/registry changes off the UI thread first,
+/// rolls back earlier steps if any fails, and applies plain settings ONLY after every system step succeeded.
 fn choose_run_mode(to: crate::run_mode::Mode, now: crate::run_mode::Facts, guard: Option<std::path::PathBuf>, window: &mut Window, cx: &mut App) {
     let running_as_shell = rf_win::shellhost::mode::detect() == rf_win::shellhost::ShellMode::Shell;
     let plan = crate::run_mode::plan(to, &now, running_as_shell);
-    let apply = move |cx: &mut App| {
-        settings::update(cx, |s| crate::run_mode::apply_settings(s, &plan));
-        let (fm, start) = (plan.default_fm, plan.start_with_windows);
-        if let (true, Ok(exe)) = (fm.is_some() || start.is_some(), std::env::current_exe().map(|e| rf_win::package::launch_path(&e))) {
-            std::thread::spawn(move || {
-                if let Some(on) = fm {
-                    let classes = rf_win::default_fm::CLASSES;
-                    let r = if on { rf_win::default_fm::enable(&exe.display().to_string(), classes) } else { rf_win::default_fm::disable(classes) };
-                    if let Err(e) = r {
-                        log::warn!("run mode, default file manager: {e:#}");
+    if let (Some(true), Some(g)) = (plan.shell, guard.clone()) {
+        ask_shell_on(g, plan, window, cx, move |cx| {
+            settings::update(cx, |s| crate::run_mode::apply_settings(s, &plan));
+        });
+        return;
+    }
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let res = cx
+            .background_executor()
+            .spawn(async move {
+                let exe = match std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        return crate::run_mode::TransitionResult::RolledBack {
+                            step: "run mode",
+                            error: format!("cannot locate rustyfiles.exe: {e}"),
+                        };
                     }
-                    crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
+                };
+                let mut ops = RealRunModeOps { exe, guard };
+                crate::run_mode::execute_system_plan(&plan, &mut ops)
+            })
+            .await;
+        match res {
+            crate::run_mode::TransitionResult::Applied => {
+                cx.update(|cx| {
+                    settings::update(cx, |s| crate::run_mode::apply_settings(s, &plan));
+                    cx.refresh_windows();
+                });
+                if plan.dock_kept_for_now {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        crate::prompt::notice(
+                            t!("rustyfiles nasıl çalışsın"),
+                            t!("Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.").to_string(),
+                            window,
+                            cx,
+                        );
+                    });
                 }
-                if let Some(on) = start
-                    && let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, on)
-                {
-                    log::warn!("run mode, start with Windows: {e}");
-                }
-            });
+            }
+            err_res => {
+                log::warn!("run mode transition failed: {err_res:?}");
+                let _ = cx.update_window(handle, |_, window, cx| show_transition_error(err_res, window, cx));
+                cx.update(|cx| cx.refresh_windows());
+            }
         }
-        cx.refresh_windows();
-    };
-    match (plan.shell, guard) {
-        (Some(true), Some(g)) => ask_shell_on(g, window, cx, apply),
-        (Some(false), Some(g)) => {
-            shell_off(&g);
-            apply(cx);
-        }
-        _ => apply(cx),
-    }
-    if plan.dock_kept_for_now {
-        crate::prompt::notice(
-            t!("rustyfiles nasıl çalışsın"),
-            t!("Bir sonraki oturum açışında Explorer geri gelir. O zamana kadar Dock açık kalır, çünkü şu an Explorer çalışmıyor ve Dock olmadan görev çubuğu olmazdı; sonra Dock ve kabuk sayfasından kapatabilirsiniz.").to_string(),
-            window,
-            cx,
-        );
-    }
+    })
+    .detach();
 }
 
 fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
@@ -6736,7 +6869,121 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Diskteki bir klasörü gösteren yeni bir Explorer penceresi, onu kim açmış olursa olsun (bir program ya da siz) kapanır ve aynı yer rustyfiles'ta açılır. Bu Bilgisayar ve Denetim Masası gibi disk dışı yerler Explorer'da kalır. rustyfiles çalışırken geçerlidir.")),
             sw("catch-explorer", p, s.catch_explorer_windows, |s, v| s.catch_explorer_windows = v),
         ),
+        card(
+            p,
+            L::ShieldCheck,
+            t!("Leave SOLIDWORKS PDM vaults to File Explorer"),
+            Some(t!("Automatically detect SOLIDWORKS PDM vault folders and keep them in File Explorer for both window catching and direct folder associations.")),
+            sw("exclude-pdm-vaults", p, s.exclude_pdm_vaults, |s, v| s.exclude_pdm_vaults = v),
+        ),
     ]);
+    // Folders excluded from Explorer takeover (both window catching and direct folder associations).
+    {
+        let paths = s.explorer_excluded_paths.clone();
+        let pp = *p;
+        let add = button("explorer-excl-path-add", p, t!("Add folder…"), |_, cx| {
+            let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+            let title = t!("Folder kept in File Explorer").to_string();
+            rf_win::sta::run(move |owner| {
+                let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::Folder));
+            });
+            cx.spawn(async move |cx| {
+                let Ok(Some(dir)) = rx.await else { return };
+                let key = dir.to_string_lossy().trim().to_string();
+                if key.is_empty() {
+                    return;
+                }
+                cx.update(|cx| {
+                    settings::update(cx, move |s| {
+                        if !s.explorer_excluded_paths.iter().any(|p| p.eq_ignore_ascii_case(&key)) {
+                            s.explorer_excluded_paths.push(key);
+                            s.explorer_excluded_paths.sort();
+                        }
+                    })
+                });
+            })
+            .detach();
+        });
+        out.push(expander(
+            "explorer-excluded-paths",
+            p,
+            L::Folder,
+            t!("Folders kept in File Explorer"),
+            None,
+            Some(add),
+            move || {
+                paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| {
+                        let key = path.clone();
+                        sub(
+                            &pp,
+                            path,
+                            Some(t!("This folder and its subfolders stay in File Explorer.")),
+                            button(("explorer-excl-path", i), &pp, t!("Kaldır"), move |_, cx| {
+                                let key = key.clone();
+                                crate::settings::update(cx, move |s| s.explorer_excluded_paths.retain(|p| *p != key));
+                            }),
+                        )
+                    })
+                    .collect()
+            },
+            cx,
+        ));
+    }
+    // Apps whose opened Explorer windows stay in File Explorer.
+    {
+        let apps = s.explorer_excluded_apps.clone();
+        let pp = *p;
+        let add = button("explorer-excl-app-add", p, t!("Program ekle…"), |_, cx| {
+            let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+            let title = t!("App whose Explorer windows stay in File Explorer").to_string();
+            let label = t!("Programlar").to_string();
+            rf_win::sta::run(move |owner| {
+                let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::File { filters: &[(&label, "*.exe")] }));
+            });
+            cx.spawn(async move |cx| {
+                let Ok(Some(exe)) = rx.await else { return };
+                let Some(key) = exe.file_name().map(|n| n.to_string_lossy().trim().to_lowercase()).filter(|k| !k.is_empty()) else { return };
+                cx.update(|cx| {
+                    settings::update(cx, move |s| {
+                        if !s.explorer_excluded_apps.contains(&key) {
+                            s.explorer_excluded_apps.push(key);
+                            s.explorer_excluded_apps.sort();
+                        }
+                    })
+                });
+            })
+            .detach();
+        });
+        out.push(expander(
+            "explorer-excluded-apps",
+            p,
+            L::AppWindow,
+            t!("Apps kept in File Explorer"),
+            None,
+            Some(add),
+            move || {
+                apps.iter()
+                    .enumerate()
+                    .map(|(i, app)| {
+                        let key = app.clone();
+                        sub(
+                            &pp,
+                            app.trim_end_matches(".exe"),
+                            Some(t!("Explorer windows opened by this app stay in File Explorer.")),
+                            button(("explorer-excl-app", i), &pp, t!("Kaldır"), move |_, cx| {
+                                let key = key.clone();
+                                crate::settings::update(cx, move |s| s.explorer_excluded_apps.retain(|a| *a != key));
+                            }),
+                        )
+                    })
+                    .collect()
+            },
+            cx,
+        ));
+    }
     // The one switch for the jobs that need administrator rights (off by default; crate::admin_helper): Windows asks once when it is
     // turned on, and again when it is turned off (the helper and its task are removed then). Shown once a feature uses it
     // (`admin_helper::OFFERED`), or in a debug build, or when it is on already.
@@ -6781,11 +7028,10 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             switch("shell-switch", p, on, move |window, cx| {
                 let guard = guard.clone();
                 if on {
-                    shell_off(&guard);
-                    window.refresh();
+                    shell_off(&guard, window, cx);
                     return;
                 }
-                ask_shell_on(guard, window, cx, |_| {});
+                ask_shell_on(guard, crate::run_mode::Plan::default(), window, cx, |_| {});
             }),
         ));
     }

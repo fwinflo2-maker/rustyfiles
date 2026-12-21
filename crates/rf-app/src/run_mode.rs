@@ -72,8 +72,16 @@ pub fn plan(to: Mode, now: &Facts, running_as_shell: bool) -> Plan {
             *slot = Some(want);
         }
     };
+    let leaving_replacement = now.default_fm || now.catch_explorer || now.dock || now.shell == Some(true);
     let (fm, catch, bg, start, dock, shell) = match to {
-        Mode::Beside => (false, false, None, None, false, false),
+        Mode::Beside => (
+            false,
+            false,
+            leaving_replacement.then_some(false),
+            leaving_replacement.then_some(false),
+            false,
+            false,
+        ),
         Mode::Instead => (true, true, Some(true), Some(true), false, false),
         Mode::WithDock => (true, true, Some(true), Some(true), true, false),
         Mode::Shell => (true, true, Some(true), None, true, true),
@@ -105,7 +113,7 @@ pub fn facts(s: &crate::settings::Settings, default_fm: bool, start_with_windows
     Facts { default_fm, catch_explorer: s.catch_explorer_windows, background: s.run_in_background, start_with_windows, dock: s.dock_enabled, shell }
 }
 
-/// The plain settings of a plan put into `s` (the registry's part is the card's).
+/// The plain settings of a plan put into `s` (only after the system/registry operations succeed).
 pub fn apply_settings(s: &mut crate::settings::Settings, plan: &Plan) {
     if let Some(v) = plan.catch_explorer {
         s.catch_explorer_windows = v;
@@ -116,6 +124,71 @@ pub fn apply_settings(s: &mut crate::settings::Settings, plan: &Plan) {
     if let Some(v) = plan.dock {
         s.dock_enabled = v;
     }
+}
+
+/// System/registry operations performed as part of a run-mode transition, injectable for unit testing.
+pub trait SystemOps {
+    fn set_shell(&mut self, on: bool) -> Result<(), String>;
+    fn set_default_fm(&mut self, on: bool) -> Result<(), String>;
+    fn set_start_with_windows(&mut self, on: bool) -> Result<(), String>;
+}
+
+/// Outcome of executing the system/registry steps of a [`Plan`] transactionally.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransitionResult {
+    /// Every planned system step succeeded and was verified.
+    Applied,
+    /// A step failed, and every earlier step in this transaction was rolled back cleanly.
+    RolledBack { step: &'static str, error: String },
+    /// A step failed, AND rolling back one or more earlier steps also failed.
+    RollbackFailed { step: &'static str, error: String, rollback_errors: Vec<String> },
+}
+
+#[derive(Clone, Copy)]
+enum DoneStep {
+    Shell(bool),
+    DefaultFm(bool),
+    StartWithWindows(bool),
+}
+
+/// Executes the system steps of `plan` in order (`shell` -> `default_fm` -> `start_with_windows`).
+/// Stops immediately on the first failure and rolls back all completed steps in reverse order.
+pub fn execute_system_plan(plan: &Plan, ops: &mut impl SystemOps) -> TransitionResult {
+    let mut completed: Vec<DoneStep> = Vec::new();
+    let steps: [Option<DoneStep>; 3] = [
+        plan.shell.map(DoneStep::Shell),
+        plan.default_fm.map(DoneStep::DefaultFm),
+        plan.start_with_windows.map(DoneStep::StartWithWindows),
+    ];
+    for step in steps.into_iter().flatten() {
+        let (name, res) = match step {
+            DoneStep::Shell(on) => ("Windows shell", ops.set_shell(on)),
+            DoneStep::DefaultFm(on) => ("Default file manager", ops.set_default_fm(on)),
+            DoneStep::StartWithWindows(on) => ("Start with Windows", ops.set_start_with_windows(on)),
+        };
+        match res {
+            Ok(()) => completed.push(step),
+            Err(error) => {
+                let mut rollback_errors = Vec::new();
+                for prev in completed.into_iter().rev() {
+                    let (rname, rres) = match prev {
+                        DoneStep::Shell(on) => ("Windows shell", ops.set_shell(!on)),
+                        DoneStep::DefaultFm(on) => ("Default file manager", ops.set_default_fm(!on)),
+                        DoneStep::StartWithWindows(on) => ("Start with Windows", ops.set_start_with_windows(!on)),
+                    };
+                    if let Err(re) = rres {
+                        rollback_errors.push(format!("{rname}: {re}"));
+                    }
+                }
+                return if rollback_errors.is_empty() {
+                    TransitionResult::RolledBack { step: name, error }
+                } else {
+                    TransitionResult::RollbackFailed { step: name, error, rollback_errors }
+                };
+            }
+        }
+    }
+    TransitionResult::Applied
 }
 
 #[cfg(test)]
@@ -169,9 +242,62 @@ mod tests {
         let p = plan(Mode::WithDock, &now, false);
         // (on Linux the sign-in start is not part of a mode: `plan` leaves it to its own switch)
         assert_eq!(p, Plan { dock: Some(true), start_with_windows: (!cfg!(target_os = "linux")).then_some(true), ..Plan::default() });
-        // going back beside leaves the background and the start alone
-        let p = plan(Mode::Beside, &now, false);
-        assert_eq!((p.background, p.start_with_windows), (None, None));
+        // leaving a replacement mode back to Beside also turns off background and start-with-windows
+        let p = plan(Mode::Beside, &Facts { start_with_windows: true, ..now }, false);
+        assert_eq!(p.background, Some(false));
+        assert_eq!(p.start_with_windows, (!cfg!(target_os = "linux")).then_some(false));
+        // already in Beside: choosing Beside leaves background and start alone
+        let already_beside = Facts { background: true, start_with_windows: true, ..Facts::default() };
+        assert_eq!(plan(Mode::Beside, &already_beside, false), Plan::default());
+    }
+
+    #[test]
+    fn transactional_plan_stops_on_error_rolls_back_earlier_steps_and_reports_rollback_failure() {
+        struct FakeOps {
+            log: Vec<String>,
+            fail_on: Vec<(String, String)>,
+        }
+        impl FakeOps {
+            fn run(&mut self, key: &str, on: bool) -> Result<(), String> {
+                let tag = format!("{key}={on}");
+                self.log.push(tag.clone());
+                if let Some(pos) = self.fail_on.iter().position(|(k, _)| k == &tag) {
+                    return Err(self.fail_on.remove(pos).1);
+                }
+                Ok(())
+            }
+        }
+        impl SystemOps for FakeOps {
+            fn set_shell(&mut self, on: bool) -> Result<(), String> { self.run("shell", on) }
+            fn set_default_fm(&mut self, on: bool) -> Result<(), String> { self.run("fm", on) }
+            fn set_start_with_windows(&mut self, on: bool) -> Result<(), String> { self.run("start", on) }
+        }
+
+        let plan = Plan { shell: Some(true), default_fm: Some(true), start_with_windows: Some(true), ..Plan::default() };
+
+        // Step 1 fails: later steps never run.
+        let mut ops = FakeOps { log: vec![], fail_on: vec![("shell=true".into(), "denied".into())] };
+        assert_eq!(execute_system_plan(&plan, &mut ops), TransitionResult::RolledBack { step: "Windows shell", error: "denied".into() });
+        assert_eq!(ops.log, vec!["shell=true"]);
+
+        // Step 3 fails: steps 2 and 1 roll back in reverse order.
+        let mut ops = FakeOps { log: vec![], fail_on: vec![("start=true".into(), "task failed".into())] };
+        assert_eq!(execute_system_plan(&plan, &mut ops), TransitionResult::RolledBack { step: "Start with Windows", error: "task failed".into() });
+        assert_eq!(ops.log, vec!["shell=true", "fm=true", "start=true", "fm=false", "shell=false"]);
+
+        // Step 2 fails AND rolling back step 1 also fails: RollbackFailed reports both.
+        let mut ops = FakeOps {
+            log: vec![],
+            fail_on: vec![("fm=true".into(), "reg locked".into()), ("shell=false".into(), "undo denied".into())],
+        };
+        assert_eq!(
+            execute_system_plan(&plan, &mut ops),
+            TransitionResult::RollbackFailed {
+                step: "Default file manager",
+                error: "reg locked".into(),
+                rollback_errors: vec!["Windows shell: undo denied".into()],
+            }
+        );
     }
 
     #[test]

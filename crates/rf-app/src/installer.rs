@@ -112,14 +112,21 @@ fn remember_dialogs_turned_off() {
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
 fn before_uninstall() {
     let classes = rf_win::default_fm::CLASSES;
-    if rf_win::default_fm::is_enabled(classes) {
-        let _ = rf_win::default_fm::disable(classes);
+    // Check ANY rustyfiles registration, not just Folder\shell\open: if open was lost, explore / Win+E / ProgID / backups must still be undone.
+    if rf_win::default_fm::any_ours(classes) {
+        if let Err(e) = rf_win::default_fm::disable(classes) {
+            log::warn!("uninstall: default file manager registrations could not be fully restored: {e:#}");
+        }
     }
-    let _ = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
+    if let Err(e) = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES) {
+        log::warn!("uninstall: Open/Save dialog registrations could not be fully restored: {e:#}");
+    }
     // "rustyfiles as the Windows shell": the next sign-in starts Explorer again, and so does this session when we were its shell
     // (issue 1086: the value stayed and named a file the uninstall had deleted)
-    if rf_win::shell_switch::undo_for_uninstall() {
-        log::info!("uninstall: the Windows shell was given back to Explorer");
+    match rf_win::shell_switch::undo_for_uninstall() {
+        Ok(true) => log::info!("uninstall: the Windows shell was given back to Explorer"),
+        Ok(false) => {}
+        Err(e) => log::warn!("uninstall: Windows shell restore reported an error: {e}"),
     }
     let none = Path::new("");
     let _ = rf_win::dialogs::set_start_with_windows_as("DirectLook", none, &[], false);

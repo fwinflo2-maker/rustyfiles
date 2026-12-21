@@ -631,6 +631,11 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     }
     let s = cx.global::<settings::Settings>().clone();
     log::info!("main services activated (catch_explorer_windows={})", s.catch_explorer_windows);
+    rf_win::explorer_catch::set_exclusions(rf_win::explorer_catch::Exclusions {
+        exclude_pdm_vaults: s.exclude_pdm_vaults,
+        excluded_paths: s.explorer_excluded_paths.clone(),
+        excluded_apps: s.explorer_excluded_apps.clone(),
+    });
     background::sync_explorer_catch(s.catch_explorer_windows);
     if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() || std::env::var_os("RUSTYFILES_STATE_API").is_some() {
         state_api::apply(s.state_api, cx);
@@ -1430,7 +1435,19 @@ pub fn main() {
                 }
             }
             if start.is_none() {
-                start = Some(Location::Path(PathBuf::from(arg)));
+                let path = PathBuf::from(&arg);
+                // Excluded paths and SOLIDWORKS PDM vaults must remain in File Explorer even when opened through
+                // `Folder\shell\open` associations (never taking over PDM shell namespace views).
+                let exclusions = settings::Settings::explorer_exclusions_only();
+                if !shell_namespace && rf_win::explorer_catch::is_path_excluded(&path, &exclusions) && !rf_win::default_fm::forwarded_recently(&arg) {
+                    rf_win::default_fm::note_forward(&arg);
+                    rf_win::explorer_catch::quiet_for(std::time::Duration::from_secs(5));
+                    if !rf_win::default_fm::open_place_in_explorer(&arg) {
+                        let _ = std::process::Command::new("explorer.exe").arg(&arg).spawn();
+                    }
+                    return;
+                }
+                start = Some(Location::Path(path));
             }
         }
     }

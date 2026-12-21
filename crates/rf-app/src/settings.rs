@@ -1799,6 +1799,12 @@ pub struct Settings {
     /// Explorer windows that other programs open are closed and their place opened here (issue 37). Off by default; a new install's
     /// first start turns it on with the default file manager (`installer::first_start_defaults`).
     pub catch_explorer_windows: bool,
+    /// Leave SOLIDWORKS PDM vault folders to File Explorer (both for Explorer window catching and direct folder associations). On by default to protect PDM shell views.
+    pub exclude_pdm_vaults: bool,
+    /// Folder prefixes kept in File Explorer (skipped by Explorer window catching and forwarded back to Explorer on direct association open).
+    pub explorer_excluded_paths: Vec<String>,
+    /// Executable names (e.g. `sldworks.exe`) whose opened Explorer windows are left to File Explorer.
+    pub explorer_excluded_apps: Vec<String>,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2681,6 +2687,9 @@ impl Default for Settings {
             recent_arrivals: true,
             tab_shows_path: false,
             catch_explorer_windows: false,
+            exclude_pdm_vaults: true,
+            explorer_excluded_paths: Vec::new(),
+            explorer_excluded_apps: Vec::new(),
             theme_folder: String::new(),
             before_bundle: None,
             tab_terminal_button: true,
@@ -3285,6 +3294,25 @@ impl Settings {
         Self::load_followed_with(false).map(|(s, _)| s)
     }
 
+    /// Reads only the Explorer/PDM exclusion fields, used at startup before handing over a direct folder association
+    /// without paying for a full settings load.
+    pub fn explorer_exclusions_only() -> rf_win::explorer_catch::Exclusions {
+        let mut ex = rf_win::explorer_catch::Exclusions::default();
+        let Some(p) = path() else { return ex };
+        let Ok(text) = rf_core::read_config(&p) else { return ex };
+        let Ok(table) = toml::from_str::<toml::Table>(text.trim_start_matches('\u{feff}')) else { return ex };
+        if let Some(v) = table.get("exclude_pdm_vaults").and_then(toml::Value::as_bool) {
+            ex.exclude_pdm_vaults = v;
+        }
+        if let Some(arr) = table.get("explorer_excluded_paths").and_then(toml::Value::as_array) {
+            ex.excluded_paths = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        }
+        if let Some(arr) = table.get("explorer_excluded_apps").and_then(toml::Value::as_array) {
+            ex.excluded_apps = arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+        }
+        ex
+    }
+
     /// Only `dismissed_update`, for the first thing `main` does (`installer::startup`): it needs that one value, and reading it
     /// through [`Settings::load_readonly`] cost a full parse of the file before the second launch even forwarded.
     pub fn dismissed_update_only() -> Option<String> {
@@ -3536,6 +3564,11 @@ impl Settings {
         // (before the tray icon is added at the start, so it is added with the chosen app icon and not swapped a moment later: issue 1721)
         rf_win::tray::set_icon_file(self.app_icon.as_deref());
         crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
+        rf_win::explorer_catch::set_exclusions(rf_win::explorer_catch::Exclusions {
+            exclude_pdm_vaults: self.exclude_pdm_vaults,
+            excluded_paths: self.explorer_excluded_paths.clone(),
+            excluded_apps: self.explorer_excluded_apps.clone(),
+        });
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
         crate::themes::set(&self.theme_folder);

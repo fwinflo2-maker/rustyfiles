@@ -161,11 +161,15 @@ fn github_edition_installed(local: &Path) -> bool {
     local.join(r"rustyfiles\current\rustyfiles.exe").is_file()
 }
 
-/// The default file manager, when its folder verb names us (another copy's or another program's registration stays).
+/// The default file manager, when any of its verbs names us (another copy's or another program's registration stays).
 fn undo_default_fm(classes: &str, me: &Path) {
     let open = default_fm_undo::verb_command(classes, r"Folder\shell\open").unwrap_or_default();
     let explore = default_fm_undo::verb_command(classes, r"Folder\shell\explore").unwrap_or_default();
-    if ours(&open, me) || ours(&explore, me) {
+    let win_e = default_fm_undo::verb_command(classes, &format!(r"{}\shell\opennewwindow", default_fm_undo::WIN_E_CLSID)).unwrap_or_default();
+    let shell_class = default_fm_undo::SHELL_CLASS_VERBS
+        .iter()
+        .any(|(clsid, _)| default_fm_undo::verb_command(classes, &format!(r"{clsid}\shell\open")).is_some_and(|c| ours(&c, me)));
+    if ours(&open, me) || ours(&explore, me) || ours(&win_e, me) || shell_class {
         let _ = default_fm_undo::disable(classes);
     }
 }

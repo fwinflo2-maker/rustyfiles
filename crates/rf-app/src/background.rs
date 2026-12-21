@@ -87,17 +87,26 @@ pub(crate) fn should_activate_main_services_at_start(is_pick: bool, quick_search
 /// Settings changed: Explorer windows that other programs open are taken over while the setting is on (issue 37). Only the file
 /// manager's own process watches (not the Dock's, DirectLook's or a transient Open / Save dialog process); once a `--pick` process
 /// becomes the primary background/main instance, `MAIN_SERVICES_ACTIVE` lifts the skip so Explorer catch turns on too.
+///
+/// The handler delivers the folder (and selected item) over the two-way handover pipe and returns `true` ONLY after
+/// rustyfiles' UI thread confirms opening it; otherwise `explorer_catch` restores the original Explorer window.
 pub fn sync_explorer_catch(on: bool) {
     let is_pick = std::env::args().nth(1).as_deref() == Some("--pick");
     if !explorer_catch_allowed(side_process() || one_shot(), is_pick, MAIN_SERVICES_ACTIVE.load(Ordering::Relaxed)) {
         return;
     }
     rf_win::explorer_catch::set(on, |c| {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Err(e) = std::process::Command::new(exe).args(rf_win::explorer_catch::args_for(&c)).spawn() {
-                log::warn!("explorer catch: {e}");
+        let message = match &c.selected {
+            Some(item) if item.parent() == Some(c.folder.as_path()) => {
+                format!("{}{}", crate::workspace::SELECT_PREFIX, item.display())
             }
+            _ => c.folder.to_string_lossy().into_owned(),
+        };
+        if rf_win::handover::send_confirmed(&message, Duration::from_secs(5)) {
+            return true;
         }
+        log::warn!("explorer catch: handover did not confirm opening {:?}; keeping Explorer window", c.folder);
+        false
     });
 }
 

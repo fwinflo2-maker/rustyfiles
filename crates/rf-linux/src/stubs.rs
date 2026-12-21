@@ -287,6 +287,7 @@ pub mod default_fm {
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
     pub fn is_enabled(_classes: &str) -> bool { query().is_some_and(|d| d == DESKTOP_ID) }
+    pub fn any_ours(_classes: &str) -> bool { is_enabled(_classes) }
 
     fn installed_entry() -> bool {
         let mut roots = vec![dirs::data_dir().unwrap_or_default()];
@@ -598,7 +599,7 @@ pub mod everything {
 }
 
 pub mod explorer_catch {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -607,7 +608,16 @@ pub mod explorer_catch {
         pub selected: Option<PathBuf>,
     }
 
-    pub fn set(_on: bool, _cb: impl Fn(Caught) + Send + 'static) {}
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Exclusions {
+        pub exclude_pdm_vaults: bool,
+        pub excluded_paths: Vec<String>,
+        pub excluded_apps: Vec<String>,
+    }
+
+    pub fn set(_on: bool, _cb: impl Fn(Caught) -> bool + Send + Sync + 'static) {}
+    pub fn set_exclusions(_ex: Exclusions) {}
+    pub fn is_path_excluded(_path: &Path, _ex: &Exclusions) -> bool { false }
     pub fn quiet_for(_d: Duration) {}
     pub fn args_for(_c: &Caught) -> Vec<String> { Vec::new() }
 }
@@ -1235,6 +1245,7 @@ pub mod shell_switch {
     pub fn set(_guard: &Path, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn guard_next_to(_exe: &Path) -> Option<PathBuf> { None }
     pub fn has_shell_app_runtime() -> bool { false }
+    pub fn verify_guard_ready(_exe: &Path, _guard: &Path, _expected_version: &str) -> Result<(), String> { Ok(()) }
 }
 
 pub mod shell_window {
@@ -1288,6 +1299,8 @@ pub mod shellhost {
     }
     pub mod ready {
         pub const VAR: &str = "RUSTYFILES_SHELL_READY_EVENT";
+        pub const HEARTBEAT_VAR: &str = "RUSTYFILES_SHELL_HEARTBEAT_EVENT";
+        pub fn heartbeat_if_asked() -> Result<bool, String> { Ok(false) }
     }
 }
 

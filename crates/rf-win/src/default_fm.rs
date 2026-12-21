@@ -22,13 +22,21 @@ fn set_shell_class_verb(base: &Key, exe: &str, clsid: &str, shell_name: &str) ->
     set_command(base, &format!(r"{clsid}\shell\open\command"), &format!("\"{exe}\" \"{shell_name}\""))
 }
 
-/// Registers `exe` under `classes_root` (normally `CLASSES`; tests pass a scratch key).
+/// Registers `exe` under `classes_root` (normally `CLASSES`; tests pass a scratch key), backing up any pre-existing
+/// third-party verb values and their types first so [`disable`] can restore them cleanly.
 pub fn enable(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
     let cmd = format!("\"{exe}\" \"%1\"");
+    backup_verb_if_needed(classes_root, "FolderOpen", r"Folder\shell\open")?;
+    backup_verb_if_needed(classes_root, "FolderExplore", r"Folder\shell\explore")?;
+    let win_e_verb = format!(r"{WIN_E_CLSID}\shell\opennewwindow");
+    backup_verb_if_needed(classes_root, "WinE", &win_e_verb)?;
+    for (i, (clsid, _)) in SHELL_CLASS_VERBS.iter().enumerate() {
+        backup_verb_if_needed(classes_root, &format!("ShellClass{i}"), &format!(r"{clsid}\shell\open"))?;
+    }
     set_command(&base, r"Folder\shell\open\command", &cmd)?;
     set_command(&base, r"Folder\shell\explore\command", &cmd)?;
-    set_command(&base, &format!(r"{WIN_E_CLSID}\shell\opennewwindow\command"), &format!("\"{exe}\""))?;
+    set_command(&base, &format!(r"{win_e_verb}\command"), &format!("\"{exe}\""))?;
     for (clsid, shell_name) in SHELL_CLASS_VERBS {
         set_shell_class_verb(&base, exe, clsid, shell_name)?;
     }
@@ -138,7 +146,7 @@ fn other_handler_of(classes_root: &str, class: &str) -> Option<OtherHandler> {
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "open".into());
     let command = verb_command(classes_root, &format!(r"{class}\shell\{verb}"))?;
-    if command.to_lowercase().contains("rustyfiles") {
+    if is_our_command(&command) {
         return None;
     }
     let program = program_of(&command);
@@ -152,8 +160,8 @@ pub fn other_folder_handler(classes_root: &str) -> Option<OtherHandler> {
 }
 
 
-/// Puts our command in the place of another program's folder handler (`Directory\shell`), keeping its values to be put back by
-/// [`disable`]. This is what the "use rustyfiles anyway" choice does.
+/// Puts our command in the place of another program's folder handler (`Directory\shell`), keeping its values and registry
+/// types (including `DelegateExecute`) to be put back by [`disable`]. This is what the "use rustyfiles anyway" choice does.
 pub fn take_over_folders(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
     let backup = CURRENT_USER.create(backup_key(classes_root))?;
@@ -166,8 +174,31 @@ pub fn take_over_folders(exe: &str, classes_root: &str) -> anyhow::Result<()> {
         let shell = base.create(format!(r"{class}\shell"))?;
         // (only the first time: a second take-over must not back up our own values)
         if backup.get_string(saved_name).is_err() {
-            backup.set_string(default_name, shell.get_string("").unwrap_or_default())?;
-            backup.set_string(open_name, verb_command(classes_root, &format!(r"{class}\shell\open")).unwrap_or_default())?;
+            let (def_val, def_ty) = read_typed_string(&shell, "")?.unwrap_or_else(|| (String::new(), "REG_SZ"));
+            backup.set_string(default_name, &def_val)?;
+            backup.set_string(&format!("{default_name}Type"), def_ty)?;
+            let cmd_path = format!(r"{classes_root}\{class}\shell\open\command");
+            let (open_val, open_ty, del_info) = match CURRENT_USER.open(&cmd_path) {
+                Ok(k) => {
+                    let (ov, ot) = read_typed_string(&k, "")?.unwrap_or_else(|| (String::new(), "REG_SZ"));
+                    let del = read_typed_string(&k, "DelegateExecute")?;
+                    (ov, ot, del)
+                }
+                Err(e) if is_not_found(&e) => (String::new(), "REG_SZ", None),
+                Err(e) => return Err(e.into()),
+            };
+            backup.set_string(open_name, &open_val)?;
+            backup.set_string(&format!("{open_name}Type"), open_ty)?;
+            match del_info {
+                Some((dv, dt)) => {
+                    backup.set_string(&format!("{open_name}DelegatePresent"), "1")?;
+                    backup.set_string(&format!("{open_name}DelegateValue"), &dv)?;
+                    backup.set_string(&format!("{open_name}DelegateType"), dt)?;
+                }
+                None => {
+                    backup.set_string(&format!("{open_name}DelegatePresent"), "0")?;
+                }
+            }
             backup.set_string(saved_name, "1")?;
         }
         shell.set_string("", "open")?;
@@ -180,13 +211,9 @@ pub fn take_over_folders(exe: &str, classes_root: &str) -> anyhow::Result<()> {
 
 /// The exe our `Folder\shell\open` command points at (None when not enabled).
 pub fn registered_exe(classes_root: &str) -> Option<std::path::PathBuf> {
-    let v = CURRENT_USER.open(format!(r"{classes_root}\Folder\shell\open\command")).and_then(|k| k.get_string("")).ok()?;
-    let v = v.trim();
-    let exe = match v.strip_prefix('"') {
-        Some(rest) => rest.split('"').next()?,
-        None => v.split(' ').next()?,
-    };
-    exe.to_lowercase().contains("rustyfiles").then(|| exe.into())
+    let v = verb_command(classes_root, r"Folder\shell\open")?;
+    let exe = program_of(&v)?;
+    is_our_exe_path(&exe).then_some(exe)
 }
 
 /// While we are the default, a registered exe that no longer exists (moved, rebuilt elsewhere,
@@ -203,9 +230,7 @@ pub fn heal(current: &str, classes_root: &str) -> bool {
     match registered_exe(classes_root) {
         Some(old) if !old.exists() => enable(current, classes_root).is_ok(),
         Some(_) => false,
-        None if verb_command(classes_root, r"Folder\shell\explore").is_some_and(|c| c.to_lowercase().contains("rustyfiles")) => {
-            enable(current, classes_root).is_ok()
-        }
+        None if ours(classes_root, r"Folder\shell\explore") => enable(current, classes_root).is_ok(),
         None => false,
     }
 }
@@ -496,5 +521,65 @@ mod tests {
         assert!(CURRENT_USER.open(format!(r"{root}\.zip\OpenWithProgids")).and_then(|k| k.get_string(PROGID)).is_err(), "the .zip OpenWithProgids value stays");
         assert!(CURRENT_USER.open(format!(r"{software}\RegisteredApplications")).and_then(|k| k.get_string(APP_NAME)).is_err(), "the RegisteredApplications entry stays");
         let _ = CURRENT_USER.remove_tree(software);
+    }
+
+    #[test]
+    fn ownership_rejects_substring_in_folder_and_preserves_foreign_and_prior_handlers() {
+        let software = format!(r"Software\rustyfiles-test-p02-{}", std::process::id());
+        let root = format!(r"{software}\Classes");
+        let _ = CURRENT_USER.remove_tree(&software);
+        let base = CURRENT_USER.create(&root).unwrap();
+
+        assert!(is_our_command(r#""C:\Apps\rustyfiles.exe" "%1""#));
+        assert!(is_our_command(r#""C:\Apps\rustyfiles-open.exe" "%1""#));
+        assert!(!is_our_command(r#""C:\Users\rustyfiles\other.exe" "%1""#), "folder name containing rustyfiles is not ours");
+        assert!(!is_our_command(r#"cmd.exe /c echo rustyfiles.exe"#), "argument naming rustyfiles is not ours");
+
+        // Pre-existing third-party Folder\shell\open with REG_EXPAND_SZ and DelegateExecute, plus unrelated subkey under WIN_E_CLSID,
+        // plus a sibling backup key under Software\rustyfiles that unregister_app must never wipe.
+        let sibling_backup = format!(r"{software}\rustyfiles\ShellSwitchBackup");
+        CURRENT_USER.create(&sibling_backup).unwrap().set_string("Saved", "1").unwrap();
+        let prev_open = base.create(r"Folder\shell\open\command").unwrap();
+        prev_open.set_expand_string("", r#"%WINDIR%\System32\cmd.exe "%1""#).unwrap();
+        prev_open.set_string("DelegateExecute", "{11111111-1111-1111-1111-111111111111}").unwrap();
+        base.create(format!(r"{WIN_E_CLSID}\CustomNote")).unwrap().set_string("", "keep-me").unwrap();
+
+        enable(r"C:\x\rustyfiles.exe", &root).unwrap();
+        assert!(is_enabled(&root));
+        assert!(any_ours(&root));
+
+        // Even if Folder\shell\open is lost, any_ours still detects remaining registrations (Folder\shell\explore, WIN_E, PROGID).
+        base.remove_tree(r"Folder\shell\open").unwrap();
+        assert!(!is_enabled(&root));
+        assert!(any_ours(&root), "any_ours must detect leftover verbs/ProgID when open verb is missing");
+
+        // Re-enable to restore open, then disable: prior REG_EXPAND_SZ open command, DelegateExecute, unrelated WIN_E subkey, and sibling backup all survive.
+        enable(r"C:\x\rustyfiles.exe", &root).unwrap();
+        disable(&root).unwrap();
+        let restored = CURRENT_USER.open(format!(r"{root}\Folder\shell\open\command")).unwrap();
+        assert_eq!(restored.get_string("").unwrap(), r#"%WINDIR%\System32\cmd.exe "%1""#);
+        assert!(matches!(restored.get_value("").unwrap().ty(), windows_registry::Type::ExpandString));
+        assert_eq!(restored.get_string("DelegateExecute").unwrap(), "{11111111-1111-1111-1111-111111111111}");
+        assert_eq!(CURRENT_USER.open(format!(r"{root}\{WIN_E_CLSID}\CustomNote")).unwrap().get_string("").unwrap(), "keep-me");
+        assert_eq!(CURRENT_USER.open(&sibling_backup).unwrap().get_string("Saved").unwrap(), "1");
+
+        // Newer user change after enable is never deleted by disable.
+        enable(r"C:\x\rustyfiles.exe", &root).unwrap();
+        base.create(r"Folder\shell\explore\command").unwrap().set_string("", r#""C:\OtherFM\fm.exe" "%1""#).unwrap();
+        disable(&root).unwrap();
+        assert_eq!(verb_command(&root, r"Folder\shell\explore").as_deref(), Some(r#""C:\OtherFM\fm.exe" "%1""#));
+
+        // Directory take_over_folders preserves REG_EXPAND_SZ + DelegateExecute, and respects a newer third-party change.
+        let dir_cmd = base.create(r"Directory\shell\open\command").unwrap();
+        dir_cmd.set_expand_string("", r#"%WINDIR%\System32\cmd.exe "%1""#).unwrap();
+        dir_cmd.set_string("DelegateExecute", "{22222222-2222-2222-2222-222222222222}").unwrap();
+        take_over_folders(r"C:\x\rustyfiles.exe", &root).unwrap();
+        disable(&root).unwrap();
+        let dir_restored = CURRENT_USER.open(format!(r"{root}\Directory\shell\open\command")).unwrap();
+        assert_eq!(dir_restored.get_string("").unwrap(), r#"%WINDIR%\System32\cmd.exe "%1""#);
+        assert!(matches!(dir_restored.get_value("").unwrap().ty(), windows_registry::Type::ExpandString));
+        assert_eq!(dir_restored.get_string("DelegateExecute").unwrap(), "{22222222-2222-2222-2222-222222222222}");
+
+        let _ = CURRENT_USER.remove_tree(&software);
     }
 }

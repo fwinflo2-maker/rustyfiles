@@ -3645,6 +3645,7 @@ pub mod handover {
 
     pub fn acquire(message: &str) -> Role { acquire_in("rustyfiles", message, &LIMITS) }
     pub fn send_followup(message: &str) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
+    pub fn send_confirmed(message: &str, _timeout: Duration) -> bool { send("rustyfiles", message, &LIMITS).unwrap_or(false) }
     pub fn acquire_in(app: &str, message: &str, lim: &Limits) -> Role {
         // A "no" is asked again for a moment: the running one may be between two states (a window closing, one being made). Going on
         // at once made a second rustyfiles with a window of its own, which then lived on in the background (issue 2).
