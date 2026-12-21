@@ -7904,8 +7904,10 @@ version = "1.3.2"
 dependencies = [
  "anyhow",
  "blake3",
+ "flate2",
  "log",
  "mdns-sd",
+ "plist",
  "quinn",
  "rcgen",
  "ring",

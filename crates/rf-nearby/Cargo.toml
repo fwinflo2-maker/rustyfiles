@@ -12,7 +12,7 @@ thiserror.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs", "io-util", "macros", "net"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
@@ -20,6 +20,11 @@ mdns-sd = "0.13"
 blake3 = "1"
 unicode-normalization = "0.1"
 ring = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+flate2.workspace = true
+plist = "1"
+tempfile = "3"
 
 [dev-dependencies]
 tempfile = "3"
