@@ -205,6 +205,103 @@ could let the other buttons through.)
 `rf_win::dock::gaps` has the rectangles (tested) and the windows; `dock/gaps.rs` starts and stops them with the setting and asks for
 them again when the dock's layout, its visibility or a side island's height changes. Nothing runs while the setting is off.
 
+## A click between the islands shows the desktop (setting "Adalar arasındaki boşluğa tıklayınca masaüstünü göster" / A click in the gap between islands shows the desktop)
+
+Off by default (`dock_gap_desktop`). On: a LEFT click in the room between two islands, or in the strip under the dock, shows the
+desktop of THAT monitor the way a Mac does. Each of its windows slides away from the monitor's middle until only an edge of it is
+left at the monitor's border, a thin pale frame with round inner corners lies around the desktop, and the desktop is free and can
+be used. The other monitors are left as they are; a click on their dock does the same for them, each on its own. The windows come
+back with the same click again, a click on one of the edges, a click on an EMPTY spot of the desktop (a click on an
+icon is the icon's), or when the user goes on to a program on that monitor (a file opened from the desktop, an app picked in the
+dock or with Alt+Tab), in the last case behind that program. It uses the gap windows of the setting above, which are there while
+either setting is on; each click is listened for only while its own setting is. With this one on and the menu's off, a right button
+that goes down on a gap is let through at once, so that its release, which is what opens a menu, arrives at what is behind
+(`gaps::let_through`). A left click that goes down while one of the dock's menus or panels is open only closes it: those are the
+dock's only windows that take the keyboard, so "a window of the dock has the keyboard when the button goes down" tells it
+(`gaps::own_window_in_front`).
+
+WHY THE WINDOWS THEMSELVES ARE NOT MOVED. Windows has one desktop over all monitors and clips nothing at a monitor's border: a
+window pushed over the left border of the right monitor shows on the left one. A maximized window does not take being moved, an
+elevated program's refuses it, and windows left off the screen by a dock that died are hard to get back.
+
+WHAT IS DONE (`rf_win::dock::reveal`). The monitor gets a see-through window over all of it (`WS_EX_NOREDIRECTIONBITMAP`, nothing
+drawn), right behind the gap windows and so behind the dock. Each window of that monitor that Minimize All would minimize gets a
+live picture on it (a DWM thumbnail) exactly where it stands. The real windows are then minimized with Minimize All's bookkeeping
+(`rf_core::desktop::cover::showdesktop`, a state of its own per monitor; not Show Desktop's, which raises rustyfiles' own desktop
+on every monitor), and the PICTURES slide (300 ms, the dock's ease, a step per frame DWM shows; at once with animations off). DWM
+keeps the last picture of a minimized window and clips a picture at its overlay's border, which is the monitor's: this is what
+keeps a window from showing on the monitor beside it. Once aside, the overlay takes the pointer only on the edges that are left (a
+window region, which does not clip the pictures). Coming back, the pictures slide home, the windows are restored under them and put
+in the order they had, and the overlay goes.
+
+THE STILL. A window's live picture goes blank for a frame or two at the moment the window is restored (measured: a browser's was
+black for 6 ms, a GPU-drawn window's grey for 5 ms, each window at its own moment), and the window under it has not painted yet:
+every window blinked when the desktop was left. So when the pictures are home, a still picture of the screen is put over the
+places they stand at (`Stage::freeze`: read from the screen, cut to the windows' rectangles, without what the dock's islands and
+panels cover, let through by the pointer). The gap windows are NOT cut out of it: they are not seen, and holes under them showed
+the live pictures between the islands and under the dock, which go blank at the restore (seen as a blue flash of a maximized
+Steam window's footer). The windows are restored, ordered and given 150 ms to paint under it, the pictures go, and the
+still fades out over the windows themselves in 120 ms. Measured the same way with the still: the place does not change until the
+fade.
+
+WHERE A WINDOW GOES (`reveal::aside`, tested): along the line from the monitor's middle through its own, until 12 px of it are left
+inside. Towards the dock's edge too: a window low down goes down, and its edge lies behind the dock (seen through the glass and in
+the gaps between the islands; a click there is the gap's click, which brings the windows back as well). Only a window in the
+middle (a maximized one) goes straight away from the dock. (Keeping every window off the dock's edge was the first rule: it sent the
+low windows sideways and crowded the other borders.) A window that reaches onto a second monitor belongs to the one its middle is on; what the other
+monitor shows of it fades out on the way.
+
+THE THIN DOCK (`reveal::holds`). Every maximized window of the monitor is minimized, so the dock (thin while a maximized window
+stands on its monitor) is full while the desktop is shown. Left to the windows it went thin again only once they were restored, after
+the pictures had come home and under the still: filmed every 6 ms, its icons jumped from full to thin in under 30 ms with the windows
+already standing there. So from the moment before the windows are minimized until they are back in their places the monitor is held
+and the dock follows the SLIDE (`dock::thin` takes the hold's answer for that monitor instead of looking at the windows): full as the
+windows go, back to what it was the moment the pictures start home, so both changes run with the slide; once the windows are back the
+windows answer again, and they say the same.
+
+THE FRAME (`reveal::frame_alpha`, `frame_parts`, tested): black at 20 %, 20 px wide, with inner corners of 8 px (a window's on Windows 11; 28 px stood out) and no line along
+its inner side, fading in with the slide. It is wider than the 12 px the windows leave: they lie under it and end short of its
+inner side, so the frame's border is its own and not the windows'. Nothing can be drawn on the overlay, so the frame is four
+narrow layered windows in front of it (the top and the bottom band with the corners, the left and the right between them): one
+window over the whole monitor would hold 14 MB of pixels at 1440p. The pointer goes through them (`WS_EX_TRANSPARENT`): a click on
+the frame is the click of what is under it, an edge, an icon or the empty desktop. Tried before this: 34 % and 28 px with 14 px
+corners (too heavy), and a band along the bottom only.
+
+THE ICONS AT THE BORDERS. Windows puts the desktop's icons right at a monitor's border (measured: the first cell of the first
+column starts at x = 0 and is 74 px wide at 100 %), where the edges that are left would lie on them; a Mac's desktop has no
+icon there. So the icons' rectangles are read when the windows go (`reveal::desktop_icons`: accessibility's `accLocation`
+on Explorer's list, measured 0.1 ms an icon, on the feature's own thread), and those near the monitor's borders are kept
+(`near_borders`, tested). The frame stays whole over them: it is thin and pale enough to see the icon through, and the pointer
+goes through it to the icon. (A frame that gave way around each icon was tried and liked less. Drawing the icon IN FRONT of the
+frame would take a window put into Explorer's desktop between its wallpaper and its icons, which is not done.) A window whose edge would come
+within 4 px of an icon has that edge moved ALONG the monitor's border, by the least that clears the icons, keeping at least 8
+slivers of it to see (`aside_clear_of`, tested): a
+maximized window with an icon in the first cell leaves its edge along the top starting right of that icon. Within a quarter of
+the border the window's own way is tried first, then the straight ways (to the nearer side on each axis); then the
+same with any move; only a window with no clear place at all leaves the monitor altogether. (Leaving altogether at once was the
+first rule: on a desktop with a column of icons at the left, only one window of thirteen was left to see.) The icons are read again 250 ms and once more a second after a mouse button
+was let go (an icon may have been dragged), and when their number changed, which is asked once a second; then the edges slide
+out or back in (`Stage::avoid`). rustyfiles' own desktop is not asked.
+
+THE CLICK ON THE EMPTY DESKTOP is not the dock's to hear, the desktop is Explorer's window. While a desktop is shown the mouse's
+main button is looked at every 15 ms, as the gaps look at the buttons for a drag (not a mouse hook). A press counts when it goes
+down on Explorer's icon list with no window above it and where no icon is, which accessibility tells (`accHitTest` on the list:
+the icon under the point, or the list itself; 0.1 ms an ask), and when it comes up within 4 px of where it went down, so that
+dragging a selection rectangle over the desktop is not a click. A click shorter than 15 ms is not seen. rustyfiles' own desktop is
+not asked: there a click on the desktop does not bring the windows back.
+
+THE SYSTEM'S MINIMIZE ANIMATION would show under the pictures, each real window shrinking towards the taskbar. It is switched off
+for the moments the windows are minimized and restored (`SPI_SETANIMATION`, this session only, never written to the profile) and
+put back right after. A dock that is killed inside that half second leaves it off until the user signs out.
+
+THE COST. The windows ARE minimized while the desktop is shown: a program sees that, and the edges that are left are still
+pictures, not live. A window of an elevated program gives no picture and is not minimized for us: it stays where it is. And the
+gaps' cost, as above: the wheel and the left click in them do not reach what is behind.
+
+Everything runs on a thread of its own (`dock/reveal.rs`), started by the first click: the UI thread only sends it a word. Tried on
+Windows 11 (26300) with two monitors side by side at 100 %, Explorer's desktop behind. Not run here: rustyfiles' own desktop,
+monitors of different scales, the dock at the right edge.
+
 ## The glass
 
 HyperGlass is behind each island: the same engine and the same look as the main window (the four Settings sliders reach the dock:
@@ -1470,6 +1567,9 @@ dock floats over Explorer's).
 * **Adalar arasındaki boşlukta Dock menüsü** / Dock menu in the gap between islands. Off by default (`dock_gap_menu`). On: a right
   click between two islands, or between the dock and the edge it stands at, opens the Dock's menu instead of the desktop's (see "A
   right click between the islands").
+* **Adalar arasındaki boşluğa tıklayınca masaüstünü göster** / A click in the gap between islands shows the desktop. Off by default
+  (`dock_gap_desktop`). On: a left click between two islands, or between the dock and the edge it stands at, slides the windows of
+  that monitor to its borders, and the next one, or a click on the empty desktop, brings them back (see "A click between the islands shows the desktop").
 * **Pencere büyütüldüğünde dock'u incelt** / Make the dock thin when a window is maximized. On by default (`dock_thin_when_maximized`).
   Off: the dock of before, and nothing of the feature runs. What it does: "The thin dock" above.
 * **Başlat'ta önerilenler** / Recommended in Start. On by default (`dock_start_recommended`). The Start panel's "Önerilenler" section

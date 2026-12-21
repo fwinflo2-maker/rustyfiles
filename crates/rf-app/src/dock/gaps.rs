@@ -5,6 +5,10 @@
 //! the menu of the empty glass, the one a right click on the backdrop strip opens (`host::open_backdrop_menu`). The dock's changes
 //! call [`refresh`]. While the setting is on the mouse buttons are looked at a few times a second, so that a file dragged over a gap
 //! still lands on what is behind it (`gaps::follow_buttons`). Nothing runs while the setting is off: no window and no task.
+//!
+//! A second setting uses the same windows: "Adalar arasındaki boşluğa tıklayınca masaüstünü göster" (`dock_gap_desktop`, off by
+//! default), which gives their LEFT click to `reveal.rs`. The windows are there while either setting is on, and each click is
+//! listened for only while its own setting is.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -23,6 +27,8 @@ const BUTTONS_EVERY: Duration = Duration::from_millis(50);
 
 /// The tasks that hear the right clicks and look at the buttons live as long as this.
 struct Watch {
+    /// Where a gap's window procedure sends a right click, while the menu's setting is on.
+    right_clicks: futures::channel::mpsc::UnboundedSender<(u32, i32, i32)>,
     _clicks: Task<()>,
     _buttons: Task<()>,
 }
@@ -34,22 +40,31 @@ fn step(want: bool, running: bool) -> Option<bool> {
     (want != running).then_some(want)
 }
 
-/// The setting was read (at the start, and whenever the settings file is read again): the gaps start or stop with it.
+/// The settings were read (at the start, and whenever the settings file is read again): the gaps start or stop with them, and each
+/// of the two clicks is listened for or not.
 pub(super) fn on_settings(cx: &mut App) {
-    let want = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_gap_menu);
-    match step(want, cx.has_global::<Watch>()) {
+    let (menu, desktop) = cx.try_global::<crate::settings::Settings>().map_or((false, false), |s| (s.dock_gap_menu, s.dock_gap_desktop));
+    match step(menu || desktop, cx.has_global::<Watch>()) {
         Some(true) => start(cx),
         Some(false) => stop(cx),
         None => {}
     }
+    if let Some(watch) = cx.try_global::<Watch>() {
+        if menu {
+            let tx = watch.right_clicks.clone();
+            // (called from a window procedure: it only passes the news on)
+            rf_win::dock::gaps::on_right_click(move |mon, x, y| {
+                let _ = tx.unbounded_send((mon, x, y));
+            });
+        } else {
+            rf_win::dock::gaps::clear_right_click();
+        }
+    }
+    super::reveal::on_settings(desktop, cx);
 }
 
 fn start(cx: &mut App) {
     let (tx, mut clicks) = futures::channel::mpsc::unbounded::<(u32, i32, i32)>();
-    // (called from a window procedure: it only passes the news on)
-    rf_win::dock::gaps::on_right_click(move |mon, x, y| {
-        let _ = tx.unbounded_send((mon, x, y));
-    });
     let heard = cx.spawn(async move |cx| {
         while let Some((mon, x, y)) = clicks.next().await {
             cx.update(|cx| host::open_backdrop_menu(MonId(mon), x, y, cx));
@@ -62,7 +77,7 @@ fn start(cx: &mut App) {
         }
     });
     ON.store(true, Ordering::Relaxed);
-    cx.set_global(Watch { _clicks: heard, _buttons: buttons });
+    cx.set_global(Watch { right_clicks: tx, _clicks: heard, _buttons: buttons });
     refresh(cx);
 }
 
@@ -82,6 +97,8 @@ pub(super) fn refresh(cx: &mut App) {
 
 pub(super) fn stop(cx: &mut App) {
     ON.store(false, Ordering::Relaxed);
+    // (windows that are aside come back, whether the gaps ran or not)
+    super::reveal::stop();
     if !cx.has_global::<Watch>() {
         return;
     }

@@ -24,6 +24,13 @@
 //! WHAT IT COSTS: a window takes every button, not the right one alone. While the setting is on, a left click and the wheel in a gap
 //! or in the strip do not reach what is behind it. That is why it is a setting.
 //!
+//! A LEFT CLICK can be given a meaning of its own ([`on_left_click`]): the second setting that uses these windows, "Adalar
+//! arasındaki boşluğa tıklayınca masaüstünü göster" (`reveal.rs`). With that one on and the menu's off, nobody listens for the right
+//! click, and a right button that goes down on a gap is let through at once ([`let_through`]), so that its release, which is what
+//! opens a menu, arrives at what is behind. A left click that goes down while a window of the dock has the keyboard is not a click
+//! here either: the dock's menus and panels are its only windows that take the keyboard (the islands and the gaps never do), such a
+//! press is what closes them, and closing one must not show the desktop as well ([`own_window_in_front`]).
+//!
 //! WHERE IT RUNS: [`sync`] and [`clear`] on the UI thread, from its message loop, which serves these windows too.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,10 +40,12 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LWA_ALPHA,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetForegroundWindow, GetQueueStatus, QS_MOUSEBUTTON, GetWindowLongPtrW, GetWindowThreadProcessId, HWND_TOPMOST,
+    IDC_ARROW, IsWindowVisible, LWA_ALPHA,
     LoadCursorW, RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -128,6 +137,37 @@ pub fn clear_right_click() {
     *ON_RIGHT_CLICK.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
+static ON_LEFT_CLICK: Mutex<Option<Handler>> = Mutex::new(None);
+
+/// What a left click in a gap does (a press and a release, both on a gap): given the dock's id and the click, as a right click is.
+/// Replaces an earlier handler. It is called from the window procedure, so it must only pass the news on.
+pub fn on_left_click(handler: impl Fn(u32, i32, i32) + Send + 'static) {
+    *ON_LEFT_CLICK.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(handler));
+}
+
+/// The left button went down on a gap while a window of the dock had the keyboard: that press closes a menu or a panel, and its
+/// release is not a click.
+static PRESS_CLOSES_OURS: AtomicBool = AtomicBool::new(false);
+
+/// Whether a window of this process has the keyboard: one of the dock's menus or panels is open.
+fn own_window_in_front() -> bool {
+    let mut pid = 0u32;
+    // SAFETY: plain reads
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.0.is_null() {
+            return false;
+        }
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        pid == GetCurrentProcessId()
+    }
+}
+
+/// Nobody listens for the left click any more.
+pub fn clear_left_click() {
+    *ON_LEFT_CLICK.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 /// The gap windows become exactly `want`. A window whose gap only moved is moved, not made again (a tall side island's glass
 /// changes height frame by frame while the dock goes thin), and one that stays is not touched, unless an island made after it has
 /// come to stand behind it.
@@ -195,6 +235,13 @@ static PRESSED_HERE: AtomicBool = AtomicBool::new(false);
 /// Looks at the mouse buttons and lets the pointer through the gap windows, or not ([`hold_next`]). On the UI thread, a few times a
 /// second while the setting is on; a look with no button down and nothing to undo asks Windows for the three buttons and no more.
 pub fn follow_buttons() {
+    // A press or a release that has happened but whose message this thread has not taken yet: the buttons' state already says it,
+    // the gap does not know it yet. Looked at then, a release between a gap's press and its release message took the press back,
+    // and the release that came a moment later was nobody's: the click was lost (logged: the look 1 ms before the gap's release, about
+    // one click in five with a click held 40 ms). The next look comes after the messages have been taken.
+    if button_news_waiting() {
+        return;
+    }
     let down = any_button_down();
     if !down {
         PRESSED_HERE.store(false, Ordering::Relaxed);
@@ -211,6 +258,23 @@ pub fn follow_buttons() {
         for w in have {
             set_through(w.hwnd, now == Hold::Through);
         }
+    }
+}
+
+/// Whether a mouse button's message is waiting in this thread's queue. Only asks: nothing is taken or served.
+fn button_news_waiting() -> bool {
+    // SAFETY: a plain read of this thread's queue state
+    let status = unsafe { GetQueueStatus(QS_MOUSEBUTTON) };
+    (status >> 16) & QS_MOUSEBUTTON.0 != 0
+}
+
+/// The gaps let the pointer through from now until no button is down, as for a drag: for a button that went down on a gap and is
+/// nobody's here (the right one while nobody listens for it), so that its release arrives at what is behind.
+fn let_through() {
+    *HOLD.lock().unwrap_or_else(|p| p.into_inner()) = Hold::Through;
+    let have: Vec<Win> = list().clone();
+    for w in have {
+        set_through(w.hwnd, true);
     }
 }
 
@@ -302,7 +366,27 @@ unsafe extern "system" fn gap_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     let key = hwnd.0 as isize;
     match msg {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE),
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => PRESSED_HERE.store(true, Ordering::Relaxed),
+        WM_RBUTTONDOWN if ON_RIGHT_CLICK.lock().unwrap_or_else(|p| p.into_inner()).is_none() => {
+            let_through();
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => {
+            PRESS_CLOSES_OURS.store(own_window_in_front(), Ordering::Relaxed);
+            PRESSED_HERE.store(true, Ordering::Relaxed);
+        }
+        WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => PRESSED_HERE.store(true, Ordering::Relaxed),
+        WM_LBUTTONUP => {
+            let gap = list().iter().find(|w| w.hwnd == key).map(|w| w.gap);
+            if PRESSED_HERE.load(Ordering::Relaxed)
+                && !PRESS_CLOSES_OURS.load(Ordering::Relaxed)
+                && let Some(gap) = gap
+                && let Some(handler) = ON_LEFT_CLICK.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
+            {
+                let (x, y) = screen_point(lp.0, gap.rect);
+                handler(gap.mon, x, y);
+            }
+            return LRESULT(0);
+        }
         WM_RBUTTONUP => {
             let gap = list().iter().find(|w| w.hwnd == key).map(|w| w.gap);
             if let Some(gap) = gap

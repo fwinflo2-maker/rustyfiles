@@ -2098,6 +2098,10 @@ pub struct Settings {
     /// menu, the one of the empty glass (off). Off: the click goes to what is behind the dock, the desktop's menu on the bare desktop.
     /// On, that room takes every other click too.
     pub dock_gap_menu: bool,
+    /// A left click in that same room shows the desktop as a Mac does: the windows of that monitor slide to its borders, and the next
+    /// click there, on the frame at the borders or on an empty spot of the desktop brings them back (off). On, that room takes every
+    /// other click too.
+    pub dock_gap_desktop: bool,
     /// While a window is maximised on the dock's monitor the middle island drops to the side islands' height, the band it reserves
     /// shrinks with it, and it grows back when the pointer comes near (on; the dock itself is opt-in). Off: the dock of before.
     pub dock_thin_when_maximized: bool,
@@ -2685,6 +2689,7 @@ impl Default for Settings {
             dock_preview_middle_close: false,
             dock_app_menu: true,
             dock_gap_menu: false,
+            dock_gap_desktop: false,
             dock_thin_when_maximized: true,
             dock_keep_thin_on_hover: false,
             dock_compact_when_thin: false,

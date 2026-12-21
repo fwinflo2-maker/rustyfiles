@@ -42,6 +42,7 @@ use gpui_kit::*;
 use rf_win::dock::hover::Slot;
 use rf_win::dock::layout::MIDDLE_HEIGHT;
 use rf_win::dock::magnify::{Frame, Presence};
+use rf_win::dock::reveal::Hold;
 use rf_win::dock::thin::{Model, Squeeze, Zone};
 use rf_win::dock::zoomwatch::{self, ZoomWatch};
 
@@ -118,6 +119,9 @@ struct MonThin {
     last_maximized: bool,
     waker: Option<Task<()>>,
     wake_gen: u64,
+    /// Whether a window stood on the band when "show the desktop" took this monitor's windows aside: what the dock goes back to as
+    /// they come home (`rf_win::dock::reveal::Hold`). `None` while nothing is held.
+    held_was: Option<bool>,
 }
 
 impl MonThin {
@@ -127,7 +131,7 @@ impl MonThin {
         let mut model = Model::new();
         model.inputs.enabled = enabled;
         model.inputs.keep_thin_on_hover = keep_thin_on_hover;
-        MonThin { mon, model, zone: None, grow, last_maximized: false, waker: None, wake_gen: 0 }
+        MonThin { mon, model, zone: None, grow, last_maximized: false, waker: None, wake_gen: 0, held_was: None }
     }
 }
 
@@ -488,7 +492,7 @@ fn read_maximized(cx: &mut App) {
         loop {
             // (asked anew for every walk: a dock may have come, gone or changed its size since the last one)
             let asked = cx.update(what_to_ask);
-            let seen: Vec<(MonId, bool, bool)> = cx
+            let seen: Vec<(MonId, Option<Hold>, bool, bool)> = cx
                 .background_executor()
                 .spawn(async move {
                     asked
@@ -496,8 +500,11 @@ fn read_maximized(cx: &mut App) {
                         .map(|(id, handle, glass, edge)| {
                             // (the home dock follows the primary monitor, whichever handle it has now)
                             let handle = if id.is_home() { rf_win::dock::primary_monitor().map_or(handle, |p| p.handle) } else { handle };
-                            let (on_band, zoomed) = zoomwatch::band_on_edge(handle, glass, edge);
-                            (id, on_band, zoomed)
+                            // (a monitor whose windows "show the desktop" has put aside follows that, not the windows: the dock goes
+                            // full and back with the slide, `rf_win::dock::reveal`, "THE THIN DOCK")
+                            let held = rf_win::dock::reveal::holds(handle);
+                            let (on_band, zoomed) = if held.is_none() { zoomwatch::band_on_edge(handle, glass, edge) } else { (false, false) };
+                            (id, held, on_band, zoomed)
                         })
                         .collect()
                 })
@@ -512,7 +519,7 @@ fn read_maximized(cx: &mut App) {
 }
 
 /// The answer of a walk. True: events came meanwhile, walk again.
-fn apply_maximized(seen: Vec<(MonId, bool, bool)>, cx: &mut App) -> bool {
+fn apply_maximized(seen: Vec<(MonId, Option<Hold>, bool, bool)>, cx: &mut App) -> bool {
     let Some(h) = me(cx) else { return false };
     let again = std::mem::take(&mut h.read_again);
     if !again || !h.watch_maximized {
@@ -525,7 +532,7 @@ fn apply_maximized(seen: Vec<(MonId, bool, bool)>, cx: &mut App) -> bool {
     let thin_on = h.enabled;
     let one_bar = h.one_bar;
     let mut changed = Vec::new();
-    for (id, now, zoomed) in seen {
+    for (id, held, now, zoomed) in seen {
         // (the one-bar style: as if a window stood on every band, see `ThinHost::one_bar`)
         let now = now || one_bar;
         // (at info, and a dock the walk asked about but that has no thin state of its own at warn: on a second monitor the thin dock and
@@ -534,6 +541,19 @@ fn apply_maximized(seen: Vec<(MonId, bool, bool)>, cx: &mut App) -> bool {
             log::warn!("dock: the walk asked about dock {} but the thin dock keeps no state for it", id.0);
             continue;
         };
+        // (held: the desktop shown is a dock without a window on its band, and coming back it is what it was before)
+        let now = match held {
+            None => {
+                m.held_was = None;
+                now
+            }
+            Some(Hold::Away) => {
+                m.held_was.get_or_insert(m.model.inputs.maximized);
+                one_bar
+            }
+            Some(Hold::Coming) => m.held_was.unwrap_or(m.model.inputs.maximized),
+        };
+        let zoomed = if held.is_some() { m.model.inputs.zoomed } else { zoomed };
         if m.model.inputs.maximized != now {
             m.model.inputs.maximized = now;
             if !now {

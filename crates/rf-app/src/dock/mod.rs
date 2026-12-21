@@ -58,6 +58,8 @@ mod empty;
 mod feedback;
 // the room between the islands opens the Dock's menu on a right click (a setting, off by default)
 mod gaps;
+// ... and shows the desktop on a left click, the windows sliding aside as on a Mac (another setting, off by default)
+mod reveal;
 mod grow_host;
 mod grow_head;
 mod grow_view;

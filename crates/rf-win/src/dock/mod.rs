@@ -13,6 +13,7 @@
 //! | `clock` | the right island's two lines for a time and the user's locale patterns | formatting |
 //! | `corners` | the screen's bottom corners as click targets (Start, Show desktop): when they are wanted, where they lie, their windows | the rules |
 //! | `gaps` | the room between the islands, and between them and the screen's edge, as a right-click target for the Dock's menu (a setting, off by default): where the gaps lie, their windows, when they let a drag through | the rectangles, what a held button does |
+//! | `reveal` | Show Desktop as on a Mac, for a click in a gap (a setting, off by default): the windows slide to the borders of their monitor as pictures on a see-through window while the real ones are minimized, and back | where a window goes, when they come back |
 //! | `calendar` | the clock panel's month grid (six rows, the user's first day of the week), the Turkish and English names, how the keys move through it | all of it |
 //! | `model` | pinned + running apps merged in the taskbar's order, the places, the click decision | all of it |
 //! | `pins` | the taskbar's pinned apps, read-only (pin folder + `Taskband\Favorites` order); which pins are alive, moved to a newer install, or dead | the order, the fate rules |
@@ -116,6 +117,7 @@ pub mod preview;
 pub mod recents;
 pub mod power;
 pub mod resample;
+pub mod reveal;
 pub mod startapps;
 pub mod startdrag;
 pub mod startkeys;
