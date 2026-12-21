@@ -15794,6 +15794,11 @@ pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
     if crate::convert_ring::is_open() {
         return;
     }
+    // (Linux: the picture of a drag inside the window shows the effect, `drag_ghost`; over the items' own folder a drop does
+    // nothing, so it shows none)
+    if cfg!(target_os = "linux") && rf_win::dnd::is_invalid_drop(paths, dir) {
+        return;
+    }
     let t = rf_win::dnd::default_transfer(paths, dir, false, false);
     log::debug!("drag over {}: {t:?} ({} item(s), the first {:?})", dir.display(), paths.len(), paths.first());
     gpui_platform_windows::dnd_hint::set(match t {

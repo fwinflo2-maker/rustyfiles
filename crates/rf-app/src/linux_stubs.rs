@@ -14,8 +14,12 @@ pub mod gpui_platform_windows {
         pub const MOVE: u32 = 2;
         pub const LINK: u32 = 4;
         pub fn allowed() -> u32 { COPY | MOVE }
-        pub fn set(_hint: u32) {}
-        pub fn clear() {}
+        // What the drop target under the pointer would do, for the picture of a drag inside the window (`drag_ghost`): on
+        // Windows the system's drag image shows it, here nothing would.
+        static HINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(NONE);
+        pub fn set(hint: u32) { HINT.store(hint, std::sync::atomic::Ordering::Relaxed) }
+        pub fn clear() { HINT.store(NONE, std::sync::atomic::Ordering::Relaxed) }
+        pub fn current() -> u32 { HINT.load(std::sync::atomic::Ordering::Relaxed) }
         pub fn set_virtual_reader(_f: fn(*mut std::ffi::c_void, bool) -> Option<Vec<std::path::PathBuf>>) {}
         pub fn set_drop_keeper(_f: fn(Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf>) {}
     }

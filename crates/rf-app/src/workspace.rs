@@ -12436,6 +12436,7 @@ impl Render for Workspace {
         };
 
         let mut menu = crate::fluent_menu::current(window, cx);
+        let ghost_layers = drag_ghost_layers(window, cx);
         let workspace = v_flex()
             .id("workspace")
             // Release at the workspace level so navigation, redraws and focus changes
@@ -12664,6 +12665,7 @@ impl Render for Workspace {
                 }
             }))
             .relative()
+            .children(ghost_layers)
             .children(backdrop_layers)
             .child({
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
@@ -14306,4 +14308,12 @@ mod this_pc_start_tests {
             assert!(!names_no_folder_for(m, true), "{m:?}");
         }
     }
+}
+
+/// Linux: the picture of a drag of files inside the window (`drag_ghost`); nothing on Windows, where the system draws it.
+fn drag_ghost_layers(_window: &mut Window, _cx: &mut App) -> Vec<AnyElement> {
+    #[cfg(target_os = "linux")]
+    return crate::drag_ghost::layers(_cx);
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
 }
