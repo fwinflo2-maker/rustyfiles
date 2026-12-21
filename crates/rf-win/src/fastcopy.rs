@@ -1340,6 +1340,8 @@ fn check(pairs: &[(PathBuf, PathBuf)], mode: Verify, tracker: &Tracker) -> Vec<P
     }
     let next = AtomicUsize::new(0);
     let bad = Mutex::new(Vec::new());
+    // Workers finish out of order. Count completed checks and publish their progress in order.
+    let completed = Mutex::new(0usize);
     // (reading both copies back: as many at once as the copy itself took, a spinning disk one)
     let threads = pairs.first().map_or(2, |(a, b)| threads_for(std::slice::from_ref(a), b)).min(8);
     std::thread::scope(|s| {
@@ -1359,8 +1361,12 @@ fn check(pairs: &[(PathBuf, PathBuf)], mode: Verify, tracker: &Tracker) -> Vec<P
                         log::warn!("fastcopy: {} does not match {}", b.display(), a.display());
                         bad.lock().unwrap().push(a.clone());
                     }
-                    if mode == Verify::Full && i % 16 == 0 {
-                        (tracker.on_progress)(1000, (i * 1000 / pairs.len()) as u32, None);
+                    if mode == Verify::Full {
+                        let mut done = completed.lock().unwrap();
+                        *done += 1;
+                        if *done == pairs.len() || *done % 16 == 0 {
+                            (tracker.on_progress)(1000, (*done * 1000 / pairs.len()) as u32, None);
+                        }
                     }
                 }
             });
@@ -2047,6 +2053,56 @@ mod tests {
         assert_eq!(std::fs::read(gone.join("resim.jpg")).unwrap(), b"jpg");
         assert!(!dst.join("resim.jpg").exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_completed_move_finishes_progress_even_with_verification_off() {
+        let root = base("move-progress");
+        let src = root.join("file.bin");
+        let dst = root.join("dest");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(&src, b"contents").unwrap();
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let log = reports.clone();
+        let t = Arc::new(Tracker::new(Box::new(move |total, done, _| {
+            log.lock().unwrap().push((total, done));
+        }), Arc::new(AtomicBool::new(false))));
+        let sources = std::slice::from_ref(&src);
+        let (out, jr) = execute(Transfer::Move, sources, &dst, &t, 1, false);
+        assert!(finish(Transfer::Move, sources, &dst, &t, out).unwrap());
+        if let Some(j) = jr {
+            j.close();
+        }
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(dst.join("file.bin")).unwrap(), b"contents");
+        let _ = std::fs::remove_dir_all(root);
+        let reports = reports.lock().unwrap();
+        assert_eq!(reports.last(), Some(&(1000, 1000)), "{reports:?}");
+    }
+
+    #[test]
+    fn cancelling_move_verification_keeps_the_source() {
+        let root = base("cancel-move-check");
+        let src = root.join("file.bin");
+        let dst = root.join("dest");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(&src, b"contents").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let t = Arc::new(Tracker::new(Box::new(move |_, _, name| {
+            if name.as_deref() == Some(VERIFYING) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        }), cancel));
+        let sources = std::slice::from_ref(&src);
+        let (out, jr) = execute(Transfer::Move, sources, &dst, &t, 1, false);
+        assert!(!finish(Transfer::Move, sources, &dst, &t, out).unwrap());
+        if let Some(j) = jr {
+            j.close();
+        }
+        assert_eq!(std::fs::read(src).unwrap(), b"contents");
+        assert_eq!(std::fs::read(dst.join("file.bin")).unwrap(), b"contents");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
