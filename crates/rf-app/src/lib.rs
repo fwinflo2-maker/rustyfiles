@@ -176,6 +176,7 @@ mod rtl;
 mod whats_new;
 pub(crate) mod toolbar_layout;
 mod theme;
+mod theme_previews;
 mod themes;
 mod theme_bundle;
 mod themes_market;
