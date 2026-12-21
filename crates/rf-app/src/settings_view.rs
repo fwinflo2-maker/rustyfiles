@@ -6736,6 +6736,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.dialog_placement = v,
         ),
     ));
+    out.push(card(
+        p,
+        L::Search,
+        t!("Quick-switch bar at bottom of Open / Save dialogs"),
+        Some(t!("Shows an always-visible search and quick-jump bar docked along the bottom of Open, Save and Folder dialogs.")),
+        sw("picker-quick-bar", p, s.picker_quick_bar, |s, v| s.picker_quick_bar = v),
+    ));
     // the folders some apps' Open / Save windows always start in (set with the pin button of the dialog)
     for (i, (app, dir)) in s.dialog_folders.iter().enumerate() {
         let key = app.clone();

@@ -323,6 +323,7 @@ pub mod picker {
     impl PickSession {
         pub fn patterns(&self) -> String { String::new() }
         pub fn folders_only(&self) -> bool { self.req.mode == Mode::Folder }
+        pub(crate) fn clear_non_save_name(&self, _window: &mut Window, _cx: &mut App) {}
     }
 
     pub fn begin(_pipe: String, cx: &mut App) { cx.quit(); }

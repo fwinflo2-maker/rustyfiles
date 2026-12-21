@@ -167,7 +167,7 @@ pub fn changed_all(settings: &Settings) -> Vec<&'static str> {
 const FIELD_NAMES: &[&str] = &[
 
     "theme", "language", "default_view", "default_row_size", "default_grid_size", "show_hidden", 
-    "preview_open", "picker_preview_open", "picker_sidebar_rail", "picker_see_through", 
+    "preview_open", "picker_preview_open", "picker_sidebar_rail", "picker_see_through", "picker_quick_bar", 
     "picker_size", "sidebar_open", "sidebar_rail", "sidebar_width", "explorer_sidebar_width", 
     "sidebar_hidden", "sidebar_folded", "sidebar_text_percent", "sidebar_compact", 
     "sidebar_medium", "sidebar_extra_compact", "drive_places", "drive_place_icons", "home_hidden", 
@@ -290,7 +290,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::DockMiddle, &["dock_app_badges", "dock_app_menu", "dock_apps_where", "dock_compact_when_thin", "dock_hide_downloads", "dock_hide_recycle_bin", "dock_hover_previews", "dock_ignored_apps", "dock_pins_main_only", "dock_preview_middle_close", "dock_recent_apps", "dock_running_divider", "dock_thin_when_maximized", "dock_window_title_size"]),
     (Sub::DockRight, &["dock_battery_level", "dock_calendar_url", "dock_cc_hidden", "dock_clock_hide_date", "dock_clock_seconds", "dock_own_calendar", "dock_own_control_centre", "dock_own_notifications", "dock_status_hidden", "dock_status_order", "dock_volume_preview_sound", "dock_volume_right_click_menu"]),
     (Sub::Desktop, &["desktop_copy_windows", "desktop_corner_radius", "desktop_icon_control_panel", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_this_pc", "desktop_icon_user_files", "desktop_live_wallpaper", "desktop_show_icons", "shell_desktop_cover"]),
-    (Sub::Integration, &["catch_explorer_windows", "dialog_windows_apps", "picker_see_through", "picker_sidebar_rail"]),
+    (Sub::Integration, &["catch_explorer_windows", "dialog_windows_apps", "picker_quick_bar", "picker_see_through", "picker_sidebar_rail"]),
     (Sub::LookWindow, &["directlook_enabled", "look_pictures_open", "space_quicklook"]),
     (Sub::LookContent, &[]),
     (Sub::LookTypes, &[]),

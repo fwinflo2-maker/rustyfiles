@@ -28,6 +28,7 @@ pub const PICK_PREFIX: &str = "\u{1}pick:";
 /// At most this many folders of rustyfiles' windows come into the dialog as tabs.
 const MORE_TABS: usize = 12;
 
+
 pub struct PickSession {
     pub req: Request,
     /// Taken by the answer: each request is answered exactly once.
@@ -70,6 +71,15 @@ impl PickSession {
 
     pub fn folders_only(&self) -> bool {
         self.req.mode == Mode::Folder
+    }
+
+    /// Clears stale selection/name in Open or Folder dialogs when navigating to a jumped folder,
+    /// while leaving Save dialogs' typed filename untouched.
+    pub(crate) fn clear_non_save_name(&self, window: &mut Window, cx: &mut App) {
+        if self.req.mode != Mode::Save {
+            self.last_selection.borrow_mut().clear();
+            self.name.update(cx, |st, cx| st.set_value("", window, cx));
+        }
     }
 
     /// Written right here, before the window closes: when rustyfiles was started only for this
@@ -503,6 +513,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
     let start_path = start.path().map(Path::to_path_buf);
     let others: Vec<PathBuf> = crate::workspace::open_folders(cx)
         .into_iter()
+        .filter(|p| !rf_win::ftp::is_remote(p))
         .filter(|p| start_path.as_ref().is_none_or(|s| !s.as_os_str().eq_ignore_ascii_case(p.as_os_str())))
         .take(MORE_TABS)
         .collect();
@@ -1330,29 +1341,31 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
         .key_context(crate::actions::PICK_NAME_CTX)
         .child(uia_place(s, rf_win::picker_uia::PickerPart::Name))
         .children(suggestions(s, p));
-    let quick_jump_btn = div()
-        .id("pick-quick-jump")
-        .size(px(36.))
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(theme::RADIUS_SM)
-        .cursor_pointer()
-        .border_1()
-        .border_color(p.border)
-        .bg(p.card_bg)
-        .hover(|d| d.bg(p.hover))
-        .child(Icon::new(L::FolderOpen).size(px(16.)).text_color(p.text_secondary))
-        .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Quick jump (Ctrl+G)")).build(w, cx))
-        .on_click(cx.listener(|ws, _, window, cx| ws.toggle_quick_jump(window, cx)));
+    let quick_jump_btn = (!cx.global::<crate::settings::Settings>().picker_quick_bar).then(|| {
+        div()
+            .id("pick-quick-jump")
+            .size(px(36.))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_SM)
+            .cursor_pointer()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.card_bg)
+            .hover(|d| d.bg(p.hover))
+            .child(Icon::new(L::FolderOpen).size(px(16.)).text_color(p.text_secondary))
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Quick jump (Ctrl+G)")).build(w, cx))
+            .on_click(cx.listener(|ws, _, window, cx| ws.toggle_quick_jump(window, cx)))
+    });
     let action_row = h_flex()
         .w_full()
         .gap_3()
         .items_center()
         .children(start_pin(ws, s, p, cx))
         .children(windows_dialog_button(s, p, cx))
-        .child(quick_jump_btn)
+        .children(quick_jump_btn)
         .children(filter)
         .child(div().flex_1())
         .child({
