@@ -11,7 +11,8 @@ use velopack::sources::{GithubSource, UpdateSource};
 use velopack::{VelopackAsset, VelopackAssetFeed};
 use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
 
-pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+// Upstream packages would replace the fork's changes on restart.
+pub const REPO: &str = "https://github.com/viteek/rustyfiles";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.rustyfiles";
 
@@ -861,6 +862,11 @@ fn first_start_question(dialogs: bool, window: &mut gpui_kit::Window, cx: &mut g
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_updates_stay_on_the_fork() {
+        assert_eq!(super::REPO, "https://github.com/viteek/rustyfiles");
+    }
+
     /// The restart into an update ends the process without closing a window, so the open tabs are saved by the one way in the
     /// interface has (issue 3684). No button may start the restart by itself again.
     #[test]
