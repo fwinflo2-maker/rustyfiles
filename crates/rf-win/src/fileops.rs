@@ -209,15 +209,28 @@ fn needs_rights(hr: HRESULT) -> bool {
 /// such a delete ended as "Cancelled" with no administrator question at all. An item that needs rights, or one another program
 /// holds, goes on to the next pass as it did before 1.3.0.
 ///
-/// A decline ends the whole pass, so the engine ABORTS it (`Ok(false)`); that is the only form a real "No" takes here. A per-item
-/// `COPYENGINE_E_USER_CANCELLED` with the pass NOT aborted is the engine's word for an item it could not touch at all (issue 4544:
-/// a folder another program holds was measured to come back exactly so), and counting it as a decline is what made such a delete
-/// end as "Cancelled" in the Status Center from 1.3.1 on, with no question of any kind.
-fn final_after_quiet(aborted: bool, failures: &[HRESULT]) -> bool {
+/// A decline of the engine's own question (issue 2832) is a final "No" however the call ends: the engine ABORTS the pass
+/// (`Ok(false)`, the item's own result `COPYENGINE_E_USER_CANCELLED`), or the cancelled call comes back `Err(ERROR_CANCELLED)`.
+/// The one thing that is NOT a "No" is a pass that SUCCEEDED and yet left items whose own results are only decline codes
+/// (issue 4544): a folder another program holds was measured to come back exactly so — `Ok(true)` with the item's own
+/// `COPYENGINE_E_USER_CANCELLED`, no abort — and taking it for a "No" is what ended such a delete as "Cancelled" from 1.3.1 on,
+/// with no question of any kind. `pass` is what the call returned: `Some(true)` it finished, `Some(false)` the engine aborted it,
+/// `None` the call itself failed (final, nothing is known of the items).
+fn final_after_quiet(pass: Option<bool>, failures: &[HRESULT]) -> bool {
     if failures.iter().any(|h| declined(*h)) {
-        return aborted;
+        // A pass that SUCCEEDED yet left only items a later pass can still do — each one held, needing rights, or its own
+        // result a decline code (issue 4544: a folder another program holds, measured `Ok(true)` with
+        // `COPYENGINE_E_USER_CANCELLED`, no abort) — did not get a "No": the next pass runs. A real "No" is final however the
+        // call ends (issue 2832): an aborted pass, or the cancelled call itself back as `Err(ERROR_CANCELLED)`.
+        if pass == Some(true)
+            && !failures.iter().any(|h| *h == ERROR_CANCELLED.to_hresult())
+            && failures.iter().all(|h| *h == COPYENGINE_E_USER_CANCELLED || needs_rights(*h) || in_use(*h))
+        {
+            return false;
+        }
+        return true;
     }
-    aborted && !failures.iter().any(|h| needs_rights(*h) || in_use(*h))
+    pass.unwrap_or(false) && !failures.iter().any(|h| needs_rights(*h) || in_use(*h))
 }
 
 /// A delete or a move with the shell's error windows off (`FOF_NOERRORUI`). When items another program holds were left, the app is
@@ -241,11 +254,15 @@ fn quietly(
         }
         // The user said "No" to the engine's own question (issue 2832: a file too large for the Recycle Bin is asked "permanently
         // delete?", and "No" or a closed window came back here to be retried with "yes to all" below: the file was deleted for
-        // good). A decline is final: what is left stays where it is. (`Ok(false)` is the engine's "operations were aborted".)
-        // An aborted pass is NOT a decline when what stopped it is an item the next pass can still do (issue 3622, see
-        // `final_after_quiet`).
+        // good). A decline is final: what is left stays where it is. (`Some(false)` is the engine's "operations were aborted",
+        // `None` the call itself failed.) An aborted pass is NOT a decline when what stopped it is an item the next pass can
+        // still do (issue 3622, see `final_after_quiet`).
         let codes: Vec<HRESULT> = failures.iter().map(|(h, _)| *h).collect();
-        if final_after_quiet(matches!(&r, Ok(false)), &codes) {
+        let pass = match &r {
+            Ok(done) => Some(*done),
+            Err(_) => None,
+        };
+        if final_after_quiet(pass, &codes) {
             return r;
         }
         let left: Vec<PathBuf> = items.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned().collect();
@@ -1117,16 +1134,19 @@ mod tests {
     #[test]
     fn an_abort_over_missing_rights_is_tried_again_with_the_question() {
         let denied_src = HRESULT(0x80270021_u32 as i32);
-        assert!(!final_after_quiet(true, &[denied_src]), "a file in Program Files: as measured in the quiet pass");
-        assert!(!final_after_quiet(true, &[HRESULT(0x80070005_u32 as i32)]));
-        assert!(!final_after_quiet(true, &[HRESULT(0x80070020_u32 as i32)]), "held by another program: the in-use question");
-        assert!(!final_after_quiet(false, &[denied_src]));
-        assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED]), "issue 2832: No to the engine's question aborts the pass");
-        assert!(!final_after_quiet(false, &[COPYENGINE_E_USER_CANCELLED]), "issue 4544: a per-item user-cancelled without an abort is a locked item, not a decline");
-        assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED, denied_src]), "a decline wins");
-        assert!(!final_after_quiet(false, &[ERROR_CANCELLED.to_hresult()]), "issue 4544: the same without an abort");
-        assert!(final_after_quiet(true, &[HRESULT(0x80004005_u32 as i32)]), "aborted for a reason no second pass cures");
-        assert!(!final_after_quiet(false, &[HRESULT(0x80004005_u32 as i32)]));
+        assert!(!final_after_quiet(Some(false), &[denied_src]), "a file in Program Files: as measured in the quiet pass");
+        assert!(!final_after_quiet(Some(false), &[HRESULT(0x80070005_u32 as i32)]));
+        assert!(!final_after_quiet(Some(false), &[HRESULT(0x80070020_u32 as i32)]), "held by another program: the in-use question");
+        assert!(!final_after_quiet(Some(false), &[denied_src]));
+        assert!(final_after_quiet(Some(false), &[COPYENGINE_E_USER_CANCELLED]), "issue 2832: No to the engine's question aborts the pass");
+        assert!(final_after_quiet(None, &[ERROR_CANCELLED.to_hresult()]), "issue 2832: a closed window fails the call itself, and stays final");
+        assert!(final_after_quiet(Some(false), &[ERROR_CANCELLED.to_hresult()]), "issue 2832: a declined question is final however the call ends");
+        assert!(!final_after_quiet(Some(true), &[COPYENGINE_E_USER_CANCELLED]), "issue 4544: items left by a successful pass are held, not declined");
+        assert!(!final_after_quiet(Some(true), &[COPYENGINE_E_USER_CANCELLED, HRESULT(0x80070020_u32 as i32)]), "issue 4544: held items are asked");
+        assert!(!final_after_quiet(Some(true), &[COPYENGINE_E_USER_CANCELLED, denied_src]), "issue 3622: the denied item gets the administrator question too");
+        assert!(final_after_quiet(Some(true), &[HRESULT(0x80004005_u32 as i32)]), "a failure no pass cures stays final even on a successful pass");
+        assert!(final_after_quiet(Some(true), &[ERROR_CANCELLED.to_hresult()]), "issue 2832: a declined question is final however the call ends");
+        assert!(!final_after_quiet(Some(false), &[HRESULT(0x80004005_u32 as i32)]));
     }
 
     /// Issue 2832: the engine's "permanently delete?" answered "No" must be known from a failure worth retrying (an item another
