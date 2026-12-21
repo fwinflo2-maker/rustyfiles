@@ -2269,7 +2269,8 @@ pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
     });
 }
 
-/// Linux: the drag of files that `rf_win::dnd::drag_out` (OLE, a stub there) starts on Windows, inside the window (`drag_ghost`).
+/// Linux: the drag of files that `rf_win::dnd::drag_out` (OLE, a stub there) starts on Windows: inside the window and, past its
+/// edge, into other programs (`drag_ghost`).
 #[cfg(target_os = "linux")]
 pub(crate) fn start_file_drag_in_window(items: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
     crate::drag_ghost::start(items, window, cx);
