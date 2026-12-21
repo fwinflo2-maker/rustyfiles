@@ -35,6 +35,8 @@ pub struct PickSession {
     pub name: Entity<InputState>,
     /// 1-based, as in the request.
     pub filter_ix: Cell<u32>,
+    /// How many of `req.filters` are the app's own; the ones after them are "Convert to …" types (see save_convert).
+    app_types: usize,
     /// The selection the name box was last filled from.
     last_selection: RefCell<Vec<PathBuf>>,
     /// The user has picked something in the list (a click in it, the arrow keys there). Until then a Save dialog's name box keeps
@@ -68,6 +70,12 @@ impl PickSession {
         self.req.filters.get(self.filter_ix.get().saturating_sub(1) as usize).map(|f| f.spec.clone()).unwrap_or_default()
     }
 
+    /// The chosen type as the app knows it: one of its own, or for a "Convert to …" type the one it asked for (it writes that).
+    fn app_filter_index(&self) -> u32 {
+        let ix = self.filter_ix.get();
+        if ix as usize <= self.app_types { ix } else { self.req.filter_index }
+    }
+
     pub fn folders_only(&self) -> bool {
         self.req.mode == Mode::Folder
     }
@@ -98,7 +106,7 @@ impl Drop for PickSession {
     /// Whatever closed the window, the app must not wait forever: an unanswered request is
     /// cancelled.
     fn drop(&mut self) {
-        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.filter_ix.get(), windows: false });
+        self.answer(Response { ok: false, paths: Vec::new(), filter_index: self.app_filter_index(), windows: false });
     }
 }
 
@@ -181,7 +189,7 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
             }
         });
     }
-    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
+    s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.app_filter_index(), windows: true });
     Workspace::release_preview_host(window);
     window.remove_window();
 }
@@ -468,7 +476,11 @@ fn finished_folder(mode: Mode, paths: &[PathBuf]) -> Option<PathBuf> {
     if mode == Mode::Folder || first.is_dir() { Some(first.clone()) } else { first.parent().map(Path::to_path_buf) }
 }
 
-fn open_window(pipe: File, req: Request, cx: &mut App) {
+fn open_window(pipe: File, mut req: Request, cx: &mut App) {
+    // a picture saved in the app's format can be written as another one: the converter's targets follow the app's own types
+    let app_types = req.filters.len();
+    let convert = crate::save_convert::convert_types(&req);
+    req.filters.extend(convert);
     crate::preview_trace::process_facts("picker: window requested");
     // (bounded: a folder on a place that has to wake up first, a WSL distribution, must not hold the dialog's window back)
     let (pinned, last) = cx.try_global::<crate::settings::Settings>().map_or((None, None), |s| {
@@ -558,6 +570,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
             let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(req.file_name.clone()));
             let session = Rc::new(PickSession {
                 filter_ix: Cell::new(req.filter_index.max(1)),
+                app_types,
                 req,
                 pipe: RefCell::new(pipe),
                 name: name.clone(),
@@ -983,7 +996,13 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
                 st.dialog_last_folders.insert(key, dir.display().to_string());
             });
         }
-        s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
+        // "Convert to …": the app writes its own format under the chosen name, and a job of ours converts it there once written
+        if let (true, Some(from), [wanted]) = (s.filter_ix.get() as usize > s.app_types, crate::save_convert::app_ext(&s.req), paths.as_slice())
+            && crate::save_convert::converts(wanted, &from)
+        {
+            crate::save_convert::start(wanted, &from);
+        }
+        s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.app_filter_index(), windows: false });
     }
     Workspace::release_preview_host(window);
     window.remove_window();
@@ -998,7 +1017,7 @@ pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
 /// The window is closing anyway (X, Alt+F4): just tell the app.
 pub(crate) fn answer_cancel(ws: &mut Workspace) {
     if let Some(s) = ws.picker() {
-        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: false });
+        s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.app_filter_index(), windows: false });
     }
 }
 

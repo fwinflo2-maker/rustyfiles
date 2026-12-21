@@ -32,6 +32,8 @@ mod convert_ring;
 mod convert_table;
 mod convert_video;
 #[cfg(windows)]
+mod save_convert;
+#[cfg(windows)]
 mod convert_video_helper;
 #[cfg(windows)]
 mod cursor_blur;
@@ -1192,6 +1194,12 @@ pub fn main() {
     if std::env::args().nth(1).as_deref() == Some(convert_cli::HEIF_WORKER_ARG) {
         let rest: Vec<_> = std::env::args_os().skip(2).collect();
         std::process::exit(convert_cli::run_heif_worker(&rest));
+    }
+    // `--convert-saved <file> <wanted>`: a picture an app saves through the Save dialog, converted once written (see save_convert)
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(save_convert::ARG) {
+        let rest: Vec<_> = std::env::args_os().skip(2).collect();
+        std::process::exit(save_convert::run(&rest));
     }
     // `--table-helper <file> <format>`: one table file converted in a process of its own, nothing else (see convert_table)
     if convert_table::is_arg(std::env::args().nth(1).as_deref()) {
