@@ -137,6 +137,7 @@ mod settings_nav;
 mod settings_related;
 mod settings_reset;
 mod spring_load;
+mod arke_import;
 mod suggest;
 mod notices;
 mod settings_view;

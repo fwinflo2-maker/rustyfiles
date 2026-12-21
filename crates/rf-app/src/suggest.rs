@@ -213,6 +213,7 @@ use crate::theme::{self, Palette};
 /// An item of Quick setup on Home.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
+    ArkeImport,
     FileManager,
     CatchExplorer,
     Dock,
@@ -224,7 +225,8 @@ enum Item {
     Admin,
 }
 
-const ITEMS: [Item; 9] = [
+const ITEMS: [Item; 10] = [
+    Item::ArkeImport,
     Item::FileManager,
     Item::CatchExplorer,
     Item::Dock,
@@ -243,24 +245,25 @@ struct Now {
     has_dialog_dll: bool,
     start_with_windows: bool,
     admin: bool,
+    arke_found: bool,
 }
 
 /// What is read from the disk and the registry for Quick setup: whether the dialogs' DLL is beside the program, whether rustyfiles
 /// starts with Windows. Read off the interface's thread and kept for a few seconds: Home is drawn often, and each read was a file
 /// look and a registry read on every frame.
-static SLOW: std::sync::Mutex<Option<(std::time::Instant, bool, bool)>> = std::sync::Mutex::new(None);
+static SLOW: std::sync::Mutex<Option<(std::time::Instant, bool, bool, bool)>> = std::sync::Mutex::new(None);
 static SLOW_READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn slow_facts() -> (bool, bool) {
+fn slow_facts() -> (bool, bool, bool) {
     let last = *SLOW.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = last.is_none_or(|(at, _, _)| at.elapsed() > std::time::Duration::from_secs(3));
+    let stale = last.is_none_or(|(at, _, _, _)| at.elapsed() > std::time::Duration::from_secs(3));
     if stale && !SLOW_READING.swap(true, Relaxed) {
         std::thread::spawn(|| {
             read_slow_facts();
             SLOW_READING.store(false, Relaxed);
         });
     }
-    last.map_or((false, false), |(_, dll, start)| (dll, start))
+    last.map_or((false, false, false), |(_, dll, start, arke)| (dll, start, arke))
 }
 
 /// Reads them now (off the interface's thread): also right after a switch changed one, so the row shows the new state at once.
@@ -268,23 +271,30 @@ fn read_slow_facts() {
     // (only looks, as Settings does: the copy is made when the switch is turned on)
     let dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
     let start = rf_win::dialogs::starts_with_windows();
-    *SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dll, start));
+    let arke = crate::arke_import::found();
+    *SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), dll, start, arke));
 }
 
 fn now() -> Now {
-    let (has_dialog_dll, start_with_windows) = slow_facts();
+    let (has_dialog_dll, start_with_windows, arke_found) = slow_facts();
     Now {
         file_manager: crate::DEFAULT_FM.load(Relaxed),
         dialogs: crate::FILE_DIALOGS.load(Relaxed),
         has_dialog_dll,
         start_with_windows,
         admin: crate::admin_helper::ON.load(Relaxed),
+        arke_found,
     }
 }
 
 impl Item {
     fn texts(self) -> (L, &'static str, &'static str) {
         match self {
+            Item::ArkeImport => (
+                L::Download,
+                t!("Bring your Arke settings over"),
+                t!("Found Arke on this PC: its pinned folders and habits are adapted to rustyfiles, not copied one to one"),
+            ),
             Item::FileManager => (
                 L::AppWindow,
                 t!("Klasörler rustyfiles'ta açılsın"),
@@ -321,6 +331,7 @@ impl Item {
             return false;
         }
         match self {
+            Item::ArkeImport => n.arke_found,
             Item::Dialogs => n.has_dialog_dll || n.dialogs,
             Item::Admin => crate::admin_helper::OFFERED || n.admin,
             _ => true,
@@ -329,6 +340,7 @@ impl Item {
 
     fn is_on(self, s: &Settings, n: &Now) -> bool {
         match self {
+            Item::ArkeImport => s.quick_setup_clicked.iter().any(|k| k == "arke-import"),
             Item::FileManager => n.file_manager,
             Item::CatchExplorer => s.catch_explorer_windows,
             Item::Dock => s.dock_enabled,
@@ -366,6 +378,11 @@ fn open_default_apps() {
 
 fn turn(item: Item, on: bool, cx: &mut App) {
     match item {
+        Item::ArkeImport => {
+            if on {
+                crate::arke_import::import(cx);
+            }
+        }
         Item::FileManager => in_background(cx, move || {
             let classes = rf_win::default_fm::CLASSES;
             let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
@@ -452,7 +469,9 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
     for item in items.iter().copied() {
         let (icon, title, line) = item.texts();
         let on = item.is_on(s, &n);
-        let control = if item == Item::Archives {
+        let control = if item == Item::ArkeImport {
+            crate::settings_view::button("qs-arke", p, t!("Adapt"), |_, cx| turn(Item::ArkeImport, true, cx))
+        } else if item == Item::Archives {
             crate::settings_view::button("qs-archives", p, t!("Seç"), |_, cx| turn(Item::Archives, true, cx))
         } else {
             crate::settings_view::switch(("qs", item as usize), p, on, move |window, cx| {
