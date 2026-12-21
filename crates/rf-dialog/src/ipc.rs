@@ -22,6 +22,8 @@ use crate::proto::{Request, Response};
 
 /// How long rustyfiles may take to pick up the request (a cold start is well under a second).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long sending the request frame may take once connected (the user's pick read stays unbounded).
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The folder this DLL was loaded from (rustyfiles.exe sits next to it).
 fn own_dir() -> Option<PathBuf> {
@@ -101,9 +103,15 @@ fn abandon(pipe: HANDLE, ov: &OVERLAPPED) {
 }
 
 /// Overlapped read/write of exactly `buf.len()` bytes, pumping messages meanwhile.
-fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
+/// `timeout` is bounded for request writes and `None` for reading the user's pick response (never caps user pick time).
+fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool, timeout: Option<Duration>) -> bool {
     let mut done = 0usize;
+    let deadline = timeout.map(|t| Instant::now() + t);
     while done < buf.len() {
+        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        if left == Some(Duration::ZERO) {
+            return false;
+        }
         let mut ov = OVERLAPPED { hEvent: event, ..Default::default() };
         let mut n = 0u32;
         let r = unsafe {
@@ -116,8 +124,8 @@ fn io(pipe: HANDLE, event: HANDLE, buf: &mut [u8], write: bool) -> bool {
         match r {
             Ok(()) => {}
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
-                if !pump_until(event, None) {
-                    // (the app is quitting, or the wait failed: the read or write still holds `ov` and `buf`, see `abandon`)
+                if !pump_until(event, left) {
+                    // (the app is quitting, write timed out, or the wait failed: the read or write still holds `ov` and `buf`, see `abandon`)
                     abandon(pipe, &ov);
                     return false;
                 }
@@ -212,6 +220,125 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert!(super::same_file(std::path::Path::new(r"C:\Windows\notepad.exe"), std::path::Path::new(r"\\?\c:\windows\NOTEPAD.EXE")));
     }
+
+    fn test_pipe(tag: &str) -> (String, super::Handle, super::Handle) {
+        let name = format!(r"\\.\pipe\rustyfiles-ipc-test-{}-{tag}-{}", std::process::id(), super::unguessable());
+        let pipe = super::Handle(unsafe {
+            super::CreateNamedPipeW(
+                &super::HSTRING::from(name.as_str()),
+                super::PIPE_ACCESS_DUPLEX | super::FILE_FLAG_OVERLAPPED | super::FILE_FLAG_FIRST_PIPE_INSTANCE,
+                super::PIPE_TYPE_BYTE | super::PIPE_READMODE_BYTE | super::PIPE_WAIT | super::PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                64 << 10,
+                64 << 10,
+                0,
+                None,
+            )
+        });
+        assert!(!pipe.0.is_invalid());
+        let event = super::Handle(unsafe { super::CreateEventW(None, true, false, None).unwrap() });
+        (name, pipe, event)
+    }
+
+    #[test]
+    fn foreign_client_is_rejected_and_disconnect_returns_none_cleanly() {
+        use std::io::Write;
+        let req = super::Request {
+            mode: crate::proto::Mode::Open,
+            title: "Test".into(),
+            filter_index: 1,
+            ..Default::default()
+        };
+
+        // 1. Foreign client: expect notepad.exe while this test binary connects -> rejected -> None (Windows dialog fallback).
+        let (name, pipe, event) = test_pipe("foreign");
+        let client_name = name.clone();
+        let client = std::thread::spawn(move || {
+            let _ = std::fs::OpenOptions::new().read(true).write(true).open(&client_name);
+        });
+        unsafe {
+            let _ = super::ConnectNamedPipe(pipe.0, None);
+        }
+        let res = super::exchange(pipe.0, event.0, &req, std::path::Path::new(r"C:\Windows\System32\notepad.exe"));
+        let _ = client.join();
+        assert!(res.is_none(), "foreign executable must be rejected");
+
+        // 2. Authorized client disconnects mid-flight without replying -> returns None without hanging.
+        let me = std::env::current_exe().unwrap();
+        let (name, pipe, event) = test_pipe("disconnect");
+        let client_name = name.clone();
+        let client = std::thread::spawn(move || {
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&client_name).unwrap();
+            let mut len = [0u8; 4];
+            let _ = std::io::Read::read_exact(&mut f, &mut len);
+            drop(f); // abrupt disconnect before sending a response
+        });
+        unsafe {
+            let _ = super::ConnectNamedPipe(pipe.0, None);
+        }
+        let res = super::exchange(pipe.0, event.0, &req, &me);
+        let _ = client.join();
+        assert!(res.is_none(), "abrupt client disconnect must fall back cleanly");
+
+        // 3. Authorized client replies with a valid pick response -> round-trip succeeds.
+        let (name, pipe, event) = test_pipe("ok");
+        let client_name = name.clone();
+        let client = std::thread::spawn(move || {
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&client_name).unwrap();
+            let mut len = [0u8; 4];
+            std::io::Read::read_exact(&mut f, &mut len).unwrap();
+            let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
+            std::io::Read::read_exact(&mut f, &mut buf).unwrap();
+            let resp = super::Response {
+                ok: true,
+                windows: false,
+                paths: vec![r"C:\test\file.txt".into()],
+                filter_index: 1,
+            };
+            let mut frame = Vec::new();
+            crate::proto::write_msg(&mut frame, &resp).unwrap();
+            f.write_all(&frame).unwrap();
+            f.flush().unwrap();
+        });
+        unsafe {
+            let _ = super::ConnectNamedPipe(pipe.0, None);
+        }
+        let res = super::exchange(pipe.0, event.0, &req, &me).expect("authorized reply");
+        let _ = client.join();
+        assert_eq!(res.paths, vec![r"C:\test\file.txt".to_string()]);
+    }
+}
+
+/// Runs the connected pipe exchange: verifies the connected client's executable matches `expected_exe` (or our Store
+/// package), writes `req` with `WRITE_TIMEOUT`, and reads `Response` with no user-pick timeout (returning `None`
+/// cleanly if the client disconnects, crashes, or is foreign).
+fn exchange(pipe: HANDLE, event: HANDLE, req: &Request, expected_exe: &std::path::Path) -> Option<Response> {
+    // only rustyfiles itself may answer (a private security report: another program that connected first could hand the app a
+    // forged answer)
+    match client_image(pipe) {
+        Some(img) if same_file(&img, expected_exe) || store_package_exe(&img) => {}
+        other => {
+            crate::log(&format!("pick: the pipe's other end is not rustyfiles ({:?}); Windows' dialog instead", other));
+            return None;
+        }
+    }
+    let mut out = Vec::new();
+    crate::proto::write_msg(&mut out, req).ok()?;
+    if !io(pipe, event, &mut out, true, Some(WRITE_TIMEOUT)) {
+        crate::log("pick: sending request failed or timed out");
+        return None;
+    }
+    let mut len = [0u8; 4];
+    if !io(pipe, event, &mut len, false, None) {
+        crate::log("pick: the answer didn't arrive (pipe closed)");
+        return None;
+    }
+    let mut body = vec![0u8; u32::from_le_bytes(len).min(16 << 20) as usize];
+    crate::log(&format!("pick: answer of {} bytes", body.len()));
+    if !io(pipe, event, &mut body, false, None) {
+        return None;
+    }
+    serde_json::from_slice(&body).ok()
 }
 
 /// Asks rustyfiles. `None`: it couldn't be reached or broke off (the caller shows Windows'
@@ -268,30 +395,6 @@ pub fn pick(req: &Request, owner: HWND) -> Option<Response> {
             Err(_) => return None,
         }
         let _ = owner;
-        // only rustyfiles itself may answer (a private security report: another program that connected first could hand the app a
-        // forged answer)
-        match client_image(pipe.0) {
-            Some(img) if same_file(&img, &exe) || store_package_exe(&img) => {}
-            other => {
-                crate::log(&format!("pick: the pipe's other end is not rustyfiles ({:?}); Windows' dialog instead", other));
-                return None;
-            }
-        }
-        let mut out = Vec::new();
-        crate::proto::write_msg(&mut out, req).ok()?;
-        if !io(pipe.0, event.0, &mut out, true) {
-            return None;
-        }
-        let mut len = [0u8; 4];
-        if !io(pipe.0, event.0, &mut len, false) {
-            crate::log("pick: the answer didn't arrive (pipe closed)");
-            return None;
-        }
-        let mut body = vec![0u8; u32::from_le_bytes(len).min(16 << 20) as usize];
-        crate::log(&format!("pick: answer of {} bytes", body.len()));
-        if !io(pipe.0, event.0, &mut body, false) {
-            return None;
-        }
-        serde_json::from_slice(&body).ok()
+        exchange(pipe.0, event.0, req, &exe)
     }
 }
