@@ -190,6 +190,22 @@ impl Drop for IoPriority {
     }
 }
 
+/// Atomically reserves `amount` bytes from the shared extraction ceiling before buffering or writing them.
+/// Returns `false` (leaving `done` unchanged) if adding `amount` would exceed `max`.
+fn reserve_budget(done: &AtomicU64, max: u64, amount: u64) -> bool {
+    let mut cur = done.load(Ordering::Relaxed);
+    loop {
+        if amount > max.saturating_sub(cur) {
+            return false;
+        }
+        let next = cur + amount;
+        match done.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
 impl rarchive::Sink for DiskSink<'_> {
     fn begin(&mut self, e: &rarchive::Entry) -> io::Result<bool> {
         self.check_cancel()?;
@@ -260,6 +276,10 @@ impl rarchive::Sink for DiskSink<'_> {
 
     fn data(&mut self, b: &[u8]) -> io::Result<()> {
         self.check_cancel()?;
+        // Reserve against the shared ceiling BEFORE buffering or writing so disk/RAM never momentarily overshoot `max`.
+        if !reserve_budget(&self.sh.done, self.sh.max, b.len() as u64) {
+            return Err(self.fail(crate::too_big()));
+        }
         if let Some(s) = self.small.as_mut() {
             s.data.extend_from_slice(b);
         } else if let Some(o) = self.open.as_mut() {
@@ -268,10 +288,6 @@ impl rarchive::Sink for DiskSink<'_> {
                 return Err(self.fail(anyhow::Error::new(x).context(crate::tr::tr("Yazılamadı: {target}").replace("{target}", &target.to_string()))));
             }
             o.written += b.len() as u64;
-        }
-        let done = self.sh.done.fetch_add(b.len() as u64, Ordering::Relaxed) + b.len() as u64;
-        if done > self.sh.max {
-            return Err(self.fail(crate::too_big()));
         }
         Ok(())
     }
@@ -455,5 +471,24 @@ pub(crate) fn extract(
     *sh.current.lock().unwrap() = String::new();
     report(progress, &sh);
     Ok(sh.stats.into_inner().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reserve_budget;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn reserve_budget_blocks_overshoot_before_write_and_handles_exact_ceiling() {
+        let done = AtomicU64::new(0);
+        assert!(reserve_budget(&done, 100, 60));
+        assert_eq!(done.load(Ordering::Relaxed), 60);
+        assert!(!reserve_budget(&done, 100, 41), "must refuse before exceeding ceiling");
+        assert_eq!(done.load(Ordering::Relaxed), 60, "refused reservation must leave counter unchanged");
+        assert!(reserve_budget(&done, 100, 40), "exact ceiling is allowed");
+        assert_eq!(done.load(Ordering::Relaxed), 100);
+        assert!(!reserve_budget(&done, 100, 1));
+        assert_eq!(done.load(Ordering::Relaxed), 100);
+    }
 }
 
