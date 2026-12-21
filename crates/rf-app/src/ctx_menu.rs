@@ -1154,6 +1154,11 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
     let by = |label: &str, k: SortKey| {
         Item::action(label.to_string(), MenuIcon::None, act(me, move |v, _, cx| {
             let mut s = v.sort;
+            // (a new key starts in its natural direction, as a column-header click does: dates newest
+            // first, issue 4521; the same key again leaves the direction as it is)
+            if s.key != k {
+                s.dir = k.default_dir();
+            }
             s.key = k;
             v.set_sort_spec(s, cx)
         }))

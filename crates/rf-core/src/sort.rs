@@ -39,6 +39,17 @@ impl SortDir {
     }
 }
 
+impl SortKey {
+    /// The direction a key starts in when chosen anew: dates and size feel more natural newest or
+    /// biggest first (as in Explorer, issue 4521); every other key ascending.
+    pub fn default_dir(self) -> SortDir {
+        match self {
+            SortKey::Modified | SortKey::Created | SortKey::Size => SortDir::Desc,
+            _ => SortDir::Asc,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SortSpec {
     pub key: SortKey,
@@ -61,11 +72,7 @@ impl SortSpec {
         if self.key == key {
             Self { dir: self.dir.flip(), ..self }
         } else {
-            let dir = match key {
-                SortKey::Modified | SortKey::Created | SortKey::Size => SortDir::Desc,
-                _ => SortDir::Asc,
-            };
-            Self { key, dir, ..self }
+            Self { key, dir: key.default_dir(), ..self }
         }
     }
 
@@ -946,6 +953,23 @@ mod tests {
         let keys = NameKeys::new(&entries, &[0, 1], Some(capital_omega_first));
         assert_eq!(keys.compare(0, 1, &entries[0], &entries[1]), natural_cmp_inner(Some(capital_omega_first), "Ω1", "α1"));
         assert_eq!(keys.compare(0, 1, &entries[0], &entries[1]), Ordering::Less);
+    }
+
+    #[test]
+    fn a_new_key_starts_in_its_natural_direction() {
+        // (issue 4521: the sort menu starts dates descending, the rest ascending, as Explorer does)
+        assert_eq!(SortKey::Modified.default_dir(), SortDir::Desc);
+        assert_eq!(SortKey::Created.default_dir(), SortDir::Desc);
+        assert_eq!(SortKey::Size.default_dir(), SortDir::Desc);
+        for k in [SortKey::Name, SortKey::Type, SortKey::Tag, SortKey::Path, SortKey::Sync] {
+            assert_eq!(k.default_dir(), SortDir::Asc, "{k:?}");
+        }
+        // a column-header click on a new key follows the same rule, the same key flips
+        let spec = SortSpec { key: SortKey::Name, dir: SortDir::Asc, ..SortSpec::default() };
+        let t = spec.toggled(SortKey::Modified);
+        assert_eq!((t.key, t.dir), (SortKey::Modified, SortDir::Desc));
+        let t = t.toggled(SortKey::Modified);
+        assert_eq!(t.dir, SortDir::Asc);
     }
 
     /// A whole sort through the keys is the order of `compare`, folders first and a localized

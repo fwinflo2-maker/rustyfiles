@@ -935,11 +935,7 @@ impl FolderView {
 
     /// The fixed sort a click on a fixed column's header starts, as `SortSpec::toggled` does for a new key.
     pub(super) fn props_fixed_sort(&self, key: SortKey) -> SortSpec {
-        let dir = match key {
-            SortKey::Modified | SortKey::Created | SortKey::Size => SortDir::Desc,
-            _ => SortDir::Asc,
-        };
-        SortSpec { key, dir, ..self.sort }
+        SortSpec { key, dir: key.default_dir(), ..self.sort }
     }
 
     /// The list is sorted or grouped by a property that is not among the chosen columns any more.
