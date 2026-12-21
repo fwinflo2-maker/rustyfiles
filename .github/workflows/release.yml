@@ -79,15 +79,19 @@ jobs:
     # owner can create a v* tag (the "Release tags" ruleset). Secrets kept in the environment are out of reach of any other run.
     environment: release
     env:
-      # Code signing through SignPath Foundation (see .signpath/ and the README's "Code signing policy"). It runs when the secret
-      # SIGNPATH_API_TOKEN and the repository variable SIGNPATH_POLICY (the signing policy: release-signing) are both set; without
-      # either the release is built unsigned, as before. Every signing request waits for the maintainer's approval in SignPath (the
-      # Foundation's rule for release signing): a release stops at each "Sign" step until it is approved there.
-      SIGNPATH_API_TOKEN: ${{ vars.SIGNPATH_POLICY != '' && secrets.SIGNPATH_API_TOKEN || '' }}
-      SIGNPATH_ORGANIZATION_ID: 20e56ca1-e084-442d-95a5-748dbdfdc22c
-      SIGNPATH_PROJECT: rustyfiles
+      # Fork releases require their own signing configuration.
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT: ${{ vars.SIGNPATH_PROJECT }}
       SIGNPATH_POLICY: ${{ vars.SIGNPATH_POLICY }}
     steps:
+      - name: Require release signing
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          foreach ($value in @($env:SIGNPATH_API_TOKEN, $env:SIGNPATH_ORGANIZATION_ID, $env:SIGNPATH_PROJECT, $env:SIGNPATH_POLICY)) {
+            if ([string]::IsNullOrWhiteSpace($value)) { throw "Configure SignPath before releasing Windows builds." }
+          }
       - uses: actions/checkout@v4
       - name: Program files (x64)
         # v8.0.2, pinned to its commit
@@ -110,7 +114,6 @@ jobs:
       # The program files are signed BEFORE packing: Velopack puts them into Setup.exe, the portable zip and the update packages, so
       # what gets installed is signed. One request for both architectures (.signpath/binaries.xml).
       - name: Stage binaries for signing
-        if: env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: |
           New-Item -ItemType Directory unsigned-binaries/x64, unsigned-binaries/arm64 -Force | Out-Null
@@ -118,18 +121,16 @@ jobs:
           Copy-Item publish-arm64/*.exe, publish-arm64/*.dll unsigned-binaries/arm64
       - name: Upload binaries for signing
         id: unsigned-binaries
-        if: env.SIGNPATH_API_TOKEN != ''
         # v7.0.2, pinned to its commit
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-binaries
           path: unsigned-binaries
       - name: Sign binaries
-        if: env.SIGNPATH_API_TOKEN != ''
         # v3.2, pinned to its commit
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b
         with:
-          api-token: ${{ env.SIGNPATH_API_TOKEN }}
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ env.SIGNPATH_PROJECT }}
           signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
@@ -142,7 +143,6 @@ jobs:
           wait-for-completion-timeout-in-seconds: 21600
           output-artifact-directory: signed-binaries
       - name: Use the signed binaries
-        if: env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: |
           Copy-Item signed-binaries/x64/* publish -Force
@@ -150,11 +150,10 @@ jobs:
           # nothing goes out unsigned by mistake
           foreach ($f in Get-ChildItem publish/*.exe, publish/*.dll, publish-arm64/*.exe, publish-arm64/*.dll) {
             $s = Get-AuthenticodeSignature $f.FullName
-            # (a signer at all: a test-signing certificate is not trusted on the runner, so its status is not Valid)
-            if (-not $s.SignerCertificate) { throw "$($f.FullName) is not signed: $($s.Status)" }
+            if ($s.Status -ne 'Valid' -or -not $s.SignerCertificate) { throw "$($f.FullName) failed signature validation: $($s.Status)" }
           }
       - name: Launcher out of the program files
-        # rustyfiles-launcher.exe came with the program files (and was signed with them, when signing is on), but it is not one of
+        # rustyfiles-launcher.exe came with the program files (and was signed with them), but it is not one of
         # them: it takes the place of Velopack's stub at the root (scripts/vpk-sign.ps1), so it must not be packed into current\.
         shell: pwsh
         run: |
@@ -199,23 +198,20 @@ jobs:
           }
       # The installers are signed after packing (.signpath/installers.xml), as Velopack's own signing does it.
       - name: Stage installers for signing
-        if: env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: |
           New-Item -ItemType Directory unsigned-installers -Force | Out-Null
           Copy-Item Releases/rustyfiles-win-Setup.exe, Releases-arm64/rustyfiles-win-arm64-Setup.exe unsigned-installers
       - name: Upload installers for signing
         id: unsigned-installers
-        if: env.SIGNPATH_API_TOKEN != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-installers
           path: unsigned-installers
       - name: Sign installers
-        if: env.SIGNPATH_API_TOKEN != ''
         uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b
         with:
-          api-token: ${{ env.SIGNPATH_API_TOKEN }}
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ env.SIGNPATH_PROJECT }}
           signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
@@ -227,14 +223,13 @@ jobs:
           wait-for-completion-timeout-in-seconds: 21600
           output-artifact-directory: signed-installers
       - name: Use the signed installers
-        if: env.SIGNPATH_API_TOKEN != ''
         shell: pwsh
         run: |
           Copy-Item signed-installers/rustyfiles-win-Setup.exe Releases -Force
           Copy-Item signed-installers/rustyfiles-win-arm64-Setup.exe Releases-arm64 -Force
           foreach ($f in 'Releases/rustyfiles-win-Setup.exe', 'Releases-arm64/rustyfiles-win-arm64-Setup.exe') {
             $s = Get-AuthenticodeSignature $f
-            if (-not $s.SignerCertificate) { throw "$f is not signed: $($s.Status)" }
+            if ($s.Status -ne 'Valid' -or -not $s.SignerCertificate) { throw "$f failed signature validation: $($s.Status)" }
           }
       - name: Publish
         if: steps.v.outputs.pre != 'true'
