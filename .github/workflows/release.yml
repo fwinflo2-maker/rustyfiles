@@ -338,7 +338,8 @@ jobs:
     # gelenmedya fork, with the new Setup.exe. It needs the WINGET_TOKEN secret (a classic token with the public_repo scope); without
     # it this job does nothing. The first version (0.9.0) was submitted by hand.
     needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    # Only upstream owns the gelenmedya.rustyfiles manifest.
+    if: ${{ github.repository == 'gelenmedya/rustyfiles' && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     environment: release
     env:
