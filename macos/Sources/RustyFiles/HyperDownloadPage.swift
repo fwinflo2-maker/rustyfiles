@@ -395,7 +395,7 @@ final class DoneRowView: HoverView {
         forget.tint = { $0.textSecondary }
         show.action = { [weak self] _ in
             guard let self else { return }
-            if self.there { NSWorkspace.shared.activateFileViewerSelecting([self.e.file]) } else { NSWorkspace.shared.open(URL(fileURLWithPath: self.e.folder)) }
+            if self.there { DefaultFileManager.reveal(self.e.file) } else { DefaultFileManager.reveal(URL(fileURLWithPath: self.e.folder)) }
         }
         forget.action = { [weak self] _ in if let self { self.onForget?(self.e) } }
         [show, forget].forEach(addSubview)

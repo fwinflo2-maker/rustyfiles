@@ -466,7 +466,7 @@ extension SettingsContent {
                 ])),
             .card(
                 title: String(localized: "Log file"), detail: Log.url.path, icon: "scroll-text",
-                control: .buttons([(String(localized: "Show in folder"), { NSWorkspace.shared.activateFileViewerSelecting([Log.url]) })])),
+                control: .buttons([(String(localized: "Show in folder"), { DefaultFileManager.reveal(Log.url) })])),
             .card(
                 title: String(localized: "Cache"), detail: String(localized: "Thumbnails, and files taken out of archives to be opened."), icon: "database",
                 control: .buttons([(String(localized: "Clear"), {
@@ -512,6 +512,26 @@ enum DefaultFileManager {
     /// "Show in Finder" comes here, and the card must not say more.
     static var opensFolders: Bool {
         NSWorkspace.shared.urlForApplication(toOpen: .folder).flatMap { Bundle(url: $0)?.bundleIdentifier } == id
+    }
+
+    /// "Show in folder" from rustyfiles itself. While rustyfiles is the file manager the file is
+    /// revealed in a tab here, as the Windows and Linux apps' "Show in folder" does; without the
+    /// setting it goes to Finder. `NSWorkspace.activateFileViewerSelecting` activates Finder
+    /// whatever the file manager is, so calling it directly would quietly ignore the setting
+    /// (issue 4537).
+    static func reveal(_ url: URL) {
+        guard isDefault else { NSWorkspace.shared.activateFileViewerSelecting([url]); return }
+        NSApp.activate()
+        var isDir: ObjCBool = false
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+        let dir = isDir.boolValue ? url : url.deletingLastPathComponent()
+        let name = isDir.boolValue ? nil : url.lastPathComponent
+        if let front = AppDelegate.shared.frontController {
+            front.openTab(dir, activate: true, selecting: name)
+            front.window?.makeKeyAndOrderFront(nil)
+        } else {
+            AppDelegate.shared.openWindow(at: dir, selecting: name).window?.makeKeyAndOrderFront(nil)
+        }
     }
 
     private static func defaults(_ args: [String]) {

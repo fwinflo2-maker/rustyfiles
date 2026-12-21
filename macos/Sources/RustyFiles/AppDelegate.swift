@@ -135,7 +135,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         NSApp.mainMenu = MainMenu.make()
-        DefaultFileManager.listenForReveal()
         // Settings › File organizer: automatic rules watch their folders
         if ProcessInfo.processInfo.environment["RF_NOFERRY"] == nil { Organizer.watch() }
         if controllers.isEmpty {
@@ -245,6 +244,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { openWindow(at: home) }
         return true
+    }
+
+    /// The reveal handler must be there before the first Apple event is dispatched: a "Show in
+    /// Finder" can be what starts rustyfiles (it is the file manager then), and a handler
+    /// registered after the launch had finished could miss it (issue 4537).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        DefaultFileManager.listenForReveal()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

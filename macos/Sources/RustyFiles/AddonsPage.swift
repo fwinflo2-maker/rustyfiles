@@ -96,7 +96,7 @@ enum AddonsPage {
                 rowActions: [(String(localized: "Show in folder"), { i in
                     let e = history[i]
                     let file = URL(fileURLWithPath: e.folder).appendingPathComponent(e.label)
-                    if FileManager.default.fileExists(atPath: file.path) { NSWorkspace.shared.activateFileViewerSelecting([file]) } else { NSWorkspace.shared.open(URL(fileURLWithPath: e.folder)) }
+                    if FileManager.default.fileExists(atPath: file.path) { DefaultFileManager.reveal(file) } else { DefaultFileManager.reveal(URL(fileURLWithPath: e.folder)) }
                 })],
                 buttons: [(String(localized: "Clear"), { DownloadsHistory.clear(); changed() })]))
         }
