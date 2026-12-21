@@ -71,6 +71,32 @@ pub enum ProgramCommands {
     Classic,
 }
 
+/// Which menu a right click opens (issue 4413): rustyfiles' own menu, Windows' classic menu
+/// (the HMENU the shell builds, as Shift+right-click gives), or a menu laid out as Windows 11's
+/// own: the icon row on top, Open and the packaged apps' commands next, Properties, then
+/// "Show more options" holding everything else. Windows offers no way to host its Windows 11
+/// menu in another program's window (measured: the shell's command provider answers
+/// `E_NOINTERFACE` outside Explorer), so the third is that layout drawn by rustyfiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuStyle {
+    #[default]
+    RustyFiles,
+    Classic,
+    Windows11,
+}
+
+impl MenuStyle {
+    /// The style to actually use on a Windows of the given build: the Windows 11 layout needs
+    /// Windows 11 (build 22000); below it the classic menu is what Windows itself shows.
+    pub fn effective(self, build: u32) -> Self {
+        match self {
+            Self::Windows11 if build < 22000 => Self::RustyFiles,
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DefaultView {
@@ -889,6 +915,9 @@ pub struct MenuPrefs {
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
+    /// A right click opens a menu laid out as Windows 11's own (issue 4413): the icon row on top, Open and the packaged apps'
+    /// commands next, Properties, then "Show more options" holding everything else. Off, and ignored below Windows 11.
+    pub windows11_style: bool,
     /// Shift+right-click opens Windows' classic menu, as it did until issue 833 (off: rustyfiles' menu with every command, which the
     /// settings and tips had promised).
     pub shift_classic: bool,
@@ -905,6 +934,28 @@ pub struct MenuPrefs {
     pub refresh: bool,
     /// Show the "Show hidden items" item in the context menu.
     pub show_hidden: bool,
+}
+
+impl MenuPrefs {
+    /// Which menu a right click opens (issue 4413): the classic one when asked, the Windows 11
+    /// layout when asked and this Windows has it, else rustyfiles' own. Pure, so the wiring and
+    /// Linux (where the build is 0) decide alike.
+    pub fn style(&self, build: u32) -> MenuStyle {
+        if self.always_classic {
+            MenuStyle::Classic
+        } else if self.windows11_style {
+            MenuStyle::Windows11.effective(build)
+        } else {
+            MenuStyle::RustyFiles
+        }
+    }
+
+    /// Whether the Windows 11 menu layout (issue 4413) is in force here: this setting's switch on
+    /// and this a Windows 11 (build 22000 or later). Used where only the layout matters, not which
+    /// menu opens.
+    pub fn windows11_layout(&self, build: u32) -> bool {
+        self.windows11_style && MenuStyle::Windows11.effective(build) == MenuStyle::Windows11
+    }
 }
 
 impl Default for MenuPrefs {
@@ -933,6 +984,7 @@ impl Default for MenuPrefs {
             program_commands: ProgramCommands::Both,
             hidden_commands: Vec::new(),
             always_classic: false,
+            windows11_style: false,
             shift_classic: false,
             home_recent_own_menu: false,
             prepare_on_hover: false,
@@ -4328,6 +4380,32 @@ show_hidden = true").unwrap();
         assert!(prefs.refresh, "Refresh should be visible by default");
         assert!(prefs.show_hidden, "Show hidden items should be visible by default");
         assert!(!prefs.open_in_background_tab, "Open in new tab in background is off by default: \"Open in new tab\" stays a side button");
+    }
+
+    /// Issue 4413: the Windows 11 menu layout is off by default, survives the settings file, and
+    /// `style` picks classic over it and drops it below Windows 11.
+    #[test]
+    fn the_windows11_menu_style_defaults_off_and_classic_wins() {
+        use super::{MenuPrefs, MenuStyle};
+        assert!(!MenuPrefs::default().windows11_style);
+        assert_eq!(MenuPrefs::default().style(26100), MenuStyle::RustyFiles);
+        assert!(!Settings::parse_lenient("theme = \"dark\"
+").unwrap().menu.windows11_style, "older settings files omit the new option");
+
+        let on = MenuPrefs { windows11_style: true, ..MenuPrefs::default() };
+        assert_eq!(on.style(26100), MenuStyle::Windows11);
+        assert_eq!(on.style(22000), MenuStyle::Windows11);
+        assert_eq!(on.style(19045), MenuStyle::RustyFiles, "below Windows 11 the layout never applies");
+        assert!(on.windows11_layout(26100) && !on.windows11_layout(19045));
+        let classic = MenuPrefs { always_classic: true, windows11_style: true, ..MenuPrefs::default() };
+        assert_eq!(classic.style(26100), MenuStyle::Classic, "the classic menu wins when both are set");
+
+        // the choice round-trips through the lenient parser (nested under [menu])
+        let mut settings = Settings::default();
+        settings.menu.windows11_style = true;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("windows11_style = true"));
+        assert!(Settings::parse_lenient(&text).unwrap().menu.windows11_style);
     }
 
     #[test]
