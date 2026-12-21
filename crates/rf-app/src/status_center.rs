@@ -774,6 +774,13 @@ pub fn start_with_id(
                 evs.push(e);
             }
             let mut finished = false;
+            // Progress alone must not wake the windows: `cx.observe(&ops)` in every workspace
+            // re-renders the whole window, and a progress report per item (even for a single
+            // small file, CopyFile2 reports throughout) saturated the UI thread, so caption
+            // buttons (X / minimize / maximize) queued behind paint and looked like missed
+            // clicks. State is still updated below; the ring/strip refresh on `keep_ticking`'s
+            // once-a-second wake-up. Only structural events (questions, title, done) notify.
+            let mut structural = false;
             let mut asks = Vec::new();
             let mut helds = Vec::new();
             let mut full = Vec::new();
@@ -782,18 +789,24 @@ pub fn start_with_id(
                     for e in evs {
                         match e {
                             Ev::Ask(list, reply) => {
+                                structural = true;
                                 op.current = Some(t!("Hedefte aynı adlı öğeler var").to_string());
                                 // shared with the dialog: the strip or card of any window can answer too, the first answer wins
                                 let reply = std::rc::Rc::new(std::cell::RefCell::new(Some(reply)));
                                 op.question = Some(Question { count: list.len(), list: list.clone(), reply: reply.clone() });
                                 asks.push((list, reply));
                             }
-                            Ev::Title(title) => op.title = title,
+                            Ev::Title(title) => {
+                                structural = true;
+                                op.title = title;
+                            }
                             Ev::InUse(items, held, reply) => {
+                                structural = true;
                                 op.current = Some(t!("Kullanımda").to_string());
                                 helds.push((items, held, reply));
                             }
                             Ev::NoRoom(folder, need, free, reply) => {
+                                structural = true;
                                 op.current = Some(t!("Yeterli yer yok").to_string());
                                 full.push((folder, need, free, reply));
                             }
@@ -808,6 +821,7 @@ pub fn start_with_id(
                                 }
                             }
                             Ev::Done(r) => {
+                                structural = true;
                                 finished = true;
                                 op.ended = Some(Instant::now());
                                 op.question = None;
@@ -840,7 +854,9 @@ pub fn start_with_id(
                         ops.ops.remove(ix);
                     }
                 }
-                cx.notify();
+                if structural {
+                    cx.notify();
+                }
             });
             for (items, held, reply) in helds {
                 let Some(w) = cx.update(|cx| origin.or_else(|| cx.active_window()).or_else(|| cx.windows().first().copied())) else {
