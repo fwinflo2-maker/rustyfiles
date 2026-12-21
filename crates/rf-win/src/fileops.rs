@@ -208,9 +208,14 @@ fn needs_rights(hr: HRESULT) -> bool {
 /// pass that meets a file in Program Files is aborted too (measured: `Ok(false)` with 0x80270021, `denied_delete_quiet_look`), so
 /// such a delete ended as "Cancelled" with no administrator question at all. An item that needs rights, or one another program
 /// holds, goes on to the next pass as it did before 1.3.0.
+///
+/// A decline ends the whole pass, so the engine ABORTS it (`Ok(false)`); that is the only form a real "No" takes here. A per-item
+/// `COPYENGINE_E_USER_CANCELLED` with the pass NOT aborted is the engine's word for an item it could not touch at all (issue 4544:
+/// a folder another program holds was measured to come back exactly so), and counting it as a decline is what made such a delete
+/// end as "Cancelled" in the Status Center from 1.3.1 on, with no question of any kind.
 fn final_after_quiet(aborted: bool, failures: &[HRESULT]) -> bool {
     if failures.iter().any(|h| declined(*h)) {
-        return true;
+        return aborted;
     }
     aborted && !failures.iter().any(|h| needs_rights(*h) || in_use(*h))
 }
@@ -1116,9 +1121,10 @@ mod tests {
         assert!(!final_after_quiet(true, &[HRESULT(0x80070005_u32 as i32)]));
         assert!(!final_after_quiet(true, &[HRESULT(0x80070020_u32 as i32)]), "held by another program: the in-use question");
         assert!(!final_after_quiet(false, &[denied_src]));
-        assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED]), "issue 2832: No to the engine's question");
+        assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED]), "issue 2832: No to the engine's question aborts the pass");
+        assert!(!final_after_quiet(false, &[COPYENGINE_E_USER_CANCELLED]), "issue 4544: a per-item user-cancelled without an abort is a locked item, not a decline");
         assert!(final_after_quiet(true, &[COPYENGINE_E_USER_CANCELLED, denied_src]), "a decline wins");
-        assert!(final_after_quiet(false, &[ERROR_CANCELLED.to_hresult()]));
+        assert!(!final_after_quiet(false, &[ERROR_CANCELLED.to_hresult()]), "issue 4544: the same without an abort");
         assert!(final_after_quiet(true, &[HRESULT(0x80004005_u32 as i32)]), "aborted for a reason no second pass cures");
         assert!(!final_after_quiet(false, &[HRESULT(0x80004005_u32 as i32)]));
     }
