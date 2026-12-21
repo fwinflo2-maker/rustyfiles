@@ -40,7 +40,7 @@ use super::tile::TileLayout;
 use super::typeahead::TypeSelect;
 use super::wall;
 use crate::icons;
-use crate::image_cache::{ImageCache, to_render_image};
+use crate::image_cache::ImageCache;
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -172,6 +172,7 @@ pub(super) struct Renaming {
 }
 
 struct WallImage {
+    generation: u64,
     image: Arc<RenderImage>,
     size: Size,
 }
@@ -281,6 +282,9 @@ pub struct DesktopView {
     // wallpaper
     wall_src: Option<Wallpaper>,
     wall: Option<WallImage>,
+    wall_previous: Option<Arc<RenderImage>>,
+    wall_transition: Option<(super::transition::Effect, Instant, Duration)>,
+    last_wall_effect: super::transition::Effect,
     wall_asked: Option<Size>,
     /// A wallpaper is being made (one at a time: a picture of 25 megapixels is a hundred megabytes while it is decoded) ...
     wall_busy: bool,
@@ -469,6 +473,9 @@ impl DesktopView {
             rename_sub: None,
             wall_src: None,
             wall: None,
+            wall_previous: None,
+            wall_transition: None,
+            last_wall_effect: Default::default(),
             wall_asked: None,
             wall_busy: false,
             wall_gen: 0,
@@ -662,9 +669,6 @@ impl DesktopView {
                 if !unchanged {
                     self.wall_gen += 1;
                     self.wall_asked = None;
-                    if let Some(w) = &mut self.wall {
-                        w.size = Size::default(); // the picture is asked for again at the size it is shown at
-                    }
                     cx.notify();
                 }
             }
@@ -865,13 +869,30 @@ impl DesktopView {
         if let Some(old) = self.wall.take() {
             cx.defer(move |cx| cx.drop_image(old.image, None));
         }
+        self.cancel_wall_transition(cx);
+    }
+
+    fn cancel_wall_transition(&mut self, cx: &mut Context<Self>) {
+        self.wall_transition = None;
+        self.set_wall_previous(None, cx);
+    }
+
+    fn set_wall_previous(&mut self, frame: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
+        if let Some(old) = std::mem::replace(&mut self.wall_previous, frame) {
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
+    }
+
+    fn play_wall_transition(&mut self, from: Arc<RenderImage>, effect: super::transition::Effect, duration: Duration, cx: &mut Context<Self>) {
+        self.wall_transition = Some((effect, Instant::now(), duration));
+        self.set_wall_previous(Some(from), cx);
     }
 
     fn want_wallpaper(&mut self, want: Size, cx: &mut Context<Self>) {
         if self.wall_src.is_none() || self.backend.is_none() {
             return;
         }
-        if want.is_empty() || self.wall.as_ref().is_some_and(|w| w.size == want) || self.wall_asked == Some(want) {
+        if want.is_empty() || self.wall.as_ref().is_some_and(|w| w.size == want && w.generation == self.wall_gen) || self.wall_asked == Some(want) {
             return;
         }
         self.wall_asked = Some(want);
@@ -934,11 +955,23 @@ impl DesktopView {
                         // (a warning: a reporter's log keeps warnings only, and this line is the whole answer to "my desktop is black")
                         log::warn!("desktop wallpaper: {note}");
                     }
-                    if let Some(image) = to_render_image(&rendered.bitmap)
-                        && let Some(old) = v.wall.replace(WallImage { image, size: want })
-                    {
-                        // the GPU atlas keeps an uploaded image until it is told to let go
-                        cx.defer(move |cx| cx.drop_image(old.image, None));
+                    let bitmap = Arc::unwrap_or_clone(rendered.bitmap);
+                    if let Some(buffer) = image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.data) {
+                        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
+                        if let Some(old) = v.wall.replace(WallImage { image, size: want, generation: gen_now }) {
+                            v.cancel_wall_transition(cx);
+                            let settings = cx.global::<crate::settings::Settings>();
+                            let effect = settings.desktop_wallpaper_transition.resolve(gen_now, v.last_wall_effect);
+                            let duration = settings.desktop_wallpaper_transition_ms.min(5000);
+                            if crate::settings::animations() && old.generation != gen_now && old.size == want
+                                && duration > 0 && effect != super::transition::Effect::Off
+                            {
+                                v.last_wall_effect = effect;
+                                v.play_wall_transition(old.image, effect, Duration::from_millis(duration), cx);
+                            } else {
+                                cx.defer(move |cx| cx.drop_image(old.image, None));
+                            }
+                        }
                     }
                 } else if v.wall_asked.is_some()
                     && (v.wall_asked.is_some_and(|a| a != want && v.wall.as_ref().is_none_or(|w| w.size != a)) || v.wall_gen != gen_now)
@@ -1355,8 +1388,28 @@ impl Render for DesktopView {
         // Rounded corners, when the setting asks for them, with black behind them: all four, also where two monitors meet (the
         // user's choice). The radius is in logical px, so it looks the same on every monitor's scale. The bottom pixel row is not
         // this window's (`cover::geometry`); the black under the bottom corners there is `rf_win::desktop::cornerpatch`.
+        let transition = self.wall_transition.and_then(|(effect, started, duration)| {
+            let elapsed = started.elapsed();
+            (!live_wallpaper && elapsed < duration && crate::settings::animations()).then(|| super::transition::Transition { effect, progress: elapsed.as_secs_f32() / duration.as_secs_f32(), radius: px(radius) })
+        });
+        if transition.is_some() {
+            window.request_animation_frame();
+        } else if self.wall_transition.take().is_some() {
+            self.set_wall_previous(None, cx);
+        }
+        let picture = |image: Arc<RenderImage>| {
+            img(image).absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).object_fit(ObjectFit::Fill).rounded(px(radius))
+        };
         let wallpaper: Option<AnyElement> = (!live_wallpaper).then(|| match &self.wall {
-            Some(w) => img(w.image.clone()).absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).object_fit(ObjectFit::Fill).rounded(px(radius)).into_any_element(),
+            Some(w) => {
+                if let (Some(transition), Some(old)) = (transition, &self.wall_previous) {
+                    div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh))
+                        .child(super::transition::element(old.clone(), w.image.clone(), transition))
+                        .into_any_element()
+                } else {
+                    picture(w.image.clone()).into_any_element()
+                }
+            }
             None => div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(rgb_of(bg)).rounded(px(radius)).into_any_element(),
         });
         // the season's falling snow, over the wallpaper and under the icons; the time is the view's own clock, so the

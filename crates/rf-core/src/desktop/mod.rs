@@ -27,6 +27,7 @@ pub mod layout;
 pub mod placement;
 pub mod registry;
 pub mod store;
+pub mod transition;
 pub mod virtuals;
 pub mod wallpaper;
 
