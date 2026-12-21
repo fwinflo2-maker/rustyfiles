@@ -5,7 +5,7 @@ import UserNotifications
 /// buttons (clicking the notification itself moves the question into Ferry's window), and
 /// "<name> sent you files" when files arrive (clicking it shows them).
 @MainActor
-final class FerryNotifications: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
+final class FerryNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = FerryNotifications()
 
     /// Notifications may be shown (asked for once, when Ferry first starts).

@@ -312,8 +312,20 @@ enum SelfTest {
             let darkLens = LensView(cornerRadius: 8)
             darkLens.appearance = NSAppearance(named: .darkAqua)
             darkLens.applyAppearance()
-            check(lightLens.style == .regular, "light lens uses frosted regular glass")
-            check(darkLens.style == .clear, "dark lens keeps clear glass")
+            func checkSonomaMaterials() {
+                check((lightLens.effect as? NSVisualEffectView)?.material == .popover, "light lens uses popover material")
+                check((darkLens.effect as? NSVisualEffectView)?.material == .hudWindow, "dark lens uses HUD material")
+            }
+            #if compiler(>=6.2)
+            if #available(macOS 26, *) {
+                check((lightLens.effect as? NSGlassEffectView)?.style == .regular, "light lens uses frosted regular glass")
+                check((darkLens.effect as? NSGlassEffectView)?.style == .clear, "dark lens keeps clear glass")
+            } else {
+                checkSonomaMaterials()
+            }
+            #else
+            checkSonomaMaterials()
+            #endif
             check(Palette.of(darkHost).dark, "darkAqua view resolves dark palette")
         }
 

@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 5.10
 // The macOS app. Build it with `macos/build.sh`, which first builds the Rust core
 // (crates/rf-mac) and generates its Swift bindings into Sources/.
 
@@ -12,7 +12,7 @@ let rustLib = ProcessInfo.processInfo.environment["RF_RUST_LIB"] ?? "\(repoRoot)
 
 let package = Package(
     name: "RustyFiles",
-    platforms: [.macOS("26.0")],
+    platforms: [.macOS(.v14)],
     targets: [
         // The C header UniFFI generates for the Rust core (copied in by build.sh).
         .target(name: "rf_macFFI", path: "Sources/rf_macFFI"),
@@ -31,5 +31,5 @@ let package = Package(
             ]
         ),
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageVersions: [.v5]
 )

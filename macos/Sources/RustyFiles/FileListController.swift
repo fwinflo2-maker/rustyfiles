@@ -47,7 +47,7 @@ enum ViewMode: String, CaseIterable {
 @MainActor
 final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate,
     NSCollectionViewDataSource, NSCollectionViewDelegate, NSCollectionViewDelegateFlowLayout,
-    @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate
+    QLPreviewPanelDataSource, QLPreviewPanelDelegate
 {
     let card = CardView()
     let commandBar = CommandBarView()
@@ -540,7 +540,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         func head(_ c: ListColumn) -> CGFloat { w(c.title, Metrics.textXs) }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let day: Int64 = 86_400_000
-        let dates = [400 * day, 59 * 60_000, 23 * 3_600_000, 6 * day].map { ItemDisplay.date(now - $0, style: AppSettings.dateStyle) }
+        let sampleAges: [Int64] = [400 * day, 59 * 60_000, 23 * 3_600_000, 6 * day]
+        let dates = sampleAges.map { ItemDisplay.date(now - $0, style: AppSettings.dateStyle) }
         let dateW = dates.map { w($0) }.max() ?? 0
         let sizes: [UInt64] = [1023, 1023 << 10, 104_752_742, 10_726_932_152, 1023 << 30]
         var sizeW = sizes.map { w(formatSize(bytes: $0)) }.max() ?? 0
@@ -3382,8 +3383,7 @@ final class ProgressCard {
         p.isFloatingPanel = true
         p.backgroundColor = .clear
         p.hasShadow = true
-        let glass = NSGlassEffectView(frame: p.contentView!.bounds)
-        glass.cornerRadius = 14
+        let glass = GlassBackground(frame: p.contentView!.bounds, cornerRadius: 14)
         glass.autoresizingMask = [.width, .height]
         let content = NSView(frame: glass.bounds)
         label.frame = NSRect(x: 14, y: 26, width: 272, height: 38)
@@ -3396,7 +3396,7 @@ final class ProgressCard {
         bar.maxValue = 100
         content.addSubview(label)
         content.addSubview(bar)
-        glass.contentView = content
+        glass.installContent(content)
         p.contentView = glass
         panel = p
         return p

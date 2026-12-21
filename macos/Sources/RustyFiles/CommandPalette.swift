@@ -396,11 +396,10 @@ private final class PalettePanel: NSPanel {
 
 /// The palette's glass card.
 private final class PaletteBackground: NSView {
-    private let glass = NSGlassEffectView()
+    private let glass = GlassBackground(cornerRadius: 14)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        glass.cornerRadius = 14
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
         wantsLayer = true
