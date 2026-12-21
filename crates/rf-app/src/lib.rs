@@ -1818,6 +1818,10 @@ pub fn main() {
         // updates from GitHub Releases (installed copies only)
         installer::set_update_channel(cx.global::<settings::Settings>().beta_updates);
         installer::spawn_checks(cx, |cx| cx.refresh_windows());
+        #[cfg(windows)]
+        if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() {
+            let _ = std::thread::Builder::new().name("rf-update-cleanup".into()).spawn(installer::finish_fast_update_in_background);
+        }
         // add-on updates: looked for in the background, offered in the status bar (or installed, when the user wants that)
         if !bar_preview {
             addons_page::start_checks(cx);
