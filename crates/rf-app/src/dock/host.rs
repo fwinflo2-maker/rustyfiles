@@ -1414,6 +1414,24 @@ pub(super) fn corner_monitors(cx: &App) -> Vec<(u32, Rect, f32)> {
         .collect()
 }
 
+/// The pixel line at each dock's edge that the work area leaves and nothing covers now (see `rf_win::dock::edge_row`). An auto-hidden
+/// dock counts, as for the corners: the line shows under a maximized window whether the islands are up or away.
+pub(super) fn edge_rows(cx: &App) -> Vec<rf_win::dock::edge_row::Row> {
+    let Some(host) = cx.try_global::<Host>() else { return Vec::new() };
+    let hidden = crate::shell::taskbar_hide::in_force(cx) || crate::shell::live::holds_edges();
+    host.docks
+        .iter()
+        .filter(|d| rf_win::dock::edge_row::wanted(hidden, d.fullscreen, d.peek_until.is_some()))
+        .filter_map(|d| {
+            let mon = host.area_of(d).map_or(d.monitor, |(m, _)| m);
+            let rect = rf_win::dock::edge_row::left_out(mon.rect, mon.work)?;
+            let hwnds: Vec<isize> = d.placed.iter().map(|p| p.hwnd).collect();
+            let behind = rf_win::dock::band_backdrop::lowest_island(&hwnds);
+            Some(rf_win::dock::edge_row::Row { mon: d.id.0, rect, behind })
+        })
+        .collect()
+}
+
 /// The room between the islands of every dock that is on show, for the windows that take a right click there (see
 /// `rf_win::dock::gaps`). None for a dock that is hidden by a full-screen program or by auto-hide, or whose islands are sliding. A
 /// side island's glass is taken as it is DRAWN NOW ([`current_glass_rect_on`]): the gap beside a tall side island of a thin dock is as

@@ -2,6 +2,9 @@
 //!
 //! The windows and the rules are `rf_win::dock::corners`; here they are kept up to date and their clicks are carried out. The dock's
 //! changes call [`refresh`]; a slow watch calls it too, for the hide of Windows' taskbar taking force, which nothing announces.
+//!
+//! The pixel line the work area leaves at the dock's edge (`rf_win::dock::edge_row`) follows the same changes and is kept here too:
+//! it is wanted on the same monitors, and goes for a full-screen program as the corners do.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -53,10 +56,12 @@ pub(super) fn refresh(cx: &mut App) {
         return;
     }
     let want = host::corner_monitors(cx);
+    let rows = host::edge_rows(cx);
     // (window work from the message loop, not from inside this update)
     host::on_message_loop(cx, move || {
         if ON.load(Ordering::Relaxed) {
             rf_win::dock::corners::sync(&want);
+            rf_win::dock::edge_row::sync(&rows);
         }
     });
 }
@@ -77,4 +82,5 @@ pub(super) fn stop(cx: &mut App) {
         drop(cx.remove_global::<Watch>());
     }
     rf_win::dock::corners::clear();
+    rf_win::dock::edge_row::clear();
 }
