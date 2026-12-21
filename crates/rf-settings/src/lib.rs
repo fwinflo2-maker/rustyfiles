@@ -2341,6 +2341,10 @@ pub struct Settings {
     /// All four corners of every monitor, black behind them (`rf_core::desktop::corners` for the bottom pixel row). An experiment
     /// to go with the dock's round islands.
     pub desktop_corner_radius: u8,
+    /// The effect used when the desktop wallpaper changes.
+    pub desktop_wallpaper_transition: rf_core::desktop::transition::Effect,
+    /// Wallpaper transition duration in milliseconds.
+    pub desktop_wallpaper_transition_ms: u64,
     /// Leaves rustyfiles' desktop cover transparent so live wallpaper / widget apps (Wallpaper Engine, Lively, Rainmeter) show
     /// behind the icons, and starts the shell-mode `Progman` / `WorkerW` host when Explorer is not running (issues #1310, #961, #332).
     pub desktop_live_wallpaper: bool,
@@ -2878,6 +2882,8 @@ impl Default for Settings {
             desktop_icon_control_panel: Default::default(),
             desktop_show_icons: Default::default(),
             desktop_corner_radius: 0,
+            desktop_wallpaper_transition: Default::default(),
+            desktop_wallpaper_transition_ms: 1500,
             desktop_live_wallpaper: false,
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,

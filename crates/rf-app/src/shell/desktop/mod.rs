@@ -48,6 +48,7 @@ pub mod source;
 pub mod tile;
 pub mod typeahead;
 pub mod wall;
+pub mod transition;
 
 mod actions;
 mod input;
