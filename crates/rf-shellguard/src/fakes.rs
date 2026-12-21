@@ -35,12 +35,25 @@ pub struct MemRegistry {
     pub shell: Option<String>,
     pub policy: Option<u32>,
     pub fail_delete: bool,
+    /// When true, `shell` represents a foreign shell owned by another program and must not be deleted or counted as ours.
+    pub foreign_shell: bool,
+    /// Simulated presence of rustyfiles folder/dialog registrations for emergency rollback tests.
+    pub integrations_present: bool,
+    pub fail_restore_integrations: bool,
     rec: Rec,
 }
 
 impl MemRegistry {
     pub fn new(shell: Option<&str>, rec: Rec) -> MemRegistry {
-        MemRegistry { shell: shell.map(str::to_owned), policy: None, fail_delete: false, rec }
+        MemRegistry {
+            shell: shell.map(str::to_owned),
+            policy: None,
+            fail_delete: false,
+            foreign_shell: false,
+            integrations_present: false,
+            fail_restore_integrations: false,
+            rec,
+        }
     }
 }
 
@@ -56,7 +69,22 @@ impl Registry for MemRegistry {
         if self.fail_delete {
             return Err("access denied".into());
         }
+        if self.foreign_shell {
+            return Ok(false);
+        }
         Ok(self.shell.take().is_some())
+    }
+    fn is_our_shell(&self, value: &str) -> bool {
+        !self.foreign_shell && !value.trim().is_empty()
+    }
+    fn restore_integrations(&mut self) -> Result<bool, String> {
+        self.rec.borrow_mut().push("registry.restore_integrations".into());
+        if self.fail_restore_integrations {
+            return Err("access denied".into());
+        }
+        let had = self.integrations_present;
+        self.integrations_present = false;
+        Ok(had)
     }
 }
 

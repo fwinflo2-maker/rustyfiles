@@ -16,10 +16,20 @@ use windows::core::PCWSTR;
 
 /// The variable the guard puts the event's name in.
 pub const VAR: &str = "RUSTYFILES_SHELL_READY_EVENT";
+/// The variable the guard puts the UI-liveness heartbeat event's name in.
+pub const HEARTBEAT_VAR: &str = "RUSTYFILES_SHELL_HEARTBEAT_EVENT";
 
 /// Signals the guard's event when this process was started by the guard. `Ok(false)`: not started so, nothing to do.
 pub fn signal_if_asked() -> Result<bool, String> {
     match std::env::var_os(VAR) {
+        Some(name) if !name.is_empty() => signal(&name).map(|_| true),
+        _ => Ok(false),
+    }
+}
+
+/// Signals the guard's UI-liveness heartbeat event when this process was started by the guard.
+pub fn heartbeat_if_asked() -> Result<bool, String> {
+    match std::env::var_os(HEARTBEAT_VAR) {
         Some(name) if !name.is_empty() => signal(&name).map(|_| true),
         _ => Ok(false),
     }

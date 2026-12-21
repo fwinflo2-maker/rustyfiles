@@ -685,3 +685,33 @@ fn beside_guard_exits_quietly_when_the_session_ends() {
     assert_eq!(code, 0);
     assert_eq!(count(&w, "taskbar.show"), 0);
 }
+
+#[test]
+fn emergency_fallback_also_restores_folder_and_dialog_integrations_while_user_exit_and_safe_mode_leave_them() {
+    // Crash loop restores both Winlogon Shell and folder/dialog integrations.
+    let mut w = world();
+    w.registry.integrations_present = true;
+    w.procs.waits.extend([(0, Wait::HostExited { pid: 101, code: 1 }), (0, Wait::HostExited { pid: 102, code: 1 })]);
+    w.procs.explorer_up.extend([false, true]);
+    let (report, _) = go(&mut w, false);
+    assert_eq!(report.outcome, Some(Outcome::FellBack(Reason::CrashLoop)));
+    assert_eq!(count(&w, "registry.restore_integrations"), 1);
+    assert!(!w.registry.integrations_present);
+
+    // Safe Mode leaves both Shell and integrations alone.
+    let mut w = world();
+    w.session.safe_mode = true;
+    w.registry.integrations_present = true;
+    let (report, _) = go(&mut w, false);
+    assert_eq!(report.outcome, Some(Outcome::FellBack(Reason::SafeMode)));
+    assert_eq!(count(&w, "registry.restore_integrations"), 0);
+    assert!(w.registry.integrations_present);
+
+    // Foreign Shell value is never deleted by gather_facts unresolved handling or panic.
+    let mut w = world();
+    w.registry.shell = Some(r"C:\OtherShell\shell.exe".into());
+    w.registry.foreign_shell = true;
+    let (report, _) = go(&mut w, true);
+    assert_eq!(report.outcome, Some(Outcome::FellBack(Reason::Panic)));
+    assert_eq!(w.registry.shell.as_deref(), Some(r"C:\OtherShell\shell.exe"));
+}

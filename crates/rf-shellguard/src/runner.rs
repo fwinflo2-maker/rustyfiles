@@ -53,7 +53,8 @@ pub fn make_facts(
 pub fn gather_facts(sys: &mut Sys, cfg: &RunConfig, file: &ShellStateFile) -> Facts {
     let build = sys.session.build();
     let panic_delegated = cfg.panic && sys.session.signal_running_guard_panic();
-    let value_present = sys.registry.read_shell_value().ok().map(|v| v.is_some());
+    // Verify identity, not mere presence: a foreign shell value set by the user must not be treated as ours.
+    let value_present = sys.registry.read_shell_value().ok().map(|v| v.as_deref().is_some_and(|s| sys.registry.is_our_shell(s)));
     let (safe_mode, shift_held) = (sys.session.safe_mode(), sys.session.shift_held());
     // --panic wants Explorer whatever is running, so it does not ask.
     let explorer_is_shell = !cfg.panic && sys.procs.explorer_owns_shell_window();
@@ -65,6 +66,8 @@ struct Runner<'s, 'a> {
     cfg: &'s RunConfig,
     /// The state file was unreadable when the guard started, so a restore is assumed pending until one has run.
     start_corrupt: bool,
+    /// Set during an emergency fallback so `ClearShellValue` also undoes rustyfiles' folder/Win+E and dialog registrations.
+    emergency_fallback: bool,
     exit_code: i32,
     log: &'s mut dyn FnMut(&str),
 }
@@ -123,16 +126,26 @@ impl Runner<'_, '_> {
                 self.sys.session.release_identity();
                 true
             }
-            Action::ClearShellValue => match self.sys.registry.delete_shell_value() {
-                Ok(was_there) => {
-                    (self.log)(if was_there { "the Shell value is deleted" } else { "there was no Shell value" });
-                    true
+            Action::ClearShellValue => {
+                let shell_ok = match self.sys.registry.delete_shell_value() {
+                    Ok(was_there) => {
+                        (self.log)(if was_there { "the Shell value is restored/deleted" } else { "there was no Shell value of ours" });
+                        true
+                    }
+                    Err(e) => {
+                        (self.log)(&format!("the Shell value could not be restored/deleted: {e}"));
+                        false
+                    }
+                };
+                if self.emergency_fallback {
+                    match self.sys.registry.restore_integrations() {
+                        Ok(true) => (self.log)("rustyfiles folder/Win+E and Open/Save dialog registrations were restored"),
+                        Ok(false) => (self.log)("no rustyfiles folder or dialog registrations needed restoring"),
+                        Err(e) => (self.log)(&format!("rustyfiles folder/dialog registrations could not be fully restored: {e}")),
+                    }
                 }
-                Err(e) => {
-                    (self.log)(&format!("the Shell value could not be deleted: {e}"));
-                    false
-                }
-            },
+                shell_ok
+            }
             Action::KillHost => {
                 self.sys.procs.kill_host();
                 self.forget_host();
@@ -173,10 +186,15 @@ impl Runner<'_, '_> {
             },
             Action::WaitExplorerUp { ms } => self.sys.procs.explorer_shell_up(*ms),
             Action::SelfTest => self.sys.procs.host_self_test(&self.cfg.launch),
-            Action::WriteState(p) => self.update(|f| {
-                f.apply(p);
-                true
-            }),
+            Action::WriteState(p) => {
+                if let crate::machine::Persist::FallbackStart { reason, .. } = p {
+                    self.emergency_fallback = reason.restores_integrations();
+                }
+                self.update(|f| {
+                    f.apply(p);
+                    true
+                })
+            }
             Action::ShowMessage(m) => {
                 self.sys.ui.message(*m);
                 true
@@ -205,7 +223,7 @@ pub fn run_guard(sys: &mut Sys, cfg: &RunConfig, log: &mut dyn FnMut(&str)) -> R
     if cfg.panic && !facts.panic_delegated && let Some(pid) = file.host_pid() {
         sys.procs.adopt_host(pid, &cfg.launch.exe);
     }
-    let mut r = Runner { sys, cfg, start_corrupt: file.is_corrupt(), exit_code: 0, log };
+    let mut r = Runner { sys, cfg, start_corrupt: file.is_corrupt(), emergency_fallback: false, exit_code: 0, log };
     let mut state = State::new();
     let mut queue: VecDeque<Event> = VecDeque::from([Event::Boot(facts)]);
     loop {

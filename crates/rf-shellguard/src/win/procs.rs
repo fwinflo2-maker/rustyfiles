@@ -7,12 +7,12 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::System::Threading::{
-    CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
-    WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, INFINITE, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResetEvent,
+    TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetShellWindow, GetWindowThreadProcessId, IsHungAppWindow, IsWindowVisible, SW_HIDE, ShowWindowAsync};
 use windows::core::{BOOL, PCWSTR, PWSTR};
@@ -22,11 +22,61 @@ use crate::machine::Millis;
 use crate::sys::{HostLaunch, PidWait, Processes, Wait};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Environment variable carrying the manual-reset heartbeat event name that the shell host's UI loop periodically signals.
+pub const HEARTBEAT_ENV: &str = "RUSTYFILES_SHELL_HEARTBEAT_EVENT";
+/// Consecutive missed 10 s hang-check ticks before a host that has previously sent heartbeats is declared hung (tolerates load bursts).
+const HEARTBEAT_MISS_LIMIT: u32 = 3;
+/// Wall-clock vs monotonic drift threshold indicating system sleep/hibernate (resets grace window on wake).
+const WAKE_JUMP_SECS: u64 = 5;
+
+/// Pure UI-liveness heartbeat tracker with tolerance for transient load bursts and system sleep/wake jumps.
+/// Legacy hosts or test dummies that never signal a heartbeat stay inert (`seen_any == false`) and fall back to `IsHungAppWindow`.
+#[derive(Debug)]
+pub struct HeartbeatMonitor {
+    seen_any: bool,
+    missed_ticks: u32,
+    last_check_mono: Instant,
+    last_check_wall: SystemTime,
+}
+
+impl HeartbeatMonitor {
+    pub fn new(now_mono: Instant, now_wall: SystemTime) -> Self {
+        Self { seen_any: false, missed_ticks: 0, last_check_mono: now_mono, last_check_wall: now_wall }
+    }
+
+    /// Evaluates one hang-check tick. `beat_signalled` is true if the host's UI thread signalled the heartbeat event since the last check.
+    /// Returns `true` when the host previously proved heartbeat support and has missed enough consecutive ticks without a wake/sleep jump.
+    pub fn observe(&mut self, beat_signalled: bool, now_mono: Instant, now_wall: SystemTime) -> bool {
+        let mono_dt = now_mono.saturating_duration_since(self.last_check_mono);
+        let wall_dt = now_wall.duration_since(self.last_check_wall).unwrap_or(mono_dt);
+        self.last_check_mono = now_mono;
+        self.last_check_wall = now_wall;
+
+        // System sleep/hibernate or heavy scheduler suspension: reset grace so waking up never triggers a false hang.
+        let wake_jump = wall_dt > mono_dt + Duration::from_secs(WAKE_JUMP_SECS) || mono_dt > Duration::from_secs(25);
+        if beat_signalled {
+            self.seen_any = true;
+            self.missed_ticks = 0;
+            return false;
+        }
+        if !self.seen_any {
+            return false;
+        }
+        if wake_jump {
+            self.missed_ticks = 0;
+            return false;
+        }
+        self.missed_ticks = self.missed_ticks.saturating_add(1);
+        self.missed_ticks >= HEARTBEAT_MISS_LIMIT
+    }
+}
 
 pub struct RealProcesses {
     child: Option<Child>,
     ready: Option<isize>,
     ready_seen: bool,
+    heartbeat: Option<isize>,
+    heartbeat_monitor: HeartbeatMonitor,
     /// `--test-shell --test-explorer <exe>`: this program stands in for Explorer, and "Explorer is up" means it is running.
     explorer_stand_in: Option<PathBuf>,
     /// The explorer.exe (or stand-in) this process started. Kept so that a second `start_explorer` does not start another
@@ -42,7 +92,18 @@ pub struct RealProcesses {
 
 impl RealProcesses {
     pub fn new(explorer_stand_in: Option<PathBuf>) -> RealProcesses {
-        RealProcesses { child: None, ready: None, ready_seen: false, explorer_stand_in, explorer_child: None, explorer_starts: 0, adopted: None, no_window: false }
+        RealProcesses {
+            child: None,
+            ready: None,
+            ready_seen: false,
+            heartbeat: None,
+            heartbeat_monitor: HeartbeatMonitor::new(Instant::now(), SystemTime::now()),
+            explorer_stand_in,
+            explorer_child: None,
+            explorer_starts: 0,
+            adopted: None,
+            no_window: false,
+        }
     }
 
     /// How many times `start_explorer` really started a program (for tests).
@@ -58,6 +119,12 @@ impl RealProcesses {
 
     fn close_ready(&mut self) {
         if let Some(h) = self.ready.take() {
+            // SAFETY: created in `spawn_host`, closed once.
+            unsafe {
+                let _ = CloseHandle(HANDLE(h as *mut _));
+            }
+        }
+        if let Some(h) = self.heartbeat.take() {
             // SAFETY: created in `spawn_host`, closed once.
             unsafe {
                 let _ = CloseHandle(HANDLE(h as *mut _));
@@ -328,12 +395,23 @@ impl Processes for RealProcesses {
     fn spawn_host(&mut self, launch: &HostLaunch) -> Result<u32, String> {
         self.close_ready();
         self.ready_seen = false;
+        self.heartbeat_monitor = HeartbeatMonitor::new(Instant::now(), SystemTime::now());
         let name = wide(&launch.ready_event);
         // SAFETY: `name` is NUL-terminated. Manual reset, not signalled; the host opens it by name from the environment.
         let ev = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }.map_err(|e| format!("the ready event: {e}"))?;
         self.ready = Some(ev.0 as isize);
+        let hb_name = format!("{}-hb", launch.ready_event);
+        let hb_w = wide(&hb_name);
+        if let Ok(hb) = unsafe { CreateEventW(None, true, false, PCWSTR(hb_w.as_ptr())) } {
+            self.heartbeat = Some(hb.0 as isize);
+        }
         let mut cmd = Command::new(&launch.exe);
-        cmd.args(&launch.args).env("RUSTYFILES_SHELL_READY_EVENT", &launch.ready_event).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(&launch.args)
+            .env("RUSTYFILES_SHELL_READY_EVENT", &launch.ready_event)
+            .env(HEARTBEAT_ENV, &hb_name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         if self.no_window {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
@@ -414,6 +492,22 @@ impl Processes for RealProcesses {
 
     fn host_hung(&mut self) -> bool {
         let Some(c) = &self.child else { return false };
+        let beat_signalled = if let Some(h) = self.heartbeat {
+            let handle = HANDLE(h as *mut _);
+            // SAFETY: `handle` is our manual-reset heartbeat event; reset it once observed.
+            let got = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+            if got {
+                unsafe {
+                    let _ = ResetEvent(handle);
+                }
+            }
+            got
+        } else {
+            false
+        };
+        if self.heartbeat_monitor.observe(beat_signalled, Instant::now(), SystemTime::now()) {
+            return true;
+        }
         let mut s = HungSearch { pid: c.id(), hung: false };
         // SAFETY: `s` outlives the call; the callback only reads and writes it.
         unsafe {
@@ -442,12 +536,21 @@ impl Processes for RealProcesses {
         self.explorer_stand_in.is_none() && explorer_owns_shell_window()
     }
 
-    /// The host binary is a file that starts like a program. It is not run: the host has no `--check` yet, and
-    /// asking an unknown program to start "to see if it works" could open a window.
+    /// The host binary is a readable PE executable (`MZ` DOS header and `PE\0\0` NT header). It is not run: asking an
+    /// unknown program to start "to see if it works" could open a window.
     fn host_self_test(&mut self, launch: &HostLaunch) -> bool {
-        use std::io::Read;
-        let mut magic = [0u8; 2];
-        std::fs::File::open(&launch.exe).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"MZ"
+        use std::io::{Read, Seek, SeekFrom};
+        let Ok(mut f) = std::fs::File::open(&launch.exe) else { return false };
+        let mut dos = [0u8; 64];
+        if f.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
+            return false;
+        }
+        let pe_off = u32::from_le_bytes([dos[60], dos[61], dos[62], dos[63]]) as u64;
+        if f.seek(SeekFrom::Start(pe_off)).is_err() {
+            return false;
+        }
+        let mut sig = [0u8; 4];
+        f.read_exact(&mut sig).is_ok() && &sig == b"PE\0\0"
     }
 
     fn start_explorer(&mut self) -> Result<(), String> {
@@ -514,5 +617,35 @@ mod startup_mark_tests {
         unsafe { windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut session) }.unwrap();
         let out = std::process::Command::new("reg").args(["query", &format!(r"HKCU\{}", super::startup_marker_path(session))]).output().unwrap();
         assert!(out.status.success());
+    }
+
+    #[test]
+    fn heartbeat_monitor_detects_hang_tolerates_load_and_wake_and_ignores_legacy_hosts() {
+        use std::time::{Duration, Instant, SystemTime};
+        let t0 = Instant::now();
+        let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut mon = super::HeartbeatMonitor::new(t0, w0);
+
+        // Legacy host that never sends a heartbeat: stays false across ticks.
+        assert!(!mon.observe(false, t0 + Duration::from_secs(10), w0 + Duration::from_secs(10)));
+        assert!(!mon.observe(false, t0 + Duration::from_secs(20), w0 + Duration::from_secs(20)));
+        assert!(!mon.observe(false, t0 + Duration::from_secs(30), w0 + Duration::from_secs(30)));
+
+        // First beat activates heartbeat liveness tracking.
+        assert!(!mon.observe(true, t0 + Duration::from_secs(40), w0 + Duration::from_secs(40)));
+        // Transient load: 2 missed ticks are tolerated, a beat resets the counter.
+        assert!(!mon.observe(false, t0 + Duration::from_secs(50), w0 + Duration::from_secs(50)));
+        assert!(!mon.observe(false, t0 + Duration::from_secs(60), w0 + Duration::from_secs(60)));
+        assert!(!mon.observe(true, t0 + Duration::from_secs(70), w0 + Duration::from_secs(70)));
+
+        // System sleep/wake: wall clock jumps 120s ahead of monotonic clock -> resets grace, not hung.
+        assert!(!mon.observe(false, t0 + Duration::from_secs(80), w0 + Duration::from_secs(80)));
+        assert!(!mon.observe(false, t0 + Duration::from_secs(90), w0 + Duration::from_secs(90)));
+        assert!(!mon.observe(false, t0 + Duration::from_secs(100), w0 + Duration::from_secs(220)));
+
+        // Genuine UI hang: 3 consecutive normal-interval missed ticks trigger hung detection.
+        assert!(!mon.observe(false, t0 + Duration::from_secs(110), w0 + Duration::from_secs(230)));
+        assert!(!mon.observe(false, t0 + Duration::from_secs(120), w0 + Duration::from_secs(240)));
+        assert!(mon.observe(false, t0 + Duration::from_secs(130), w0 + Duration::from_secs(250)));
     }
 }

@@ -3166,6 +3166,20 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         Ok(false) => {}
         Err(e) => log::warn!("shell: the guard could not be told the desktop is ready: {e}"),
     });
+    // Periodic UI-thread liveness heartbeat for `rf-shellguard` (beyond `IsHungAppWindow`: detects UI-loop stalls even with no visible window).
+    if std::env::var_os(rf_win::shellhost::ready::HEARTBEAT_VAR).is_some() {
+        let _ = rf_win::shellhost::ready::heartbeat_if_asked();
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let ok = cx.update(|_| rf_win::shellhost::ready::heartbeat_if_asked().is_ok());
+                if !ok {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     // the other monitors' docks (nothing at all with the switch off and no secondary dock: no list of monitors is even read)
     sync_docks(cx);
 

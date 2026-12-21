@@ -19,8 +19,17 @@ pub trait Registry {
     fn read_shell_value(&mut self) -> Result<Option<String>, String>;
     /// The machine policy `WindowsLogon/OverrideShellProgram` (Some(1) beats the user's value).
     fn read_override_policy(&mut self) -> Result<Option<u32>, String>;
-    /// `Ok(true)` when it was there and is gone, `Ok(false)` when it was not there.
+    /// `Ok(true)` when it was ours and is gone/restored, `Ok(false)` when it was not there or belonged to another shell.
     fn delete_shell_value(&mut self) -> Result<bool, String>;
+    /// Whether `value` (as read from `Winlogon\Shell`) belongs to rustyfiles-shellguard.
+    fn is_our_shell(&self, value: &str) -> bool {
+        !value.trim().is_empty()
+    }
+    /// Undoes rustyfiles-owned folder/Win+E associations and Open/Save COM registrations during emergency fallback
+    /// (leaving any foreign or newer user entries untouched). `Ok(true)` when anything was restored/removed.
+    fn restore_integrations(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// How to start the shell host.

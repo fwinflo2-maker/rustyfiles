@@ -91,6 +91,12 @@ impl Reason {
     pub fn deletes_value(self) -> bool {
         !matches!(self, Reason::SafeMode | Reason::UserSkip)
     }
+
+    /// Emergency fallbacks also undo rustyfiles' folder/Win+E and Open/Save dialog registrations so returning to
+    /// Explorer after a crash loop, failed self-test, escape chord, or `--panic` cannot leave broken associations.
+    pub fn restores_integrations(self) -> bool {
+        matches!(self, Reason::Panic | Reason::SelfTestFailed | Reason::Escape | Reason::CrashLoop)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

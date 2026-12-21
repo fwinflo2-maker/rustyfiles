@@ -58,8 +58,28 @@ fn main() -> ExitCode {
     if args.mode == Mode::Check {
         let dir = paths::state_dir(args.state_dir.as_deref(), &|k| std::env::var_os(k));
         let state = ShellStateFile::peek(&statefile::path_in(&dir));
+        // Verify kernel ready-event creation works in this session (preflight ready-signal check).
+        let probe: Vec<u16> = format!("Local\\rustyfiles-shellguard-check-{}", std::process::id()).encode_utf16().chain(std::iter::once(0)).collect();
+        let ready_ok = unsafe {
+            match windows::Win32::System::Threading::CreateEventW(None, true, false, windows::core::PCWSTR(probe.as_ptr())) {
+                Ok(h) => {
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                    true
+                }
+                Err(_) => false,
+            }
+        };
+        if !ready_ok {
+            let _ = writeln!(console::out(), "rustyfiles-shellguard {} failed: cannot create session ready event", env!("CARGO_PKG_VERSION"));
+            return ExitCode::from(1);
+        }
         let _ = writeln!(console::out(), "rustyfiles-shellguard {} ok (state file: {:?})", env!("CARGO_PKG_VERSION"), state.status);
         return ExitCode::SUCCESS;
+    }
+
+    if args.mode == Mode::Recover {
+        let dir = paths::state_dir(args.state_dir.as_deref(), &|k| std::env::var_os(k));
+        return run_recover(&dir);
     }
 
     if args.dry_run {
@@ -82,6 +102,58 @@ fn main() -> ExitCode {
     };
     log.line(&format!("exit {code}"));
     ExitCode::from(code.clamp(0, 255) as u8)
+}
+
+fn run_recover(dir: &std::path::Path) -> ExitCode {
+    let mut out = console::out();
+    let mut all_ok = true;
+    let mut reg = RealRegistry;
+    match reg.delete_shell_value() {
+        Ok(true) => {
+            let _ = writeln!(out, "shell: restored/removed rustyfiles Winlogon Shell value");
+        }
+        Ok(false) => {
+            let _ = writeln!(out, "shell: no rustyfiles Winlogon Shell value present (left untouched)");
+        }
+        Err(e) => {
+            all_ok = false;
+            let _ = writeln!(out, "shell: FAILED ({e})");
+        }
+    }
+    match reg.restore_integrations() {
+        Ok(true) => {
+            let _ = writeln!(out, "integrations: restored rustyfiles folder, Win+E, and Open/Save dialog registrations");
+        }
+        Ok(false) => {
+            let _ = writeln!(out, "integrations: no rustyfiles folder or dialog registrations needed restoring");
+        }
+        Err(e) => {
+            all_ok = false;
+            let _ = writeln!(out, "integrations: FAILED ({e})");
+        }
+    }
+    let state = ShellStateFile::load(&statefile::path_in(dir));
+    let mut workarea = RealWorkAreas;
+    match workarea.restore(&state.original_work_areas()) {
+        Ok(()) => {
+            let _ = writeln!(out, "workareas: ok");
+        }
+        Err(e) => {
+            all_ok = false;
+            let _ = writeln!(out, "workareas: FAILED ({e})");
+        }
+    }
+    let mut taskbar = RealTaskbar;
+    match taskbar.show_windows_taskbar() {
+        Ok(_) => {
+            let _ = writeln!(out, "taskbar: ok");
+        }
+        Err(e) => {
+            all_ok = false;
+            let _ = writeln!(out, "taskbar: FAILED ({e})");
+        }
+    }
+    if all_ok { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 fn run_beside(args: &cli::Args, dir: &std::path::Path, pid: u32, log: &mut dyn FnMut(&str)) -> i32 {
