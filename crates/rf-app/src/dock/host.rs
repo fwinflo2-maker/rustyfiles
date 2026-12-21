@@ -413,6 +413,8 @@ pub struct Host {
     /// Looks for a full-screen program on the secondary monitors; there only while one exists.
     secondary_watch: Option<Task<()>>,
     /// Auto-hide: watches the pointer at the screen's bottom edge; there only while the setting is on.
+    native_watch: Option<Task<()>>,
+    native_start: Option<Rect>,
     autohide_watch: Option<Task<()>>,
     /// The primary monitor as the last layout saw it: a layout event that comes from another monitor's change does not move the home
     /// dock, and a panel open on the home dock stays where it is for it.
@@ -1927,7 +1929,63 @@ const PEEK_FOR: Duration = Duration::from_millis(1500);
 /// Auto-hide: how long the pointer may be away from the dock before it goes down, unless the setting says otherwise
 /// (`Settings::dock_autohide_delay`).
 const AUTOHIDE_AFTER: Duration = Duration::from_millis(900);
-/// Auto-hide: how often the pointer is looked at (only while the setting is on).
+
+// The native menu takes focus only after its opening animation has started.
+// Prepare the destination while it is hidden. Keep the shell queries off GPUI.
+fn sync_native_start(cx: &mut App) {
+    use rf_win::dock::native_menu::{Target, Watch};
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let s = cx.global::<Settings>();
+    let want = !s.dock_own_start && s.shell_hide_taskbar && host.prefs.position == DockEdge::Bottom;
+    if host.native_watch.is_some() == want { return; }
+    if !want {
+        if let Some(h) = host_mut(cx) {
+            h.native_watch = None;
+            h.native_start = None;
+        }
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        let mut watch = Watch::default();
+        loop {
+            cx.background_executor().timer(AUTOHIDE_EVERY).await;
+            let target = cx.update(|cx| {
+                let host = cx.try_global::<Host>()?;
+                if !crate::shell::taskbar_hide::in_force(cx) { return None; }
+                let (x, y) = cursor_px()?;
+                host.docks.iter().find_map(|d| {
+                    let screen = host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect);
+                    if !screen.contains(x, y) { return None; }
+                    let (scale, size) = host.scale_size_of(d)?;
+                    let unit = rf_win::dock::size::unit(scale, size);
+                    let side = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
+                    Some(Target { screen, band: band_thickness_for(unit, side, false, super::thin::band_is_thin(cx)) })
+                })
+            });
+            if !watch.needs_update(target) { continue; }
+            let (next, open) = cx.background_executor().spawn(async move {
+                let open = watch.update(target);
+                (watch, open)
+            }).await;
+            watch = next;
+            cx.update(|cx| {
+                let Some(h) = host_mut(cx) else { return };
+                if h.native_start == open { return; }
+                h.native_start = open;
+                let Some(screen) = open else { return };
+                let Some(d) = h.docks.iter_mut().find(|d| d.monitor.rect == screen) else { return };
+                let id = d.id;
+                d.fullscreen = false;
+                d.peek_until = Some(Instant::now() + PEEK_FOR);
+                crate::shell::taskbar_hide::check_after_start(cx);
+                apply_visibility(id, cx);
+                look_at_peek_end(id, cx);
+            });
+        }
+    });
+    if let Some(h) = host_mut(cx) { h.native_watch = Some(task); }
+}
+
 const AUTOHIDE_EVERY: Duration = Duration::from_millis(80);
 
 /// Auto-hide (Settings > Dock, issue 112): the watch runs only while the setting is on. Turned on, the docks stay up until the pointer
@@ -2268,7 +2326,7 @@ fn autohide_step(cx: &mut App) -> bool {
         let (at_edge, near, kept) = (
             in_x && in_y && y >= r.bottom - 2,
             in_x && in_y && y >= r.bottom - band - 16,
-            busy && id == active,
+            (busy && id == active) || h.native_start == Some(r),
         );
         // Only the pointer is made to wait: the Start panel opened by the Windows key (`kept`) still brings the dock up at once.
         d.edge_since = if at_edge { Some(d.edge_since.unwrap_or(now)) } else { None };
@@ -2434,6 +2492,7 @@ fn look_at_peek_end(id: MonId, cx: &mut App) {
 /// The moment of [`peek_over_fullscreen`] is over: when a full-screen program is in front on that monitor after all (the panel was
 /// closed again at once, or never took the keyboard), the dock goes down again.
 fn end_peek(id: MonId, cx: &mut App) {
+    let native = cx.try_global::<Host>().is_some_and(|h| h.dock(id).is_some_and(|d| h.native_start == Some(d.monitor.rect)));
     let now = Instant::now();
     let Some(host) = host_mut(cx) else { return };
     let Some(d) = host.dock_mut(id) else { return };
@@ -2446,7 +2505,7 @@ fn end_peek(id: MonId, cx: &mut App) {
     // went down 1.5 s after the tap and took the open Start panel with it ("in a game I press Start, it opens, then closes by itself").
     // (not a window of ours that covers the screen itself: a full-screen DirectLook hides the dock as any program does)
     let rect = d.monitor.rect;
-    if rf_win::dock::fullscreen::foreground().is_some_and(|f| f.own && !f.rect.covers(&rect)) {
+    if native || rf_win::dock::fullscreen::foreground().is_some_and(|f| f.own && !f.rect.covers(&rect)) {
         d.peek_until = Some(now + PEEK_FOR);
         look_at_peek_end(id, cx);
         return;
@@ -2631,6 +2690,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if (ch.reserve || ch.autohide) && !ch.size {
         apply_reserve(cx);
     }
+    sync_native_start(cx);
     if ch.autohide {
         sync_autohide(cx);
     }
@@ -3010,6 +3070,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         started: Instant::now(),
         live: SizeLive::new(prefs.size.permille()),
         secondary_watch: None,
+        native_watch: None,
+        native_start: None,
         autohide_watch: None,
         last_primary: rf_win::dock::primary_monitor(),
         hide_in_force: false,
@@ -3047,6 +3109,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     apply_reserve(cx);
     // auto-hide's watch (nothing runs while the setting is off)
     sync_autohide(cx);
+    sync_native_start(cx);
     // the screen's bottom corners: Start and Show desktop
     super::corners::start(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)

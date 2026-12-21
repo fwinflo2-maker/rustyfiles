@@ -94,6 +94,13 @@ pub fn in_force(cx: &App) -> bool {
     cx.try_global::<Hiding>().is_some_and(|h| h.hider.in_force())
 }
 
+/// Explorer may reveal its taskbar when native Start opens over a game.
+pub(crate) fn check_after_start(cx: &App) {
+    if let Some(h) = cx.try_global::<Hiding>() && h.hider.in_force() {
+        h.hider.check_now();
+    }
+}
+
 struct Hiding {
     hider: TaskbarHider,
     /// `shell_taskbar_fully_hidden` as it was last applied.

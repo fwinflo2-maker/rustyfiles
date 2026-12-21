@@ -401,6 +401,13 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
 /// that are not pinned in the order of `groups` (the order the windows first appeared in), then a separator, then the Recycle Bin
 /// and the Downloads folder. A group is taken by the first pin that matches it and by no other.
 pub fn merge(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize) -> Vec<DockItem> {
+    // Start and Search briefly appear as ordinary tasks while the native menu opens.
+    let mut groups = groups;
+    groups.retain_mut(|(_, tasks)| {
+        tasks.retain(|task| !task.exe.as_ref().and_then(|p| p.file_name()).is_some_and(|n|
+            n.eq_ignore_ascii_case("SearchHost.exe") || n.eq_ignore_ascii_case("StartMenuExperienceHost.exe")));
+        !tasks.is_empty()
+    });
     let mut items = merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached, &apps_folder_knows);
     use_start_menu_icons(&mut items, super::linkicon::start_menu_icon);
     items
@@ -674,6 +681,14 @@ mod tests {
 
     fn task(hwnd: isize, exe: &str, id: Option<&str>) -> Task {
         Task { hwnd, title: format!("w{hwnd}"), pid: hwnd as u32, exe: Some(PathBuf::from(exe)), app_id: id.map(String::from), minimized: false, relaunch: None }
+    }
+
+    #[test]
+    fn start_and_search_are_not_running_apps() {
+        for exe in ["SearchHost.exe", "STARTMENUEXPERIENCEHOST.EXE"] {
+            let group = ("shell".to_string(), vec![task(1, exe, None)]);
+            assert!(!merge(&[], vec![group], 1).iter().any(|i| matches!(i, DockItem::App(_))));
+        }
     }
 
     #[test]

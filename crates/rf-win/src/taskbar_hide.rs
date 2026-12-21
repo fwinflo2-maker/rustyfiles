@@ -399,6 +399,7 @@ pub fn install_panic_restore() {
 
 enum Cmd {
     Wanted(bool),
+    CheckNow,
     /// The dock's band changed (`None`: it reserves none).
     Band(Option<i32>, DockEdge),
     /// The docks on the other monitors changed their bands (monitor device name, thickness in device px).
@@ -543,6 +544,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             ctx.wanted = on && !ctx.dead;
                             ctx.guarded(|c, w| c.set_wanted(w, on));
                             sync_timer(hwnd, ctx);
+                        }
+                        Cmd::CheckNow => {
+                            if ctx.wanted {
+                                ctx.guarded(|c, w| c.tick(w));
+                                sync_timer(hwnd, ctx);
+                            }
                         }
                         Cmd::Band(band, edge) => {
                             ctx.guarded(|c, w| c.set_band_on(w, band, edge));
@@ -747,6 +754,11 @@ impl TaskbarHider {
     /// The setting. `true` starts the guard, waits for its confirmation and hides; `false` shows the taskbar again.
     pub fn set_wanted(&self, on: bool) {
         self.post(Cmd::Wanted(on));
+    }
+
+    /// Run the usual guarded reconciliation before the next timer tick.
+    pub fn check_now(&self) {
+        self.post(Cmd::CheckNow);
     }
 
     /// The dock's band changed (its size, or `dock_reserve`): `Some(thickness in device px)`, `None` for none. While the hide is in
