@@ -236,6 +236,20 @@ enum SelfTest {
         scroll(sv, ended, dx: 0)
         check(swiped.isEmpty, "a short sideways nudge is not a swipe")
 
+        let package = root.appendingPathComponent("Sample.app")
+        try? fm.createDirectory(at: package.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        fm.createFile(atPath: package.appendingPathComponent("Contents/data.bin").path, contents: Data(count: 3_000_000))
+        PropertiesWindow.show([package])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            let window = NSApp.windows.first { $0.windowController is PropertiesWindow && $0.title.contains("Sample") }
+            func texts(_ v: NSView) -> [String] { ((v as? NSTextField).map { [$0.stringValue] } ?? []) + v.subviews.flatMap(texts) }
+            let shown = window?.contentView.map(texts) ?? []
+            func shows(_ size: UInt64) -> Bool { shown.contains { $0.hasPrefix(formatSize(bytes: size) + " (") } }
+            check(shows(folderSize(path: package.path)) && shows(folderSizeWith(path: package.path, onDisk: true)) && !shows(0),
+                  "Properties gives an app the same size and size on disk as the list, not 0 (\(shown))")
+            window?.close()
+        }
+
         // 0c. a full folder keeps room under its last row whose right click opens the
         // folder's own menu (Open in Terminal…): the inset below the document
         let room = SwipeScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
@@ -336,6 +350,7 @@ enum SelfTest {
                 let note = b.appendingPathComponent("folder/inner/note.txt")
                 Transfer(.move, [note], into: b).start(window: nil) { made in
                     check(fm.fileExists(atPath: b.appendingPathComponent("note.txt").path) && !fm.fileExists(atPath: note.path), "move puts it in its new place")
+                    check(StatusCenter.shared.cards.first?.amounts.total == String(localized: "1 item"), "a move on one disk counts items, not bytes")
                     um.undo()
                     check(fm.fileExists(atPath: note.path) && !fm.fileExists(atPath: b.appendingPathComponent("note.txt").path), "undo move puts it back")
                     // 6. Trash and back
@@ -355,6 +370,56 @@ enum SelfTest {
                     check(pb.count == 1 && TrashBin.origin(of: pb[0].from) == b.appendingPathComponent("big.bin"), "Trash remembers the origin")
                     if let t = pb.first { _ = try? TrashBin.putBack([(trashed: t.from, origin: t.to)]) }
                     check(fm.fileExists(atPath: b.appendingPathComponent("big.bin").path), "Put Back returns it")
+                    // 8b. an undo does what it can and says what it left: an item that is gone, and one whose old name is taken
+                    func at(_ path: String) -> URL { root.appendingPathComponent("undo/" + path) }
+                    func put(_ path: String, _ text: String) {
+                        try? fm.createDirectory(at: at(path).deletingLastPathComponent(), withIntermediateDirectories: true)
+                        fm.createFile(atPath: at(path).path, contents: Data(text.utf8))
+                    }
+                    func read(_ path: String) -> String? { try? String(contentsOf: at(path), encoding: .utf8) }
+                    func moves(_ steps: [(String, String)]) -> FileOp { .moves(steps.map { (from: at($0.0), to: at($0.1)) }) }
+                    for (path, text) in [("now/taken", "old"), ("now/free", "old"), ("was/taken", "new")] { put(path, text) }
+                    let back = moves([("now/gone", "was/gone"), ("now/taken", "was/taken"), ("now/free", "was/free")])
+                    let (inverse, missed) = FileOp.group([back, .trash([at("now")])]).perform()
+                    check(missed.map(\.url.lastPathComponent) == ["gone", "taken"] && read("was/free") == "old",
+                          "an undo puts back the items it can and names the others (\(missed.map(\.why)))")
+                    check(read("was/taken") == "new" && read("now/taken") == "old",
+                          "an undo overwrites nothing, and the folder of an item it left stays")
+                    _ = inverse.perform()
+                    check(read("now/free") == "old", "a redo moves the items the undo moved")
+                    // 8c. a bulk rename of 1 to 2, 2 to 3 and 3 to 4, with one of them locked: no temporary name stays or is told
+                    let steps = renamePlan(pairs: [("1", "2"), ("2", "3"), ("3", "4")].map { RenameStep(from: $0.0, to: $0.1) })
+                    let rename = moves(steps.map { ("chain/" + $0.from, "chain/" + $0.to) })
+                    for (n, files, left) in [("1", ["1=1", "3=2", "4=3"], ["1"]), ("2", ["1=1", "2=2", "3=3"], ["2", "1"])] {
+                        try? fm.removeItem(at: at("chain"))
+                        for n in ["1", "2", "3"] { put("chain/" + n, n) }
+                        try? fm.setAttributes([.immutable: true], ofItemAtPath: at("chain/" + n).path)
+                        let told = rename.perform().missed
+                        try? fm.setAttributes([.immutable: false], ofItemAtPath: at("chain/" + n).path)
+                        let names = (try? fm.contentsOfDirectory(atPath: at("chain").path).sorted()) ?? []
+                        let found = names.map { $0 + "=" + (read("chain/" + $0) ?? "") }
+                        check(found == files && told.map(\.url.lastPathComponent) == left && !told.contains { $0.why.contains(".tmp") },
+                              "a bulk rename with “\(n)” locked (\(found), \(told.map(\.why)))")
+                    }
+                    // 8d. New Folder with Selection, undone, and another folder has its name when it is redone
+                    put("picked/item", "i")
+                    let again = FileOp.group([moves([("picked/item", "item")]), .trash([at("picked")])]).perform().inverse
+                    put("picked/other", "o")
+                    check(again.perform().missed.count == 1 && read("item") == "i",
+                          "a redo puts nothing into another folder that has the name")
+                    try? fm.removeItem(at: at("picked"))
+                    check(again.perform().missed.isEmpty && read("picked/item") == "i", "a redo puts the items back once the name is free")
+                    // 8e. two items of one name moved with Replace: a was replaced by b, and is in the Trash (bin)
+                    for (path, text) in [("there/x", "b"), ("b/x", "new"), ("bin/a", "a"), ("bin/old", "old")] { put(path, text) }
+                    let replaced = [("there/x", "b/x"), ("bin/a", "there/x"), ("there/x", "a/x"), ("bin/old", "there/x")]
+                    _ = FileOp.group(replaced.map { moves([$0]) }).perform()
+                    check(read("there/x") == "b", "an undo puts no item in the place of another one of its name")
+                    _ = FileOp.group([moves([("bin/a", "there/x")]), .trash([at("there/x")]), moves([("bin/old", "there/x")])]).perform()
+                    check(read("there/x") == "b", "an undo sends no item to the Trash in place of one it could not put back")
+                    // 8f. New Folder with Selection, redone and undone, and an item in the folder can't go back
+                    for (path, text) in [("into/item", "mine"), ("home/item", "new")] { put(path, text) }
+                    _ = FileOp.group([moves([("into/item", "home/item")]), moves([("into", "bin/into")])]).perform()
+                    check(read("into/item") == "mine", "an undo sends no folder to the Trash with an item that could not go back")
                     // 9. the organizer: pictures into Pictures/, then ⌘Z brings them back
                     let inbox = root.appendingPathComponent("inbox")
                     try? fm.createDirectory(at: inbox, withIntermediateDirectories: true)
@@ -364,9 +429,24 @@ enum SelfTest {
                     let plan = Organizer.plan(Organizer.json([rule]), only: nil)
                     check(plan?.steps.count == 2, "organizer plans the two pictures (\(plan?.steps.count ?? -1))")
                     if let plan { Organizer.execute(plan, quiet: true) }
+                    // 9b. what can't go to the Trash is said, and only what went there can be undone
+                    let shut = root.appendingPathComponent("read-only"), loose = root.appendingPathComponent("loose.txt")
+                    let keep = shut.appendingPathComponent("keep.txt")
+                    try? fm.createDirectory(at: shut, withIntermediateDirectories: true)
+                    for u in [keep, loose] { fm.createFile(atPath: u.path, contents: Data("x".utf8)) }
+                    try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: shut.path)
+                    let r = FileOps.trashKeepingNoTrash([loose, keep])
+                    check(r.moved.map(\.to) == [loose], "what went to the Trash before an error can still be undone")
+                    let trashList = FileListController()
+                    var said = ""
+                    trashList.onError = { said = $0 }
+                    trashList.trash([keep])
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                         check(fm.fileExists(atPath: inbox.appendingPathComponent("Pictures/one.jpg").path), "organizer moved the pictures")
                         check(fm.fileExists(atPath: inbox.appendingPathComponent("note.txt").path), "organizer left the text file")
+                        check(said.contains("keep.txt"), "a file that can't go to the Trash is said (\(said))")
+                        check(um.undoMenuItemTitle.contains(String(localized: "Organize")), "a failed Move to Trash leaves nothing to undo")
+                        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path)
                         um.undo()
                         check(fm.fileExists(atPath: inbox.appendingPathComponent("one.jpg").path), "undo puts the pictures back")
                         // 10. a paused copy writes nothing until it is resumed (issue 322)
@@ -374,6 +454,11 @@ enum SelfTest {
                         try? fm.createDirectory(at: c, withIntermediateDirectories: true)
                         let paused = Transfer(.copy, [a.appendingPathComponent("big.bin")], into: c)
                         paused.paused = true
+                        // the folder's one file (5 bytes) is cloned, the next item can't be read
+                        let shut = root.appendingPathComponent("shut.txt")
+                        fm.createFile(atPath: shut.path, contents: Data("shut".utf8), attributes: [.posixPermissions: 0])
+                        Transfer(.copy, [a.appendingPathComponent("folder"), shut], into: c).start(window: nil) { _ in }
+                        let failed = StatusCenter.shared.cards.first
                         paused.start(window: nil) { made in
                             check(made.count == 1 && fm.fileExists(atPath: c.appendingPathComponent("big.bin").path), "a resumed copy finishes")
                             // 11. dragged out of an archive: to another app (a promise) and within the app
@@ -395,22 +480,42 @@ enum SelfTest {
                             ArchivePromises.shared.filePromiseProvider(promise, writePromiseTo: out.appendingPathComponent("note.txt")) { promiseError = $0 }
                             check(promiseError == nil && (try? String(contentsOf: out.appendingPathComponent("note.txt"), encoding: .utf8)) == "hello",
                                   "a member dragged to another app is written there")
+                            lockedArchive(root)
                             ArchiveDrag.current = .init(archive: arc, inner: ["inner"])
                             ArchiveDrag.drop(into: d, window: nil)
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { finish(root) } } } } } } } } } }
+                                unreadable(root) { stopped(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { searchText(root) { finish(root) } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                             check(!fm.fileExists(atPath: c.appendingPathComponent("big.bin").path), "a paused copy writes nothing")
+                            check(failed?.done == 5, "a cloned file counts as arrived")
                             paused.paused = false
                         }
                     }
                 }
             }
         }
+    }
+
+    /// A ZIP lists without its password: a member needs it (here one given before, so that no question is shown).
+    private static func lockedArchive(_ root: URL) {
+        let zip = root.appendingPathComponent("locked.zip"), out = root.appendingPathComponent("unlocked.txt")
+        let file = root.appendingPathComponent("secret.txt")
+        try? Data("secret".utf8).write(to: file)
+        _ = try? compressArchive(sources: [file.path], dest: zip.path, format: .zip, level: 5, password: "test", volumeSize: nil, dictSize: nil)
+        guard let arc = try? Archive.open(path: zip.path, password: nil) else { return check(false, "a locked zip lists without its password") }
+        var quiet: Error?
+        do { _ = try ArchiveStore.unlocked(arc, asks: false) { try $0.extractAll(dest: root.path) } } catch { quiet = error }
+        check((quiet as? CocoaError)?.code == .userCancelled, "the preview of a locked member ends without a question")
+        ArchiveStore.setPassword("test", for: zip)
+        let promise = ArchiveDrag.provider(arc, inner: "secret.txt", isDir: false)
+        ArchivePromises.shared.filePromiseProvider(promise, writePromiseTo: out) { _ in }
+        check((try? String(contentsOf: out, encoding: .utf8)) == "secret", "a member of a locked zip is written with the password given for it")
+        let n = try? ArchiveStore.unlocked(zip) { try $0.extractAll(dest: root.appendingPathComponent("locked-all").path) }
+        check(n == 1, "a locked zip is extracted with the password given for it")
     }
 
     /// Runs hdiutil (a test disk image: another volume, so moves copy and then delete).
@@ -427,7 +532,7 @@ enum SelfTest {
 
     /// 12. what can't be copied stops the copy, and a move to another disk keeps its source
     /// (issue 712): a folder holding a file nobody may read, copied, then moved onto an exFAT
-    /// disk image; readable again, the move goes through.
+    /// disk image; readable again, the move goes through. Undo takes back what was done before.
     private static func unreadable(_ root: URL, then done: @escaping () -> Void) {
         let fm = FileManager.default
         let src = root.appendingPathComponent("locked"), to = root.appendingPathComponent("e")
@@ -437,10 +542,31 @@ enum SelfTest {
         fm.createFile(atPath: src.appendingPathComponent("a.txt").path, contents: Data("a".utf8))
         fm.createFile(atPath: secret.path, contents: Data("s".utf8), attributes: [.posixPermissions: 0])
         func readable() { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: secret.path) }
+        func names(_ dir: URL) -> [String] {
+            ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+        }
+        let whole = root.appendingPathComponent("whole"), twin = root.appendingPathComponent("twin/whole")
+        for d in [whole, twin] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let um = FileUndo.shared.manager
+        um.removeAllActions()
         var copied = false
-        Transfer(.copy, [src], into: to).start(window: nil) { _ in copied = true }
+        for items in [[whole, twin], [src], [secret]] {
+            Transfer(.copy, items, into: to).start(window: nil) { _ in copied = true }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             check(!copied, "a copy that can't read a file does not finish as done")
+            check(names(to.appendingPathComponent("whole")).isEmpty, "a folder is not copied into another one of its name")
+            // the user gives the name of the incomplete copy to another folder
+            let theirs = to.appendingPathComponent("locked")
+            try? fm.removeItem(at: theirs)
+            try? fm.createDirectory(at: theirs, withIntermediateDirectories: true)
+            for _ in 1...2 { um.undo() }
+            check(names(to) == ["locked"], "undo takes back what a failed copy made, and nothing else")
+            check(!um.canUndo, "a copy that made nothing leaves nothing to undo")
+            // (out of the Trash again)
+            for _ in 1...2 { um.redo() }
+            check(names(to) == ["locked", "whole"], "redo brings back what a failed copy made")
+            um.removeAllActions()
             let image = root.appendingPathComponent("disk.dmg"), volume = root.appendingPathComponent("volume")
             guard hdiutil(["create", "-size", "8m", "-fs", "ExFAT", "-volname", "RFTEST", image.path]),
                   hdiutil(["attach", "-nobrowse", "-mountpoint", volume.path, image.path]) else {
@@ -449,9 +575,12 @@ enum SelfTest {
                 return done()
             }
             var moved = false
-            Transfer(.move, [src], into: volume).start(window: nil) { _ in moved = true }
+            Transfer(.move, [whole, src], into: volume).start(window: nil) { _ in moved = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(!moved && fm.fileExists(atPath: secret.path), "a move to another disk that can't copy a file keeps its source")
+                check(names(volume) == ["locked", "whole"], "a move to another disk that fails keeps what it moved")
+                um.undo()
+                check(names(volume).isEmpty && fm.fileExists(atPath: whole.path), "undo takes back a move that failed")
                 readable()
                 try? fm.removeItem(at: volume.appendingPathComponent("locked"))
                 var made: [URL] = []
@@ -463,6 +592,49 @@ enum SelfTest {
                     _ = hdiutil(["detach", volume.path])
                     done()
                 }
+            }
+        }
+    }
+
+    /// 12b. Stop deletes only what the copy wrote. While four copies of a folder run, another folder takes the name of
+    /// the first, and a file is put into the second. The fourth goes on, and finds another file where its next one goes.
+    private static func stopped(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("stop"), src = dir.appendingPathComponent("Photos"), files = ["1.bin", "2.bin"]
+        let to = ["taken", "shared", "plain", "next"].map { dir.appendingPathComponent($0 + "/Photos") }
+        let theirs = dir.appendingPathComponent("theirs/Photos"), twice = dir.appendingPathComponent("twice")
+        for d in [src, theirs, twice] + to.map({ $0.deletingLastPathComponent() }) {
+            try? fm.createDirectory(at: d, withIntermediateDirectories: true)
+        }
+        for n in files {
+            try? Data(repeating: 7, count: 12_000_000).write(to: src.appendingPathComponent(n))
+            fm.createFile(atPath: theirs.appendingPathComponent(n).path, contents: Data("m".utf8))
+        }
+        func text(_ u: URL) -> String? { try? String(contentsOf: u, encoding: .utf8) }
+        // (with a speed limit the bytes are written, not cloned: each file takes a second and a half)
+        let limit = AppSettings.copyLimit
+        AppSettings.copyLimit = 8
+        let copies = to.map { Transfer(.copy, [src], into: $0.deletingLastPathComponent()) }
+        for c in copies { c.start(window: nil) { _ in } }
+        AppSettings.copyLimit = limit
+        Transfer(.copy, [theirs, src], into: twice).start(window: nil) { _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            check(to.allSatisfy { fm.fileExists(atPath: $0.path) }, "the copies are part-way")
+            check((try? fm.contentsOfDirectory(atPath: twice.appendingPathComponent("Photos").path).sorted()) == files,
+                  "a folder is not copied into another one of its name")
+            try? fm.moveItem(at: to[0], to: dir.appendingPathComponent("aside"))
+            try? fm.moveItem(at: theirs, to: to[0])
+            let mine = to[1].appendingPathComponent("mine.txt")
+            let next = files.map { to[3].appendingPathComponent($0) }.first { !fm.fileExists(atPath: $0.path) }
+            for u in [mine, next] { if let u { fm.createFile(atPath: u.path, contents: Data("m".utf8)) } }
+            for c in copies.dropLast() { c.cancelled = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                check(files.allSatisfy { text(to[0].appendingPathComponent($0)) == "m" },
+                      "Stop leaves another folder of the name alone")
+                check(fm.fileExists(atPath: mine.path), "Stop deletes nothing when something else is in the new folder")
+                check(!fm.fileExists(atPath: to[2].path), "Stop deletes a half copied folder")
+                check(next.flatMap(text) == "m", "a copy with a speed limit does not overwrite a file that is there by then")
+                done()
             }
         }
     }
@@ -494,9 +666,15 @@ enum SelfTest {
             var back: [URL] = []
             Transfer(.copy, [volume.appendingPathComponent("links")], into: root).start(window: nil) { back = $0 }
             if let was { d.set(was, forKey: "verifyCopies") } else { d.removeObject(forKey: "verifyCopies") }
+            // (more than the image holds: copyfile deletes the file it could not finish)
+            let huge = root.appendingPathComponent("huge.bin")
+            try? Data(repeating: 7, count: 25_000_000).write(to: huge)
+            Transfer(.copy, [huge], into: volume).start(window: nil) { _ in }
+            let full = StatusCenter.shared.cards.first
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 check(back.count == 1 && fm.fileExists(atPath: src.appendingPathComponent("f.txt").path),
                       "a checked copy of a folder holding a link to nothing goes through")
+                check(full?.state != .running && full?.done == 0, "a file that did not fit has not arrived")
                 _ = hdiutil(["detach", volume.path])
                 done()
             }
@@ -831,6 +1009,47 @@ enum SelfTest {
                 if let value { d.set(value, forKey: key) } else { d.removeObject(forKey: key) }
             }
             wheelTest()
+        }
+    }
+
+    /// 22. a search's text in the status bar stays with its tab and its pane, and comes back with them.
+    private static func searchText(_ root: URL, then done: @escaping () -> Void) {
+        let dir = root.appendingPathComponent("search-text")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: dir.appendingPathComponent("findme.txt").path, contents: nil)
+        // the user's own settings are used: put this one back as it was
+        let d = UserDefaults.standard, was = d.object(forKey: "performanceInfo")
+        AppSettings.performanceInfo = true
+        let wc = AppDelegate.shared.openWindow(at: dir)
+        let left = wc.leftList.status, right = wc.rightList.status
+        let finished = String(localized: "Search finished · \(1.formatted()) found")
+        func waitUntil(_ ready: @escaping () -> Bool, then next: @escaping (Bool) -> Void) {
+            let deadline = Date().addingTimeInterval(6)
+            func poll() {
+                if ready() { return next(true) }
+                if Date() >= deadline { return next(false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { poll() } }
+            }
+            poll()
+        }
+        waitUntil({ wc.list.folder != nil && !left.performance.isEmpty }) { listed in
+            wc.openTab(BrowserTab.searchURL(root: dir, query: "findme"), activate: true)
+            waitUntil({ left.performance == finished }) { searched in
+                // the folder in a second pane beside the search
+                wc.toggleDualPane(nil)
+                wc.navigate(to: dir)
+                waitUntil({ wc.rightList.url == dir.standardizedFileURL && wc.rightList.folder != nil }) { split in
+                    wc.selectPreviousTab(nil)
+                    check(listed && left.performance != finished && !left.performance.isEmpty && !left.searching,
+                          "another tab shows its own text in the status bar, not the search's (\(left.performance))")
+                    wc.selectNextTab(nil)
+                    check(searched && split && left.performance == finished && right.performance != finished,
+                          "a search's text comes back with its tab, in its own pane (\(left.performance), \(right.performance))")
+                    if let was { d.set(was, forKey: "performanceInfo") } else { d.removeObject(forKey: "performanceInfo") }
+                    wc.close()
+                    done()
+                }
+            }
         }
     }
 }

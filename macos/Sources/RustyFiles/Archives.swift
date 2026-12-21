@@ -74,6 +74,53 @@ enum ArchiveStore {
         return field.stringValue
     }
 
+    /// Runs `work` with the archive `url`, and again with a password while one is needed: one given before, else the user's.
+    /// Cancel throws `CocoaError(.userCancelled)`, and so does a question that would come up without `asks`.
+    nonisolated static func unlocked<T>(
+        _ url: URL, _ opened: Archive? = nil, asks: Bool = true, _ work: (Archive) throws -> T
+    ) throws -> T {
+        var password: String?, typed = false
+        while true {
+            do {
+                if let opened { return try work(password.map { opened.withPassword(password: $0) } ?? opened) }
+                return try work(Archive.open(path: url.path, password: password))
+            } catch ArchiveError.PasswordNeeded {
+                let tried = password
+                (password, typed) = try onMain { try nextPassword(for: url, after: tried, asks: asks) }
+            } catch {
+                // the old ZIP encryption lets 1 in 256 wrong passwords through, and the file looks damaged: ask again next time
+                if typed, let wrong = password { try onMain { if passwords[url.path] == wrong { passwords[url.path] = nil } } }
+                throw error
+            }
+        }
+    }
+
+    /// The same for an archive that is listed already (a ZIP is listed without its password: its names are not encrypted).
+    nonisolated static func unlocked<T>(_ opened: Archive, asks: Bool = true, _ work: (Archive) throws -> T) throws -> T {
+        try unlocked(URL(fileURLWithPath: opened.path()), opened, asks: asks, work)
+    }
+
+    private static var cancelled: (path: String, at: Date)?
+
+    private static func nextPassword(for url: URL, after tried: String?, asks: Bool) throws -> (String, typed: Bool) {
+        if let known = password(for: url), known != tried { return (known, false) }
+        guard asks else { throw CocoaError(.userCancelled) }
+        // (files dragged to another app are asked for one by one: one Cancel is for all of them)
+        if let c = cancelled, c.path == url.path, Date().timeIntervalSince(c.at) < 1 { throw CocoaError(.userCancelled) }
+        guard let pw = askPassword(for: url, in: nil, wrong: tried != nil) else {
+            cancelled = (url.path, Date())
+            passwords[url.path] = nil
+            throw CocoaError(.userCancelled)
+        }
+        setPassword(pw, for: url)
+        return (pw, true)
+    }
+
+    nonisolated private static func onMain<T: Sendable>(_ ask: @MainActor () throws -> T) throws -> T {
+        if Thread.isMainThread { return try MainActor.assumeIsolated(ask) }
+        return try DispatchQueue.main.sync { try MainActor.assumeIsolated(ask) }
+    }
+
     /// A new, empty folder for files written out of archives (opened, previewed, copied).
     nonisolated static func scratchFolder() -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rustyfiles-archives", isDirectory: true)

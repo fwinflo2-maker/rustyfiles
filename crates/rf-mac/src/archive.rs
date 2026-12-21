@@ -44,7 +44,7 @@ pub struct Archive {
     password: Option<String>,
     /// Every folder inside the archive (by its path, "" for the top) and what is directly in it.
     /// Folders the archive implies without storing them ("a/b/c.txt" alone) are made up here.
-    tree: BTreeMap<String, Vec<Entry>>,
+    tree: Arc<BTreeMap<String, Vec<Entry>>>,
 }
 
 fn norm(p: &str) -> String {
@@ -93,7 +93,16 @@ impl Archive {
             }
         }
         let tree = tree.into_iter().map(|(k, v)| (k, v.into_values().collect())).collect();
-        Ok(Arc::new(Archive { path: p, password, tree }))
+        Ok(Arc::new(Archive { path: p, password, tree: Arc::new(tree) }))
+    }
+
+    /// The same listing with a password: the names in a ZIP are not encrypted, so it was listed without one.
+    pub fn with_password(&self, password: String) -> Arc<Self> {
+        Arc::new(Archive { path: self.path.clone(), password: Some(password), tree: self.tree.clone() })
+    }
+
+    pub fn path(&self) -> String {
+        self.path.display().to_string()
     }
 
     /// Whether `inner` ("" for the top, "a/b") is a folder in the archive.
@@ -144,6 +153,10 @@ impl Archive {
     /// the main thread. Returns how many files went in.
     pub fn add(&self, sources: Vec<String>, inner_dir: String) -> Result<u64, ArchiveError> {
         let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
+        // a ZIP lists without its password; new files must not be stored unprotected or under another one
+        if rf_archive::needs_password(&self.path).unwrap_or(false) {
+            rf_archive::check_password(&self.path, &self.options()).map_err(ArchiveError::from_anyhow)?;
+        }
         let stats = rf_archive::add(&self.path, &sources, &norm(&inner_dir), &self.options(), &mut |_| {}, &|| false)
             .map_err(ArchiveError::from_anyhow)?;
         Ok(stats.added_files)
@@ -168,8 +181,18 @@ impl Archive {
     fn extract_max(&self, inner_paths: Vec<String>, dest: String, max_bytes: Option<u64>) -> Result<u64, ArchiveError> {
         let only = inner_paths.iter().map(|p| norm(p)).collect();
         let opts = rf_archive::Options { password: self.password.clone(), only, max_bytes, taken: Default::default() };
-        let stats = rf_archive::extract_with(&self.path, Path::new(&dest), &opts, &mut |_| {}, &|| false)
-            .map_err(ArchiveError::from_anyhow)?;
+        let new = !Path::new(&dest).exists();
+        let stats = rf_archive::extract_with(&self.path, Path::new(&dest), &opts, &mut |_| {}, &|| false).map_err(|e| {
+            // (the app asks for the password and tries again: the empty folder would take the name)
+            if new {
+                let _ = std::fs::remove_dir(&dest);
+            }
+            ArchiveError::from_anyhow(e)
+        })?;
+        // (without an error, opening or copying the selection would do nothing and not say so)
+        if !opts.only.is_empty() && stats.files + stats.dirs == 0 {
+            return Err(ArchiveError::Failed { message: rf_archive::tr::tr("Öğe bulunamadı").into() });
+        }
         Ok(stats.files)
     }
 
@@ -182,10 +205,9 @@ impl Archive {
 /// members are all under one folder is written as is, anything else into a new folder named
 /// after the archive. Returns (where to extract, the folder that then holds the result).
 #[uniffi::export]
-pub fn smart_extract_target(archive: String, into: String) -> Vec<String> {
-    let a = Path::new(&archive);
-    let entries = rf_archive::list(a).unwrap_or_default();
-    let (dest, shown) = rf_archive::smart_dest(a, Path::new(&into), &entries);
+pub fn smart_extract_target(archive: &Archive, into: String) -> Vec<String> {
+    let entries = rf_archive::list_with(&archive.path, &archive.options()).unwrap_or_default();
+    let (dest, shown) = rf_archive::smart_dest(&archive.path, Path::new(&into), &entries);
     vec![dest.display().to_string(), shown.display().to_string()]
 }
 
@@ -224,6 +246,23 @@ mod tests {
         let a = Archive::open(zip_path.display().to_string(), None).unwrap();
         assert_eq!(names(&a, ""), ["docs"]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_selection_that_writes_nothing_is_an_error() {
+        let d = std::env::temp_dir().join(format!("rf-mac-zip-nothing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let zip_path = d.join("e.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        z.add_directory("empty", zip::write::SimpleFileOptions::default()).unwrap();
+        z.finish().unwrap();
+        let a = Archive::open(zip_path.display().to_string(), None).unwrap();
+        let out = d.join("out").display().to_string();
+        assert!(matches!(a.extract(vec!["gone.txt".into()], out.clone()), Err(ArchiveError::Failed { .. })));
+        // (an empty folder is written, though it holds no file)
+        assert_eq!(a.extract(vec!["empty".into()], out).unwrap(), 0);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -366,6 +405,52 @@ mod create_tests {
         let out = d.join("out");
         assert_eq!(a.extract(vec!["src/a.txt".into()], out.display().to_string()).unwrap(), 1);
         assert_eq!(std::fs::read(out.join("src/a.txt")).unwrap(), b"hello");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The app asks for the password and tries again: a try without the right one leaves no folder.
+    #[test]
+    fn a_locked_archive_is_extracted_with_its_password() {
+        let d = std::env::temp_dir().join(format!("rf-mac-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/a.txt"), b"hello").unwrap();
+        let pack = |name: &str, format| {
+            let src = vec![d.join("src").display().to_string()];
+            compress_archive(src, d.join(name).display().to_string(), format, 5, Some("pw".into()), None, None).unwrap()
+        };
+        let out = d.join("out");
+        let zip = Archive::open(pack("l.zip", ArchiveFormat::Zip), None).unwrap();
+        for a in [zip.clone(), zip.with_password("wrong".into())] {
+            assert!(matches!(a.extract_all(out.display().to_string()), Err(ArchiveError::PasswordNeeded)));
+            assert!(!out.exists());
+        }
+        assert_eq!(zip.with_password("pw".into()).extract_all(out.display().to_string()).unwrap(), 1);
+        // the names in a 7z are encrypted too: without them its one folder was put in a second one
+        let sevenz = Archive::open(pack("l.7z", ArchiveFormat::SevenZ), Some("pw".into())).unwrap();
+        assert_eq!(smart_extract_target(&sevenz, d.display().to_string())[1], d.join("src").display().to_string());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn add_to_a_locked_zip_needs_its_password() {
+        let d = std::env::temp_dir().join(format!("rf-mac-add-locked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("src/a.txt"), b"hello").unwrap();
+        std::fs::write(d.join("n.txt"), b"new").unwrap();
+        let src = vec![d.join("src").display().to_string()];
+        let zip = compress_archive(src, d.join("l.zip").display().to_string(), ArchiveFormat::Zip, 5, Some("pw".into()), None, None).unwrap();
+        let add = |password: Option<&str>| {
+            let a = Archive::open(zip.clone(), password.map(String::from)).unwrap();
+            a.add(vec![d.join("n.txt").display().to_string()], String::new())
+        };
+        assert!(matches!(add(None), Err(ArchiveError::PasswordNeeded)));
+        assert!(matches!(add(Some("nope")), Err(ArchiveError::PasswordNeeded)));
+        assert_eq!(add(Some("pw")).unwrap(), 1);
+        // (and the new file is encrypted)
+        let (closed, out) = (Archive::open(zip.clone(), None).unwrap(), d.join("out").display().to_string());
+        assert!(matches!(closed.extract(vec!["n.txt".into()], out), Err(ArchiveError::PasswordNeeded)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -37,12 +37,15 @@ enum ArchiveDrag {
         guard let m = current else { return }
         Task.detached(priority: .userInitiated) {
             let scratch = ArchiveStore.scratchFolder()
-            let result = Result { try m.archive.extract(innerPaths: m.inner, dest: scratch.path) }
+            let result = Result {
+                try ArchiveStore.unlocked(m.archive) { try $0.extract(innerPaths: m.inner, dest: scratch.path) }
+            }
             await MainActor.run {
                 switch result {
                 case .success:
                     let urls = m.inner.map { scratch.appendingPathComponent($0) }
                     Transfer(.copy, urls, into: dest).start(window: window) { _ in }
+                case .failure(CocoaError.userCancelled): break
                 case .failure(let e):
                     let alert = NSAlert(error: e)
                     if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
@@ -82,7 +85,7 @@ final class ArchivePromises: NSObject, NSFilePromiseProviderDelegate, @unchecked
         do {
             // written where the archive keeps it, then moved to the name the other app gave
             let scratch = ArchiveStore.scratchFolder()
-            _ = try p.archive.extract(innerPaths: [p.inner], dest: scratch.path)
+            _ = try ArchiveStore.unlocked(p.archive) { try $0.extract(innerPaths: [p.inner], dest: scratch.path) }
             try FileManager.default.moveItem(at: scratch.appendingPathComponent(p.inner), to: url)
             try? FileManager.default.removeItem(at: scratch)
             completionHandler(nil)
