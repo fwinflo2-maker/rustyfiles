@@ -398,11 +398,6 @@ mod tests {
         assert!(ours(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")));
         assert!(ours(&root, &format!(r"{THIS_PC_CLSID}\shell\open")));
         assert!(!add_archives(r"C:\x\rustyfiles.exe", &root)); // nothing left to do
-        // the open verb lost while the explore verb is ours: written again whole (issue 97)
-        let _ = base.remove_tree(r"Folder\shell\open\command");
-        assert!(!is_enabled(&root));
-        assert!(heal(&std::env::current_exe().unwrap().display().to_string(), &root));
-        assert!(is_enabled(&root));
         disable(&root).unwrap();
         assert!(!is_enabled(&root));
         assert_eq!(verb_command(&root, &format!(r"{RECYCLE_BIN_CLSID}\shell\open")), None);
@@ -450,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn heals_a_missing_exe() {
+    fn heals_a_missing_exe_or_open_command() {
         let root = format!(r"Software\rustyfiles-heal-{}\Classes", std::process::id());
         let me = std::env::current_exe().unwrap().display().to_string();
         enable(r"C:\yok\rustyfiles.exe", &root).unwrap();
@@ -458,9 +453,18 @@ mod tests {
         // current_exe is a test binary: name it like the app for the "is it ours" check
         let fake = std::env::temp_dir().join(format!("rustyfiles-heal-{}.exe", std::process::id()));
         std::fs::copy(&me, &fake).unwrap();
-        assert!(heal(&fake.display().to_string(), &root));
+        let current = fake.display().to_string();
+        assert!(heal(&current, &root));
         assert_eq!(registered_exe(&root), Some(fake.clone()));
-        assert!(!heal(&fake.display().to_string(), &root)); // already fine
+        assert!(!heal(&current, &root)); // already fine
+
+        // The open verb was lost while explore is still ours (issue 97). Use the same
+        // app-named file here: the test runner's path need not contain "rustyfiles".
+        CURRENT_USER.remove_tree(format!(r"{root}\Folder\shell\open\command")).unwrap();
+        assert!(!is_enabled(&root));
+        assert!(heal(&current, &root));
+        assert!(is_enabled(&root));
+        assert_eq!(registered_exe(&root), Some(fake.clone()));
         let _ = CURRENT_USER.remove_tree(format!(r"Software\rustyfiles-heal-{}", std::process::id()));
         let _ = std::fs::remove_file(&fake);
     }
