@@ -1,5 +1,5 @@
 //! What `~/.ssh/config` says of a server (issue 3712), so that an address `ssh` takes works in `sftp://` too: a `Host` alias with its
-//! `HostName`, `User` and `Port`. As in OpenSSH the first value found wins, `Host` takes `*`, `?` and `!`, and
+//! `HostName`, `User`, `Port` and `IdentityFile`. As in OpenSSH the first value found wins, `Host` takes `*`, `?` and `!`, and
 //! `Include` is followed. Of the `Match` blocks only `Match all` is read: the others ask things (a command's answer, the network)
 //! that a listing does not find out, and their lines are left out rather than guessed. Other keywords are ignored.
 
@@ -8,18 +8,30 @@ use std::path::{Path, PathBuf};
 /// Files included by files included by… (OpenSSH's own limit).
 const MAX_DEPTH: u32 = 16;
 
-/// The lines that apply to one host, as they are written (`%h` not filled in yet, see [`Host::address`]).
+/// The lines that apply to one host, as they are written (`%h` and `~` not filled in yet, see [`Host::address`] and [`Host::keys`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Host {
     host_name: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
+    identity_files: Vec<String>,
 }
 
 impl Host {
     /// The address `alias` stands for: `HostName`, or `alias` itself.
     pub fn address(&self, alias: &str) -> String {
         self.host_name.as_deref().map_or_else(|| alias.to_string(), |h| fill(h, &[('h', alias)]))
+    }
+
+    /// The key files named for the host, `None` when there are none (OpenSSH's usual ones are tried then). `IdentityFile none`
+    /// gives an empty list: no key file at all.
+    pub fn keys(&self, home: &Path, alias: &str, address: &str, user: &str) -> Option<Vec<PathBuf>> {
+        if self.identity_files.is_empty() {
+            return None;
+        }
+        let home_text = home.to_string_lossy();
+        let named = self.identity_files.iter().filter(|f| !f.eq_ignore_ascii_case("none"));
+        Some(named.map(|f| in_home(&fill(f, &[('d', &home_text), ('h', address), ('n', alias), ('r', user)]), home)).collect())
     }
 }
 
@@ -47,6 +59,7 @@ fn read(file: &Path, home: &Path, alias: &str, depth: u32, out: &mut Host) {
                     read(&f, home, alias, depth + 1, out);
                 }
             }
+            "identityfile" => out.identity_files.extend(args.into_iter().next()),
             "hostname" if out.host_name.is_none() => out.host_name = args.into_iter().next(),
             "user" if out.user.is_none() => out.user = args.into_iter().next(),
             "port" if out.port.is_none() => out.port = args.first().and_then(|p| p.parse().ok()),
@@ -202,27 +215,31 @@ mod tests {
     }
 
     #[test]
-    fn an_alias_gives_its_address_user_and_port() {
+    fn an_alias_gives_its_address_user_port_and_key() {
         let home = Home::new("alias", &[(
             "config",
             "# my servers\r\nHost mybox\r\n    HostName 203.0.113.10\r\n    User demo\r\n    Port 2222\r\n    IdentityFile ~/.ssh/id_demo_custom\r\n\r\nHost other\r\n    User nobody\r\n",
         )]);
         let h = lookup(&home.0, "mybox");
         assert_eq!((h.address("mybox").as_str(), h.user.as_deref(), h.port), ("203.0.113.10", Some("demo"), Some(2222)));
+        assert_eq!(h.keys(&home.0, "mybox", "203.0.113.10", "demo"), Some(vec![home.0.join(".ssh/id_demo_custom")]));
         let plain = lookup(&home.0, "example.com");
         assert_eq!(plain, Host::default());
         assert_eq!(plain.address("example.com"), "example.com");
+        assert_eq!(plain.keys(&home.0, "example.com", "example.com", "me"), None, "the usual keys are tried");
         assert_eq!(lookup(Path::new("no-such-home"), "mybox"), Host::default());
     }
 
     #[test]
-    fn the_first_value_found_wins() {
+    fn the_first_value_found_wins_and_keys_add_up() {
         let home = Home::new("first", &[(
             "config",
-            "\u{feff}Host web-?\n  User=first\nHost * !web-9\n  User second\n  HostName %h.example.com\n  Port = 2200 # not 22\nMatch exec \"true\"\n  Port 1\nMatch all\n  User third\n",
+            "\u{feff}IdentityFile /keys/all\nHost web-?\n  User=first\n  IdentityFile \"/keys/a b\"\nHost * !web-9\n  User second\n  HostName %h.example.com\n  Port = 2200 # not 22\nMatch exec \"true\"\n  Port 1\nMatch all\n  IdentityFile /keys/%r@%h-%n-%%\n",
         )]);
         let h = lookup(&home.0, "web-1");
         assert_eq!((h.address("web-1").as_str(), h.user.as_deref(), h.port), ("web-1.example.com", Some("first"), Some(2200)));
+        let keys = h.keys(&home.0, "web-1", "web-1.example.com", "first").unwrap();
+        assert_eq!(keys, ["/keys/all", "/keys/a b", "/keys/first@web-1.example.com-web-1-%"].map(PathBuf::from));
         let nine = lookup(&home.0, "web-9");
         assert_eq!((nine.address("web-9").as_str(), nine.user.as_deref(), nine.port), ("web-9", Some("first"), None), "`!` leaves it out");
     }
@@ -242,6 +259,12 @@ mod tests {
         // a file that includes itself ends
         let home = Home::new("loop", &[("config", "Include config\nUser me\n")]);
         assert_eq!(lookup(&home.0, "h").user.as_deref(), Some("me"));
+    }
+
+    #[test]
+    fn no_key_file_is_not_the_usual_ones() {
+        let home = Home::new("none", &[("config", "Host a\n  IdentityFile none\n")]);
+        assert_eq!(lookup(&home.0, "a").keys(&home.0, "a", "a", "me"), Some(Vec::new()));
     }
 
     #[test]

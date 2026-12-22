@@ -1,11 +1,11 @@
 //! SFTP browsing (issue 1379): a server's folders opened in a tab, as `ftp://` ones are (ftp.rs). Locations are
 //! `sftp://[user@]host[:port]/path` strings, and inside the app they travel as `PathBuf`s like FTP's, so the backslashes `Path::join`
 //! adds are normalized here. `/~` at the start of the path is the user's home folder on the server. A host that `~/.ssh/config`
-//! knows is the server, user and port written there (issue 3712, [`crate::ssh_config`]); what the address itself says wins.
+//! knows is the server, user, port and keys written there (issue 3712, [`crate::ssh_config`]); what the address itself says wins.
 //!
 //! Signing in, in this order: the keys of the OpenSSH agent (Windows' own `ssh-agent` service; on Linux the one `SSH_AUTH_SOCK`
 //! names, the desktop's), the keys in `~/.ssh` that have no
-//! passphrase, then a password the user typed for this one connection ([`set_password`]). A password is never written anywhere, and
+//! passphrase (the ones `~/.ssh/config` names for the host instead, and before the agent's), then a password the user typed for this one connection ([`set_password`]). A password is never written anywhere, and
 //! one in the address is ignored. The server's key is checked against `~/.ssh/known_hosts`: an unknown key stops the connection and
 //! asks the user ([`Question::UnknownKey`], then [`trust`]); a changed one is refused.
 //!
@@ -42,6 +42,8 @@ pub struct SftpUrl {
     pub path: String,
     /// The address names a port, which wins over `~/.ssh/config`'s even when it is 22.
     port_given: bool,
+    /// The key files `~/.ssh/config` names for the host ([`SftpUrl::with_config`]); `None`: the usual ones.
+    keys: Option<Vec<PathBuf>>,
 }
 
 pub fn is_sftp(p: &Path) -> bool {
@@ -77,10 +79,10 @@ impl SftpUrl {
         while path.len() > 1 && path.ends_with('/') {
             path.pop();
         }
-        Some(SftpUrl { host: host.to_string(), port, user, path, port_given })
+        Some(SftpUrl { host: host.to_string(), port, user, path, port_given, keys: None })
     }
 
-    /// The server `ssh` would connect to for this host: an alias of `home`'s `.ssh/config` with the address, user and port
+    /// The server `ssh` would connect to for this host: an alias of `home`'s `.ssh/config` with the address, user, port and keys
     /// written there (issue 3712). Reads the file, so only a connection asks; [`SftpUrl::parse`] stays free of the disk.
     fn with_config(mut self, home: &Path) -> SftpUrl {
         let config = crate::ssh_config::lookup(home, &self.host);
@@ -90,8 +92,9 @@ impl SftpUrl {
             self.port = config.port.unwrap_or(self.port);
         }
         if self.user.is_none() {
-            self.user = config.user;
+            self.user = config.user.clone();
         }
+        self.keys = config.keys(home, &alias, &self.host, &self.user_name());
         self
     }
 
@@ -297,7 +300,7 @@ async fn connect(u: &SftpUrl) -> std::io::Result<Conn> {
         (Ok(_), KeyCheck::NotYet) => return Err(fail(crate::tr::tr("SFTP connection"))),
     };
     let user = u.user_name();
-    let signed = sign_in(&mut handle, &user).await;
+    let signed = sign_in(&mut handle, &user, u.keys.as_deref()).await;
     if !signed.done {
         // A server that does not take a password (one that takes only keys) is not asked for one that cannot work: it says so
         // (a server with only keys allowed asked for a password, PR 1490)
@@ -346,8 +349,23 @@ impl SignedIn {
     }
 }
 
-/// Signs in with a key: the agent's, then the files' without a passphrase.
-async fn sign_in(handle: &mut client::Handle<Client>, user: &str) -> SignedIn {
+/// Offers the keys of `files`, one after the other. A key with a passphrase is left to the agent, which asks for it itself.
+async fn offer_files(handle: &mut client::Handle<Client>, user: &str, files: &[PathBuf], rsa_hash: Option<HashAlg>, s: &mut SignedIn) {
+    for file in files {
+        let Ok(key) = russh::keys::load_secret_key(file, None) else { continue };
+        s.keys = true;
+        if let Ok(r) = handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash)).await {
+            s.take(r);
+            if s.done {
+                return;
+            }
+        }
+    }
+}
+
+/// Signs in with a key: the agent's, then the files' without a passphrase. The files `~/.ssh/config` names for the host (`named`)
+/// go first and stand for the usual ones: a server gives up after a few refused keys, and an agent may hold more than that.
+async fn sign_in(handle: &mut client::Handle<Client>, user: &str, named: Option<&[PathBuf]>) -> SignedIn {
     // (a password is assumed allowed until the server says otherwise: one that never answers with its list is still asked)
     let mut s = SignedIn { done: false, keys: false, password: true };
     // "none" first: its refusal is the list of the ways in the server takes
@@ -358,13 +376,22 @@ async fn sign_in(handle: &mut client::Handle<Client>, user: &str) -> SignedIn {
         }
     }
     let rsa_hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
+    if let Some(files) = named {
+        offer_files(handle, user, files, rsa_hash, &mut s).await;
+        if s.done {
+            return s;
+        }
+    }
     #[cfg(windows)]
     let agent = russh::keys::agent::client::AgentClient::connect_named_pipe(AGENT_PIPE).await;
     #[cfg(not(windows))]
     let agent = russh::keys::agent::client::AgentClient::connect_env().await;
     if let Ok(mut agent) = agent
-        && let Ok(ids) = agent.request_identities().await
+        && let Ok(mut ids) = agent.request_identities().await
     {
+        // (a named key with a passphrase is only in the agent: it goes before the agent's others, as its `.pub` file tells)
+        let first: Vec<_> = named.unwrap_or_default().iter().filter_map(|f| russh::keys::load_public_key(pub_file(f)).ok()).collect();
+        ids.sort_by_key(|id| !first.iter().any(|k| k.key_data() == id.public_key().key_data()));
         for id in ids {
             let russh::keys::agent::AgentIdentity::PublicKey { key, .. } = id else { continue };
             s.keys = true;
@@ -376,19 +403,19 @@ async fn sign_in(handle: &mut client::Handle<Client>, user: &str) -> SignedIn {
             }
         }
     }
-    let Ok(dir) = ssh_dir() else { return s };
-    for name in KEY_FILES {
-        // (a key with a passphrase is left to the agent, which asks for it itself)
-        let Ok(key) = russh::keys::load_secret_key(dir.join(name), None) else { continue };
-        s.keys = true;
-        if let Ok(r) = handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash)).await {
-            s.take(r);
-            if s.done {
-                return s;
-            }
-        }
+    if named.is_none()
+        && let Ok(dir) = ssh_dir()
+    {
+        offer_files(handle, user, &KEY_FILES.map(|name| dir.join(name)), rsa_hash, &mut s).await;
     }
     s
+}
+
+/// `key.pub` beside `key`.
+fn pub_file(key: &Path) -> PathBuf {
+    let mut name = key.as_os_str().to_os_string();
+    name.push(".pub");
+    name.into()
 }
 
 /// The kept connection to `u`'s server, or a new one.
@@ -907,12 +934,14 @@ mod tests {
     fn a_host_alias_of_ssh_config_is_its_server_and_the_address_wins() {
         let home = std::env::temp_dir().join(format!("rf-sftp-alias-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        std::fs::write(home.join(".ssh/config"), "Host mybox\n  HostName 203.0.113.10\n  User demo\n  Port 2222\n").unwrap();
+        std::fs::write(home.join(".ssh/config"), "Host mybox\n  HostName 203.0.113.10\n  User demo\n  Port 2222\n  IdentityFile ~/.ssh/own\n").unwrap();
         let at = |url: &str| SftpUrl::parse(url).unwrap().with_config(&home);
         let u = at("sftp://mybox/srv");
         assert_eq!((u.target().as_str(), u.path.as_str()), ("demo@203.0.113.10:2222", "/srv"));
+        assert_eq!(u.keys, Some(vec![home.join(".ssh/own")]));
         assert_eq!(at("sftp://me@mybox:22/").target(), "me@203.0.113.10:22", "what the address says wins, port 22 too");
-        assert_eq!(at("sftp://me@example.com/").target(), "me@example.com:22", "a host the file does not name stays as it is");
+        let u = at("sftp://me@example.com/");
+        assert_eq!((u.target().as_str(), u.keys), ("me@example.com:22", None), "a host the file does not name stays as it is");
         let _ = std::fs::remove_dir_all(&home);
     }
 
