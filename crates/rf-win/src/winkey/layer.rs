@@ -86,6 +86,8 @@ pub struct KeyLayer {
     clip_down: [bool; 9],
     /// The Esc of Ctrl+Shift+Esc was swallowed and its release is still to come (rule 10).
     task_manager_down: bool,
+    /// `Win+Shift` (beside Explorer) already sent an early external-snip reveal pulse for the current hold.
+    win_shift_armed: bool,
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
     probe: Option<Arc<dyn KeyProbe>>,
 }
@@ -107,6 +109,7 @@ impl KeyLayer {
             combo_masked: false,
             clip_down: [false; 9],
             task_manager_down: false,
+            win_shift_armed: false,
             probe: None,
         }
     }
@@ -279,12 +282,23 @@ impl KeyLayer {
             if k.down && !k.injected() && k.vk == VK_SNAPSHOT && win_key {
                 self.shared.post(Posted::ExternalSnip);
             }
+            // Pre-arm external reveal as soon as Win+Shift is held beside Explorer (before S is pressed),
+            // so Affinity HyperGlass lifts WDA_EXCLUDEFROMCAPTURE and DWM composes before ScreenClippingHost freezes the desktop.
+            let shift_held = k.mods.shift() || (k.down && matches!(k.vk, 0x10 | 0xA0 | 0xA1));
+            let win_shift_now = win_key && !shell_combos && !k.injected() && self.win.any_down() && shift_held && !k.mods.ctrl() && !alt;
+            if win_shift_now && !self.win_shift_armed {
+                self.win_shift_armed = true;
+                self.shared.post(Posted::ExternalSnip);
+            } else if !win_shift_now {
+                self.win_shift_armed = false;
+            }
             if !self.win.any_down() {
                 self.combo_masked = false;
             }
         } else {
             // (not looking, but the held Windows keys are still tracked: see the method)
             self.win.observe_unseen(k.vk, k.down, k.injected());
+            self.win_shift_armed = false;
             if !self.win.any_down() {
                 self.combo_masked = false;
             }
@@ -623,7 +637,8 @@ mod tests {
         r.win_down(VK_LWIN);
         r.win_up(VK_LWIN);
         assert_eq!(r.mask.sent(), 0);
-        assert_eq!(r.posted(), vec![]);
+        // Shift+Win beside Explorer only pre-arms ExternalSnip (never StartTap); Ctrl+Win posts nothing.
+        assert_eq!(r.posted(), vec![Posted::ExternalSnip]);
     }
 
     #[test]
@@ -1512,16 +1527,26 @@ mod tests {
 
     #[test]
     fn beside_explorer_win_shift_s_is_explorers_and_passes() {
-        // the chords are not ours (an Explorer shell answers them itself): no swallow, no mask; only a passive glass reveal pulse
+        // the chords are not ours (an Explorer shell answers them itself): no swallow, no mask; pre-arms on Win+Shift and extends on S
         let mut r = rig_with(true, false, false);
         r.win_down(VK_LWIN);
         r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        // Repeat of Shift while held must not spam extra pulses.
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        assert_eq!(r.posted(), vec![Posted::ExternalSnip]);
         assert!(!r.feed.push_raw(KEY_S, SCAN_S, 0, true));
         assert!(!r.feed.push_raw(KEY_S, SCAN_S, 0, false));
         r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
         r.win_up(VK_LWIN);
         assert_eq!(r.mask.sent(), 0);
         assert_eq!(r.posted(), vec![Posted::ExternalSnip]);
+        // Shift held before Win also pre-arms on Win down.
+        let mut r2 = rig_with(true, false, false);
+        r2.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        r2.win_down(VK_LWIN);
+        assert_eq!(r2.posted(), vec![Posted::ExternalSnip]);
+        r2.win_up(VK_LWIN);
+        r2.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
         // and with the Windows-key setting off altogether it is not looked at either
         let mut off = rig_with(false, false, false);
         off.shared.set_combos(true);

@@ -44,6 +44,7 @@ pub(super) fn is_snip_process_name(exe_name: &str) -> bool {
         "snippingtool.exe"
             | "screensketch.exe"
             | "screenclippinghost.exe"
+            | "hypersnip.exe"
             | "sharex.exe"
             | "greenshot.exe"
             | "lightshot.exe"
