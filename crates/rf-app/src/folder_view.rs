@@ -94,33 +94,6 @@ impl RenameInput {
             Self::Multi(s) => crate::rtl::handle_key_down(s, ev, cx),
         }
     }
-    pub(crate) fn handle_rtl_action(&self, action: &dyn Action, window: &Window, cx: &mut App) {
-        match self {
-            Self::Single(s) => crate::rtl::handle_action(s, action, window, cx),
-            Self::Multi(s) => crate::rtl::handle_action(s, action, window, cx),
-        }
-    }
-
-    fn capture_rtl_actions(&self, div: Div) -> Div {
-        use gpui_kit::base::actions::{SelectLeft, SelectRight};
-        use gpui_kit::base::input::{MoveLeft, MoveRight};
-        div.capture_action({
-            let input = self.clone();
-            move |action: &MoveLeft, window, cx| input.handle_rtl_action(action, window, cx)
-        })
-        .capture_action({
-            let input = self.clone();
-            move |action: &MoveRight, window, cx| input.handle_rtl_action(action, window, cx)
-        })
-        .capture_action({
-            let input = self.clone();
-            move |action: &SelectLeft, window, cx| input.handle_rtl_action(action, window, cx)
-        })
-        .capture_action({
-            let input = self.clone();
-            move |action: &SelectRight, window, cx| input.handle_rtl_action(action, window, cx)
-        })
-    }
 
     /// Renders this editor for single-line rename slots (Details, Columns, List, Cards, Photos).
     pub(crate) fn render_single(&self, text_size: Option<Pixels>, lift: Pixels, px_1: bool, text_xs: bool) -> AnyElement {
@@ -1683,6 +1656,12 @@ pub struct FolderView {
     list_cols: Vec<(f32, f32)>,
     /// The column widths measured from the names, and what they were measured for (see `list_column_widths`).
     list_widths: Option<(u64, Vec<f32>)>,
+    /// Columns view: each column's width measured from its names, and what they were measured for (see `render_columns`).
+    col_measured: Option<(u64, Vec<Pixels>)>,
+    /// Columns view: the width of the current column as last drawn, for the selection box (`update_marquee`).
+    col_cur_w: Pixels,
+    /// Columns view: the column whose edge is being dragged (its folder, the pointer's x at the press and its width then).
+    col_resize: Option<(PathBuf, f32, Pixels)>,
     /// The List's Size stop (Settings' `list_item_width`, read when the List is drawn) and the width of its items that follows from it.
     list_size: u8,
     list_tile_w: f32,
@@ -2158,12 +2137,6 @@ fn refresh_keeps_place(location: &Location, loading: bool, has_error: bool) -> b
     !loading && !has_error && matches!(location, Location::Path(p) if !rf_win::ftp::is_remote(p) && !crate::archive_view::is_browsable_path(p))
 }
 
-/// Whether reading a pane again after a transfer takes the hard load: a server's folder that shows an error. The soft swap leaves
-/// the error on the screen, over the list that is there again.
-fn reread_is_hard(location: &Location, has_error: bool) -> bool {
-    has_error && location.path().is_some_and(|p| rf_win::ftp::is_remote(p))
-}
-
 impl FolderView {
     pub fn new(location: Location, places: Entity<Places>, images: Entity<ImageCache>, cx: &mut Context<Self>) -> Self {
         cx.observe(&places, |_, _, cx| cx.notify()).detach();
@@ -2257,6 +2230,9 @@ impl FolderView {
             part_tick: false,
             list_cols: Vec::new(),
             list_widths: None,
+            col_measured: None,
+            col_cur_w: COL_W,
+            col_resize: None,
             list_size: 1,
             list_tile_w: LIST_WIDTHS[1],
             list_fit: None,
@@ -2912,7 +2888,7 @@ impl FolderView {
             // went to a box that was not on the screen)
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
             let name_el: AnyElement = match rename_input {
-                Some(inp) => inp.capture_rtl_actions(div())
+                Some(inp) => div()
                     .capture_key_down({
                         let input = inp.clone();
                         cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
@@ -3017,7 +2993,7 @@ impl FolderView {
         out
     }
 
-    fn render_columns(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_columns(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // (a place that is no folder, a tag or search results, is the current column alone: it was an empty view, issue 255)
         let cur = self.current_dir();
         // The ancestor columns, each highlighting the child on the current path.
@@ -3045,22 +3021,89 @@ impl FolderView {
             self.col_key = Some(key);
             self.col_reveal = true;
         }
-        // Show the last column: the strip scrolled as far right as its columns reach (each COL_W wide), after a move to another folder
-        // and whenever the list's width changes (`content_width`, measured every frame; a change draws again). `scroll_to_item` was
-        // used: it waited for a frame an idle window never drew, and nothing followed a resize, so a narrow window showed the current
-        // column off to the right; the wheel hid that by scrolling the strip sideways until issue 560 stopped it.
+        // Each column as wide as its longest name (issue 1306: every column was 250 px wide, and a long name was cut with no way to
+        // widen it). Ancestor and next columns are measured as `static_column` draws them, the current one as its own rows do. Kept
+        // for the same listings, names, text size and extension setting.
+        let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
+        let font_px = crate::settings::list_text_px(window);
+        let anc_dirs: Vec<PathBuf> = ancestors.iter().map(|(d, _)| d.clone()).collect();
+        let widths_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ext.hash(&mut h);
+            f32::from(font_px).to_bits().hash(&mut h);
+            for d in &anc_dirs {
+                (d, self.column_cache.get(d).map(|l| Arc::as_ptr(l) as usize)).hash(&mut h);
+            }
+            (&cur, self.entries_gen, &self.visible, next_dir.as_deref()).hash(&mut h);
+            self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
+            next_dir.as_ref().map(|n| self.column_cache.get(n).map(|l| Arc::as_ptr(l) as usize)).hash(&mut h);
+            h.finish()
+        };
+        let cached = self.col_measured.as_ref().filter(|(k, _)| *k == widths_key).map(|(_, w)| w.clone());
+        let mut widths: Vec<Pixels> = match cached {
+            Some(w) => w,
+            None => {
+                let mut ws = Vec::with_capacity(anc_dirs.len() + 1 + usize::from(next_dir.is_some()));
+                for d in &anc_dirs {
+                    let names = self.column_cache.get(d).map(|l| l.iter().map(|e| shown_name(e, ext)));
+                    ws.push(column_fit_width(names, font_px, window));
+                }
+                let names = self.visible.iter().filter_map(|&ei| self.entries.get(ei as usize)).map(|e| self.row_label(e, ext, self.renamed.as_ref()));
+                ws.push(column_fit_width(Some(names), font_px, window));
+                if let Some(n) = &next_dir {
+                    let names = self.column_cache.get(n).map(|l| l.iter().map(|e| shown_name(e, ext)));
+                    ws.push(column_fit_width(names, font_px, window));
+                }
+                self.col_measured = Some((widths_key, ws.clone()));
+                ws
+            }
+        };
+        // A width dragged on a column's edge is kept per folder and wins over the measured one (`column_resize_handle`; a double
+        // click on the edge drops it and the measured width comes back).
+        for (k, d) in anc_dirs.iter().enumerate() {
+            if let Some(w) = crate::layouts::column_width(d, cx) {
+                widths[k] = px(w);
+            }
+        }
+        if let Some(c) = &cur
+            && let Some(w) = crate::layouts::column_width(c, cx)
+        {
+            widths[anc_dirs.len()] = px(w);
+        }
+        if let Some(n) = &next_dir
+            && let Some(w) = crate::layouts::column_width(n, cx)
+            && let Some(slot) = widths.get_mut(anc_dirs.len() + 1)
+        {
+            *slot = px(w);
+        }
+        let cur_w = widths[anc_dirs.len()];
+        self.col_cur_w = cur_w;
+        // Show the last column: the strip scrolled as far right as its columns reach (their own widths, see above), after a move to
+        // another folder and whenever the list's width changes (`content_width`, measured every frame; a change draws again).
+        // `scroll_to_item` was used: it waited for a frame an idle window never drew, and nothing followed a resize, so a narrow
+        // window showed the current column off to the right; the wheel hid that by scrolling the strip sideways until issue 560
+        // stopped it.
         if self.col_view_w != self.content_width {
             self.col_view_w = self.content_width;
             self.col_reveal = true;
         }
         if std::mem::take(&mut self.col_reveal) {
-            let n_cols = ancestors.len() + 1 + usize::from(next_dir.is_some());
-            let over = (COL_W * n_cols as f32 - self.content_width).max(px(0.));
+            let total = widths.iter().copied().fold(px(0.), |a, b| a + b);
+            let over = (total - self.content_width).max(px(0.));
             self.col_scroll.set_offset(point(-over, px(0.)));
         }
 
         let entity = cx.entity();
         let mut strip = h_flex().id("columns").size_full().overflow_x_scroll().track_scroll(&self.col_scroll);
+        // Dragging a column's edge (see `column_resize_handle`): its width follows the pointer and is kept for that folder.
+        strip = strip.on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColumnResize>, _, cx| {
+            let Some((dir, sx, sw)) = this.col_resize.clone() else { return };
+            let dx = f32::from(e.event.position.x) - sx;
+            let w = (f32::from(sw) + dx).clamp(80., 1600.).round();
+            crate::layouts::set_column_width(&dir, w, cx);
+            cx.notify();
+        }));
         // The wheel scrolls the column under the pointer, not the strip sideways (issue 560: GPUI turns a vertical wheel into a sideways
         // scroll of a box that scrolls only sideways, and the column and the strip both moved). Sideways: Shift+wheel, a tilt wheel, a
         // touchpad, or clicking into a column.
@@ -3076,12 +3119,12 @@ impl FolderView {
                     }
                 }
             }
-            strip = strip.child(static_column(("col-anc", k).into(), dir, list, Some(on_path), Some(handle), p, entity.clone()));
+            strip = strip.child(static_column(("col-anc", k).into(), dir, list, Some(on_path), Some(handle), widths[k], p, entity.clone()));
         }
         let count = self.visible.len();
         strip = strip.child(
             div()
-                .w(COL_W)
+                .w(cur_w)
                 .flex_shrink_0()
                 .h_full()
                 .border_r_1()
@@ -3094,13 +3137,15 @@ impl FolderView {
                         .p_1(),
                 )
                 // the thin scrollbar of the other layouts (issue 560)
-                .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode()))),
+                .when(count > 0, |d| d.child(Scrollbar::vertical(&self.scroll).id("col-cur-scrollbar").mode(scrollbar_mode())))
+                .when_some(cur.clone(), |d, cd| d.child(column_resize_handle("col-hand-cur".into(), cd, cur_w, p, entity.clone()))),
         );
         if let Some(nd) = next_dir {
             let list = self.column_cache.get(&nd).cloned();
             // (its scroll position is kept too: a click in it makes it the list's column, which starts where it stood)
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
-            strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
+            let next_w = widths.get(anc_dirs.len() + 1).copied().unwrap_or(COL_W);
+            strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), next_w, p, entity));
         }
         // the columns pass the window's width with no bar to scroll through them (issue 3572). Hover reveals it as well as scrolling:
         // clicking a file in the last column keeps the same columns and offset, so no scroll shows the bar again, and after it faded
@@ -3539,9 +3584,8 @@ impl FolderView {
     }
 
     /// A transfer or a deletion is over. Read again when it changed what is shown here and no notice of that can be relied on: the folder is on a
-    /// network drive or in a WSL distribution, or its watcher could not be started. A server's folder (FTP, SFTP) never has a watcher:
-    /// it was left out here, as a paste read it again itself, but a drop did not, and what it brought stayed unlisted until F5
-    /// (issue 3412). The side columns of the columns layout have no watcher at all.
+    /// network drive or in a WSL distribution, or its watcher could not be started. (FTP is left out: what goes there reads the
+    /// server again itself.) The side columns of the columns layout have no watcher at all.
     pub(crate) fn reread_touched(&mut self, touched: &rf_core::touched::Touched, cx: &mut Context<Self>) {
         // Results from many folders (search, a tag, a library) have no watcher and are never read again: a file deleted or moved away
         // from them stayed listed until F5, and a second delete said "The system cannot find the file" (issues 1756, 1722). The items
@@ -3567,13 +3611,13 @@ impl FolderView {
         if self.column_cache.len() != columns {
             cx.notify();
         }
-        let Some(path) = self.location().path() else { return };
+        let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_remote(p)) else { return };
         let Some(remote) = touched.changed(path) else { return };
         if !remote && self._watch.is_some() {
             return;
         }
         if !self.loading {
-            self.reread(cx);
+            self.soft_reload(cx);
             return;
         }
         // It is being listed right now (a slow share, F5 during the move): that listing may have read the folder before the last item
@@ -3585,7 +3629,7 @@ impl FolderView {
                 let over = this.update(cx, |v, cx| {
                     let over = v.load_serial != serial || !v.loading;
                     if v.load_serial == serial && !v.loading {
-                        v.reread(cx);
+                        v.soft_reload(cx);
                     }
                     over
                 });
@@ -3595,10 +3639,6 @@ impl FolderView {
             }
         })
         .detach();
-    }
-
-    fn reread(&mut self, cx: &mut Context<Self>) {
-        if reread_is_hard(self.location(), self.error.is_some()) { self.load(cx) } else { self.soft_reload(cx) }
     }
 
     /// The results (search, tag, library) in folders `touched` changed that no longer exist on the disk leave the list (see
@@ -4600,12 +4640,6 @@ impl FolderView {
                     }
                 }
                 Msg::Hits(..) | Msg::Shell(..) | Msg::ShellKept(..) | Msg::ShellName(_) | Msg::ShellTrail(_) | Msg::Stage(_) | Msg::LibrarySave(..) => {}
-                // A server that does not answer has not become an empty folder: the hard load says what is wrong, or asks for the
-                // password, as it did when a paste read the folder again itself (issue 3412).
-                Msg::Done(Err(_)) if self.location().path().is_some_and(|p| rf_win::ftp::is_remote(p)) => {
-                    self.load(cx);
-                    return;
-                }
                 Msg::Done(Err(e)) if e.contains("bulunamadı") => {
                     // The folder we are showing was deleted/renamed away: step up.
                     self.soft_pending = None;
@@ -6664,7 +6698,7 @@ impl FolderView {
             // Auto-growing multi-line rename box in Grid Tiles (issue 1700): floats over the bottom of the tile
             // (and any row below) without shifting neighbouring tiles.
             Some(RenameInput::Multi(inp)) => {
-                let box_el = RenameInput::Multi(inp.clone()).capture_rtl_actions(div()
+                let box_el = div()
                     .absolute()
                     .top(px(-2.))
                     .left_0()
@@ -6690,7 +6724,7 @@ impl FolderView {
                             }
                             crate::rtl::handle_key_down(&input, ev, cx);
                         })
-                    }))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // several items renamed at once: the right button inserts a number or a date (issue 435)
                     .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -6710,11 +6744,11 @@ impl FolderView {
                 div().w_full().min_h(px(self.name_line)).relative().child(deferred(box_el).with_priority(1)).into_any_element()
             }
             // the text stays where the label was: centered, the label's size
-            Some(RenameInput::Single(inp)) => RenameInput::Single(inp.clone()).capture_rtl_actions(div()
+            Some(RenameInput::Single(inp)) => div()
                 .capture_key_down({
                     let input = inp.clone();
                     cx.listener(move |_, ev: &KeyDownEvent, _, cx| crate::rtl::handle_key_down(&input, ev, cx))
-                }))
+                })
                 .w_full()
                 .h(px(24.))
                 // the label's line is shorter than the box: center the box on it
@@ -6814,7 +6848,7 @@ impl FolderView {
                 .child(
                 // the box grows both ways, by its border and padding, so the text keeps the name's place and the name's width
                 // (grown only to the left, it was 5 px too narrow and the box scrolled a name that still fitted: issue 1778)
-                inp.capture_rtl_actions(div())
+                div()
                     .flex_1()
                     .h(px(24.))
                     .ml(px(-RENAME_INSET))
@@ -6949,7 +6983,7 @@ impl FolderView {
             // F2: the name box sits along the picture's bottom edge
             .when_some(rename_input, |d, inp| {
                 d.child(
-                    inp.capture_rtl_actions(div()
+                    div()
                         .absolute()
                         .left_0()
                         .right_0()
@@ -6962,7 +6996,7 @@ impl FolderView {
                         .capture_key_down({
                             let input = inp.clone();
                             cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
-                        }))
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         // a press anywhere else applies the new name, as in Explorer (issue 180)
                         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| this.commit_rename_if_open(window, cx)))
@@ -7742,7 +7776,7 @@ impl FolderView {
                     // the current column's rows (28 px under 4 px of padding), while the band touches that column (issue 263: it
                     // was drawn over the first column and selected nothing)
                     let (pad, h) = (4.0, 28.0);
-                    if y1 >= pad && x1 >= 0.0 && x0 <= f32::from(COL_W) {
+                    if y1 >= pad && x1 >= 0.0 && x0 <= f32::from(self.col_cur_w) {
                         let first = ((y0 - pad).max(0.0) / h) as usize;
                         let last = (((y1 - pad) / h) as usize).min(n - 1);
                         for vi in first..=last.max(first).min(n - 1) {
@@ -8042,11 +8076,6 @@ impl FolderView {
     }
 
     pub fn selection_paths(&self) -> Vec<PathBuf> {
-        // Checked recent items on Home count as the selection regardless of `home_recent_own_menu`
-        // so commands like copy act on the whole checked group.
-        if matches!(self.location(), Location::Home) && !self.recent_selected.is_empty() {
-            return sorted_recent_paths(&self.recent_selected);
-        }
         if let Some(p) = self.home_target() {
             return vec![p];
         }
@@ -8082,18 +8111,6 @@ impl FolderView {
     /// The selection, each with whether it is a folder (no disk access).
     pub fn selection_with_kind(&self) -> Vec<(PathBuf, bool)> {
         self.acted_on().into_iter().filter_map(|i| self.path_of(i).map(|p| (p, self.entries[i as usize].is_dir()))).collect()
-    }
-
-    /// Selection as the Open/Attach picker sees it: on Home, checked recent items (with their
-    /// cached kind) take precedence when present so users can attach them directly.
-    pub fn picker_selection_with_kind(&self, cx: &App) -> Vec<(PathBuf, bool)> {
-        if matches!(self.location(), Location::Home) && !self.recent_selected.is_empty() {
-            let items = recent_items_with_kind(&self.places.read(cx).recent, &self.recent_selected);
-            if !items.is_empty() {
-                return items;
-            }
-        }
-        self.selection_with_kind()
     }
 
     /// Home has no listing. Its selection is a recent item or a folder tile (issue 1737).
@@ -10197,7 +10214,7 @@ impl FolderView {
             let hand = hand_cursor(single_click, e.is_dir());
             let name_el: AnyElement = match rename_input {
                 // the box grows to the left (border + padding) so the text keeps its place
-                Some(inp) => inp.capture_rtl_actions(div())
+                Some(inp) => div()
                     .capture_key_down({
                         let input = inp.clone();
                         cx.listener(move |_, ev: &KeyDownEvent, _, cx| input.handle_rtl_key_down(ev, cx))
@@ -10559,7 +10576,7 @@ impl FolderView {
             let msg = if self.filter.query.is_empty() && !matches!(self.location(), Location::Search { .. }) { t!("Bu klasör boş") } else { t!("Eşleşen öğe yok") };
             empty_state(p, L::FolderOpen, msg.to_string(), "").into_any_element()
         } else if self.view_mode == ViewMode::Columns {
-            self.render_columns(p, cx)
+            self.render_columns(p, window, cx)
         } else if self.column_list(cx) {
             side_bar = true;
             self.render_column_list(list_rows_before, window, cx)
@@ -11722,13 +11739,8 @@ impl FolderView {
                                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                                     cx.stop_propagation();
                                     this.recent_chk_at = Some(Instant::now());
-                                    if this.recent_selected.remove(&target) {
-                                        if this.home_selected.as_deref() == Some(target.as_path()) {
-                                            this.home_selected = this.recent_selected.iter().next().cloned();
-                                        }
-                                    } else {
+                                    if !this.recent_selected.remove(&target) {
                                         this.recent_selected.insert(target.clone());
-                                        this.home_selected = Some(target.clone());
                                     }
                                     cx.notify();
                                 })
@@ -11786,7 +11798,7 @@ impl FolderView {
                         if dx * dx + dy * dy > 36.0 {
                             let path = path.clone();
                             this.home_press = None;
-                            crate::ops::drag_paths_out(recent_drag_paths(&path, &this.recent_selected));
+                            crate::ops::drag_paths_out(vec![path]);
                         }
                     }))
                     // a right click: the item selected and Windows' menu for it (copy, delete, Open with, Properties…), issue 440
@@ -12153,35 +12165,6 @@ fn recent_time_width(widest: f32) -> f32 {
     (widest.ceil() + 4.).clamp(130., 260.)
 }
 
-/// Returns checked recent-item paths in deterministic sorted order (HashSet iteration is random).
-fn sorted_recent_paths(selected: &HashSet<PathBuf>) -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = selected.iter().cloned().collect();
-    paths.sort();
-    paths
-}
-
-/// Dragging a checked recent row drags the whole checked group; dragging an unchecked row drags
-/// only that row.
-fn recent_drag_paths(pressed: &Path, selected: &HashSet<PathBuf>) -> Vec<PathBuf> {
-    if !selected.is_empty() && selected.contains(pressed) {
-        sorted_recent_paths(selected)
-    } else {
-        vec![pressed.to_path_buf()]
-    }
-}
-
-/// Checked recent items in list order, deduplicated by target path, carrying each item's `is_dir`.
-fn recent_items_with_kind(recent: &[places::Recent], selected: &HashSet<PathBuf>) -> Vec<(PathBuf, bool)> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for r in recent {
-        if selected.contains(&r.target) && seen.insert(r.target.clone()) {
-            out.push((r.target.clone(), r.is_dir));
-        }
-    }
-    out
-}
-
 thread_local! {
     /// The width of the list or page last measured in any folder view: where a new one starts (`content_width`).
     static LAST_CONTENT_WIDTH: std::cell::Cell<Pixels> = const { std::cell::Cell::new(px(900.)) };
@@ -12359,75 +12342,6 @@ fn home_step(groups: &[(usize, usize)], at: Option<(usize, usize)>, step: HomeMo
 
 #[cfg(test)]
 mod tile_tests {
-    use std::collections::HashSet;
-    use std::path::{Path, PathBuf};
-
-    fn recent_entry(target: &str, is_dir: bool) -> crate::places::Recent {
-        crate::places::Recent {
-            name: target.to_string(),
-            target: PathBuf::from(target),
-            used_ms: 0,
-            is_dir,
-            size: None,
-            created_ms: None,
-        }
-    }
-
-    #[test]
-    fn sorted_recent_paths_is_deterministic() {
-        let mut selected = HashSet::new();
-        selected.insert(PathBuf::from("c.txt"));
-        selected.insert(PathBuf::from("a.txt"));
-        selected.insert(PathBuf::from("b.txt"));
-        assert_eq!(
-            super::sorted_recent_paths(&selected),
-            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt"), PathBuf::from("c.txt")]
-        );
-    }
-
-    #[test]
-    fn recent_drag_paths_uses_checked_group_only_when_pressed_is_checked() {
-        let mut selected = HashSet::new();
-        selected.insert(PathBuf::from("b.txt"));
-        selected.insert(PathBuf::from("a.txt"));
-
-        assert_eq!(
-            super::recent_drag_paths(Path::new("b.txt"), &selected),
-            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")]
-        );
-        assert_eq!(
-            super::recent_drag_paths(Path::new("c.txt"), &selected),
-            vec![PathBuf::from("c.txt")]
-        );
-        assert_eq!(
-            super::recent_drag_paths(Path::new("a.txt"), &HashSet::new()),
-            vec![PathBuf::from("a.txt")]
-        );
-    }
-
-    #[test]
-    fn recent_items_with_kind_preserves_order_and_deduplicates() {
-        let recent = vec![
-            recent_entry("b.txt", false),
-            recent_entry("folder", true),
-            recent_entry("b.txt", false),
-            recent_entry("skip.txt", false),
-            recent_entry("a.txt", false),
-        ];
-        let selected: HashSet<PathBuf> = [PathBuf::from("a.txt"), PathBuf::from("b.txt"), PathBuf::from("folder")]
-            .into_iter()
-            .collect();
-
-        assert_eq!(
-            super::recent_items_with_kind(&recent, &selected),
-            vec![
-                (PathBuf::from("b.txt"), false),
-                (PathBuf::from("folder"), true),
-                (PathBuf::from("a.txt"), false),
-            ]
-        );
-    }
-
     /// An arrow key must bring the selected tile fully into view with the least scrolling.
     #[test]
     fn reveal_shift_scrolls_the_least() {
@@ -13039,7 +12953,30 @@ impl ColumnReads {
     }
 }
 
+/// The Columns view: the width of a column whose listing is not in yet (or whose width is not known yet).
 const COL_W: Pixels = px(250.);
+/// The narrowest and widest a column of the Columns view takes when measured from its names (issue 1306).
+const COL_MIN_W: f32 = 160.;
+const COL_MAX_W: f32 = 640.;
+/// What a column's row adds to its name: the column's padding (4 + 4), the row's (8 + 8), the icon (16), the gaps (8 + 8), the
+/// chevron of a folder (12) and a little air.
+const COL_CHROME: f32 = 4. + 4. + 8. + 8. + 16. + 8. + 8. + 12. + 6.;
+
+/// A Columns view column's width: as wide as the longest of `names` (the names the column's rows draw, at the list's text size)
+/// plus what a row adds to a name (`COL_CHROME`), within `COL_MIN_W`..=`COL_MAX_W`; `None` while the column's listing is not in
+/// yet (`COL_W`). A folder of more than `LIST_MEASURE_MOST` items is measured from its first `LIST_MEASURE_MOST` names, as the
+/// List's columns are.
+fn column_fit_width<I: Iterator<Item = String>>(names: Option<I>, font_px: Pixels, window: &Window) -> Pixels {
+    let Some(names) = names else { return COL_W };
+    let style = window.text_style();
+    let ts = window.text_system();
+    let mut most = 0f32;
+    for name in names.take(LIST_MEASURE_MOST) {
+        let w = ts.layout_line(&name, font_px, &[style.to_run(name.len())], None).width;
+        most = most.max(f32::from(w));
+    }
+    px((most + COL_CHROME).clamp(COL_MIN_W, COL_MAX_W))
+}
 /// The most columns left of the list's own.
 const COL_ANCESTORS_MOST: usize = 6;
 
@@ -13067,11 +13004,13 @@ fn static_column(
     list: Option<Arc<Vec<Entry>>>,
     highlight: Option<String>,
     scroll: Option<UniformListScrollHandle>,
+    width: Pixels,
     p: &Palette,
     view: Entity<FolderView>,
 ) -> impl IntoElement {
     let empty_view = view.clone();
     let empty_dir = dir.clone();
+    let (handle_dir, handle_view) = (dir.clone(), view.clone());
     let (menu_view, menu_dir) = (view.clone(), dir.clone());
     // files dropped on the column's own space go into the column's folder (issue 2670)
     let (drop_dir, over_dir, hint_dir) = (dir.clone(), dir.clone(), dir.clone());
@@ -13173,7 +13112,7 @@ fn static_column(
         }
     };
     div()
-        .w(COL_W)
+        .w(width)
         .flex_shrink_0()
         .h_full()
         .border_r_1()
@@ -13207,6 +13146,41 @@ fn static_column(
         .relative()
         .child(body)
         .children(scroll.filter(|_| has_rows).map(|h| Scrollbar::vertical(&h).id(("col-bar", bar_key)).mode(scrollbar_mode())))
+        .child(column_resize_handle(("col-hand", bar_key).into(), handle_dir, width, p, handle_view))
+}
+
+/// A Columns view column's right-edge drag handle: dragging sizes that column and keeps its width for that folder (`layouts`);
+/// double-clicking forgets the dragged width and puts the column back to the width measured from its names.
+fn column_resize_handle(id: ElementId, dir: PathBuf, width: Pixels, p: &Palette, view: Entity<FolderView>) -> impl IntoElement {
+    let reset_dir = dir.clone();
+    let reset_view = view.clone();
+    div()
+        .id(id)
+        .absolute()
+        .right_0()
+        .top_0()
+        .h_full()
+        .w(px(8.))
+        .flex()
+        .justify_end()
+        .cursor_col_resize()
+        .child(div().w(px(1.)).h_full().bg(p.divider))
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _window, cx| {
+            cx.stop_propagation();
+            if ev.click_count >= 2 {
+                let d = reset_dir.clone();
+                reset_view.update(cx, |v, cx| {
+                    v.col_resize = None;
+                    crate::layouts::clear_column_width(&d, cx);
+                    cx.notify();
+                });
+                return;
+            }
+            view.update(cx, |v, _| {
+                v.col_resize = Some((dir.clone(), f32::from(ev.position.x), width));
+            });
+        })
+        .on_drag(ColumnResize, |_, _, _, cx| cx.new(|_| ColumnGhost))
 }
 
 const GRID_GAP: Pixels = px(4.);
@@ -16003,7 +15977,7 @@ mod rtl_lines_tests {
 #[cfg(test)]
 mod refresh_keeps_place_tests {
     // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::{refresh_keeps_place, reread_is_hard};
+    use super::refresh_keeps_place;
     use rf_core::Location;
     use std::path::PathBuf;
 
@@ -16017,18 +15991,5 @@ mod refresh_keeps_place_tests {
         assert!(!refresh_keeps_place(&folder, false, true));
         assert!(!refresh_keeps_place(&Location::Home, false, false));
         assert!(!refresh_keeps_place(&Location::RecycleBin, false, false));
-    }
-
-    /// Issue 3412: a server's folder is read again softly after an upload, so the selection stays, unless it shows an error, which
-    /// only the hard load takes away. Folders on this PC are read again as before.
-    #[test]
-    fn only_a_servers_error_makes_the_reread_after_a_transfer_a_hard_one() {
-        for server in ["ftp://h:2121/in", r"sftp://me@h\srv"] {
-            let server = Location::Path(PathBuf::from(server));
-            assert!(!reread_is_hard(&server, false));
-            assert!(reread_is_hard(&server, true));
-        }
-        assert!(!reread_is_hard(&Location::Path(PathBuf::from(r"\\nas\share")), true));
-        assert!(!reread_is_hard(&Location::Home, true));
     }
 }

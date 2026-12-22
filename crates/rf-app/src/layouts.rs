@@ -128,12 +128,14 @@ const MAX: usize = 4000;
 enum WriteJob {
     Layouts(std::path::PathBuf, HashMap<String, FolderLayout>),
     Columns(std::path::PathBuf, HashMap<String, crate::settings::ColumnPrefs>),
+    ColumnWidths(std::path::PathBuf, HashMap<String, f32>),
 }
 
 fn write_job(job: WriteJob) -> Result<(), String> {
     let (path, text) = match job {
         WriteJob::Layouts(path, map) => (path, serde_json::to_vec(&map)),
         WriteJob::Columns(path, map) => (path, serde_json::to_vec(&map)),
+        WriteJob::ColumnWidths(path, map) => (path, serde_json::to_vec(&map)),
     };
     let text = text.map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(dir) = path.parent() {
@@ -321,6 +323,88 @@ pub fn set_columns(path: &Path, cols: crate::settings::ColumnPrefs, cx: &mut App
         });
     })
     .detach();
+}
+
+// ------------------------------------------------------------------ a folder's own Columns view width
+
+/// The width a folder's column was dragged to in the Columns view (issue 1306): kept per folder, so the dragged width stays
+/// when the folder is shown again or the app is started again. Stored in a file of its own, `column-widths.json`. A folder
+/// without an entry shows the width measured from its names (see `render_columns` in `folder_view.rs`).
+#[derive(Default)]
+struct ColumnWidths {
+    map: HashMap<String, f32>,
+    loaded: bool,
+    dirty_gen: u64,
+}
+impl Global for ColumnWidths {}
+
+fn widths_file() -> Option<std::path::PathBuf> {
+    crate::settings::app_dir().map(|d| d.join("column-widths.json"))
+}
+
+fn widths_store(cx: &mut App) -> &mut ColumnWidths {
+    if !cx.has_global::<ColumnWidths>() {
+        cx.set_global(ColumnWidths::default());
+    }
+    let c = cx.global_mut::<ColumnWidths>();
+    if !c.loaded {
+        c.loaded = true;
+        if let Some(text) = widths_file().and_then(|f| std::fs::read_to_string(f).ok()) {
+            c.map = serde_json::from_str(&text).unwrap_or_default();
+        }
+    }
+    c
+}
+
+fn save_widths_soon(cx: &mut App) {
+    let s = widths_store(cx);
+    s.dirty_gen += 1;
+    let gen_ = s.dirty_gen;
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+        let _ = cx.update(|cx| {
+            let s = widths_store(cx);
+            if s.dirty_gen != gen_ {
+                return;
+            }
+            if let Some(f) = widths_file() {
+                write_later(WriteJob::ColumnWidths(f, s.map.clone()));
+            } else {
+                log::error!("layout: no configuration directory");
+            }
+        });
+    })
+    .detach();
+}
+
+/// The width `path`'s column was dragged to in the Columns view, if any.
+pub fn column_width(path: &Path, cx: &mut App) -> Option<f32> {
+    widths_store(cx).map.get(&key(path)).copied()
+}
+
+/// Keeps `width` as `path`'s column width in the Columns view (written in the background, a burst of changes once).
+pub fn set_column_width(path: &Path, width: f32, cx: &mut App) {
+    let s = widths_store(cx);
+    let k = key(path);
+    if s.map.get(&k).copied() == Some(width) {
+        return;
+    }
+    if s.map.len() >= MAX {
+        let drop: Vec<String> = s.map.keys().take(MAX / 2).cloned().collect();
+        for k in drop {
+            s.map.remove(&k);
+        }
+    }
+    s.map.insert(k, width);
+    save_widths_soon(cx);
+}
+
+/// Forgets a dragged width: the column goes back to the width measured from its names.
+pub fn clear_column_width(path: &Path, cx: &mut App) {
+    let s = widths_store(cx);
+    if s.map.remove(&key(path)).is_some() {
+        save_widths_soon(cx);
+    }
 }
 
 #[cfg(test)]
