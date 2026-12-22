@@ -51,6 +51,8 @@ pub struct PinnedApp {
     pub aumid: Option<String>,
     /// The program the pin starts, lower case, when it has one that exists.
     pub exe: Option<String>,
+    /// The URL an Internet shortcut (`.url`) pin opens, as the shortcut writes it (issue 5044).
+    pub url: Option<String>,
     pub launch: Launch,
     pub icon: IconSource,
 }
@@ -697,6 +699,7 @@ mod tests {
             name: name.into(),
             aumid: id.map(|s| s.to_lowercase()),
             exe: exe.map(|s| s.to_lowercase()),
+            url: None,
             launch: Launch::Link(PathBuf::from(format!(r"C:\pins\{name}.lnk"))),
             icon: IconSource::File(PathBuf::from(exe.unwrap_or("x.exe"))),
         }
@@ -1075,7 +1078,7 @@ mod tests {
     const WHATSAPP: &str = "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
 
     fn packaged_pin(name: &str, id: &str) -> PinnedApp {
-        PinnedApp { name: name.into(), aumid: Some(id.to_lowercase()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) }
+        PinnedApp { name: name.into(), aumid: Some(id.to_lowercase()), exe: None, url: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) }
     }
 
     #[test]

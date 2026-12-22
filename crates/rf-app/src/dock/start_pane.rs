@@ -35,6 +35,8 @@ pub(super) struct Detail {
     pub program: Option<PathBuf>,
     /// Whether the app is currently pinned on the dock (middle island or left island launchers).
     pub pinned_dock: bool,
+    /// Whether the app can be pinned on the dock at all (it has a shortcut or a program the dock can keep).
+    pub dock_pinnable: bool,
     pub company: Option<String>,
     pub version: Option<String>,
     /// An app's jump list, and what its lines are run with.
@@ -50,6 +52,7 @@ pub(super) struct Detail {
 struct Read {
     program: Option<PathBuf>,
     pinned_dock: bool,
+    dock_pinnable: bool,
     company: Option<String>,
     version: Option<String>,
     jump_app: Option<JumpApp>,
@@ -70,13 +73,14 @@ fn read(entry: &Entry) -> Read {
             let program = startapps::location(&app);
             let exe = program.clone().filter(|p| is_program(p));
             let info = exe.as_deref().and_then(rf_win::pe::info);
-            let pinned_dock = crate::dock::own_pins::is_start_app_pinned(&app);
+            let (dock_pinnable, pinned_dock) = crate::dock::own_pins::start_app_dock_state(&app);
             // (the app is named by the panel already: `pinned` keeps that name)
             let jump_app = JumpApp { key: id.to_lowercase(), name: name.clone(), pinned: true, aumid: Some(id.clone()), exe };
             let jump = jump_source::sections(&jump_app);
             Read {
                 program,
                 pinned_dock,
+                dock_pinnable,
                 company: info.as_ref().and_then(|i| i.company.clone()).filter(|s| !s.trim().is_empty()),
                 version: info.and_then(|i| i.product_version.or(i.version)).filter(|s| !s.trim().is_empty()),
                 jump_app: Some(jump_app),
@@ -181,7 +185,7 @@ impl StartView {
                 if me.detail.key != key {
                     return;
                 }
-                me.detail = Detail { key, loaded: true, program: got.program, pinned_dock: got.pinned_dock, company: got.company, version: got.version, jump_app: got.jump_app, jump: got.jump, size: got.size, modified_ms: got.modified_ms };
+                me.detail = Detail { key, loaded: true, program: got.program, pinned_dock: got.pinned_dock, dock_pinnable: got.dock_pinnable, company: got.company, version: got.version, jump_app: got.jump_app, jump: got.jump, size: got.size, modified_ms: got.modified_ms };
                 cx.notify();
             });
         }));
@@ -194,6 +198,8 @@ impl StartView {
                 has_program: !self.detail.loaded || self.detail.program.is_some(),
                 pinned_start: self.pins.is_pinned(id),
                 pinned_dock: self.detail.pinned_dock,
+                // (offered until the reading says the app cannot be pinned, so the rows keep their place while it runs)
+                dock_pinnable: !self.detail.loaded || self.detail.dock_pinnable,
                 ..Default::default()
             },
             // (a file, a folder or a program file that is an installed app's own program: the pin a Start tile can hold
@@ -323,15 +329,29 @@ impl StartView {
             }
             Act::PinDock => {
                 if let Some(app) = app {
-                    crate::dock::own_pins::pin_start_app(app, cx);
-                    self.detail.pinned_dock = true;
-                    self.say(t!("Dock'a sabitlendi"), cx);
+                    // (issue 5044: the state and the notice follow what the write did, not the click)
+                    let me = cx.entity().downgrade();
+                    crate::dock::own_pins::pin_start_app(app, cx, move |outcome, cx| {
+                        if matches!(outcome, Ok(rf_win::dock::ownpins::Changed::Written)) {
+                            let _ = me.update(cx, |view, cx| {
+                                view.detail.pinned_dock = true;
+                                view.say(t!("Dock'a sabitlendi"), cx);
+                            });
+                        }
+                    });
                 }
             }
             Act::UnpinDock => {
                 if let Some(app) = app {
-                    crate::dock::own_pins::unpin_start_app(app, cx);
-                    self.detail.pinned_dock = false;
+                    let me = cx.entity().downgrade();
+                    crate::dock::own_pins::unpin_start_app(app, cx, move |outcome, cx| {
+                        if matches!(outcome, Ok(rf_win::dock::ownpins::Changed::Written)) {
+                            let _ = me.update(cx, |view, cx| {
+                                view.detail.pinned_dock = false;
+                                cx.notify();
+                            });
+                        }
+                    });
                 }
             }
             Act::Uninstall => {
@@ -548,7 +568,7 @@ mod tests {
     fn the_actions_of_a_kind_can_be_told_apart() {
         crate::dock_page::while_turkish(|| {
             for kind in [Kind::App, Kind::Program, Kind::File, Kind::Folder, Kind::Link, Kind::Web, Kind::Setting, Kind::StartMain] {
-                for f in [pane::Facts::default(), pane::Facts { has_program: true, pinned_start: true, pinned_dock: true, pin_start: true }] {
+                for f in [pane::Facts::default(), pane::Facts { has_program: true, pinned_start: true, pinned_dock: true, dock_pinnable: true, pin_start: true }] {
                     let acts = pane::actions(kind, f);
                     let labels: std::collections::HashSet<&str> = acts.iter().map(|a| face(*a, kind).1).collect();
                     assert_eq!(labels.len(), acts.len(), "{kind:?}");

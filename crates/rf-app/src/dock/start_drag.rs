@@ -644,7 +644,7 @@ impl StartView {
             }
             rules::Drop::PinToDock => {
                 if let Some(app) = c.picked.app().cloned() {
-                    crate::dock::own_pins::pin_start_app(app, cx);
+                    crate::dock::own_pins::pin_start_app(app, cx, |_, _| {});
                     // a drop outside the panel: the panel closes
                     self.finish(cx);
                 }
@@ -758,7 +758,7 @@ impl StartView {
                         // 0: nothing took it (Escape, or no target): nothing happened
                         if effect != 0 && !over_panel {
                             if let (true, Some(app)) = (on_island, app) {
-                                crate::dock::own_pins::pin_start_app(app, cx);
+                                crate::dock::own_pins::pin_start_app(app, cx, |_, _| {});
                             }
                             me.finish(cx);
                         }

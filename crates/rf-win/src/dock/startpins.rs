@@ -473,6 +473,7 @@ mod tests {
             name: name.into(),
             aumid: aumid.map(str::to_lowercase),
             exe: exe.map(str::to_lowercase),
+            url: None,
             launch: Launch::Link(PathBuf::from(format!("{name}.lnk"))),
             icon: IconSource::File(PathBuf::from("x")),
         }

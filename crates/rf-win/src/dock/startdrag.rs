@@ -567,7 +567,7 @@ fn fold(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
-/// Every shortcut that stands for the app named `name` by the file name without `.lnk` or by the name Windows shows for it.
+/// Every shortcut that stands for the app named `name` by the file name without `.lnk`/`.url` or by the name Windows shows for it.
 /// Case does not matter. The later folder comes first so the user folder wins over the all users folder.
 fn name_matches(files: &[Listed], name: &str) -> Vec<PathBuf> {
     let want = fold(name);
@@ -695,7 +695,7 @@ fn collect_shortcuts(dir: &Path, depth: u32, out: &mut Vec<Listed>) {
         let p = e.path();
         match e.file_type() {
             Ok(t) if t.is_dir() && depth > 0 => collect_shortcuts(&p, depth - 1, out),
-            Ok(t) if t.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) => here.push(Listed { path: p, shown: None }),
+            Ok(t) if t.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk") || x.eq_ignore_ascii_case("url")) => here.push(Listed { path: p, shown: None }),
             _ => {}
         }
     }
@@ -757,7 +757,13 @@ fn confirmed_shortcut(app: &App, files: Vec<Listed>) -> Option<PathBuf> {
         let parsing = app.parsing();
         let target = super::startapps::target_of(&parsing)?;
         let args = crate::apps_direct::arguments_of(&parsing).unwrap_or_default();
-        pick_confirmed(&files, &app.name, &target, &args, |p| crate::shortcut::resolve(p).ok().map(|i| (i.target, i.args)))
+        pick_confirmed(&files, &app.name, &target, &args, |p| {
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("url")) {
+                crate::internet_shortcut::fields(p).ok().map(|f| (PathBuf::from(f.url), String::new()))
+            } else {
+                crate::shortcut::resolve(p).ok().map(|i| (i.target, i.args))
+            }
+        })
     })
     .flatten()
 }
@@ -838,13 +844,20 @@ pub fn dock_pin_of(app: &App, shortcut: Option<&Path>) -> Option<PinnedApp> {
             name: app.name.clone(),
             aumid: Some(app.id.to_lowercase()),
             exe: None,
+            url: None,
             launch: Launch::Packaged(app.id.clone()),
             icon: IconSource::Packaged(app.id.clone()),
         });
     }
     if let Some(link) = shortcut {
         let (link, name) = (link.to_path_buf(), app.name.clone());
-        if let Some(p) = crate::sta::call(Duration::from_secs(15), move || super::pins::pinned_from_shortcut(&link, &name)).flatten() {
+        // (a `.url` is read from the file itself; a `.lnk` is read through COM on the shell thread)
+        let read = if link.extension().is_some_and(|e| e.eq_ignore_ascii_case("url")) {
+            super::pins::pinned_from_shortcut(&link, &name)
+        } else {
+            crate::sta::call(Duration::from_secs(15), move || super::pins::pinned_from_shortcut(&link, &name)).flatten()
+        };
+        if let Some(p) = read {
             return Some(p);
         }
     }
@@ -853,6 +866,7 @@ pub fn dock_pin_of(app: &App, shortcut: Option<&Path>) -> Option<PinnedApp> {
         name: app.name.clone(),
         aumid: None,
         exe: Some(target.to_string_lossy().to_lowercase()),
+        url: None,
         launch: Launch::Exe { path: target.clone(), args: String::new() },
         icon: IconSource::File(target),
     })
@@ -862,7 +876,7 @@ pub fn dock_pin_of(app: &App, shortcut: Option<&Path>) -> Option<PinnedApp> {
 /// asked about, so that "already on the dock" means what it means for the dock's menu.
 fn as_dock_app(p: &PinnedApp) -> DockApp {
     DockApp {
-        key: p.aumid.clone().or_else(|| p.exe.clone()).unwrap_or_default(),
+        key: p.aumid.clone().or_else(|| p.exe.clone()).or_else(|| p.url.as_ref().map(|u| u.to_lowercase())).unwrap_or_default(),
         name: p.name.clone(),
         pinned: false,
         launch: Some(p.launch.clone()),
@@ -973,13 +987,18 @@ pub fn copy_link_unique(from: &Path, dir: &Path) -> Option<PathBuf> {
 /// The pin with its shortcut copied into `dir` (the dock's own folder), so that the dock's pin does not depend on a file the Start menu
 /// owns. A pin that is not a shortcut, or whose copy fails, is returned as it was (it still works, it stays tied to the original).
 pub fn localized(p: PinnedApp, dir: &Path) -> PinnedApp {
-    match &p.launch {
-        Launch::Link(original) => match copy_link_unique(original, dir) {
-            Some(own) => PinnedApp { launch: Launch::Link(own), ..p },
-            None => p,
-        },
-        _ => p,
+    if let Launch::Link(original) = &p.launch {
+        let original = original.clone();
+        if let Some(own) = copy_link_unique(&original, dir) {
+            // an icon taken from the shortcut file itself (a `.url` with no IconFile) follows the copy
+            let icon = match &p.icon {
+                IconSource::File(file) if file == &original => IconSource::File(own.clone()),
+                _ => p.icon.clone(),
+            };
+            return PinnedApp { launch: Launch::Link(own), icon, ..p };
+        }
     }
+    p
 }
 
 #[cfg(test)]
@@ -1499,7 +1518,7 @@ mod tests {
     }
 
     fn pinned(name: &str, aumid: Option<&str>, exe: Option<&str>, launch: Launch) -> PinnedApp {
-        PinnedApp { name: name.into(), aumid: aumid.map(str::to_lowercase), exe: exe.map(str::to_lowercase), launch, icon: IconSource::File(PathBuf::from("x.exe")) }
+        PinnedApp { name: name.into(), aumid: aumid.map(str::to_lowercase), exe: exe.map(str::to_lowercase), url: None, launch, icon: IconSource::File(PathBuf::from("x.exe")) }
     }
 
     #[test]
@@ -1539,6 +1558,56 @@ mod tests {
         assert!(file.pins.is_empty());
         assert!(!on_dock_lists(&[], &[], &nameless));
         assert!(!remove_from_dock(&mut file, &nameless));
+    }
+
+    #[test]
+    fn the_start_menu_shortcuts_include_internet_shortcuts() {
+        let dir = tmp("urls");
+        std::fs::write(dir.join("Game.url"), b"[InternetShortcut]\r\nURL=steam://rungameid/1\r\n").unwrap();
+        std::fs::write(dir.join("App.lnk"), b"").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"").unwrap();
+        std::fs::create_dir_all(dir.join("Sub")).unwrap();
+        std::fs::write(dir.join("Sub").join("Other.url"), b"[InternetShortcut]\r\nURL=https://example.test\r\n").unwrap();
+        let mut out = Vec::new();
+        collect_shortcuts(&dir, 4, &mut out);
+        let mut names: Vec<String> = out.iter().map(|l| l.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["App.lnk", "Game.url", "Other.url"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_url_pin_is_told_by_its_url_and_its_copy_keeps_the_icon() {
+        let dir = tmp("urlpin");
+        let original = dir.join("Path of Exile 2.url");
+        std::fs::write(&original, b"[InternetShortcut]\r\nURL=steam://rungameid/238960\r\n").unwrap();
+        let mut game = pinned("Path of Exile 2", None, None, Launch::Link(original.clone()));
+        game.url = Some("steam://rungameid/238960".into());
+        game.icon = IconSource::File(original.clone());
+        let mut file = PinFile::default();
+        assert!(add_to_dock(&mut file, &game, |p| p));
+        assert!(already_on_dock(&file, &game));
+        // the same URL from another shortcut file (or another case) is not pinned twice
+        let mut again = game.clone();
+        again.name = "PoE 2".into();
+        again.url = Some("STEAM://RUNGAMEID/238960".into());
+        again.launch = Launch::Link(dir.join("Desktop copy.url"));
+        assert!(!add_to_dock(&mut file, &again, |p| p));
+        // another URL is another pin
+        let mut other = again.clone();
+        other.url = Some("steam://rungameid/999".into());
+        assert!(add_to_dock(&mut file, &other, |p| p));
+        assert_eq!(file.pins.len(), 2);
+        // its copy keeps the icon taken from the shortcut file
+        let own = dir.join("dock-pins");
+        let kept = localized(game.clone(), &own);
+        assert_eq!(kept.launch, Launch::Link(own.join("Path of Exile 2.url")));
+        assert_eq!(kept.icon, IconSource::File(own.join("Path of Exile 2.url")));
+        // "Remove from the dock" takes the pin off by its URL
+        assert!(remove_from_dock(&mut file, &again));
+        assert_eq!(file.pins.len(), 1);
+        assert!(!remove_from_dock(&mut file, &again));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

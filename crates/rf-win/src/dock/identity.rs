@@ -315,7 +315,7 @@ mod tests {
         const ID: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
         let exe = r"C:\Program Files\WindowsApps\OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
         let logo = IconSource::Packaged(ID.into());
-        let pin = PinnedApp { name: "ChatGPT".into(), aumid: Some(ID.to_lowercase()), exe: None, launch: Launch::Packaged(ID.into()), icon: logo.clone() };
+        let pin = PinnedApp { name: "ChatGPT".into(), aumid: Some(ID.to_lowercase()), exe: None, url: None, launch: Launch::Packaged(ID.into()), icon: logo.clone() };
         let mut tasks = vec![task(1, 10, exe, None), task(2, 10, exe, Some("desktop.runtime"))];
         for t in &mut tasks {
             use_store_id(t, |_| Some(ID.into()));
@@ -487,6 +487,7 @@ mod tests {
             name: "WPS Office".into(),
             aumid: Some("kingsoft.office.kprometheus".into()),
             exe: Some(launcher.to_lowercase()),
+            url: None,
             launch: Launch::Exe { path: PathBuf::from(launcher), args: String::new() },
             icon: IconSource::File(PathBuf::from(launcher)),
         };

@@ -504,13 +504,34 @@ fn pinned_from_link(path: &Path, name: &str, f: &LinkFacts, fate: &Fate) -> Pinn
         Fate::Moved(p) => Launch::Exe { path: p.clone(), args: f.args.clone() },
         _ => Launch::Link(path.to_path_buf()),
     };
-    PinnedApp { name: name.to_string(), aumid, exe, launch, icon }
+    PinnedApp { name: name.to_string(), aumid, exe, url: None, launch, icon }
+}
+
+/// What the dock makes of an Internet shortcut (`.url`) of the Start menu or the desktop (issue 5044): the URL is its
+/// identity, the file itself is opened like any shortcut and the icon the shortcut names is kept when that file is there.
+/// `None` when the file cannot be read or has no URL.
+fn pinned_from_url(path: &Path, name: &str) -> Option<PinnedApp> {
+    let f = crate::internet_shortcut::fields(path).ok()?;
+    let icon_file = expand_vars(&f.icon_file, |n| std::env::var(n).ok());
+    let icon_path = PathBuf::from(&icon_file);
+    let icon = if icon_file.is_empty() || !icon_path.exists() {
+        IconSource::File(path.to_path_buf())
+    } else if icon_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ico")) {
+        IconSource::File(icon_path)
+    } else {
+        IconSource::Resource { file: icon_path, index: f.icon_index }
+    };
+    Some(PinnedApp { name: name.to_string(), aumid: None, exe: None, url: Some(f.url), launch: Launch::Link(path.to_path_buf()), icon })
 }
 
 /// What the dock makes of a shortcut of the Start menu that an app is dragged onto the dock with (`startdrag::dock_pin_of`): the same
 /// reading a taskbar pin gets, without the fate rules (the app was listed a moment ago, so its program is there). `None` when the
-/// shortcut cannot be read or names neither a program nor a package. Blocks (COM): the shell thread.
+/// shortcut cannot be read or names neither a program nor a package. A `.url` is read from the file itself; a `.lnk` blocks (COM):
+/// the shell thread.
 pub fn pinned_from_shortcut(path: &Path, name: &str) -> Option<PinnedApp> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("url")) {
+        return pinned_from_url(path, name);
+    }
     let facts = read_link(path)?;
     if facts.target.as_os_str().is_empty() && facts.aumid.is_none() {
         return None;
@@ -557,6 +578,7 @@ pub fn inspect_pins(disk: &dyn Disk) -> Vec<PinReport> {
                     name,
                     aumid: Some(id.to_lowercase()),
                     exe: None,
+                    url: None,
                     launch: Launch::Packaged(id.clone()),
                     icon: IconSource::Packaged(id.clone()),
                 });
@@ -837,6 +859,38 @@ mod tests {
         let packaged = LinkFacts { aumid: Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify".into()), ..Default::default() };
         assert_eq!(fate_of(&packaged, &FakeDisk::default()), Fate::Alive);
         assert_eq!(fate_of(&LinkFacts::default(), &FakeDisk::default()), Fate::Dead(Dead::NoTarget));
+    }
+
+    #[test]
+    fn an_internet_shortcut_gives_a_pin_with_its_url_and_icon() {
+        let dir = std::env::temp_dir().join(format!("rf-dock-url-{}-pinned", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let icon = dir.join("game.dll");
+        std::fs::write(&icon, b"dll").unwrap();
+        let path = dir.join("Path of Exile 2.url");
+        std::fs::write(&path, format!("[InternetShortcut]\r\nURL=steam://rungameid/238960\r\nIconFile={}\r\nIconIndex=7\r\n", icon.display())).unwrap();
+        let pin = pinned_from_shortcut(&path, "Path of Exile 2").unwrap();
+        assert_eq!(pin.name, "Path of Exile 2");
+        assert_eq!(pin.url.as_deref(), Some("steam://rungameid/238960"));
+        assert_eq!((pin.aumid.as_deref(), pin.exe.as_deref()), (None, None));
+        assert_eq!(pin.launch, Launch::Link(path.clone()));
+        assert_eq!(pin.icon, IconSource::Resource { file: icon.clone(), index: 7 });
+        // an icon file that is a `.ico` is read as the file itself, not as a resource index
+        let ico = dir.join("game.ico");
+        std::fs::write(&ico, b"ico").unwrap();
+        let ico_url = dir.join("Ico.url");
+        std::fs::write(&ico_url, format!("[InternetShortcut]\r\nURL=steam://rungameid/1\r\nIconFile={}\r\nIconIndex=7\r\n", ico.display())).unwrap();
+        assert_eq!(pinned_from_shortcut(&ico_url, "Ico").unwrap().icon, IconSource::File(ico.clone()));
+        // without an icon file the shortcut's own icon is asked for, and a file with no URL is no pin
+        let plain = dir.join("Plain.url");
+        std::fs::write(&plain, "[InternetShortcut]\r\nURL=https://example.test/\r\n").unwrap();
+        let pin = pinned_from_shortcut(&plain, "Plain").unwrap();
+        assert_eq!(pin.icon, IconSource::File(plain.clone()));
+        let broken = dir.join("Broken.url");
+        std::fs::write(&broken, "[InternetShortcut]\r\nIconFile=x.ico\r\n").unwrap();
+        assert!(pinned_from_shortcut(&broken, "Broken").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

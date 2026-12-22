@@ -49,6 +49,10 @@ pub struct OwnPin {
     /// The program, lower case.
     #[serde(default)]
     pub exe: Option<String>,
+    /// The URL an Internet shortcut (`.url`) pin opens, as the shortcut writes it (issue 5044). Left out of the file while
+    /// there is none, so an older file stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub launch: LaunchRec,
     pub icon: IconRec,
 }
@@ -59,6 +63,7 @@ impl OwnPin {
             name: p.name.clone(),
             aumid: p.aumid.clone(),
             exe: p.exe.clone(),
+            url: p.url.clone(),
             launch: match &p.launch {
                 Launch::Link(path) => LaunchRec::Link { path: path.clone() },
                 Launch::Exe { path, args } => LaunchRec::Exe { path: path.clone(), args: args.clone() },
@@ -80,6 +85,7 @@ impl OwnPin {
             name: self.name.clone(),
             aumid: self.aumid.clone(),
             exe: self.exe.clone(),
+            url: self.url.clone(),
             launch: match &self.launch {
                 LaunchRec::Link { path } => Launch::Link(path.clone()),
                 LaunchRec::Exe { path, args } => Launch::Exe { path: path.clone(), args: args.clone() },
@@ -123,7 +129,7 @@ pub fn pin_from_app(app: &DockApp) -> Option<OwnPin> {
             Launch::Packaged(id) => IconRec::Packaged { id: id.clone() },
         },
     };
-    Some(OwnPin { name: app.name.clone(), aumid, exe, launch: launch_rec, icon })
+    Some(OwnPin { name: app.name.clone(), aumid, exe, url: None, launch: launch_rec, icon })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,10 +151,17 @@ impl Default for PinFile {
     }
 }
 
-/// Whether two pins are the same launcher: the same AppUserModelID, the same program, or the same thing to start.
+/// Whether two pins name the same URL (the case of a URL's scheme or host is not significant, and Windows writes the
+/// shortcuts of one launcher in different case).
+fn same_url(a: Option<&str>, b: Option<&str>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+}
+
+/// Whether two pins are the same launcher: the same AppUserModelID, the same program, the same URL, or the same thing to start.
 fn same_pin(p: &OwnPin, pin: &OwnPin) -> bool {
     (pin.aumid.is_some() && p.aumid == pin.aumid)
         || (pin.exe.is_some() && p.exe == pin.exe)
+        || same_url(p.url.as_deref(), pin.url.as_deref())
         || match (&p.launch, &pin.launch) {
             (LaunchRec::Link { path: a }, LaunchRec::Link { path: b }) => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
             (LaunchRec::Exe { path: pa, args: aa }, LaunchRec::Exe { path: pb, args: ab }) => {
@@ -165,6 +178,7 @@ fn find_in(list: &[OwnPin], app: &DockApp) -> Option<usize> {
     let same = |f: &dyn Fn(&OwnPin) -> bool| list.iter().position(f);
     same(&|p| p.aumid.as_deref() == Some(key.as_str()))
         .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str())))
+        .or_else(|| same(&|p| p.url.as_deref().is_some_and(|u| u.eq_ignore_ascii_case(&key))))
         .or_else(|| {
             let theirs = match &app.launch {
                 Some(Launch::Exe { path, .. }) | Some(Launch::Link(path)) => Some(path.to_string_lossy().to_lowercase()),
@@ -715,6 +729,7 @@ mod tests {
             name: name.into(),
             aumid: aumid.map(str::to_lowercase),
             exe: exe.map(str::to_lowercase),
+            url: None,
             launch: Launch::Link(PathBuf::from(format!(r"C:\pins\{name}.lnk"))),
             icon: IconSource::File(PathBuf::from(exe.unwrap_or("x.exe"))),
         }
@@ -734,7 +749,7 @@ mod tests {
     fn only_a_plain_store_exe_pin_is_repaired_and_the_original_start_pin_wins() {
         let id = "Demo_publisher!App";
         let path = PathBuf::from(r"C:\Apps\sample.exe");
-        let plain = OwnPin { name: "Sample".into(), aumid: None, exe: Some(path.to_string_lossy().to_lowercase()),
+        let plain = OwnPin { name: "Sample".into(), aumid: None, exe: Some(path.to_string_lossy().to_lowercase()), url: None,
             launch: LaunchRec::Exe { path: path.clone(), args: String::new() }, icon: IconRec::File { path: path.clone() } };
         let mut pins = vec![plain.clone()];
         assert_eq!(repair_store_pins(&mut pins, |_| Some(id.into())), 1);
@@ -802,6 +817,32 @@ mod tests {
         assert_eq!(back, f);
         assert_eq!(back.pins[0].to_pinned(), p);
         assert_eq!(back.pins[1].to_pinned(), p2);
+    }
+
+    #[test]
+    fn a_url_pin_keeps_its_url_and_two_pins_of_one_url_are_one() {
+        let mut p = pinned("Path of Exile 2", None, None);
+        p.url = Some("steam://rungameid/238960".into());
+        p.launch = Launch::Link(PathBuf::from(r"C:\cfg\dock-pins\Path of Exile 2.url"));
+        p.icon = IconSource::Resource { file: PathBuf::from(r"C:\Games\poe2.ico"), index: 3 };
+        let mut f = PinFile::default();
+        f.seed(&[p.clone()]);
+        let back = PinFile::parse(&f.to_json()).unwrap();
+        assert_eq!(back, f);
+        assert_eq!(back.pins[0].to_pinned(), p);
+        assert!(f.to_json().contains("\"url\": \"steam://rungameid/238960\""), "the URL is kept in the file");
+        // the same URL from another file and in another case is the same pin
+        let mut other = pinned("PoE 2", None, None);
+        other.url = Some("STEAM://RUNGAMEID/238960".into());
+        other.launch = Launch::Link(PathBuf::from(r"C:\Users\u\Desktop\Path of Exile 2.url"));
+        assert!(!f.pin_custom(OwnPin::from_pinned(&other)));
+        // found by its URL as a dock app's key, and a different URL is another pin
+        assert_eq!(f.find(&dock_app("x", "steam://rungameid/238960", None, true)), Some(0));
+        other.url = Some("steam://rungameid/999".into());
+        assert!(f.pin_custom(OwnPin::from_pinned(&other)));
+        assert_eq!(f.pins.len(), 2);
+        // a pin without a URL writes no URL field, so an older file stays as it was
+        assert!(!PinFile::default().to_json().contains("\"url\""));
     }
 
     #[test]
@@ -899,6 +940,7 @@ mod tests {
             name: "Firefox".into(),
             aumid: None,
             exe: Some(r"c:\program files\mozilla firefox\firefox.exe".into()),
+            url: None,
             launch: LaunchRec::Link { path: old_link.clone() },
             icon: IconRec::File { path: old_link.clone() },
         });
@@ -963,7 +1005,7 @@ mod tests {
     fn pins_whose_program_is_gone_stay_in_the_file_and_out_of_the_island() {
         let mut f = PinFile::default();
         f.seed(&[pinned("Here", None, Some("here.exe")), pinned("Gone", None, Some("gone.exe"))]);
-        f.pins.push(OwnPin { name: "Store".into(), aumid: Some("a_b!c".into()), exe: None, launch: LaunchRec::Packaged { id: "a_b!c".into() }, icon: IconRec::Packaged { id: "a_b!c".into() } });
+        f.pins.push(OwnPin { name: "Store".into(), aumid: Some("a_b!c".into()), exe: None, url: None, launch: LaunchRec::Packaged { id: "a_b!c".into() }, icon: IconRec::Packaged { id: "a_b!c".into() } });
         let shown = f.alive(|p| p.to_string_lossy().contains("Here"));
         assert_eq!(shown.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["Here", "Store"]);
         assert_eq!(f.pins.len(), 3);
@@ -1141,6 +1183,7 @@ mod relocate_tests {
             name: "App".into(),
             aumid: None,
             exe: Some(old.to_string_lossy().to_lowercase()),
+            url: None,
             launch: LaunchRec::Exe { path: old.clone(), args: String::new() },
             icon: IconRec::File { path: old.clone() },
         };
@@ -1168,6 +1211,7 @@ mod relocate_tests {
             name: name.into(),
             aumid: None,
             exe: Some(program.to_string_lossy().to_lowercase()),
+            url: None,
             launch: LaunchRec::Exe { path: program, args: String::new() },
             icon: IconRec::File { path: icon },
         };
@@ -1195,6 +1239,7 @@ mod relocate_tests {
             name: "This PC".into(),
             aumid: Some("rustyfiles:virtual:::{20d04fe0-3aea-1069-a2d8-08002b30309d}".into()),
             exe: None,
+            url: None,
             launch: LaunchRec::Exe { path: PathBuf::from(r"C:\app\rustyfiles.exe"), args: "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into() },
             icon: IconRec::Shell { name: "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into() },
         };

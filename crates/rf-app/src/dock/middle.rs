@@ -2487,7 +2487,7 @@ mod tests {
     #[test]
     fn the_pinned_apps_that_are_not_running_leave_for_the_left_island() {
         use rf_win::dock::{IconSource, Launch, PinnedApp};
-        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
+        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, url: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
         let pins = vec![pin("a"), pin("b")];
         let running = vec![("b".to_string(), vec![Task { hwnd: 2, title: "B".into(), pid: 2, exe: None, app_id: Some("b".into()), minimized: false, relaunch: None }])];
         let mut items = model::merge(&pins, running, 0);
@@ -2500,7 +2500,7 @@ mod tests {
     #[test]
     fn pins_main_only_drops_idle_pins_on_secondary_monitors_only() {
         use rf_win::dock::{IconSource, Launch, PinnedApp};
-        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
+        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, url: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
         let task = |hwnd: isize, id: &str| Task { hwnd, title: id.into(), pid: hwnd as u32, exe: None, app_id: Some(id.into()), minimized: false, relaunch: None };
         let pins = vec![pin("a"), pin("b")];
         let running = || vec![("b".to_string(), vec![task(2, "b")]), ("c".to_string(), vec![task(3, "c")])];
@@ -2550,7 +2550,7 @@ mod tests {
     #[test]
     fn the_left_islands_own_launchers_leave_the_middle_island_whether_they_run_or_not() {
         use rf_win::dock::{IconSource, Launch, PinnedApp};
-        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
+        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, url: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
         let task = |hwnd: isize, id: &str| Task { hwnd, title: id.into(), pid: hwnd as u32, exe: None, app_id: Some(id.into()), minimized: false, relaunch: None };
         // "l" and "m" were dropped on the left island, "p" is the middle island's pin; "l" and "r" run
         let (own, pins) = (vec![pin("l"), pin("m")], vec![pin("p")]);

@@ -634,7 +634,7 @@ mod tests {
     fn pin_of(name: &str) -> rf_win::dock::PinnedApp {
         use rf_win::dock::{IconSource, Launch};
         let exe = format!("c:/apps/{name}.exe");
-        rf_win::dock::PinnedApp { name: name.into(), aumid: None, exe: Some(exe.clone()), launch: Launch::Exe { path: exe.clone().into(), args: String::new() }, icon: IconSource::File(exe.into()) }
+        rf_win::dock::PinnedApp { name: name.into(), aumid: None, exe: Some(exe.clone()), url: None, launch: Launch::Exe { path: exe.clone().into(), args: String::new() }, icon: IconSource::File(exe.into()) }
     }
 
     fn running(name: &str, hwnd: isize) -> (String, Vec<rf_win::tasklist::Task>) {

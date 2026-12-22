@@ -69,6 +69,9 @@ pub struct Facts {
     pub pinned_start: bool,
     /// An app: it is among the dock's pinned apps (or the left island's launchers).
     pub pinned_dock: bool,
+    /// An app: the dock can keep it (it has a shortcut or a program the dock can start; issue 5044). An app that cannot
+    /// be pinned is not offered the row.
+    pub dock_pinnable: bool,
     /// A file, a folder or a program file: an installed app is that very program (or, for a program file, bears its
     /// name), so it can be pinned in Start as that app. An app result needs no such permission: it always can pin.
     pub pin_start: bool,
@@ -83,7 +86,9 @@ pub fn actions(kind: Kind, f: Facts) -> Vec<Act> {
                 v.push(Act::Location);
             }
             v.push(if f.pinned_start { Act::UnpinStart } else { Act::PinStart });
-            v.push(if f.pinned_dock { Act::UnpinDock } else { Act::PinDock });
+            if f.dock_pinnable || f.pinned_dock {
+                v.push(if f.pinned_dock { Act::UnpinDock } else { Act::PinDock });
+            }
             v.push(Act::Uninstall);
             v
         }
@@ -187,7 +192,7 @@ mod tests {
     #[test]
     fn opening_is_always_first_and_every_kind_has_it() {
         for kind in [Kind::App, Kind::Program, Kind::File, Kind::Folder, Kind::Link, Kind::Web, Kind::Setting, Kind::StartMain] {
-            for f in [Facts::default(), Facts { has_program: true, pinned_start: true, pinned_dock: true, pin_start: true }] {
+            for f in [Facts::default(), Facts { has_program: true, pinned_start: true, pinned_dock: true, dock_pinnable: true, pin_start: true }] {
                 let a = actions(kind, f);
                 assert_eq!(a[0], Act::Open, "{kind:?}");
                 let unique: std::collections::HashSet<Act> = a.iter().copied().collect();
@@ -198,17 +203,19 @@ mod tests {
 
     #[test]
     fn an_app_offers_its_folder_only_when_it_has_a_program_and_pins_by_what_it_is_now() {
-        let classic = actions(Kind::App, Facts { has_program: true, pinned_start: false, ..Default::default() });
+        let classic = actions(Kind::App, Facts { has_program: true, pinned_start: false, dock_pinnable: true, ..Default::default() });
         assert_eq!(classic, [Act::Open, Act::Admin, Act::Location, Act::PinStart, Act::PinDock, Act::Uninstall]);
-        let packaged = actions(Kind::App, Facts { has_program: false, pinned_start: true, ..Default::default() });
+        let packaged = actions(Kind::App, Facts { has_program: false, pinned_start: true, dock_pinnable: true, ..Default::default() });
         assert_eq!(packaged, [Act::Open, Act::Admin, Act::UnpinStart, Act::PinDock, Act::Uninstall]);
-        let dock_pinned = actions(Kind::App, Facts { has_program: true, pinned_start: true, pinned_dock: true, ..Default::default() });
+        let dock_pinned = actions(Kind::App, Facts { has_program: true, pinned_start: true, pinned_dock: true, dock_pinnable: true, ..Default::default() });
         assert_eq!(dock_pinned, [Act::Open, Act::Admin, Act::Location, Act::UnpinStart, Act::UnpinDock, Act::Uninstall]);
         assert!(starts_group(&dock_pinned, 3) && !starts_group(&dock_pinned, 4) && starts_group(&dock_pinned, 5));
         let dock_only = actions(Kind::App, Facts { has_program: false, pinned_start: false, pinned_dock: true, ..Default::default() });
         assert_eq!(dock_only, [Act::Open, Act::Admin, Act::PinStart, Act::UnpinDock, Act::Uninstall]);
         assert!(starts_group(&dock_only, 2) && !starts_group(&dock_only, 3) && starts_group(&dock_only, 4));
-        // removal is last, and apart
+        // an app the dock cannot keep hides the dock row, and removal is last, and apart
+        let no_dock = actions(Kind::App, Facts { has_program: true, pinned_start: false, ..Default::default() });
+        assert_eq!(no_dock, [Act::Open, Act::Admin, Act::Location, Act::PinStart, Act::Uninstall]);
         assert_eq!(*classic.last().unwrap(), Act::Uninstall);
         assert!(starts_group(&classic, classic.len() - 1));
         // the pins begin a group; the second pin row does not begin another

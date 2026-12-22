@@ -141,6 +141,59 @@ pub fn read(path: &Path) -> Result<InternetShortcut, String> {
     Ok(InternetShortcut { original, url })
 }
 
+/// What the dock keeps of an Internet shortcut: the URL it opens and the icon it names (empty and 0 when it names none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutFields {
+    pub url: String,
+    pub icon_file: String,
+    pub icon_index: i32,
+}
+
+fn fields_of(s: &str) -> Result<ShortcutFields, String> {
+    let mut section = false;
+    let mut url: Option<String> = None;
+    let mut icon_file = String::new();
+    let mut icon_index = 0i32;
+    for line in s.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].eq_ignore_ascii_case("InternetShortcut");
+            continue;
+        }
+        if !section {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        if key.eq_ignore_ascii_case("URL") {
+            if url.is_some() {
+                return Err("Internet shortcut contains multiple URL entries".into());
+            }
+            if value.is_empty() {
+                return Err("Internet shortcut has an empty URL".into());
+            }
+            url = Some(value.to_string());
+        } else if key.eq_ignore_ascii_case("IconFile") {
+            icon_file = value.trim_matches('"').to_string();
+        } else if key.eq_ignore_ascii_case("IconIndex") {
+            icon_index = value.parse().unwrap_or(0);
+        }
+    }
+    let url = url.ok_or_else(|| "Internet shortcut has no URL entry".to_string())?;
+    Ok(ShortcutFields { url, icon_file, icon_index })
+}
+
+/// Reads the URL and the icon an Internet shortcut names, as the dock pins it (issue 5044). A `.url` file with no URL
+/// (or more than one) is not a shortcut the dock can pin.
+pub fn fields(path: &Path) -> Result<ShortcutFields, String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    if data.len() > 1024 * 1024 {
+        return Err("Internet shortcut is too large".into());
+    }
+    let (s, _) = decode(&data)?;
+    fields_of(&s)
+}
+
 pub fn save(
     path: &Path,
     shortcut: &InternetShortcut,
@@ -216,6 +269,19 @@ mod tests {
     fn refuses_duplicate_or_missing_url() {
         assert!(replace_url(b"[InternetShortcut]\nURL=one\nURL=two\n", "new").is_err());
         assert!(replace_url(b"[Other]\nURL=one\n", "new").is_err());
+    }
+    #[test]
+    fn reads_the_url_and_icon_of_a_shortcut_for_the_dock() {
+        let fields = fields_of("[InternetShortcut]\r\nURL=steam://rungameid/238960\r\nIconFile=%SystemRoot%\\game.ico\r\nIconIndex=-12\r\n").unwrap();
+        assert_eq!(fields, ShortcutFields { url: "steam://rungameid/238960".into(), icon_file: r"%SystemRoot%\game.ico".into(), icon_index: -12 });
+        // other sections do not count, keys are case-insensitive and a quoted icon path loses its quotes
+        let fields = fields_of("[Other]\nURL=https://wrong.test\n[internetshortcut]\nurl=https://right.test\niconfile=\"C:\\x\\a.ico\"\niconindex=not-a-number\n").unwrap();
+        assert_eq!(fields, ShortcutFields { url: "https://right.test".into(), icon_file: r"C:\x\a.ico".into(), icon_index: 0 });
+        // a shortcut with no URL, an empty one or two of them is not something the dock can pin
+        assert!(fields_of("[InternetShortcut]\nIconFile=a.ico\n").is_err());
+        assert!(fields_of("[InternetShortcut]\nURL=\n").is_err());
+        assert!(fields_of("[InternetShortcut]\nURL=one\nURL=two\n").is_err());
+        assert!(fields_of("[Other]\nURL=https://example.test\n").is_err());
     }
     #[test]
     fn edits_a_real_file_and_refuses_external_changes() {
