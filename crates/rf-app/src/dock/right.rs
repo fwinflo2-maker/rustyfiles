@@ -52,6 +52,12 @@ pub struct RightIsland {
     reported: f32,
     /// What the tray strip adds to the island's width (logical px; 0 without one).
     tray_extra: f32,
+    /// Width reserved for the external overlay slot, in logical dock pixels.
+    overlay_extra: f32,
+    /// Whether the dock has accepted the latest requested width.
+    overlay_width_pending: bool,
+    /// The slot geometry last published on its HWND, avoiding per-frame property writes.
+    overlay_published: Option<(isize, [i32; 4])>,
     /// The keys, once the keyboard is in the tray strip (`tray_strip::focus_strip`). Made when the island first draws a strip: without
     /// one the island tracks no focus at all, so it behaves as it did before the strip existed.
     focus: Option<FocusHandle>,
@@ -160,10 +166,47 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, overlay_extra: 0.0, overlay_width_pending: false, overlay_published: None, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
+        island.start_overlay_watch(cx);
         island
+    }
+
+    /// Watches the width request and heartbeat from third-party overlay consumers.
+    ///
+    /// The dock reserves space only while a consumer requests it, so no room
+    /// is permanently lost when Argus or another overlay is not running.
+    fn start_overlay_watch(&mut self, cx: &mut Context<Self>) {
+        let mon = self.mon;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let alive = this.update(cx, |me, cx| {
+                    let requested = super::host::island_window_on(mon, Kind::Right, cx)
+                        .map(|(_, hwnd)| rf_win::dock::island::overlay_request_width(hwnd) as f32)
+                        .unwrap_or(0.0);
+                    if (requested - me.overlay_extra).abs() > 0.5 {
+                        me.overlay_extra = requested;
+                        me.overlay_width_pending = true;
+                        cx.notify();
+                    }
+                    if me.overlay_width_pending {
+                        let width = me.wanted_width(cx);
+                        if (width - me.reported).abs() <= 0.5 {
+                            me.overlay_width_pending = false;
+                        } else if super::host::set_width(mon, Kind::Right, width, cx) {
+                            me.reported = width;
+                            me.overlay_width_pending = false;
+                            cx.notify();
+                        }
+                    }
+                }).is_ok();
+                if !alive {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+            }
+        }).detach();
     }
 
     /// The clock follows the wall clock: one wake-up per minute (per second when it shows the seconds), a moment after it changes.
@@ -430,12 +473,12 @@ impl RightIsland {
             let status = plan::status_block(buttons);
             // (the clock's length along the edge is its packed lines' height, never less than the horizontal block's, issue 1932)
             let clock = plan::vertical_height(&self.lines, plan::vertical_room(super::host::side_height_on(self.mon, cx))).max(plan::CLOCK_H);
-            return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
+            return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + self.overlay_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
         if self.mon.is_home() {
-            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + self.overlay_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
-            plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
+            plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell) + self.overlay_extra
         }
     }
 
@@ -1137,6 +1180,42 @@ impl Render for RightIsland {
         }
         let (mon, home) = (self.mon, self.mon.is_home());
         let vertical = super::host::vertical(cx);
+        let overlay_slot = if self.overlay_extra > 0.0 {
+            let slot_length = rf_win::dock::layout::px(self.overlay_extra, k);
+            let pad = rf_win::dock::layout::px(plan::SIDE_PAD, k);
+            if let Some((_, hwnd)) = super::host::island_window_on(mon, Kind::Right, cx) {
+                if let Some(glass) = super::host::current_glass_rect_on(mon, Kind::Right, cx) {
+                    let rect = if vertical {
+                        [glass.left, glass.top + pad, glass.right, glass.top + pad + slot_length]
+                    } else {
+                        [glass.left + pad, glass.top, glass.left + pad + slot_length, glass.bottom]
+                    };
+                    if self.overlay_published != Some((hwnd, rect))
+                        && rf_win::dock::island::publish_overlay_slot(hwnd, rect)
+                    {
+                        self.overlay_published = Some((hwnd, rect));
+                    }
+                } else {
+                    rf_win::dock::island::clear_overlay_slot(hwnd);
+                    self.overlay_published = None;
+                }
+            } else {
+                self.overlay_published = None;
+            }
+            Some(
+                div()
+                    .id("dock-third-party-overlay-slot")
+                    .flex_shrink_0()
+                    .when(!vertical, |d| d.w(px(self.overlay_extra * k)).h(px(super::host::side_height_on(mon, cx) * k)))
+                    .when(vertical, |d| d.h(px(self.overlay_extra * k)).w(px(super::host::side_height_on(mon, cx) * k))),
+            )
+        } else {
+            if let Some((_, hwnd)) = super::host::island_window_on(mon, Kind::Right, cx) {
+                rf_win::dock::island::clear_overlay_slot(hwnd);
+            }
+            self.overlay_published = None;
+            None
+        };
 
         // the bell's badge: the count of notifications, while there are any (issue 1953)
         let badge = super::notif_state::badge(cx);
@@ -1271,6 +1350,7 @@ impl Render for RightIsland {
                 .size_full()
                 .when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k)))
                 .items_center()
+                .children(overlay_slot)
                 .children(tray)
                 // the island's own buttons (`status_row` above), then the separator
                 .children(status_row)
