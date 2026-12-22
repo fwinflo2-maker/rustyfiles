@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use super::menupoint::Via;
 use super::menu_plan::{BgCmd, BgCtx, ItemCmd, ItemCtx, Row, SORT_ORDER, ViewCmd, background_menu, item_menu, item_quick, more_prefix, size_hint, sort_choice, sort_hint, view_menu};
 use super::view::DesktopView;
-use crate::fluent_menu::{self, Item, Menu, MenuIcon, MenuView, Pending, Quick, Sub};
+use crate::fluent_menu::{self, Item, MenuIcon, MenuView, Pending, Quick, Sub};
 use crate::t;
 
 type Me = WeakEntity<DesktopView>;
@@ -192,15 +192,34 @@ impl DesktopView {
                         .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("url"))
             });
         let archives = ids.iter().all(|i| self.item(i).is_some_and(|it| rf_archive::is_supported(std::path::Path::new(&it.name))));
-        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch(), compress: cx.global::<crate::settings::Settings>().menu.compress, archives, dock_pin };
-        let items: Vec<Item> = item_menu(&kinds, ctx)
-            .into_iter()
-            .map(|row| match row {
+        let menu = &cx.global::<crate::settings::Settings>().menu;
+        let compress = crate::menu_layout::enabled(menu, "desktop_item", "compress");
+        let extract = archives && crate::menu_layout::enabled(menu, "desktop_item", "extract");
+        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch(), compress: compress || extract, archives: extract, dock_pin };
+        let plan = item_menu(&kinds, ctx);
+        let mut items = crate::menu_layout::Rows::default();
+        for row in plan {
+            let id = match &row {
+                Row::Sep => "#",
+                Row::More => "more",
+                Row::Cmd(ItemCmd::Open, _) => "open",
+                Row::Cmd(ItemCmd::OpenLocation, _) => "location",
+                Row::Cmd(ItemCmd::OpenWith, _) => "open_with",
+                Row::Cmd(ItemCmd::PinToDock, _) => "dock",
+                Row::Cmd(ItemCmd::CreateShortcut, _) => "shortcut",
+                Row::Cmd(ItemCmd::EmptyBin, _) => "empty_bin",
+                Row::Cmd(ItemCmd::CopyPath, _) => "copy_path",
+                Row::Cmd(ItemCmd::Compress, _) if !compress => continue,
+                Row::Cmd(ItemCmd::Compress, _) => "compress",
+                Row::Cmd(ItemCmd::Extract, _) => "extract",
+                Row::Cmd(ItemCmd::Properties, _) => "properties",
+            };
+            items.push(id, match row {
                 Row::Sep => Item::Separator,
                 Row::More => Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
                 Row::Cmd(cmd, enabled) => item_of(&me, cmd, &self.paths_of(&ids), cx).enabled(enabled),
-            })
-            .collect();
+            });
+        }
         let q = item_quick(&kinds, ctx);
         let quick = vec![
             Quick::new(L::Scissors, t!("Kes  (Ctrl+X)"), q.cut, act(&me, |v, _, cx| v.copy_selection(Transfer::Move, cx))),
@@ -208,7 +227,11 @@ impl DesktopView {
             Quick::new(L::TextCursorInput, t!("Yeniden adlandır  (F2)"), q.rename, act(&me, |v, w, cx| v.begin_rename(w, cx))),
             Quick::new(L::Trash, t!("Sil  (Del)"), q.delete, act(&me, |v, w, cx| v.delete_selection(false, w, cx))),
         ];
-        let view = fluent_menu::show_on_glass(Menu { quick, items }, window.mouse_position(), window, cx);
+        let paths = self.paths_of(&ids);
+        let dir = paths.first().filter(|_| !ctx.read_only).and_then(|p| p.parent()).unwrap_or(std::path::Path::new(""));
+        let (menu, layout) = crate::menu_layout::build("desktop_item", items, quick, &paths, dir, cx);
+        let view = fluent_menu::show_on_glass(menu, window.mouse_position(), window, cx);
+        view.update(cx, |m, _| m.layout = layout);
 
         // the shell's own commands for the selection: one origin only (they must share a parent folder)
         match self.item_shell_target(&ids, user_only, single) {
@@ -271,6 +294,7 @@ impl DesktopView {
             (st.icon_size_step(), st.sort, st.align_to_grid, st.auto_arrange)
         };
         let (undo, redo) = crate::undo::next_labels();
+        let prefs = &cx.global::<crate::settings::Settings>().menu;
         let ctx = BgCtx {
             read_only,
             // (files with paths, or another program's files with none: a remote desktop session's, which `paste` takes too; issue 4141)
@@ -280,9 +304,10 @@ impl DesktopView {
             has_folder: self.backend.as_ref().and_then(|b| b.target_dir()).is_some(),
             icons_forced_hidden: super::choices::hidden_by_settings(),
             slideshow: self.slideshow_running(),
-            hide_refresh: !cx.global::<crate::settings::Settings>().menu.refresh,
-            hide_sort: !cx.global::<crate::settings::Settings>().menu.sort,
-            hide_terminal: !cx.global::<crate::settings::Settings>().menu.terminal,
+            hide_refresh: !crate::menu_layout::enabled(prefs, "desktop_background", "refresh"),
+            hide_sort: !crate::menu_layout::enabled(prefs, "desktop_background", "sort"),
+            hide_terminal: !crate::menu_layout::enabled(prefs, "desktop_background", "terminal")
+                && !crate::menu_layout::enabled(prefs, "desktop_background", "admin_terminal"),
         };
         let p = crate::theme::Palette::for_window(window);
         // the chosen one of a group is marked with a dot in front (a check mark is for switches)
@@ -322,9 +347,27 @@ impl DesktopView {
             })
             .collect();
 
-        let items: Vec<Item> = background_menu(&ctx)
-            .into_iter()
-            .map(|row| match row {
+        let plan = background_menu(&ctx);
+        let mut items = crate::menu_layout::Rows::default();
+        for row in plan {
+            let id = match &row {
+                Row::Sep => "#",
+                Row::More => "more",
+                Row::Cmd(BgCmd::View, _) => "view",
+                Row::Cmd(BgCmd::SortBy, _) => "sort",
+                Row::Cmd(BgCmd::Refresh, _) => "refresh",
+                Row::Cmd(BgCmd::Paste, _) => "paste",
+                Row::Cmd(BgCmd::PasteShortcut, _) => "paste_shortcut",
+                Row::Cmd(BgCmd::Undo(_), _) => "undo",
+                Row::Cmd(BgCmd::Redo(_), _) => "redo",
+                Row::Cmd(BgCmd::New, _) => "new",
+                Row::Cmd(BgCmd::DisplaySettings, _) => "display",
+                Row::Cmd(BgCmd::Personalize, _) => "personalize",
+                Row::Cmd(BgCmd::NextBackground, _) => "next_background",
+                Row::Cmd(BgCmd::OpenTerminal, _) => "terminal",
+                Row::Cmd(BgCmd::OpenInRustyfiles, _) => "rustyfiles",
+            };
+            items.push(id, match row {
                 Row::Sep => Item::Separator,
                 Row::More => Item::Sub { hint: None, mnemonic: None, label: t!("Daha fazla seçenek göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
                 Row::Cmd(cmd, enabled) => match cmd {
@@ -349,11 +392,19 @@ impl DesktopView {
                     BgCmd::OpenInRustyfiles => own_more_item(&me, BgCmd::OpenInRustyfiles),
                 }
                 .enabled(enabled),
-            })
-            .collect();
+            });
+        }
         // Windows 11's desktop menu has no paste button above it: the menu is only its rows
-        let view = fluent_menu::show_on_glass(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
-        let own = more_prefix(&ctx);
+        let mut own = more_prefix(&ctx);
+        if cx.global::<crate::settings::Settings>().menu.layouts.contains_key("desktop_background") {
+            for cmd in own.drain(..) {
+                items.push("rustyfiles", own_more_item(&me, cmd));
+            }
+        }
+        let dir = self.backend.as_ref().and_then(|b| b.target_dir()).filter(|_| !read_only).unwrap_or_default();
+        let (menu, layout) = crate::menu_layout::build("desktop_background", items, Vec::new(), &[], &dir, cx);
+        let view = fluent_menu::show_on_glass(menu, window.mouse_position(), window, cx);
+        view.update(cx, |m, _| m.layout = layout);
         match self.backend.as_ref().and_then(|b| b.target_dir()).filter(|_| !read_only) {
             Some(dir) => self.load_shell(view.downgrade(), ShellTarget::Background(dir), true, own, cx),
             None => {
@@ -365,6 +416,7 @@ impl DesktopView {
 
     /// Fills "Show more options" (and, for the background, the shell's templates under "New") when the shell has answered.
     fn load_shell(&mut self, menu: WeakEntity<MenuView>, target: ShellTarget, background: bool, own: Vec<BgCmd>, cx: &mut Context<Self>) {
+        let names_target = target.clone();
         let (tx, rx) = oneshot::channel();
         rf_win::sta::run_menu(move |owner| {
             let _ = tx.send(rf_win::ctxmenu::build(owner, &target, false).map_err(|e| format!("{e:#}")));
@@ -381,6 +433,8 @@ impl DesktopView {
                     }
                 };
                 // (ours first, whatever the shell answered: they are there even when it did not)
+                let scene = if background { "desktop_background" } else { "desktop_item" };
+                let more = crate::ctx_menu::classic_rows(scene, &names_target, more, cx);
                 let more = with_own(own.iter().map(|c| own_more_item(&me, c.clone())).collect(), more);
                 let inline = !cx.global::<crate::settings::Settings>().menu.shell_submenu;
                 if let Some(m) = menu.upgrade() {

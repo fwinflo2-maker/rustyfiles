@@ -183,6 +183,7 @@ impl Item {
     }
 }
 
+#[derive(Clone)]
 pub struct Quick {
     pub icon: L,
     pub tip: SharedString,
@@ -214,7 +215,7 @@ fn split_tip(tip: &str) -> (String, Option<String>) {
 
 /// The quick buttons as ordinary rows at the top of the menu, a separator under them (`MenuPrefs::quick_as_rows`): the row of icons
 /// is gone and nothing it offered is lost. Each row keeps its button's access key, which the menu's own rows never take.
-fn quick_into_rows(menu: Menu) -> Menu {
+pub(crate) fn quick_into_rows(menu: Menu) -> Menu {
     if menu.quick.is_empty() {
         return menu;
     }
@@ -294,6 +295,7 @@ const HOVER_DELAY: Duration = Duration::from_millis(220);
 pub struct MenuView {
     /// HyperSearch opens its result actions with Right, so Left takes the user back to the list.
     pub(crate) back_on_left: bool,
+    pub(crate) layout: Option<crate::menu_layout::ShellLayout>,
     quick: Vec<Quick>,
     root: Rc<Vec<Item>>,
     /// Bumped by `set_root` (the root popup must be rebuilt).
@@ -447,6 +449,7 @@ fn show_ex(
     let menu = if cx.global::<crate::settings::Settings>().menu.quick_as_rows { quick_into_rows(menu) } else { menu };
     let view = cx.new(|cx| MenuView {
         back_on_left: false,
+        layout: None,
         quick: menu.quick,
         // (rows the settings turn off leave their separators behind: two in a row, or one at an end, issue 4351)
         root: Rc::new(without_stray_separators(menu.items)),
@@ -1270,6 +1273,21 @@ impl MenuView {
                 self.glides.borrow_mut().clear();
             }
         }
+        // Use the normal pending path first so the popup sees the first shell reply (#285, #1998).
+        if key == "more" && let Some(layout) = self.layout.take() {
+            let shell = self.pending.remove(key).unwrap();
+            self.held.remove(key);
+            // Past the shell's 120 ms wait, keep the rows already under the pointer in place (#1998).
+            let late = self.hl.is_some() || !self.open.is_empty() || layout.started.elapsed() >= Duration::from_millis(120);
+            let rows = layout.merge(shell, late, &self.pending);
+            if !late {
+                self.set_root(rows, cx);
+                return;
+            }
+            self.root = Rc::new(without_stray_separators(rows));
+            self.root_gen += 1;
+            self.glides.borrow_mut().clear();
+        }
         cx.notify();
     }
 
@@ -1763,7 +1781,7 @@ fn placeholder(text: &str) -> Item {
 
 /// Every side button as a row of its own, right under its row (Settings › General › "Variants as buttons beside their command" off), in
 /// submenus too.
-fn expand_sides(items: Vec<Item>) -> Vec<Item> {
+pub(crate) fn expand_sides(items: Vec<Item>) -> Vec<Item> {
     let mut out = Vec::with_capacity(items.len() + 2);
     for item in items {
         match item {
