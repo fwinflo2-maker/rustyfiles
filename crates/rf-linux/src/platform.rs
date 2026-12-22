@@ -560,13 +560,54 @@ pub mod clipboard {
     }
 
     // The files copied or cut are kept in this process, so Copy, Cut and Paste work between rustyfiles' own folders, tabs and
-    // windows. They are not on the desktop's clipboard yet: rf-gpui's Linux clipboard holds text and pictures only (no
-    // text/uri-list), so another program does not see them, nor do they see its files.
+    // windows, a cut included. rf-app also puts them on the desktop's clipboard and takes another program's files from there
+    // (`linux_clipboard`, through GPUI): see `published` and `import`.
     static FILES: std::sync::Mutex<Option<(Vec<PathBuf>, Transfer)>> = std::sync::Mutex::new(None);
     static SEQUENCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    // The files another program last had on the desktop's clipboard, as `from_desktop` took them: taken once, so a copy made in
+    // rustyfiles since (inside an archive, say) is not replaced by them again.
+    static FOREIGN: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 
     fn files() -> std::sync::MutexGuard<'static, Option<(Vec<PathBuf>, Transfer)>> {
         FILES.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn foreign() -> std::sync::MutexGuard<'static, Option<Vec<PathBuf>>> {
+        FOREIGN.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// rustyfiles put its own files on the desktop's clipboard (rf-app's `linux_clipboard::publish`): whatever another program
+    /// copies after this is new, even the files it had copied before.
+    pub fn published() {
+        *foreign() = None;
+    }
+
+    /// What another program has on the desktop's clipboard, read by rf-app (`linux_clipboard::pull`): its files (none for text or a
+    /// picture). New files become what a paste takes, as a copy (another file manager's cut is not told apart: the files are
+    /// copied, never lost); when they are gone from the clipboard they are not pasted any more, unless rustyfiles copied something
+    /// since. True when that changed what a paste takes.
+    pub fn from_desktop(paths: &[PathBuf]) -> bool {
+        let mut foreign = foreign();
+        if foreign.as_deref() == Some(paths) || (paths.is_empty() && foreign.is_none()) {
+            return false;
+        }
+        let mut held = files();
+        let changed = if paths.is_empty() {
+            let taken = held.as_ref().is_some_and(|(p, kind)| *kind == Transfer::Copy && Some(p.as_slice()) == foreign.as_deref());
+            if taken {
+                *held = None;
+            }
+            *foreign = None;
+            taken
+        } else {
+            *held = Some((paths.to_vec(), Transfer::Copy));
+            *foreign = Some(paths.to_vec());
+            true
+        };
+        if changed {
+            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        changed
     }
 
     pub fn clear(_owner: isize) -> anyhow::Result<()> {
@@ -590,8 +631,49 @@ pub mod clipboard {
     mod tests {
         use super::*;
 
+        // (FILES and FOREIGN are process-wide: the tests that change them take turns)
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        fn turn() -> std::sync::MutexGuard<'static, ()> {
+            TURN.lock().unwrap_or_else(|p| p.into_inner())
+        }
+
+        #[test]
+        fn another_programs_files_are_pasted_as_a_copy_until_they_leave_the_clipboard() {
+            let _turn = turn();
+            *foreign() = None;
+            let ours = [PathBuf::from("/ours/a")];
+            set_files(0, &ours, Transfer::Move).unwrap();
+            published();
+            assert!(!from_desktop(&[]), "nothing taken from another program: our cut stays");
+            assert_eq!(get_files(0).unwrap(), Some((ours.to_vec(), Transfer::Move)));
+
+            // another program copies files, even the ones we had cut: they are pasted, as a copy
+            assert!(from_desktop(&ours));
+            assert_eq!(get_files(0).unwrap(), Some((ours.to_vec(), Transfer::Copy)));
+            let theirs = [PathBuf::from("/theirs/b"), PathBuf::from("/theirs/c d")];
+            assert!(from_desktop(&theirs));
+            assert!(!from_desktop(&theirs), "read again, they change nothing");
+
+            // copied in rustyfiles since (inside an archive): that stays, the other program's files are not taken again
+            let extracted = [PathBuf::from("/tmp/x")];
+            set_files(0, &extracted, Transfer::Copy).unwrap();
+            assert!(!from_desktop(&theirs));
+            assert!(!from_desktop(&[]), "their files leaving the clipboard leave ours alone");
+            assert_eq!(get_files(0).unwrap(), Some((extracted.to_vec(), Transfer::Copy)));
+
+            // the other program now copies text: its files are not pasted any more
+            assert!(from_desktop(&theirs));
+            assert!(from_desktop(&[]));
+            assert_eq!(get_files(0).unwrap(), None);
+            assert!(from_desktop(&theirs), "the same files copied there again are new");
+            clear(0).unwrap();
+            *foreign() = None;
+        }
+
         #[test]
         fn files_put_on_the_clipboard_come_back_with_how_they_go() {
+            let _turn = turn();
             let before = sequence();
             set_files(0, &[PathBuf::from("/a"), PathBuf::from("/b c")], Transfer::Move).unwrap();
             assert!(sequence() != before && has_files() && can_paste());

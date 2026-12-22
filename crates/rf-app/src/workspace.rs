@@ -6595,6 +6595,9 @@ impl Workspace {
         // cards (Quick access, drives) come through this menu and kept opening ours (Discord report, Windows 10 LTSC, 1.3.1). Every
         // place here is a path, so there is no virtual entry that has to keep our menu.
         let classic = classic || cx.global::<crate::settings::Settings>().menu.always_classic;
+        // (Linux: files another program copied make Paste available)
+        #[cfg(target_os = "linux")]
+        crate::linux_clipboard::pull(cx);
         if classic {
             // the classic Explorer menu, extended verbs included, with our terminal rows as in the file list's Shift menu; none
             // where no terminal can start. (Made here, on the interface's thread, as `show_native_menu` makes its rows.)
@@ -6806,8 +6809,11 @@ impl Workspace {
             use crate::fluent_menu::Quick;
             let clip = |kind: rf_win::fileops::Transfer| {
                 let p = path.clone();
-                move |_: &mut Window, _: &mut App| {
+                move |_: &mut Window, _cx: &mut App| {
                     let p = p.clone();
+                    // (Linux: other programs can paste it too)
+                    #[cfg(target_os = "linux")]
+                    crate::linux_clipboard::publish(std::slice::from_ref(&p), _cx);
                     rf_win::sta::run(move |owner| {
                         if let Err(e) = rf_win::clipboard::set_files(owner, &[p], kind) {
                             log::warn!("clipboard: {e:#}");
@@ -7537,7 +7543,8 @@ impl Workspace {
         let view_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Görünüm", "View"));
         let filter_on = self.filter_bar;
         let can_filter = filter_button_enabled(filter_on, tab.location());
-        let paste_ok = (in_folder || in_shell) && rf_win::clipboard::can_paste();
+        // (Linux: the clipboard is read when Paste is pressed, so another program's files are not known before; see linux_clipboard)
+        let paste_ok = (in_folder || in_shell) && (cfg!(target_os = "linux") || rf_win::clipboard::can_paste());
         // (Settings > Appearance > Toolbar buttons: the pictures' size, issue 248)
         let icon_px = px(crate::toolbar_layout::icon_px(cx.global::<crate::settings::Settings>().toolbar_icon_size));
         // (Windows' own pictures in the Explorer look, and in the other one when asked for: issue 382)
