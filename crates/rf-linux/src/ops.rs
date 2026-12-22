@@ -319,6 +319,7 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
         }
         taken.push(dst.clone());
     }
+    tracker.set_arriving(plan.iter().map(|(_, dst)| dst.clone()).collect());
 
     let mut totals = Totals::default();
     for (src, _) in &plan {

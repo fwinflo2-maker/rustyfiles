@@ -1700,6 +1700,7 @@ pub mod fileops {
         pub cancel: Arc<AtomicBool>,
         pub results: Mutex<Vec<(PathBuf, PathBuf)>>,
         pub paused: Arc<AtomicBool>,
+        pub arriving: Arc<Mutex<Vec<PathBuf>>>,
         pub limit: AtomicU64,
         pub verify: AtomicU8,
         pub ask: Option<Box<dyn Fn(&[crate::fastcopy::Conflict]) -> Option<Vec<crate::fastcopy::Resolve>> + Send + Sync>>,
@@ -1725,6 +1726,15 @@ pub mod fileops {
                 _ => crate::fastcopy::Verify::Off,
             }
         }
+        pub fn set_arriving(&self, paths: Vec<PathBuf>) {
+            *self.arriving.lock().unwrap() = paths;
+        }
+        pub fn note_arriving(&self, path: PathBuf) {
+            let mut list = self.arriving.lock().unwrap();
+            if !list.iter().any(|p| p == &path) {
+                list.push(path);
+            }
+        }
         pub fn new(on_progress: Box<dyn Fn(u32, u32, Option<String>) + Send + Sync>, cancel: Arc<AtomicBool>) -> Self {
             Self {
                 bytes: Arc::new(ByteProgress::default()),
@@ -1732,6 +1742,7 @@ pub mod fileops {
                 cancel,
                 results: Mutex::new(Vec::new()),
                 paused: Arc::new(AtomicBool::new(false)),
+                arriving: Arc::new(Mutex::new(Vec::new())),
                 limit: AtomicU64::new(0),
                 verify: AtomicU8::new(0),
                 ask: None,
