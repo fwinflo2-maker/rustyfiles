@@ -3641,5 +3641,10 @@ pub const EN: &[(&str, &str)] = &[
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
+    // Customized Open / Save dialogs opt-in list (issues 735, 1190, 1908, 2563)
+    ("Kendi seçenekleri olsa da rustyfiles'ın Aç / Kaydet penceresini alacak program", "A program that gets rustyfiles' Open / Save window even with options of its own"),
+    ("Kendi seçenekleri olsa da rustyfiles'ın penceresini alan programlar", "Programs that get rustyfiles' window even with options of its own"),
+    ("Programın Aç / Kaydet penceresine eklediği seçenekler (bir onay kutusu, bir liste) gösterilmez; programın verdiği değerlerde kalır.", "The options the program adds to its Open / Save window (a check box, a list) are not shown; they keep the values the program gave them."),
+    ("Bu programda rustyfiles'ın Aç / Kaydet penceresi açılır, programın kendi seçenekleri olsa da.", "rustyfiles' Open / Save window opens in this program, even with the program's own options."),
 ];
 

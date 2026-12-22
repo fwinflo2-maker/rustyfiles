@@ -6983,6 +6983,60 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             cx,
         ));
     }
+    // the apps whose Open / Save windows are rustyfiles' even when they add options of their own (issue 735: Edge's upload, Excel,
+    // InDesign's Relink fell back to Windows' dialog with "customized=true"); empty unless the user adds one, as the list above
+    {
+        let apps = s.dialog_custom_apps.clone();
+        let pp = *p;
+        let add = button("dlg-custom-add", p, t!("Program ekle…"), |_, cx| {
+            // (on the shell thread, never inside the click, as above)
+            let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+            let title = t!("Kendi seçenekleri olsa da rustyfiles'ın Aç / Kaydet penceresini alacak program").to_string();
+            let label = t!("Programlar").to_string();
+            rf_win::sta::run(move |owner| {
+                let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::File { filters: &[(&label, "*.exe")] }));
+            });
+            cx.spawn(async move |cx| {
+                let Ok(Some(exe)) = rx.await else { return };
+                let Some(key) = exe.file_name().map(|n| n.to_string_lossy().trim().to_lowercase()).filter(|k| !k.is_empty()) else { return };
+                cx.update(|cx| {
+                    settings::update(cx, move |s| {
+                        if !s.dialog_custom_apps.contains(&key) {
+                            s.dialog_custom_apps.push(key);
+                            s.dialog_custom_apps.sort();
+                        }
+                    })
+                });
+            })
+            .detach();
+        });
+        out.push(expander(
+            "dlg-custom-apps",
+            p,
+            L::AppWindow,
+            t!("Kendi seçenekleri olsa da rustyfiles'ın penceresini alan programlar"),
+            Some(t!("Programın Aç / Kaydet penceresine eklediği seçenekler (bir onay kutusu, bir liste) gösterilmez; programın verdiği değerlerde kalır.")),
+            Some(add),
+            move || {
+                apps.iter()
+                    .enumerate()
+                    .map(|(i, app)| {
+                        let key = app.clone();
+                        sub(
+                            &pp,
+                            app.trim_end_matches(".exe"),
+                            Some(t!("Bu programda rustyfiles'ın Aç / Kaydet penceresi açılır, programın kendi seçenekleri olsa da.")),
+                            button(("dlg-custom", i), &pp, t!("Kaldır"), move |_, cx| {
+                                let key = key.clone();
+                                crate::settings::update(cx, move |s| s.dialog_custom_apps.retain(|a| *a != key));
+                            }),
+                        )
+                    })
+                    .collect()
+            },
+            cx,
+        ));
+    }
     part_at(out.len(), Sub::ContextMenu);
     out.extend([
         card(
