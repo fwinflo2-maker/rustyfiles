@@ -1548,6 +1548,9 @@ pub struct Settings {
     pub folder_animations: FolderAnimPref,
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    pub mac_finder_theme: bool,
     pub menu_material: MenuMaterial,
     /// "Compact window": the tab row, the address bar and the command bar are thinner and the content card has no margin or round
     /// corners at its right and bottom; icons and text keep their size (a Discord request, 2026-11-22: room on small laptop screens).
@@ -2572,6 +2575,8 @@ impl Default for Settings {
             animations: AnimPref::System,
             folder_animations: FolderAnimPref::Off,
             windows_file_explorer_theme: false,
+            #[cfg(target_os = "linux")]
+            mac_finder_theme: false,
             menu_material: MenuMaterial::default(),
             compact_window: false,
             explorer_metrics: false,
@@ -3117,6 +3122,27 @@ pub static TILE_NAME_LINES: std::sync::atomic::AtomicU8 = std::sync::atomic::Ato
 
 pub fn compact_items() -> bool {
     COMPACT_ITEMS.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "linux")]
+pub static MAC_FINDER_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn mac_finder_theme() -> bool {
+    #[cfg(target_os = "linux")]
+    { MAC_FINDER_THEME.load(Ordering::Relaxed) }
+    #[cfg(not(target_os = "linux"))]
+    { false }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[::core::prelude::v1::test]
+fn mac_finder_theme_defaults_off_and_round_trips() {
+    assert!(!Settings::default().mac_finder_theme);
+    assert!(!Settings::parse_lenient("theme = \"dark\"").unwrap().mac_finder_theme);
+    let enabled = Settings { mac_finder_theme: true, ..Default::default() };
+    let text = toml::to_string_pretty(&enabled).unwrap();
+    assert!(text.contains("mac_finder_theme = true"));
+    assert!(Settings::parse_lenient(&text).unwrap().mac_finder_theme);
 }
 
 pub fn windows_file_explorer_theme() -> bool {

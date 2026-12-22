@@ -2017,6 +2017,7 @@ pub mod foldersize {
     /// Sizes of several folders, measured together by a few threads. Each folder finishes on its
     /// own; a folder already measured and unchanged comes from [`shared_cache`].
     pub struct SizeBatch {
+        counts: Option<Vec<AtomicUsize>>,
         slots: Vec<Slot>,
         roots: Vec<PathBuf>,
         next: AtomicUsize,
@@ -2026,7 +2027,22 @@ pub mod foldersize {
     impl SizeBatch {
         /// Starts at once and returns immediately: nothing touches the disk on the calling thread.
         pub fn start(dirs: Vec<PathBuf>) -> Arc<Self> {
+            Self::start_workers(dirs, None)
+        }
+
+        /// Tiles only need immediate children. Keep these out of the recursive size cache.
+        pub fn count_children(dirs: Vec<PathBuf>, show_dot_files: bool) -> Arc<Self> {
+            Self::start_workers(dirs, Some(show_dot_files))
+        }
+
+        pub fn child_count(&self, i: usize) -> Option<usize> {
+            let count = self.counts.as_ref()?.get(i)?.load(Ordering::Acquire);
+            (count != usize::MAX).then_some(count)
+        }
+
+        fn start_workers(dirs: Vec<PathBuf>, show_dot_files: Option<bool>) -> Arc<Self> {
             let b = Arc::new(SizeBatch {
+                counts: show_dot_files.map(|_| dirs.iter().map(|_| AtomicUsize::new(usize::MAX)).collect()),
                 slots: dirs.iter().map(|d| Slot { seed: shared_cache().provisional(d), ..Default::default() }).collect(),
                 roots: dirs,
                 next: AtomicUsize::new(0),
@@ -2041,7 +2057,15 @@ pub mod foldersize {
                         let Some(root) = b.roots.get(i) else { break };
                         let slot = &b.slots[i];
                         let stop = || b.stop.load(Ordering::Relaxed);
-                        slot.fill(walk(root, &stop, &mut |_| {}));
+                        if let (Some(counts), Some(show_dot)) = (&b.counts, show_dot_files) {
+                            if let Ok(entries) = std::fs::read_dir(root) {
+                                let count = entries.take_while(|_| !stop()).flatten()
+                                    .filter(|e| show_dot || !e.file_name().as_encoded_bytes().starts_with(b".")).count();
+                                counts[i].store(count, Ordering::Release);
+                            }
+                        } else {
+                            slot.fill(walk(root, &stop, &mut |_| {}));
+                        }
                         slot.done.store(true, Ordering::Release);
                     }
                 });
@@ -2309,6 +2333,19 @@ pub mod foldersize {
                 assert!(t.elapsed() < Duration::from_secs(10), "batch did not finish");
                 std::thread::sleep(Duration::from_millis(2));
             }
+        }
+
+        #[test]
+        fn tile_counts_only_immediate_children() {
+            let root = tree("tiles");
+            std::fs::write(root.join(".hidden"), b"").unwrap();
+            for (show, expected) in [(false, 3), (true, 4)] {
+                let b = SizeBatch::count_children(vec![root.clone(), root.join("empty")], show);
+                wait(&b);
+                assert_eq!(b.child_count(0), Some(expected));
+                assert_eq!(b.child_count(1), Some(0));
+            }
+            std::fs::remove_dir_all(root).unwrap();
         }
 
         #[test]

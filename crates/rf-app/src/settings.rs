@@ -88,6 +88,8 @@ impl SettingsExt for Settings {
         }
         rf_win::glass::set_freeze_when_behind(self.hg_freeze_behind);
         gpui_platform_windows::SMOOTH_SCROLL.store(self.smooth_scroll, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        MAC_FINDER_THEME.store(self.mac_finder_theme, Ordering::Relaxed);
         WINDOWS_FILE_EXPLORER_THEME.store(self.windows_file_explorer_theme, Ordering::Relaxed);
         SHORTCUT_ARROWS_HIDDEN.store(self.hide_shortcut_arrows, Ordering::Relaxed);
         COMPACT_WINDOW.store(self.compact_window, Ordering::Relaxed);
@@ -102,7 +104,8 @@ impl SettingsExt for Settings {
             PlainDrag::Copy => 2,
         });
         rf_win::embedded_thumb::set_enabled(self.own_thumbnails);
-        let wanted_dark = match self.theme {
+        let theme = if mac_finder_theme() { ThemePref::Light } else { self.theme };
+        let wanted_dark = match theme {
             ThemePref::System => None,
             ThemePref::Light => Some(false),
             ThemePref::Dark | ThemePref::Black => Some(true),
@@ -113,7 +116,7 @@ impl SettingsExt for Settings {
         // them dark-tinted
         gpui_platform_windows::set_frame_dark(wanted_dark);
         THEME.store(
-            match self.theme {
+            match theme {
                 ThemePref::System => 0,
                 ThemePref::Light => 1,
                 ThemePref::Dark => 2,
@@ -192,7 +195,8 @@ pub fn follow_system_appearance(cx: &mut App) {
 /// Keeps gpui-component widgets (inputs, menus) in the same light/dark mode as our palette.
 pub fn apply_component_theme(cx: &mut App) {
     use gpui_kit::component::theme::{Theme, ThemeMode};
-    match cx.global::<Settings>().theme {
+    let theme = if mac_finder_theme() { ThemePref::Light } else { cx.global::<Settings>().theme };
+    match theme {
         ThemePref::Light => Theme::change(ThemeMode::Light, None, cx),
         ThemePref::Dark | ThemePref::Black => Theme::change(ThemeMode::Dark, None, cx),
         ThemePref::System => Theme::sync_system_appearance(None, cx),
@@ -212,7 +216,7 @@ pub fn apply_component_theme(cx: &mut App) {
         t.danger_foreground = gpui_kit::white();
     });
     // Tooltips take the menus' grey: the toolkit's dark popover is near-black. The Black theme keeps black.
-    let black = cx.global::<Settings>().theme == ThemePref::Black;
+    let black = theme == ThemePref::Black;
     Theme::update(cx, |t| {
         let p = match (black, t.mode.is_dark()) {
             (true, _) => crate::theme::Palette::black(),

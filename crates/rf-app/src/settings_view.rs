@@ -3770,6 +3770,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             None,
             sw("windows-file-explorer-theme", p, s.windows_file_explorer_theme, |s, v| s.windows_file_explorer_theme = v),
         )),
+        #[cfg(target_os = "linux")]
+        (ag(AppearanceGroup::Window), card(
+            p,
+            L::Folder,
+            t!("macOS Finder görünümü"),
+            None,
+            sw("mac-finder-theme", p, s.mac_finder_theme, |s, v| s.mac_finder_theme = v),
+        )),
         (ag(AppearanceGroup::Window), card(
             p,
             L::Ruler,
