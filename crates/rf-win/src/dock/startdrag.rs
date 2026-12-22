@@ -1596,6 +1596,7 @@ mod tests {
         // another URL is another pin
         let mut other = again.clone();
         other.url = Some("steam://rungameid/999".into());
+        other.launch = Launch::Link(dir.join("Other.url"));
         assert!(add_to_dock(&mut file, &other, |p| p));
         assert_eq!(file.pins.len(), 2);
         // its copy keeps the icon taken from the shortcut file
