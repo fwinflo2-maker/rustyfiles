@@ -17,6 +17,8 @@ pub mod gvfs;
 // Rust. The stubs that stood here left SFTP out and showed those texts in Turkish.
 #[path = "../../rf-win/src/sftp.rs"]
 pub mod sftp;
+#[path = "../../rf-win/src/ssh_config.rs"]
+pub mod ssh_config;
 #[path = "../../rf-win/src/tr.rs"]
 pub mod tr;
 pub mod openwith;
