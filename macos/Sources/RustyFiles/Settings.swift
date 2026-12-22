@@ -195,6 +195,11 @@ enum AppSettings {
     }
 
     /// A play mark on videos' pictures in the grid.
+    static var fileActions: Bool {
+        get { bool("fileActions", false) }
+        set { set(newValue, "fileActions") }
+    }
+
     static var videoBadge: Bool {
         get { bool("videoBadge", true) }
         set { set(newValue, "videoBadge") }

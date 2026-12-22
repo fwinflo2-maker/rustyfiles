@@ -1952,13 +1952,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             }
         }
         b.add(String(localized: "Properties"), "wrench") { PropertiesWindow.show([u]) }
+        FileProviders.shared.addMenus(to: b.menu, directory: u.deletingLastPathComponent(), paths: [u.path], folders: isDir ? [0] : [])
         return b.done()
     }
 
     func contextMenu() -> NSMenu {
         if card.blocksFileInteraction { return NSMenu() }
         if let archive { return archiveMenu(archive) }
-        return selectedRows.isEmpty ? backgroundMenu() : itemsMenu()
+        let menu = selectedRows.isEmpty ? backgroundMenu() : itemsMenu()
+        guard AppSettings.fileActions, let url, url.isFileURL, !TrashBin.contains(url),
+              let folder, selectedRows.count <= 1024 else { return menu }
+        let rows = Array(selectedRows)
+        let paths = rows.compactMap { folder.childPath(row: UInt32($0)) }
+        guard paths.count == rows.count else { return menu }
+        let folders = rows.indices.filter { folder.item(row: UInt32(rows[$0]))?.isDir == true }
+        FileProviders.shared.addMenus(to: menu, directory: url, paths: paths, folders: folders)
+        return menu
     }
 
     /// Right-click on items (`items_menu`): the quick row, then open, the items' own commands,
@@ -2430,7 +2439,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             cell.textField?.stringValue = display.name(item)
             cell.textField?.textColor = Palette.of(tableView).text
             if renaming?.row != row, let f = cell.textField { Self.plainLabel(f) }
-            cell.imageView?.image = display.icon(item, path: folder.childPath(row: UInt32(row)) ?? "")
+            let path = folder.childPath(row: UInt32(row)) ?? ""
+            cell.imageView?.image = display.icon(item, path: path)
+            (cell.imageView as? ProviderImageView)?.filePath = archive == nil ? path : ""
             cell.alphaValue = faded(item, row: row) ? 0.5 : 1
             return cell
         }
@@ -2891,6 +2902,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         tile.onStripedLine = { [weak self, weak item] in item.map { self?.onStripedLine($0) ?? false } ?? false }
         let thumbKey = ThumbnailCache.key(path, size: entry.size, modifiedMs: entry.modifiedMs)
         item.thumbKey = thumbKey
+        tile.picture.filePath = archive == nil ? path : ""
         if AppSettings.showThumbnails, let thumb = ThumbnailCache.shared.cached(thumbKey) {
             tile.picture.image = thumb
             tile.isThumbnail = true

@@ -49,7 +49,17 @@ enum AddonsPage {
 
     static func rows() -> [SettingsRow] {
         if listed == nil && problem == nil { read() }
-        var rows: [SettingsRow] = [.section(String(localized: "Add-ons"))]
+        var rows: [SettingsRow] =
+        [.section(String(localized: "macOS extensions")),
+         .card(title: String(localized: "File badges and actions"),
+               detail: String(localized: "Approved extensions receive visible paths in watched folders and selections when you open a context menu."),
+               icon: "puzzle", control: .toggle(get: { AppSettings.fileActions }, set: {
+                   AppSettings.fileActions = $0
+                   FileProviders.shared.configure()
+               })),
+         .card(title: String(localized: "File extensions"), detail: nil, icon: nil,
+               control: .buttons([(String(localized: "Manage…"), { FileProviders.shared.manage() })])),
+         .section(String(localized: "Add-ons"))]
         rows.append(.card(
             title: String(localized: "Programs of their own that rustyfiles installs when you ask"),
             detail: String(localized: "An add-on is downloaded only when you click Install, checked against its SHA-256 first, and can be removed at any time."),
