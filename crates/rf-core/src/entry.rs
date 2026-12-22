@@ -105,8 +105,7 @@ pub struct Filter {
     pub patterns: String,
     /// Open/Save dialog picking a folder: files are hidden.
     pub folders_only: bool,
-    /// The name's Chinese characters are also found by the pinyin initials of their readings (issue 3691): with the
-    /// switch on, `P` finds 苹果 and `PRO` a name whose next syllables run p, r, o.
+    /// Chinese names are also found by the first letters of their pinyin: `pg` finds 苹果 (issue 3691; see `pinyin`).
     pub pinyin: bool,
 }
 
@@ -128,9 +127,8 @@ impl Filter {
         // emptied the list until Enter)
         // ("ext:pdf" words ask for the extension, the words beside them for the name: see `namefilter`)
         if !self.query.is_empty() {
-            let pinyin = self.pinyin;
             let kept = with_query(&self.query, |q| {
-                let found = |name: &str| q.finds(name) || (pinyin && q.finds_by_initials(name));
+                let found = |name: &str| q.finds(name) || (self.pinyin && q.finds_by_initials(name));
                 !(q.by_ext.as_ref().is_some_and(|f| !f.ext_ok(&e.name)) || (!found(&e.name) && !e.label.as_deref().is_some_and(found)))
             });
             if !kept {
@@ -189,14 +187,10 @@ impl Query {
             })
     }
 
-    /// [`Self::finds`] over the pinyin initials of the name's characters (issue 3691): only the plain words take
-    /// part, a pattern or a regular expression already says exactly what it wants.
+    /// [`Self::finds`] by the pinyin initials of the name (issue 3691). Plain words only: a pattern or a regular expression says
+    /// exactly what it wants.
     fn finds_by_initials(&self, name: &str) -> bool {
-        self.conds.is_empty()
-            || self.conds.iter().any(|c| match c {
-                Cond::Text(t) => crate::pinyin::contains_initials(name, t),
-                _ => false,
-            })
+        self.conds.iter().any(|c| matches!(c, Cond::Text(t) if crate::pinyin::contains_initials(name, t)))
     }
 }
 
@@ -558,16 +552,20 @@ mod tests {
 
     #[test]
     fn the_pinyin_switch_finds_names_by_their_initials() {
-        let e = Entry::new("苹果.txt", EntryKind::File, 0, 0, 0, 0);
-        let off = Filter { query: "p".into(), ..Default::default() };
-        let on = Filter { query: "p".into(), pinyin: true, ..Default::default() };
-        assert!(!off.accepts(&e), "the plain filter does not know the readings");
-        assert!(on.accepts(&e));
-        // the letters run through the syllables in order: PG is not PRO
-        let on2 = Filter { query: "pro".into(), pinyin: true, ..Default::default() };
-        assert!(!on2.accepts(&e));
-        let latin = Entry::new("photos.txt", EntryKind::File, 0, 0, 0, 0);
-        assert!(on.accepts(&latin), "a Latin name keeps matching by itself");
+        let apple = Entry::new("苹果.txt", EntryKind::File, 0, 0, 0, 0);
+        let on = |q: &str| Filter { query: q.into(), pinyin: true, ..Default::default() };
+        assert!(!Filter { query: "p".into(), ..Default::default() }.accepts(&apple), "off: only the name as it is written");
+        assert!(on("P").accepts(&apple) && on("PG").accepts(&apple), "in either case, as every filter text");
+        assert!(!on("PRO").accepts(&apple));
+        assert!(on("p").accepts(&Entry::new("photos.txt", EntryKind::File, 0, 0, 0, 0)), "a Latin name is found as before");
+        // the words beside an extension take part, a pattern does not
+        assert!(on("pg ext:txt").accepts(&apple));
+        assert!(!on("pg ext:pdf").accepts(&apple));
+        assert!(!on("pg*").accepts(&apple));
+        // a folder Windows shows under another name is found by that name too
+        let mut music = Entry::new("Music", EntryKind::Dir, 0, 0, 0, 0);
+        music.label = Some("音乐".into());
+        assert!(on("yy").accepts(&music));
     }
 
     /// Issue 1298: an Open/Save dialog's type filter keeps shortcuts, which may lead to a folder (Windows' own dialog shows them);

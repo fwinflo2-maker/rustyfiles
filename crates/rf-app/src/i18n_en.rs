@@ -1345,6 +1345,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu klasörü süzer ve ok tuşlarıyla gezinir", "Filters with direct navigation"),
     ("Arama kutusuna yazar", "Types into the search box"),
     ("Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.", "In the search box the letters filter this folder, and Enter searches its subfolders too."),
+    ("Filter Chinese names by pinyin initials too", "Filter Chinese names by pinyin initials too"),
+    ("Typing pg to filter a folder also finds 苹果. Enter still searches the subfolders for the letters as typed.", "Typing pg to filter a folder also finds 苹果. Enter still searches the subfolders for the letters as typed."),
     ("Boş alana çift tıklayınca üst klasöre çık", "Double-click empty space to go up a folder"),
     ("Ctrl+çift tıklamayla klasörü yeni sekmede aç", "Ctrl+double-click a folder to open it in a new tab"),
     ("Bir klasöre Ctrl ile çift tıklamak onu yeni sekmede açar; dosyalar normal şekilde açılır. Kapalıyken Ctrl+çift tıklama Explorer’daki gibi davranır.", "Ctrl+double-clicking a folder opens it in a new tab; files open normally. Off: Ctrl+double-click behaves like in Explorer."),

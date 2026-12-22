@@ -2240,6 +2240,11 @@ impl FolderView {
                 this.invalidate_columns();
                 this.rebuild_visible();
             }
+            // (a folder that is filtered right now follows the switch at once)
+            let pinyin = cx.global::<crate::settings::Settings>().filter_pinyin;
+            if std::mem::replace(&mut this.filter.pinyin, pinyin) != pinyin && !this.filter.query.is_empty() {
+                this.rebuild_visible();
+            }
             // folders show (and sort by) size on disk or the sum of their files, as set
             this.resort_for_sizes(cx);
             // turning a commit column on loads the commits
@@ -2342,6 +2347,7 @@ impl FolderView {
                 show_hidden: prefs.show_hidden,
                 show_system: prefs.show_system_files,
                 dot_hidden: !prefs.show_dot_files,
+                pinyin: prefs.filter_pinyin,
                 ..Filter::default()
             },
             selected: HashSet::new(),
@@ -5558,10 +5564,8 @@ impl FolderView {
     pub fn set_query(&mut self, q: String, cx: &mut Context<Self>) {
         // ("kind:video" is the list of that kind's extensions, here as in the search of the subfolders)
         let q = crate::search_kinds::expand(&q);
-        let pinyin = cx.global::<crate::settings::Settings>().filter_pinyin;
-        if self.filter.query != q || self.filter.pinyin != pinyin {
+        if self.filter.query != q {
             self.filter.query = q;
-            self.filter.pinyin = pinyin;
             self.rebuild_visible();
             cx.notify();
         }
