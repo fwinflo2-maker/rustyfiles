@@ -441,14 +441,22 @@ pub const DOCK_WINDOW_TITLE_SIZE: u8 = 12;
 pub enum DockPosition {
     #[default]
     Bottom,
+    Top,
     Right,
+    Left,
 }
 
 impl DockPosition {
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
     pub fn edge(self) -> rf_win::dock::layout::DockEdge {
         match self {
             Self::Bottom => rf_win::dock::layout::DockEdge::Bottom,
             Self::Right => rf_win::dock::layout::DockEdge::Right,
+            Self::Left => rf_win::dock::layout::DockEdge::Left,
+            Self::Top => rf_win::dock::layout::DockEdge::Top,
         }
     }
 }
@@ -2089,6 +2097,8 @@ pub struct Settings {
     /// With a dock on every monitor: the Start button is on the main screen's dock only, and Start (its button, the Windows key, the
     /// corner, a search) always opens there (off; issue 907, as Windows' taskbar can be set).
     pub dock_start_main_only: bool,
+    /// Hide the entire Start island on every monitor, keeping Start available by keyboard (issue 3238).
+    pub dock_hide_start_island: bool,
     /// Published calendar addresses (iCal: Google Calendar's "secret address in iCal format", Outlook's or Apple's published link),
     /// one per line: their events are shown together in the Dock's calendar, read-only (empty: none, and nothing is fetched). Secrets:
     /// never logged.
@@ -2144,7 +2154,7 @@ pub struct Settings {
     /// The bottom dock's apps beside Start and search instead of in the middle of the screen, as on Windows 10 (off). Issue 2004;
     /// the layout is vtinev's, from pull request 2021.
     pub dock_apps_left: bool,
-    /// The bottom dock's left island (Start and search) right before the apps instead of at the screen's left edge, the two centred
+    /// The horizontal Dock's left island (Start and search) right before the apps instead of at the screen's left edge, the two centred
     /// together, as on Windows 11 (off). Issue 971.
     pub dock_left_centre: bool,
     /// The space between Start and the apps while they are centred together, logical px (`layout::LEFT_CENTRE_SPACE`, 48, unless
@@ -2788,6 +2798,7 @@ impl Default for Settings {
             dock_autohide_delay: 9,
             dock_autohide_slide: false,
             dock_start_main_only: false,
+            dock_hide_start_island: false,
             dock_calendar_url: String::new(),
             dock_reveal_delay: 0,
             dock_opaque: false,
@@ -2934,11 +2945,11 @@ pub static WINDOWS_PLACEHOLDER_ICONS: AtomicU8 = AtomicU8::new(0);
 pub static SOLID_CLEARTYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static EXPLORER_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static COMPACT_MENUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub static DOCK_ON_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static DOCK_VERTICAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The Dock stands on the screen's right edge: its islands are top, middle and bottom (the texts that name them follow).
-pub fn dock_on_right() -> bool {
-    DOCK_ON_RIGHT.load(Ordering::Relaxed)
+/// The Dock stands on a side edge: its islands are top, middle and bottom (the texts that name them follow).
+pub fn dock_is_vertical() -> bool {
+    DOCK_VERTICAL.load(Ordering::Relaxed)
 }
 pub static COMMAND_BAR_HEIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub static TEXT_PERCENT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(100);

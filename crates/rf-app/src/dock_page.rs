@@ -55,12 +55,12 @@ impl Section {
         }
     }
 
-    /// The title where the Dock is: on the right edge of the screen its islands stand top, middle and bottom (issue 907: "LEFT
+    /// The title where the Dock is: on either vertical edge its islands stand top, middle and bottom (issue 907: "LEFT
     /// ISLAND" named the island at the top).
     pub(crate) fn title_at(self, position: crate::settings::DockPosition) -> &'static str {
-        match (self, position) {
-            (Section::Left, crate::settings::DockPosition::Right) => t!("ÜST ADA"),
-            (Section::Right, crate::settings::DockPosition::Right) => t!("ALT ADA"),
+        match (self, position.is_vertical()) {
+            (Section::Left, true) => t!("ÜST ADA"),
+            (Section::Right, true) => t!("ALT ADA"),
             _ => self.title(),
         }
     }
@@ -114,6 +114,7 @@ pub(crate) enum Control {
     Size(fn(&Settings) -> DockSizePref, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockSizePref)),
     /// Optional opacity override (`None` keeps shipped defaults: 100% opaque in solid mode, default HyperGlass tint in glass mode).
     Opacity(fn(&Settings) -> Option<u8>, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, Option<u8>)),
+    Position(fn(&Settings) -> crate::settings::DockPosition, fn(&mut Settings, crate::settings::DockPosition)),
     Magnify(fn(&Settings) -> DockMagnify, fn(&mut Settings, DockMagnify)),
     /// Backdrop behind the Dock when a window is maximised and space is reserved (a dropdown); the setter ties the entry to its field in the tests while the live control uses [`Settings::set_dock_maximized_backdrop`].
     MaximizedBackdrop(fn(&Settings) -> DockMaximizedBackdrop, #[cfg_attr(not(test), allow(dead_code))] fn(&mut Settings, DockMaximizedBackdrop)),
@@ -287,9 +288,9 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::PanelRight,
-            t!("Dock sağ kenarda"),
-            Some(t!("Dock'u ekranın sağ kenarına taşı. Kapalıyken alt kenarda kalır.")),
-            Control::Switch(|s| s.dock_position == crate::settings::DockPosition::Right, |s, v| s.dock_position = if v { crate::settings::DockPosition::Right } else { crate::settings::DockPosition::Bottom }),
+            t!("Dock konumu"),
+            Some(t!("Dock'un gösterileceği ekran kenarını seçin.")),
+            Control::Position(|s| s.dock_position, |s, v| s.dock_position = v),
         ),
         e(
             "dock-size",
@@ -318,7 +319,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::ArrowDownToLine,
             t!("Dock'u otomatik gizle"),
-            Some(t!("Dock ekranın altında saklanır, imleç alt kenara gelince çıkar ve imleç ayrılınca yeniden saklanır. Açıkken pencereler için yer ayırmaz.")),
+            Some(t!("İmleç seçilen ekran kenarına gelince Dock görünür, ayrılınca gizlenir. Açıkken pencereler için yer ayırmaz.")),
             Control::Switch(|s| s.dock_autohide, |s, v| s.dock_autohide = v),
         ),
         e(
@@ -348,7 +349,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             Needs::AutoHide,
             L::MoveVertical,
             t!("Kayarak gizlen"),
-            Some(t!("Otomatik gizleme açıkken Dock bir anda kaybolmak yerine ekranın kenarından aşağı kayar ve yukarı kayarak geri gelir.")),
+            Some(t!("Otomatik gizleme açıkken Dock seçilen ekran kenarından kayarak gizlenir ve aynı kenardan geri gelir.")),
             Control::Switch(|s| s.dock_autohide_slide, |s, v| s.dock_autohide_slide = v),
         ),
         e(
@@ -478,7 +479,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::PanelLeft,
-            if crate::settings::dock_on_right() { t!("Çalışmayan sabit uygulamalar üstte") } else { t!("Çalışmayan sabit uygulamalar solda") },
+            if crate::settings::dock_is_vertical() { t!("Çalışmayan sabit uygulamalar üstte") } else { t!("Çalışmayan sabit uygulamalar solda") },
             Some(t!("Sabitlenmiş ama açık olmayan uygulamalar sol adada başlatıcı olarak durur; ortadaki adada yalnızca çalışan uygulamalar olur.")),
             Control::Switch(|s| s.dock_pins_left, |s, v| s.dock_pins_left = v),
         ),
@@ -489,7 +490,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::PanelLeft,
             t!("Uygulamalar solda"),
-            Some(t!("Alttaki Dock'ta uygulamalar ekranın ortası yerine Başlat ve aramanın hemen yanında durur, Windows 10'daki gibi. Dock sağ kenardayken etkisi yoktur.")),
+            Some(t!("Yatay Dock'ta uygulamalar ekranın ortası yerine Başlat ve aramanın hemen yanında durur, Windows 10'daki gibi.")),
             Control::Switch(|s| s.dock_apps_left, |s, v| s.dock_apps_left = v),
         ),
         e(
@@ -499,7 +500,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             dock,
             L::PanelLeft,
             t!("Başlat ve arama ortada"),
-            Some(t!("Alttaki Dock'ta Başlat ve arama ekranın solu yerine uygulamaların hemen önünde durur ve ikisi birlikte ortalanır, Windows 11'deki gibi. Dock sağ kenardayken ya da uygulamalar soldayken etkisi yoktur.")),
+            Some(t!("Yatay Dock'ta Başlat ve arama ekranın solu yerine uygulamaların hemen önünde durur ve ikisi birlikte ortalanır, Windows 11'deki gibi. Uygulamalar soldayken etkisi yoktur.")),
             Control::Switch(|s| s.dock_left_centre, |s, v| s.dock_left_centre = v),
         ),
         e(
@@ -694,6 +695,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Başlat düğmesi simgesi"),
             Some(t!("Dock'taki Başlat düğmesi için özel bir resim seçin (PNG, SVG, ICO, JPG, WebP). Varsayılan 4 kareli logoya dönmek için sıfırlayın.")),
             Control::StartIcon(|s| s.dock_start_icon.as_str(), |s, v| s.dock_start_icon = v),
+        ),
+        e(
+            "dock-hide-start-island",
+            "dock_hide_start_island",
+            Left,
+            dock,
+            L::PanelLeft,
+            t!("Başlat adasını gizle"),
+            Some(t!("Tüm ekranlarda Başlat, arama ve hava durumunu gizle. Başlat menüsünü Windows tuşuyla açabilirsiniz.")),
+            Control::Switch(|s| s.dock_hide_start_island, |s, v| s.dock_hide_start_island = v),
         ),
         e(
             "dock-start-main-only",
@@ -1433,6 +1444,11 @@ fn radius_choices() -> Vec<(u8, String)> {
     vec![(0, t!("Köşeli").into()), (8, t!("Az yuvarlak").into()), (16, t!("Yuvarlak").into()), (24, t!("Varsayılan").into()), (32, t!("Çok yuvarlak").into())]
 }
 
+fn position_choices() -> Vec<(crate::settings::DockPosition, String)> {
+    use crate::settings::DockPosition;
+    vec![(DockPosition::Bottom, t!("Alt kenar").into()), (DockPosition::Top, t!("Üst kenar").into()), (DockPosition::Left, t!("Sol kenar").into()), (DockPosition::Right, t!("Sağ kenar").into())]
+}
+
 fn magnify_choices() -> Vec<(DockMagnify, String)> {
     vec![(DockMagnify::Off, t!("Kapalı").into()), (DockMagnify::Highlight, t!("Highlight").into()), (DockMagnify::Subtle, t!("Hafif").into()), (DockMagnify::Full, t!("Tam").into())]
 }
@@ -1454,6 +1470,7 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         }
         // (the slider is built by the caller and handed to `page`; with none the row shows the value)
         Control::Size(..) | Control::Opacity(..) => inert_control(p, s, e),
+        Control::Position(get, set) => dropdown(e.id, p, get(s), position_choices(), set),
         Control::Magnify(get, set) => dropdown(e.id, p, get(s), magnify_choices(), set),
         Control::MaximizedBackdrop(get, _) => {
             let always = s.dock_backdrop_always;
@@ -1643,6 +1660,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         }
         Control::Size(get, _) => label(get(s).percent_text(crate::i18n::is_tr())),
         Control::Opacity(get, _) => label(format!("{}%", displayed_opacity_of(s, get(s)))),
+        Control::Position(get, _) => label(position_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Magnify(get, _) => label(magnify_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::MaximizedBackdrop(get, _) => label(maximized_backdrop_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Pick(get, _, choices) => label(choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_else(|| get(s).to_string())),
@@ -1678,7 +1696,7 @@ mod tests {
     use std::collections::HashSet;
 
     // (not `super::*`: the glob of gpui_kit up there brings a `test` of its own that would shadow `#[test]`)
-    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, grouped, intro, magnify_choices, maximized_backdrop_choices, page, row_state, search_choices, while_turkish};
+    use super::{Control, Entry, Needs, RowState, Section, apps_where_choices, city_line, entries, grouped, intro, magnify_choices, maximized_backdrop_choices, page, position_choices, row_state, search_choices, while_turkish};
     use crate::dock::parts::{self, Part};
     use crate::dock::size_pref::DockSizePref;
     use crate::settings::Settings;
@@ -1782,7 +1800,7 @@ mod tests {
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
         assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_edge_gap", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_leave_grave", "dock_switcher_glass", "dock_start_grow"]);
-        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city"]);
+        assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_hide_start_island", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "shell_clip_panel", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_middle_low", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_attention_bounce", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);
     }
@@ -1859,6 +1877,7 @@ mod tests {
             Control::Switch(get, set) => set(s, !get(s)),
             Control::Size(get, set) => set(s, DockSizePref::at_position((get(s).position() + 1) % (rf_win::dock::size_live::POSITIONS + 1))),
             Control::Opacity(get, set) => set(s, Some(match get(s) { Some(v) => (v + 10) % 101, None => 70 })),
+            Control::Position(get, set) => set(s, position_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::Magnify(get, set) => set(s, magnify_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::MaximizedBackdrop(get, set) => set(s, maximized_backdrop_choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
             Control::Pick(get, set, choices) => set(s, choices().into_iter().map(|(v, _)| v).find(|v| *v != get(s)).unwrap()),
@@ -1930,6 +1949,13 @@ mod tests {
             }
             for text in [intro(), Needs::DockOn.reason()] {
                 assert!(has(text), "{text}");
+            }
+            let positions = position_choices();
+            assert_eq!(positions.len(), 4);
+            for (position, label) in &positions {
+                assert!(has(label), "{label}");
+                assert_eq!(positions.iter().filter(|(p, _)| p == position).count(), 1);
+                assert_eq!(position.is_vertical(), position.edge().is_vertical());
             }
             for (_, l) in magnify_choices() {
                 assert!(has(&l), "{l}");

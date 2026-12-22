@@ -71,7 +71,7 @@ impl SettingsExt for Settings {
         COMPACT_MENUS.store(self.windows_file_explorer_theme && self.compact_menus, Ordering::Relaxed);
         self.apply_text_size();
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
-        DOCK_ON_RIGHT.store(self.dock_position == DockPosition::Right, Ordering::Relaxed);
+        DOCK_VERTICAL.store(self.dock_position.is_vertical(), Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
@@ -1374,6 +1374,12 @@ dock_own_notifications = 3
     fn the_dock_settings_round_trip() {
         use super::DockPosition;
         assert_eq!(Settings::default().dock_position, DockPosition::Bottom);
+        assert!(!Settings::default().dock_hide_start_island);
+        for (name, position) in [("left", DockPosition::Left), ("top", DockPosition::Top), ("bottom", DockPosition::Bottom), ("right", DockPosition::Right)] {
+            let settings = Settings::parse_lenient(&format!("dock_position = '{name}'\ndock_hide_start_island = true")).unwrap();
+            assert_eq!(settings.dock_position, position);
+            assert!(settings.dock_hide_start_island);
+        }
         assert!(Settings::default().dock_start_icon.is_empty());
         assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_start_icon.is_empty());
         let s = Settings { dock_enabled: true, dock_reserve: false, dock_show_task_manager: true, dock_window_titles: true, dock_bar_app_theme: true, dock_position: DockPosition::Right, dock_weather_city: "Erzincan".into(), dock_start_icon: "custom-start.png".into(), ..Default::default() };
