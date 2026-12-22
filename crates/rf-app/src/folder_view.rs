@@ -5558,8 +5558,10 @@ impl FolderView {
     pub fn set_query(&mut self, q: String, cx: &mut Context<Self>) {
         // ("kind:video" is the list of that kind's extensions, here as in the search of the subfolders)
         let q = crate::search_kinds::expand(&q);
-        if self.filter.query != q {
+        let pinyin = cx.global::<crate::settings::Settings>().filter_pinyin;
+        if self.filter.query != q || self.filter.pinyin != pinyin {
             self.filter.query = q;
+            self.filter.pinyin = pinyin;
             self.rebuild_visible();
             cx.notify();
         }

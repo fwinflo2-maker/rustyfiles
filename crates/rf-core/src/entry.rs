@@ -105,6 +105,9 @@ pub struct Filter {
     pub patterns: String,
     /// Open/Save dialog picking a folder: files are hidden.
     pub folders_only: bool,
+    /// The name's Chinese characters are also found by the pinyin initials of their readings (issue 3691): with the
+    /// switch on, `P` finds 苹果 and `PRO` a name whose next syllables run p, r, o.
+    pub pinyin: bool,
 }
 
 impl Filter {
@@ -125,8 +128,9 @@ impl Filter {
         // emptied the list until Enter)
         // ("ext:pdf" words ask for the extension, the words beside them for the name: see `namefilter`)
         if !self.query.is_empty() {
+            let pinyin = self.pinyin;
             let kept = with_query(&self.query, |q| {
-                let found = |name: &str| q.finds(name);
+                let found = |name: &str| q.finds(name) || (pinyin && q.finds_by_initials(name));
                 !(q.by_ext.as_ref().is_some_and(|f| !f.ext_ok(&e.name)) || (!found(&e.name) && !e.label.as_deref().is_some_and(found)))
             });
             if !kept {
@@ -182,6 +186,16 @@ impl Query {
                 Cond::Regex(re) => re.is_match(name),
                 Cond::Patterns(p) => matches_folded(p, name),
                 Cond::Text(t) => contains_folded(name, t),
+            })
+    }
+
+    /// [`Self::finds`] over the pinyin initials of the name's characters (issue 3691): only the plain words take
+    /// part, a pattern or a regular expression already says exactly what it wants.
+    fn finds_by_initials(&self, name: &str) -> bool {
+        self.conds.is_empty()
+            || self.conds.iter().any(|c| match c {
+                Cond::Text(t) => crate::pinyin::contains_initials(name, t),
+                _ => false,
             })
     }
 }
@@ -540,6 +554,20 @@ mod tests {
         assert_eq!(&e.name[..e.stem_len()], "x");
         let k = Entry::new("a.\u{212A}", EntryKind::File, 0, 0, 0, 0);
         assert_eq!(&k.name[..k.stem_len()], "a");
+    }
+
+    #[test]
+    fn the_pinyin_switch_finds_names_by_their_initials() {
+        let e = Entry::new("苹果.txt", EntryKind::File, 0, 0, 0, 0);
+        let off = Filter { query: "p".into(), ..Default::default() };
+        let on = Filter { query: "p".into(), pinyin: true, ..Default::default() };
+        assert!(!off.accepts(&e), "the plain filter does not know the readings");
+        assert!(on.accepts(&e));
+        // the letters run through the syllables in order: PG is not PRO
+        let on2 = Filter { query: "pro".into(), pinyin: true, ..Default::default() };
+        assert!(!on2.accepts(&e));
+        let latin = Entry::new("photos.txt", EntryKind::File, 0, 0, 0, 0);
+        assert!(on.accepts(&latin), "a Latin name keeps matching by itself");
     }
 
     /// Issue 1298: an Open/Save dialog's type filter keeps shortcuts, which may lead to a folder (Windows' own dialog shows them);
