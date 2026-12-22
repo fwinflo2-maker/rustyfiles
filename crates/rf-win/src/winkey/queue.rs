@@ -26,6 +26,8 @@ pub enum Posted {
     ClipKey(ClipKey),
     /// Ctrl+Shift+Esc was pressed while the interface wants it (`Shared::task_manager_on`) and its Esc was taken: open the task manager.
     TaskManager,
+    /// An external screenshot hotkey (`Win+Shift+S` beside Explorer or `PrintScreen`) passed through untouched: pulse glass reveal.
+    ExternalSnip,
 }
 
 /// The keys the clipboard panel takes while it is open (only pressed with no Ctrl, Alt, Shift or Windows key held).
@@ -115,6 +117,8 @@ const CODE_COMBO_CONTROL_CENTRE: u32 = 24;
 const CODE_COMBO_NOTIFICATIONS: u32 = 25;
 /// Ctrl+Shift+Esc: the task manager (below the chord codes, which start at 0x20).
 const CODE_TASK_MANAGER: u32 = 26;
+/// External screenshot hotkey passed through untouched (`Win+Shift+S` beside Explorer or `PrintScreen`).
+const CODE_EXTERNAL_SNIP: u32 = 27;
 
 fn effect_code(e: Effect) -> u32 {
     match e {
@@ -168,6 +172,7 @@ impl Posted {
             Posted::WinCombo(Combo::Notifications) => CODE_COMBO_NOTIFICATIONS,
             Posted::ClipKey(k) => CODE_CLIP + k.index() as u32,
             Posted::TaskManager => CODE_TASK_MANAGER,
+            Posted::ExternalSnip => CODE_EXTERNAL_SNIP,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         }
     }
@@ -191,6 +196,7 @@ impl Posted {
             CODE_COMBO_CONTROL_CENTRE => Some(Posted::WinCombo(Combo::ControlCentre)),
             CODE_COMBO_NOTIFICATIONS => Some(Posted::WinCombo(Combo::Notifications)),
             CODE_TASK_MANAGER => Some(Posted::TaskManager),
+            CODE_EXTERNAL_SNIP => Some(Posted::ExternalSnip),
             c @ CODE_COMBO_APP..=14 => Some(Posted::WinCombo(Combo::App((c - CODE_COMBO_APP) as u8))),
             c @ CODE_CLIP..=0x48 => Some(Posted::ClipKey(ClipKey::ALL[(c - CODE_CLIP) as usize])),
             c if c >= CODE_CHORD => effect_of(c - CODE_CHORD).map(|effect| Posted::Chord { effect, seq: (v >> 16) as u16 }),
@@ -278,6 +284,8 @@ mod tests {
     fn the_task_manager_post_survives_the_trip_and_stays_clear_of_the_chord_codes() {
         assert_eq!(Posted::decode(Posted::TaskManager.encode()), Some(Posted::TaskManager));
         assert!(Posted::TaskManager.encode() < CODE_CHORD);
+        assert_eq!(Posted::decode(Posted::ExternalSnip.encode()), Some(Posted::ExternalSnip));
+        assert!(Posted::ExternalSnip.encode() < CODE_CHORD);
     }
 
     fn every_effect() -> Vec<Effect> {
