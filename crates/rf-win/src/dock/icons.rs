@@ -229,6 +229,14 @@ pub(crate) fn extract_resource(file: &Path, index: i32, px: u32) -> Option<Bgra>
     r
 }
 
+/// The icon a window has set itself (or its class has), asked without ever waiting long for a window that does not answer.
+pub(super) fn window_icon(hwnd: isize, px: u32) -> Option<Bgra> {
+    let _ = px;
+    borrowed_window_icon(hwnd).and_then(hicon_to_bgra)
+}
+
+/// The window or class owns this handle. Copy it if it needs to survive a paint or cross a thread.
+pub(super) fn borrowed_window_icon(hwnd: isize) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
 /// The generic Windows application icon (`IDI_APPLICATION`) that classes get by default. It must not be treated as a window's own
 /// icon, or it beats the program's embedded icon when `WM_GETICON` returns 0 or times out during startup.
 fn is_stock_app_icon(icon: windows::Win32::UI::WindowsAndMessaging::HICON) -> bool {
@@ -265,6 +273,7 @@ pub(super) fn window_icon(hwnd: isize, px: u32) -> Option<Bgra> {
         (v != 0).then_some(HICON(v as *mut _)).filter(|&h| !is_stock_app_icon(h))
     };
     // never destroyed: these belong to the window or its class
+    ask(ICON_BIG).or_else(|| ask(ICON_SMALL2)).or_else(|| class(GCLP_HICON)).or_else(|| class(GCLP_HICONSM))
     let icon = asked.filter(|i| *i != 0).map(|i| HICON(i as *mut _)).or_else(|| class(GCLP_HICON)).or_else(|| class(GCLP_HICONSM))?;
     let _ = px;
     hicon_to_bgra(icon)
