@@ -1,14 +1,16 @@
 //! The shell host's opt-in keyboard layer, the app's side (shell plan increment B7; the rules and the design are in
 //! `docs/design/shell-keys.md`, the hook and its callback are `rf_win::winkey`).
 //!
-//! Two settings, both OFF by default, each one switch on the dock's Settings page:
+//! Settings, each one switch on the dock's Settings page:
 //! * `shell_win_key`: a tap of the Windows key alone toggles OUR Start panel (`dock::toggle_start`) instead of Windows' Start;
 //! * `shell_own_switcher`: Alt+Tab opens OUR switcher (`shell::switcher::open` with `hooked: true`) and the chord's effects drive it
 //!   (`apply_effect`); `on_closed` tells the chord when the switcher closes by itself.
+//! * `dock_hide_on_typing` (with the Dock switched on): a key that types text is posted as `Posted::Typing` (the key itself always
+//!   passes) and the dock tucks itself away while the user types (`dock::note_typing`); it comes back at the screen edge.
 //!
-//! WHAT RUNS WHEN. Nothing exists while both settings are off: no hook, no thread, no timer, no task. When the first goes on the host
+//! WHAT RUNS WHEN. Nothing exists while every setting is off: no hook, no thread, no timer, no task. When the first goes on the host
 //! makes a [`KeysHost`] (the service with the one keyboard hook, the dispatcher thread that carries the callback's posts, and two
-//! tasks: one that receives the posts, one that beats the heartbeat every 250 ms); when both are off, at quit ([`stop`], called by the
+//! tasks: one that receives the posts, one that beats the heartbeat every 250 ms); when all are off, at quit ([`stop`], called by the
 //! dock's shutdown) and when the global is dropped, all of it is removed.
 //!
 //! FAIL OPEN. The beat is what proves this thread is alive: when it stops (this thread stuck for a second) the hook passes every key
@@ -77,7 +79,7 @@ pub fn clip_panel_takes(view: View, switch_on: bool, win_key: bool, mode: Option
 }
 
 /// The one line the host writes when the layer is ready (or its state changed): what each key now does. Never names a key code.
-pub fn ready_line(win_key: bool, own_switcher: bool, combos: bool, log_only: bool) -> String {
+pub fn ready_line(win_key: bool, own_switcher: bool, combos: bool, typing: bool, log_only: bool) -> String {
     let mut parts: Vec<&str> = Vec::new();
     if win_key {
         parts.push("a tap of the Windows key opens our Start panel");
@@ -90,8 +92,20 @@ pub fn ready_line(win_key: bool, own_switcher: bool, combos: bool, log_only: boo
     if own_switcher {
         parts.push("Alt+Tab opens our switcher");
     }
+    if typing {
+        parts.push("typing hides the Dock");
+    }
     let tail = if log_only { " (log only: nothing is swallowed, sent or opened)" } else { "" };
     format!("keys: ready - {}{}", parts.join("; "), tail)
+}
+
+/// Adds one more capability to a ready line: right after the dash when the line says nothing else yet, after a semicolon otherwise.
+fn ready_with(line: String, more: &str) -> String {
+    if line.ends_with(" - ") {
+        format!("{line}{more}")
+    } else {
+        format!("{line}; {more}")
+    }
 }
 
 // ---------------------------------------------------------------- what a post does (pure over a trait)
@@ -142,6 +156,8 @@ pub trait Actions {
     fn apply(&mut self, effect: Effect);
     /// Closes the switcher if one is open and says whether there was one.
     fn close_switcher(&mut self) -> bool;
+    /// Typing: tucks the Dock away when it hides on typing. True when a Dock actually hid (for the one log line).
+    fn typing(&mut self) -> bool;
     /// A log line (what was decided).
     fn log(&mut self, line: &str);
 }
@@ -318,6 +334,13 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log("switcher: closed (the keyboard layer lost track of the chord)");
             }
         }
+        Posted::Typing => {
+            if log_only {
+                a.log("typing: would hide the Dock (log only)");
+            } else if a.typing() {
+                a.log("typing: the Dock hid");
+            }
+        }
     }
 }
 
@@ -484,6 +507,10 @@ impl Actions for GpuiActions<'_> {
         true
     }
 
+    fn typing(&mut self) -> bool {
+        crate::dock::note_typing(self.cx)
+    }
+
     fn log(&mut self, line: &str) {
         log::info!("{line}");
     }
@@ -643,8 +670,10 @@ fn apply(cx: &mut App, role: Role) {
     let dock_enabled = dock_in_charge(role, cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled), DOCK_ANSWERS.load(std::sync::atomic::Ordering::Relaxed));
     let win_e = win_e_wanted(role, rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES), dock_enabled);
     let task_manager = task_manager_wanted(role, cx.try_global::<Settings>().is_some_and(|s| s.hypertask_key), hypertask_installed(), dock_enabled);
-    if !win && !alt && !win_e && !task_manager {
-        stop_because(cx, "both settings are off");
+    // (typing hides the Dock only in the dock's process, and only while the Dock itself is switched on)
+    let typing = role == Role::Dock && cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled && s.dock_hide_on_typing);
+    if !win && !alt && !win_e && !task_manager && !typing {
+        stop_because(cx, "all settings are off");
         if role == Role::Dock {
             note_hook(win, alt, true);
         }
@@ -673,18 +702,19 @@ fn apply(cx: &mut App, role: Role) {
     let (own_cc, own_notes) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_own_control_centre, s.dock_own_notifications));
     let host = cx.global_mut::<KeysHost>();
     host.service.set_panels(role == Role::Dock && win && dock_enabled && own_cc, role == Role::Dock && win && dock_enabled && own_notes);
+    host.service.set_typing(typing);
     match host.service.set_wanted(win, alt) {
         Ok(()) => {
             // the one line that says the layer is ready and what it does now (again when that changes, e.g. Explorer came back)
-            let mut line = ready_line(win, alt, combos, host.log_only);
+            let mut line = ready_line(win, alt, combos, typing, host.log_only);
             if win_e && !combos {
                 // (with Win+E taken for the default file manager, only the other three chords are left to Explorer)
                 line = line.replace("Win+E, Win+D, Win+R and Win+Shift+S are left to Explorer", "Win+D, Win+R and Win+Shift+S are left to Explorer");
-                line = if win || alt { format!("{line}; Win+E opens rustyfiles (the default file manager)") } else { "keys: ready - Win+E opens rustyfiles (the default file manager)".to_string() };
+                line = ready_with(line, "Win+E opens rustyfiles (the default file manager)");
             }
             if task_manager {
                 // (Ctrl+Shift+Esc needs no other switch: the line says it, whatever else is on)
-                line = if win || alt || win_e { format!("{line}; Ctrl+Shift+Esc opens HyperTask") } else { "keys: ready - Ctrl+Shift+Esc opens HyperTask".to_string() };
+                line = ready_with(line, "Ctrl+Shift+Esc opens HyperTask");
             }
             if line != host.last_ready {
                 log::info!("{line}");
@@ -811,7 +841,7 @@ mod win_e_tests {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring in the toolkit's own `test` attribute, which replaces the standard one)
-    use super::{Actions, Settings, clip_panel_takes, combos_wanted, handle, is_windows_start, log_only_from, ready_line, wanted, windows_switcher_takes_full_screen};
+    use super::{Actions, Settings, clip_panel_takes, combos_wanted, handle, is_windows_start, log_only_from, ready_line, ready_with, wanted, windows_switcher_takes_full_screen};
     use rf_win::shellhost::input_panel::View;
     use rf_win::switcher::chord::{Effect, Scope};
     use rf_win::winkey::fakes::FakeCanary;
@@ -849,6 +879,7 @@ mod tests {
         layouts: u32,
         apps: Vec<u8>,
         searches: u32,
+        typings: u32,
     }
 
     impl Actions for Fake {
@@ -922,6 +953,10 @@ mod tests {
         fn close_switcher(&mut self) -> bool {
             self.closed += 1;
             std::mem::take(&mut self.switcher_up)
+        }
+        fn typing(&mut self) -> bool {
+            self.typings += 1;
+            true
         }
         fn log(&mut self, line: &str) {
             self.lines.push(line.to_string());
@@ -1294,8 +1329,29 @@ mod tests {
 
     #[test]
     fn the_ready_line_says_what_each_key_does_and_names_no_key_code() {
-        assert_eq!(ready_line(true, false, true, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E opens a file window, Win+D shows the desktop, Win+R opens Run, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel");
-        assert_eq!(ready_line(true, true, false, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E, Win+D, Win+R, Win+Shift+S, Win+. and Win+V are left to Explorer; Alt+Tab opens our switcher");
-        assert_eq!(ready_line(false, true, false, true), "keys: ready - Alt+Tab opens our switcher (log only: nothing is swallowed, sent or opened)");
+        assert_eq!(ready_line(true, false, true, false, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E opens a file window, Win+D shows the desktop, Win+R opens Run, Win+Shift+S starts the screen snip, and Win+. and Win+V ask for the Windows input panel");
+        assert_eq!(ready_line(true, true, false, false, false), "keys: ready - a tap of the Windows key opens our Start panel; Win+E, Win+D, Win+R, Win+Shift+S, Win+. and Win+V are left to Explorer; Alt+Tab opens our switcher");
+        assert_eq!(ready_line(false, true, false, false, true), "keys: ready - Alt+Tab opens our switcher (log only: nothing is swallowed, sent or opened)");
+        assert_eq!(ready_line(false, false, false, true, false), "keys: ready - typing hides the Dock");
+        assert_eq!(ready_line(true, true, false, true, true), "keys: ready - a tap of the Windows key opens our Start panel; Win+E, Win+D, Win+R, Win+Shift+S, Win+. and Win+V are left to Explorer; Alt+Tab opens our switcher; typing hides the Dock (log only: nothing is swallowed, sent or opened)");
+    }
+
+    #[test]
+    fn a_ready_line_gains_more_capabilities_after_what_it_already_says() {
+        assert_eq!(ready_with("keys: ready - ".to_string(), "Win+E opens rustyfiles (the default file manager)"), "keys: ready - Win+E opens rustyfiles (the default file manager)");
+        assert_eq!(
+            ready_with("keys: ready - typing hides the Dock".to_string(), "Ctrl+Shift+Esc opens HyperTask"),
+            "keys: ready - typing hides the Dock; Ctrl+Shift+Esc opens HyperTask"
+        );
+    }
+
+    #[test]
+    fn typing_tucks_the_dock_and_says_so_or_only_would_in_log_only_mode() {
+        let mut f = Fake::default();
+        handle(Posted::Typing, false, &shared(), &mut f);
+        assert_eq!((f.typings, f.lines.clone()), (1, vec!["typing: the Dock hid".to_string()]));
+        let mut f = Fake::default();
+        handle(Posted::Typing, true, &shared(), &mut f);
+        assert_eq!((f.typings, f.lines.clone()), (0, vec!["typing: would hide the Dock (log only)".to_string()]), "log only: nothing hides");
     }
 }

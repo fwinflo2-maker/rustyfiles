@@ -2,8 +2,8 @@
 //! that Windows dropped, and carries the layer's posts to the interface. Runs on the interface thread (the settings and the
 //! heartbeat) plus one small dispatcher thread; the hook callback itself is `layer.rs`.
 //!
-//! WHEN THE HOOK EXISTS. Only inside the shell host, only through this type, and only while `shell_win_key` or `shell_own_switcher`
-//! is on: [`KeyService::set_wanted`] installs it when the first one goes on and removes it when both are off; [`KeyService::stop`]
+//! WHEN THE HOOK EXISTS. Only inside the shell host, only through this type, and only while `shell_win_key`, `shell_own_switcher`
+//! or the dock's hide-on-typing is on: [`KeyService::set_wanted`] installs it when the first one goes on and removes it when all are off; [`KeyService::stop`]
 //! (called at quit) and `Drop` remove it too. A process that is killed loses its hooks with it: Windows' own behaviour is back at once.
 //!
 //! HOW A DROPPED HOOK IS NOTICED. Windows removes a low-level hook without a word when its callback is too slow; ours never waits, so
@@ -189,6 +189,8 @@ pub struct KeyService<F: KeyFeed> {
     task_manager: bool,
     /// Alt+` is left to the program in front (see `set_grave_left`).
     grave_left: bool,
+    /// A typing key is to be posted as `Posted::Typing` (see `set_typing`).
+    typing: bool,
     mask_failures_logged: u32,
     /// Consecutive beats at which the chord was held and the keyboard said Alt was up.
     chord_strikes: u8,
@@ -231,6 +233,7 @@ impl<F: KeyFeed> KeyService<F> {
             panels: (false, false),
             task_manager: false,
             grave_left: false,
+            typing: false,
             mask_failures_logged: 0,
             chord_strikes: 0,
             unanswered_strikes: 0,
@@ -249,7 +252,7 @@ impl<F: KeyFeed> KeyService<F> {
         self.running.is_some() && self.feed.running()
     }
 
-    /// The state shared with the hook (for the interface's `on_closed` and `give_up` calls); `None` when both settings are off.
+    /// The state shared with the hook (for the interface's `on_closed` and `give_up` calls); `None` when every setting is off.
     pub fn shared(&self) -> Option<Arc<Shared>> {
         self.running.as_ref().map(|r| r.shared.clone())
     }
@@ -267,8 +270,8 @@ impl<F: KeyFeed> KeyService<F> {
     /// removes everything when both are off. An error is a hook that could not be installed; the service keeps trying at its beats
     /// (within the limits above) as long as a setting is on.
     pub fn set_wanted(&mut self, win_key: bool, own_switcher: bool) -> anyhow::Result<()> {
-        if !win_key && !own_switcher && !self.win_e && !self.task_manager {
-            self.stop_because("both settings are off");
+        if !win_key && !own_switcher && !self.typing && !self.win_e && !self.task_manager {
+            self.stop_because("all settings are off");
             return Ok(());
         }
         if self.running.is_none() {
@@ -289,12 +292,13 @@ impl<F: KeyFeed> KeyService<F> {
             shared.set_panels(self.panels.0, self.panels.1);
             shared.set_task_manager(self.task_manager);
             shared.set_grave_left(self.grave_left);
+            shared.set_typing(self.typing);
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let dispatcher = spawn_dispatcher(shared.clone(), stop.clone(), self.deliver.clone());
             // (the first beat, so that the hook does not start out failing open for a quarter of a second)
             shared.beat(false);
             self.running = Some(Running { shared, dispatcher, stop });
-            log::info!("keys: layer on (windows key: {}, switcher: {}, log only: {})", yn(win_key), yn(own_switcher), yn(self.log_only));
+            log::info!("keys: layer on (windows key: {}, switcher: {}, typing: {}, log only: {})", yn(win_key), yn(own_switcher), yn(self.typing), yn(self.log_only));
             return self.install();
         }
         if let Some(r) = &self.running {
@@ -370,6 +374,15 @@ impl<F: KeyFeed> KeyService<F> {
         self.win_e = on;
         if let Some(r) = &self.running {
             r.shared.set_win_e(on);
+        }
+    }
+
+    /// Typing keys are posted as `Posted::Typing` (true): the interface may hide the dock while the user types. Keeps the hook
+    /// installed on its own, like [`set_win_e`](Self::set_win_e); call before [`set_wanted`](Self::set_wanted).
+    pub fn set_typing(&mut self, on: bool) {
+        self.typing = on;
+        if let Some(r) = &self.running {
+            r.shared.set_typing(on);
         }
     }
 
@@ -1128,6 +1141,36 @@ mod tests {
             r.clock.set(t);
             assert_eq!(r.svc.heartbeat(false), Beat::Fine, "at {t}");
         }
+    }
+
+    #[test]
+    fn typing_alone_keeps_the_hook_in_place_and_its_post_reaches_the_interface() {
+        let mut r = rig();
+        r.svc.set_typing(true);
+        r.svc.set_wanted(false, false).unwrap();
+        assert!(r.svc.installed(), "typing on its own wants the hook");
+        r.svc.heartbeat(false);
+        assert!(!r.svc.feed_mut().push_raw(0x41, 0x1E, 0, true), "a typing key always passes");
+        assert_eq!(wait_for(&r.got, 1), vec![Posted::Typing]);
+        r.svc.feed_mut().push_raw(0x41, 0x1E, 0, false);
+        // every setting off (the host passes typing through set_typing before set_wanted): the hook goes
+        r.svc.set_typing(false);
+        r.svc.set_wanted(false, false).unwrap();
+        assert!(!r.svc.installed() && !r.svc.wanted());
+    }
+
+    #[test]
+    fn typing_reaches_a_running_layer_and_one_that_starts_later() {
+        let mut r = rig();
+        r.svc.set_typing(true);
+        r.svc.set_wanted(true, false).unwrap();
+        assert!(r.svc.shared().unwrap().typing_on(), "remembered for the layer that starts");
+        r.svc.set_typing(false);
+        assert!(!r.svc.shared().unwrap().typing_on(), "applied to the running layer");
+        r.svc.set_wanted(false, false).unwrap();
+        r.svc.set_typing(true);
+        r.svc.set_wanted(true, false).unwrap();
+        assert!(r.svc.shared().unwrap().typing_on());
     }
 
     #[test]

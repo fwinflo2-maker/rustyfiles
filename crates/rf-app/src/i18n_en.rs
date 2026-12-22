@@ -3639,6 +3639,9 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    // Typing hides the Dock (dock_hide_on_typing)
+    ("Yazarken Dock'u gizle", "Hide the Dock while typing"),
+    ("Klavyeden bir şey yazmaya başladığınızda Dock kayarak gizlenir. İmleci ekranın kenarına getirince ya da Dock'un bir paneli açılınca geri gelir.", "When you start typing on the keyboard, the Dock slides away. It comes back when the pointer reaches the screen edge or a Dock panel opens."),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
 ];

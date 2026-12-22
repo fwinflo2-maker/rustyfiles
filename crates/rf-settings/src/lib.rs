@@ -2086,6 +2086,9 @@ pub struct Settings {
     /// With auto-hide on: the dock slides down over the screen's edge and back up instead of vanishing and appearing at once (off).
     /// Pa.One1 on Discord, 2026-12-05: "Transitions (slide down) in autohide".
     pub dock_autohide_slide: bool,
+    /// Typing on the keyboard hides the dock: when a key that types text is pressed (in any program), the dock slides away until the
+    /// pointer reaches the screen's edge or a Dock panel opens (off by default; works without `dock_autohide` and needs `dock_enabled`).
+    pub dock_hide_on_typing: bool,
     /// With a dock on every monitor: the Start button is on the main screen's dock only, and Start (its button, the Windows key, the
     /// corner, a search) always opens there (off; issue 907, as Windows' taskbar can be set).
     pub dock_start_main_only: bool,
@@ -2788,6 +2791,7 @@ impl Default for Settings {
             dock_autohide_windows: false,
             dock_autohide_delay: 9,
             dock_autohide_slide: false,
+            dock_hide_on_typing: false,
             dock_start_main_only: false,
             dock_calendar_url: String::new(),
             dock_reveal_delay: 0,

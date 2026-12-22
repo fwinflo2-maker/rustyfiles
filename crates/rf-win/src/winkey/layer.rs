@@ -34,6 +34,12 @@
 //!    of Esc with Ctrl and Shift both down and no Alt or Windows key is swallowed and posted as `TaskManager`; its auto-repeats are
 //!    swallowed and not posted again; its release is swallowed because its press was (also after Ctrl or Shift came up, or the layer
 //!    stood down). Ctrl and Shift themselves pass (rule 3). Not while the layer stands down (rule 1); injected and late events pass.
+//! 11. TYPING (`Shared::typing_on`, a setting: the dock hides on typing): a fresh physical press of a key that types text (letters,
+//!    digits, punctuation, Space, Tab, Enter, Backspace, Delete, Insert) with no Ctrl or Alt held and no Windows key down - while
+//!    the layer is up - is posted as `Typing` so that the interface can tuck the dock away. The key is NEVER swallowed, Shift is
+//!    allowed (a capital letter or a symbol is typing too), and the auto-repeats of a key still held are not posted again: one
+//!    keystroke is one post, so a held key does not keep fighting a reveal. In log-only mode the post is still made so that the
+//!    interface can say it would have hidden the dock.
 
 use std::sync::Arc;
 
@@ -85,6 +91,8 @@ pub struct KeyLayer {
     clip_down: [bool; 9],
     /// The Esc of Ctrl+Shift+Esc was swallowed and its release is still to come (rule 10).
     task_manager_down: bool,
+    /// The typing keys that are held now (rule 11), one bit per virtual key, so an auto-repeat is not posted as a new keystroke.
+    typing_down: [u64; 4],
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
     probe: Option<Arc<dyn KeyProbe>>,
 }
@@ -106,6 +114,7 @@ impl KeyLayer {
             combo_masked: false,
             clip_down: [false; 9],
             task_manager_down: false,
+            typing_down: [0; 4],
             probe: None,
         }
     }
@@ -127,6 +136,10 @@ impl KeyLayer {
 
     /// One key event. True: the key is swallowed.
     pub fn on_event(&mut self, k: &RawKey) -> bool {
+        // (rule 11: a typing key that came up is no longer held, so its next press is a new keystroke and its auto-repeats while held are not)
+        if !k.injected() && !k.down && typing_key(k.vk) {
+            self.typing_down[(k.vk >> 6) as usize] &= !(1u64 << (k.vk & 63));
+        }
         if self.shared.take_forget_alt() {
             self.held.lalt = false;
             self.held.ralt = false;
@@ -298,9 +311,33 @@ impl KeyLayer {
         // ---- Alt+Tab
         let swallow = self.chord_step(k, stand_down, log_only);
         let swallow = swallow && !log_only;
+        if !swallow {
+            // (a key the chord took is its own business; typing never takes a key, it only tells the interface the user is typing)
+            self.typing_key_step(k, stand_down, stale);
+        }
         self.note(k, swallow);
         self.shared.set_chord_held(self.chord.is_open_held());
         swallow
+    }
+
+    /// A typing key was struck (rule 11). Never swallows anything: posts `Typing` once per fresh physical press while the interface
+    /// wants it, so that the dock can hide on typing. A fresh physical press is remembered in [`KeyLayer::typing_down`] either way, so
+    /// an auto-repeat of a press that began with Ctrl or Alt held (a shortcut) is not taken for typing either.
+    fn typing_key_step(&mut self, k: &RawKey, stand_down: bool, stale: bool) {
+        if k.injected() || k.late || !k.down || !typing_key(k.vk) {
+            return;
+        }
+        let slot = (k.vk >> 6) as usize;
+        let bit = 1u64 << (k.vk & 63);
+        if self.typing_down[slot] & bit != 0 {
+            // an auto-repeat of a key that is still held: its press was already answered (or deliberately was not)
+            return;
+        }
+        self.typing_down[slot] |= bit;
+        if stand_down || stale || k.mods.ctrl() || k.flags & LLKHF_ALTDOWN != 0 || self.win.any_down() || !self.shared.typing_on() {
+            return;
+        }
+        self.shared.post(Posted::Typing);
     }
 
     /// The clipboard panel's keys (rule 9). `Some(swallow)` when the event is one of its keys and was decided here, `None` otherwise.
@@ -492,6 +529,25 @@ fn combo_slot(vk: u32) -> Option<usize> {
         super::machine::VK_N => Some(22),
         _ => None,
     }
+}
+
+/// Whether the virtual key is one that types text (rule 11): letters, digits, punctuation, and the keys that edit text.
+fn typing_key(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x41..=0x5A // A..Z
+            | 0x30..=0x39 // the top-row digits
+            | 0x60..=0x6F // the numpad digits and its operators (+ - * / .)
+            | 0xBA..=0xC0 // the OEM keys: ;: =+ ,< -_ .> /? `~
+            | 0xDB..=0xDF // the OEM keys: [{ \| ]} '" and the unused one beside it
+            | 0xE2 // the OEM 102 key (<> on European keyboards)
+            | 0x08 // Backspace
+            | 0x09 // Tab (indenting text)
+            | 0x0D // Enter
+            | 0x20 // Space
+            | 0x2D // Insert
+            | 0x2E // Delete
+    )
 }
 
 #[cfg(test)]
@@ -2228,5 +2284,137 @@ mod tests {
         r.feed.push_raw(VK_V, 0x2F, 0, false);
         r.win_up(VK_LWIN);
         assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::InputPanel(View::Clipboard))]);
+    }
+
+    // ---------------------------------------------------------------- typing (rule 11)
+
+    fn typing_rig() -> Rig {
+        let r = rig();
+        r.shared.set_typing(true);
+        r
+    }
+
+    #[test]
+    fn a_typing_key_posts_typing_once_per_fresh_press_and_never_swallows() {
+        let mut r = typing_rig();
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true), "the press passes to the program in front");
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true), "an auto-repeat passes and is not a new keystroke");
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        assert!(!r.feed.push_raw(A, 0x1E, 0, false), "the release passes too");
+        assert_eq!(r.posted(), vec![], "one post for the whole press");
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true), "the next press is a new keystroke");
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+        r.feed.push_raw(A, 0x1E, 0, false);
+        assert_eq!(r.mask.sent(), 0);
+    }
+
+    #[test]
+    fn typing_is_only_posted_while_the_interface_wants_it() {
+        let mut r = rig(); // typing off
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, false);
+        assert_eq!(r.posted(), vec![]);
+        // switched on while the key is still held: it is still the same press, and its repeats are not typing
+        r.feed.push_raw(A, 0x1E, 0, true);
+        r.shared.set_typing(true);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        assert_eq!(r.posted(), vec![], "a press begun while typing was off is not a new keystroke");
+        r.feed.push_raw(A, 0x1E, 0, false);
+        r.feed.push_raw(A, 0x1E, 0, true);
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+    }
+
+    #[test]
+    fn typing_with_ctrl_alt_or_a_windows_key_held_is_not_typing_but_shift_is() {
+        let mut r = typing_rig();
+        // Shift+A is a capital letter: typing too
+        r.feed.push_raw(VK_LSHIFT, 0x2A, 0, true);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, false);
+        r.feed.push_raw(VK_LSHIFT, 0x2A, 0, false);
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+        // Ctrl+A is a shortcut, and so is every repeat of that press
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, true);
+        r.feed.push_raw(A, 0x1E, 0, false);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true), "a new press with Ctrl still held is a shortcut too");
+        r.feed.push_raw(A, 0x1E, 0, false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false);
+        assert_eq!(r.posted(), vec![]);
+        // Alt+A opens a menu, not typing
+        r.alt_down();
+        assert!(!r.key(A, 0x1E, true, true));
+        assert!(!r.key(A, 0x1E, true, true), "and so is the auto-repeat");
+        r.key(A, 0x1E, false, true);
+        r.alt_up();
+        assert_eq!(r.posted(), vec![]);
+        // Win+A is Windows' or the dock's shortcut, not typing
+        r.win_down(VK_LWIN);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, false);
+        r.win_up(VK_LWIN);
+        let p = r.posted();
+        assert!(!p.contains(&Posted::Typing), "{p:?}");
+        // and afterwards a plain letter is typing again
+        r.feed.push_raw(A, 0x1E, 0, true);
+        r.feed.push_raw(A, 0x1E, 0, false);
+        r.feed.push_raw(A, 0x1E, 0, true);
+        r.feed.push_raw(A, 0x1E, 0, false);
+        assert_eq!(r.posted(), vec![Posted::Typing, Posted::Typing]);
+    }
+
+    #[test]
+    fn injected_late_and_stood_down_keystrokes_are_not_typing() {
+        let mut r = typing_rig();
+        // a key a program sent (an on-screen keyboard, a macro) is not the user typing
+        assert!(!r.feed.push_raw(A, 0x1E, LLKHF_INJECTED, true));
+        assert!(!r.feed.push_raw(A, 0x1E, LLKHF_INJECTED, false));
+        // an event told late (the callback was busy): its key-down is not a fresh press
+        assert!(!r.feed.push_raw_late(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, false);
+        // the interface is stuck (stale beat) or a full-screen program is in front: the layer stands down
+        r.clock.set(10_000 + STALE_AFTER_MS + 10);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, false);
+        r.shared.beat(false);
+        r.shared.beat(true);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        r.feed.push_raw(A, 0x1E, 0, false);
+        assert_eq!(r.posted(), vec![]);
+        // the layer is back: a fresh keystroke is typing again
+        r.shared.beat(false);
+        r.feed.push_raw(A, 0x1E, 0, true);
+        r.feed.push_raw(A, 0x1E, 0, false);
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+    }
+
+    #[test]
+    fn in_log_only_mode_typing_is_posted_and_still_nothing_is_swallowed() {
+        let mut r = rig_with(true, true, true);
+        r.shared.set_typing(true);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+        assert!(!r.feed.push_raw(A, 0x1E, 0, false));
+        assert!(!r.feed.push_raw(A, 0x1E, 0, true));
+        assert_eq!(r.posted(), vec![Posted::Typing]);
+        assert_eq!(r.mask.sent(), 0);
+    }
+
+    #[test]
+    fn keys_that_do_not_type_text_are_not_typing() {
+        for vk in [0x25 /* Left */, 0x26, 0x27, 0x28, 0x1B /* Esc */, 0x70 /* F1 */, 0xA0 /* LShift */, 0x5B /* LWin */] {
+            let mut r = typing_rig();
+            assert!(!typing_key(vk), "{vk:#x}");
+            assert!(!r.feed.push_raw(vk, 0x00, 0, true), "{vk:#x} passes");
+            r.feed.push_raw(vk, 0x00, 0, false);
+            let p = r.posted();
+            assert!(!p.contains(&Posted::Typing), "{vk:#x}: {p:?}");
+        }
+        // and the keys that do type text
+        for vk in [0x41, 0x5A, 0x30, 0x39, 0x60, 0x6F, 0xBA, 0xBF, 0xC0, 0xDB, 0xDE, 0xE2, 0x08, 0x09, 0x0D, 0x20, 0x2D, 0x2E] {
+            assert!(typing_key(vk), "{vk:#x}");
+        }
     }
 }
