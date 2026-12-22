@@ -292,7 +292,7 @@ enum SettingsContent {
         case .behaviour:
             return pick(filesPool(), [
                 "Open items with a single click", "Open folders in a new tab", "Double-click empty space to go up", "Typing in a folder",
-                "Select the folder you came from when going up", "Select on hover", "Run programs from the address bar",
+                "Select the folder you came from when going up", "Select on hover", "Shift-click selects a range", "Run programs from the address bar",
                 "Folders in the command palette", "Folder history", "Search subfolders while typing", "Search external disks too",
             ])
         case .delete:
@@ -412,6 +412,9 @@ enum SettingsContent {
                 .card(
                     title: String(localized: "Select on hover"), detail: String(localized: "Resting the pointer on an item for a moment selects it."), icon: "mouse-pointer",
                     control: .toggle(get: { AppSettings.selectOnHover }, set: { AppSettings.selectOnHover = $0 })),
+                .card(
+                    title: String(localized: "Shift-click selects a range"), detail: String(localized: "In Tiles, Cards and List, everything between the last clicked item and this one is selected, as in Details. Off: only the clicked item is added, as in Finder."), icon: "list-checks",
+                    control: .toggle(get: { AppSettings.shiftClickRange }, set: { AppSettings.shiftClickRange = $0 })),
                 .card(
                     title: String(localized: "Show details on hover"), detail: String(localized: "The box with the size, the dates and a picture's dimensions when the pointer rests on an item."), icon: "info",
                     control: .toggle(get: { AppSettings.hoverDetails }, set: { AppSettings.hoverDetails = $0 })),

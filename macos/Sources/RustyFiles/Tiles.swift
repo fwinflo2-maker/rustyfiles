@@ -456,6 +456,30 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
     override func keyDown(with event: NSEvent) {
         if list?.handleKey(event) == true { return }
         super.keyDown(with: event)
+        // the arrows moved the selection: the next ⇧-click counts from where they left it
+        if !event.modifierFlags.contains(.shift) { rangeAnchor = nil }
+    }
+
+    // MARK: ⇧-click
+
+    /// The item a ⇧-click counts from: the last one clicked without ⇧. Nil: the first selected one.
+    var rangeAnchor: IndexPath?
+
+    /// ⇧-click selects everything from the anchor to the clicked item, as in Explorer and as the
+    /// table does in Details: NSCollectionView by itself only adds the one item, like Finder's
+    /// icons. The anchor stays, so another ⇧-click makes the run longer or shorter; with ⌘ too the
+    /// run joins what is already selected.
+    private func selectRange(to clicked: IndexPath, adding: Bool) {
+        guard let list else { return }
+        let to = list.gridRow(clicked)
+        let from = rangeAnchor.map(list.gridRow) ?? selectionIndexPaths.map(list.gridRow).min() ?? to
+        rangeAnchor = list.gridPath(from)
+        // a folded group's row is its header: it cannot be selected
+        let run = Set((min(from, to)...max(from, to)).filter { !list.foldedRows.contains($0) }.map(list.gridPath))
+        let selection = adding ? selectionIndexPaths.union(run) : run
+        guard selection != selectionIndexPaths else { return }
+        selectionIndexPaths = selection
+        delegate?.collectionView?(self, didSelectItemsAt: selection)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -464,6 +488,7 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
         if event.clickCount == 1, isSelectable, allowsMultipleSelection,
            downItem == nil,
            !event.modifierFlags.contains(.control) {
+            rangeAnchor = nil
             let initial = selectionIndexPaths
             let toggle = event.modifierFlags.contains(.command)
             let extend = event.modifierFlags.contains(.shift)
@@ -487,6 +512,13 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
         // a file falls through to the normal double-click open below.
         if event.clickCount >= 2, event.modifierFlags.contains(.control), let at = downItem, let list,
            list.middleClicked(row: list.gridRow(at)) { return }
+        if AppSettings.shiftClickRange, let at = downItem, isSelectable, allowsMultipleSelection,
+           event.modifierFlags.contains(.shift), !event.modifierFlags.contains(.control) {
+            window?.makeFirstResponder(self)
+            selectRange(to: at, adding: event.modifierFlags.contains(.command))
+            return
+        }
+        if let at = downItem { rangeAnchor = at }
         super.mouseDown(with: event)
         if event.clickCount == 2 {
             if indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
@@ -524,6 +556,7 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
         }
         if !selectionIndexPaths.contains(at) {
             selectionIndexPaths = [at]
+            rangeAnchor = at
             delegate?.collectionView?(self, didSelectItemsAt: [at])
         }
         if RightDrag.track(event, in: self, urls: { list.selectedURLs }) { return }
@@ -534,6 +567,7 @@ final class TileCollectionView: NSCollectionView, NSServicesMenuRequestor {
         let at = indexPathForItem(at: convert(event.locationInWindow, from: nil))
         if let at, !selectionIndexPaths.contains(at) {
             selectionIndexPaths = [at]
+            rangeAnchor = at
             delegate?.collectionView?(self, didSelectItemsAt: [at])
         }
         if at == nil {
