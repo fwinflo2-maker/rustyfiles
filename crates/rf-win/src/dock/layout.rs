@@ -45,13 +45,40 @@ impl Rect {
     }
 }
 
-/// Convert between screen coordinates and the dock's along-edge/inward axes.
-/// The right edge's along-edge coordinate is screen Y. This conversion is its own inverse.
+/// Use bottom-edge layout on every monitor (issues 3035 and 3238). The cross-axis
+/// increases toward the Dock, so the left and top edges reflect X and Y respectively.
 pub fn edge_axes(rect: Rect, edge: DockEdge) -> Rect {
     match edge {
         DockEdge::Bottom => rect,
+        DockEdge::Top => Rect::new(rect.left, -rect.bottom, rect.right, -rect.top),
         DockEdge::Right => Rect::new(rect.top, rect.left, rect.bottom, rect.right),
+        DockEdge::Left => Rect::new(rect.top, -rect.right, rect.bottom, -rect.left),
     }
+}
+
+/// Convert dock axes back to screen coordinates.
+pub fn screen_axes(rect: Rect, edge: DockEdge) -> Rect {
+    match edge {
+        DockEdge::Left => Rect::new(-rect.bottom, rect.left, -rect.top, rect.right),
+        _ => edge_axes(rect, edge),
+    }
+}
+
+/// Reflecting the pixel [x, x + 1) gives [-x - 1, -x), so its index is -x - 1.
+/// Rectangle boundaries themselves only change sign (issues 3035 and 3238).
+pub fn edge_point((x, y): (i32, i32), edge: DockEdge) -> (i32, i32) {
+    match edge {
+        DockEdge::Bottom => (x, y),
+        DockEdge::Top => (x, -y - 1),
+        DockEdge::Right => (y, x),
+        DockEdge::Left => (y, -x - 1),
+    }
+}
+
+/// The strip of pixels inside this monitor along the selected dock edge.
+pub fn edge_band(monitor: Rect, thickness: i32, edge: DockEdge) -> Rect {
+    let r = edge_axes(monitor, edge);
+    screen_axes(Rect { top: r.bottom - thickness.clamp(0, r.height().max(0)), ..r }, edge)
 }
 
 /// Distance of every island's bottom edge from the bottom of the work area, logical px. The same room is kept above the middle island
@@ -246,29 +273,29 @@ pub fn islands_sized(work: Rect, scale: f32, side_scale: f32, widths: Widths, si
 pub fn islands_on_edge(work: Rect, scale: f32, widths: Widths, side_height: f32, edge: DockEdge) -> Islands {
     let layout = islands_with(edge_axes(work, edge), scale, widths, side_height);
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: screen_axes(layout.left, edge),
+        middle: screen_axes(layout.middle, edge),
+        right: screen_axes(layout.right, edge),
     }
 }
 
 /// Place the three islands along an edge with an independent dock unit `side_scale` for the side islands.
 /// On `DockEdge::Right` with `side_tall`, side islands keep their own scaled column width (`px(MIDDLE_HEIGHT, side_scale)`) so
 /// vertical content like the clock never gets squeezed into a narrow `SIDE_HEIGHT` column when `side_scale > scale`.
-/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (the bottom edge only; issue 2004).
-/// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (the bottom
-/// edge only, and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
+/// `apps_left`: the middle island stands right beside the left one instead of in the middle of the edge (top or bottom; issue 2004).
+/// `left_centred`: the left island stands this many design units before the middle one and the two are centred together (top or bottom,
+/// and not with `apps_left`, which already puts the two side by side; issue 971). `None`: the left island at the edge.
 pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Widths, side_tall: bool, edge: DockEdge, apps_left: bool, left_centred: Option<f32>) -> Islands {
-    let side_base = if edge == DockEdge::Right && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
+    let side_base = if edge.is_vertical() && side_tall { MIDDLE_HEIGHT } else { SIDE_HEIGHT };
     // A vertical dock's side columns are as wide as their OWN size makes them, not at least the middle island: smaller side islands
     // kept the dock's width and only their text got smaller (cheyckit on Discord, 2026-12-13).
-    let at_least_middle = side_tall && edge != DockEdge::Right;
-    let bottom = edge == DockEdge::Bottom;
-    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && bottom, left_centred.filter(|_| bottom));
+    let at_least_middle = side_tall && !edge.is_vertical();
+    let horizontal = !edge.is_vertical();
+    let layout = islands_sized_cross(edge_axes(work, edge), scale, side_scale, widths, at_least_middle, side_base, apps_left && horizontal, left_centred.filter(|_| horizontal));
     Islands {
-        left: edge_axes(layout.left, edge),
-        middle: edge_axes(layout.middle, edge),
-        right: edge_axes(layout.right, edge),
+        left: screen_axes(layout.left, edge),
+        middle: screen_axes(layout.middle, edge),
+        right: screen_axes(layout.right, edge),
     }
 }
 
@@ -334,8 +361,8 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: 
     };
     let p = placements(&logical, edge_axes(monitor, edge), scale, shadow);
     let physical = |p: Placement| Placement {
-        window: edge_axes(p.window, edge),
-        glass: edge_axes(p.glass, edge),
+        window: screen_axes(p.window, edge),
+        glass: screen_axes(p.glass, edge),
     };
     Placements { left: physical(p.left), middle: physical(p.middle), right: physical(p.right) }
 }
@@ -383,11 +410,59 @@ pub fn placement_area(work: Rect, band: Option<Rect>, monitor: Rect) -> Rect {
 }
 
 pub fn placement_area_on_edge(work: Rect, band: Option<Rect>, monitor: Rect, edge: DockEdge) -> Rect {
-    edge_axes(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
+    screen_axes(placement_area(edge_axes(work, edge), band.map(|b| edge_axes(b, edge)), edge_axes(monitor, edge)), edge)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edge_bands_stay_on_their_monitor() {
+        let monitor = Rect::new(-1920, 80, 0, 1160);
+        for (edge, expected, neighbor) in [
+            (DockEdge::Left, Rect::new(-1920, 80, -1840, 1160), (-1921, 500)),
+            (DockEdge::Right, Rect::new(-80, 80, 0, 1160), (0, 500)),
+            (DockEdge::Top, Rect::new(-1920, 80, 0, 160), (-500, 79)),
+            (DockEdge::Bottom, Rect::new(-1920, 1080, 0, 1160), (-500, 1160)),
+        ] {
+            let band = edge_band(monitor, 80, edge);
+            assert_eq!(band, expected);
+            assert!(!band.contains(neighbor.0, neighbor.1));
+            assert!(band.contains(band.left, band.top));
+        }
+    }
+
+    #[test]
+    fn top_dock_extends_downward_and_uses_its_own_reserved_band() {
+        let screen = Rect::new(-1920, -1080, 0, 0);
+        let band = edge_band(screen, 80, DockEdge::Top);
+        let work = Rect::new(screen.left, band.bottom, screen.right, screen.bottom);
+        assert_eq!(placement_area_on_edge(work, Some(band), screen, DockEdge::Top), screen);
+        let i = islands_on_edge(screen, 1.0, W, SIDE_HEIGHT, DockEdge::Top);
+        assert_eq!(i.middle.top, screen.top + 4);
+        assert!(i.left.right < i.middle.left && i.middle.right < i.right.left);
+        let p = placements_on_edge(&i, screen, 1.0, false, DockEdge::Top).middle;
+        assert!(p.window.bottom > p.glass.bottom);
+        let (x, y) = edge_point((p.glass.left, p.glass.top), DockEdge::Top);
+        assert!(edge_axes(p.glass, DockEdge::Top).contains(x, y));
+    }
+
+    #[test]
+    fn left_edge_keeps_the_island_order_and_gives_icons_inward_room() {
+        let edge = DockEdge::Left;
+        let screen = Rect::new(-1920, -100, 0, 980);
+        let band = Rect::new(-1920, -100, -1840, 980);
+        let work = Rect::new(-1840, -100, 0, 980);
+        assert_eq!(placement_area_on_edge(work, Some(band), screen, edge), screen);
+        let islands = islands_on_edge(screen, 1.0, Widths { left: 120.0, middle: 350.0, right: 140.0 }, SIDE_HEIGHT, edge);
+        assert_eq!(islands.middle.left, screen.left + 4);
+        assert!(islands.left.bottom < islands.middle.top && islands.middle.bottom < islands.right.top);
+        let placement = placements_on_edge(&islands, screen, 1.0, false, edge).middle;
+        assert!(placement.window.right > placement.glass.right);
+        assert_eq!(screen_axes(edge_axes(placement.window, edge), edge), placement.window);
+        let (x, y) = edge_point((placement.glass.left, placement.glass.top), edge);
+        assert!(edge_axes(placement.glass, edge).contains(x, y));
+    }
+
     use super::*;
 
     const W: Widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
@@ -414,6 +489,9 @@ mod tests {
                 assert!(aligned.middle.left >= aligned.left.right + px(MIN_GAP, 1.25));
             }
             assert_eq!(place(DockEdge::Right, true), place(DockEdge::Right, false));
+            let top = place(DockEdge::Top, true);
+            assert_eq!(top.middle.left, aligned.middle.left);
+            assert_eq!(top.middle.right, aligned.middle.right);
         }
     }
 
@@ -446,6 +524,9 @@ mod tests {
             // no effect on the right edge, and the apps on the left already stand beside the left island
             assert_eq!(place(DockEdge::Right, false, Some(LEFT_CENTRE_SPACE)), place(DockEdge::Right, false, None));
             assert_eq!(place(DockEdge::Bottom, true, Some(LEFT_CENTRE_SPACE)), place(DockEdge::Bottom, true, None));
+            let top = place(DockEdge::Top, false, Some(LEFT_CENTRE_SPACE));
+            assert_eq!(top.left.left, moved.left.left);
+            assert_eq!(top.middle.right, moved.middle.right);
         }
     }
 

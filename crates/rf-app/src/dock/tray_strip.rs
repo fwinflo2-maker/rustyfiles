@@ -520,12 +520,16 @@ fn panel_limits(st: &TrayState, cx: &App) -> ts::OvfLimits {
     st.ovf.at_least(island)
 }
 
+// Vertical tray cells stay in physical left-to-right order across the two columns.
+fn strip_axes(rect: Rect, cx: &App) -> Rect {
+    if host::vertical(cx) { Rect::new(rect.top, rect.left, rect.bottom, rect.right) } else { rect }
+}
+
 /// Where a source is on the screen now, device px.
 fn source_rect(src: Source, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
-    let edge = host::dock_edge(cx);
-    let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let axes = |r| strip_axes(r, cx);
     let glass = axes(glass);
     match src {
         Source::Strip(j) => (j < st.lay.visible.len()).then(|| axes(ts::cell_rect(glass, unit, j))),
@@ -583,8 +587,7 @@ pub fn report_rects(cx: &App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
     let Some(snap) = &st.snap else { return };
     let Some((glass, unit)) = glass_and_unit(cx) else { return };
-    let edge = host::dock_edge(cx);
-    let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+    let axes = |r| strip_axes(r, cx);
     let glass = axes(glass);
     let mut rects: Vec<(IconKey, Rect)> = Vec::with_capacity(snap.icons.len());
     for (j, &i) in st.lay.visible.iter().enumerate() {
@@ -733,7 +736,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
             .cursor_pointer()
             .when(chevron_hot, |d| d.bg(if target == Some(DropTarget::Chevron) { drop_bg } else { hover_bg }))
             .when(pressed == Some(Source::Chevron), |d| d.bg(press_bg))
-            .child(Icon::new(L::ChevronUp).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
+            .child(Icon::new(match host::dock_edge(cx) { rf_win::dock::layout::DockEdge::Left => L::ChevronRight, rf_win::dock::layout::DockEdge::Top => L::ChevronDown, rf_win::dock::layout::DockEdge::Right => L::ChevronLeft, _ => L::ChevronUp }).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
         row = row.child(wire(chevron, Source::Chevron));
     }
     Some(
@@ -845,13 +848,6 @@ pub fn overflow_key_click(key: IconKey, kind: ClickKind, cx: &mut App) {
     super::panel::close(CloseCause::Chosen, cx);
 }
 
-/// The island's glass (the tip's tone is the island's).
-pub fn island_glass(cx: &App) -> Option<std::rc::Rc<RefCell<super::backdrop::IslandGlass>>> {
-    // (without a tray host the island's own controls still have tips: the home dock's right island, issue 147)
-    let right = cx.try_global::<TrayState>().and_then(|st| st.right.upgrade()).or_else(|| host::right_island_on(host::MonId::HOME, cx))?;
-    Some(right.read(cx).island_glass())
-}
-
 // ---------------------------------------------------------------- the pointer
 
 /// The pointer entered (`on`) or left a source. The program that owns the icon is told as well so it can show and hide
@@ -916,7 +912,7 @@ fn tip_anchor(src: Source, cx: &App) -> Option<super::tray_tip::Anchor> {
         Source::Overflow(_) => rect.top,
         _ => glass_and_unit(cx).map_or(rect.top, |(glass, _)| glass.top.min(rect.top)),
     };
-    (!text.is_empty()).then_some(super::tray_tip::Anchor { key, text, rect, clear_top })
+    (!text.is_empty()).then_some(super::tray_tip::Anchor { mon: host::MonId::HOME, key, text, rect, clear_top })
 }
 
 /// A button went down on a source.
@@ -1028,12 +1024,11 @@ fn sync_tip_block(cx: &mut App) {
 fn drop_target_at(cursor: (i32, i32), cx: &App) -> Option<DropTarget> {
     let st = cx.try_global::<TrayState>()?;
     let (glass, unit) = glass_and_unit(cx)?;
-    let edge = host::dock_edge(cx);
-    if edge == rf_win::dock::layout::DockEdge::Right {
+    if host::vertical(cx) {
         if overflow_rect(cx).is_some_and(|r| r.contains(cursor.0, cursor.1)) {
             return Some(ts::drop_target(&Geometry { glass: Rect::new(0, 0, 0, 0), scale: unit, visible: st.lay.visible.len(), chevron: false, overflow: overflow_rect(cx) }, cursor));
         }
-        return Some(ts::drop_target(&Geometry { glass: rf_win::dock::layout::edge_axes(glass, edge), scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, (cursor.1, cursor.0)));
+        return Some(ts::drop_target(&Geometry { glass: strip_axes(glass, cx), scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: None }, (cursor.1, cursor.0)));
     }
     Some(ts::drop_target(&Geometry { glass, scale: unit, visible: st.lay.visible.len(), chevron: st.lay.chevron, overflow: overflow_rect(cx) }, cursor))
 }
