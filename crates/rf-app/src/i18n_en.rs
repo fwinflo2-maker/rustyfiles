@@ -57,6 +57,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Emoji bulunamadı", "No emoji found"),
     ("Daha kısa bir sözcük veya İngilizce deneyin.", "Try a shorter word or search in English."),
     ("Esc ile temizle", "Esc to clear"),
+    ("Menü gölgesi", "Menu shadow"),
+    ("Menülerin ve açılır listelerin kenarlarını arka plandan ayırmak için yumuşak bir gölge gösterir.", "Show a soft shadow to separate menus and drop-down lists from the background."),
     ("Yapıştırılan resmin biçimi", "Format of the pasted picture"),
     ("Panodaki resim dosya olarak yapıştırıldığında kaydedileceği biçim. PNG kayıpsız; JPG ve WebP daha küçük dosya verir.", "The format a picture from the clipboard is saved in when it is pasted as a file. PNG is lossless; JPG and WebP give smaller files."),
     ("Sistem özniteliği", "System attribute"),

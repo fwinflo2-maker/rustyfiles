@@ -3515,7 +3515,7 @@ fn open_popup(ops: &Entity<Ops>, owner: AnyWindowHandle, cx: &mut App) -> Option
     };
     let ops = ops.clone();
     let r = cx.open_window_sync(opts, move |w, cx| {
-        let hwnd = theme::style_popup(w, cx, dark, false);
+        let hwnd = theme::style_menu_popup(w, cx, dark, surface.glass());
         crate::glass::keep_out_of_capture(hwnd);
         cx.new(|cx| ScView::new(ops, surface, dark, w, cx))
     });
@@ -3572,9 +3572,8 @@ impl Render for ScView {
         let ops = self.ops.clone();
         let panel = panel(&ops, &p, cx);
         let vh = window.viewport_size().height;
-        self.surface.panel(v_flex(), p.border)
+        p.menu_surface(v_flex(), self.surface, self.glass.as_ref(), true)
             .size_full()
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())

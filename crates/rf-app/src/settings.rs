@@ -1016,6 +1016,14 @@ mod lenient_tests {
     use super::{DEFAULT_EXPLORER_SIDEBAR_WIDTH, DEFAULT_SIDEBAR_WIDTH, Settings};
 
     #[test]
+    fn menu_shadow_is_opt_in_and_keeps_saved_choices() {
+        assert!(!Settings::default().menu_shadow);
+        assert!(!Settings::parse_lenient("menu_material = \"solid\"").unwrap().menu_shadow);
+        assert!(Settings::parse_lenient("menu_shadow = true").unwrap().menu_shadow);
+        assert!(!Settings::parse_lenient("menu_shadow = false").unwrap().menu_shadow);
+    }
+
+    #[test]
     fn popup_material_defaults_to_automatic_and_parses_saved_choices() {
         use super::MenuMaterial;
         assert_eq!(Settings::parse_lenient("").unwrap().menu_material, MenuMaterial::Automatic);

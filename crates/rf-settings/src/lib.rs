@@ -1606,6 +1606,7 @@ pub struct Settings {
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
     pub menu_material: MenuMaterial,
+    pub menu_shadow: bool,
     /// "Compact window": the tab row, the address bar and the command bar are thinner and the content card has no margin or round
     /// corners at its right and bottom; icons and text keep their size (a Discord request, 2026-11-22: room on small laptop screens).
     #[serde(default)]
@@ -2786,6 +2787,7 @@ impl Default for Settings {
             folder_animations: FolderAnimPref::Off,
             windows_file_explorer_theme: false,
             menu_material: MenuMaterial::default(),
+            menu_shadow: false,
             compact_window: false,
             explorer_metrics: false,
             compact_menus: false,

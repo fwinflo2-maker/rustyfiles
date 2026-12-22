@@ -335,7 +335,7 @@ fn open(key: SharedString, field: Bounds<Pixels>, choices: Vec<Choice>, window: 
     };
     let key_open = key.clone();
     let opened = cx.open_window_sync(opts, move |w, cx| {
-        let hwnd = theme::style_popup(w, cx, dark, liquid);
+        let hwnd = theme::style_menu_popup(w, cx, dark, liquid);
         crate::glass::keep_out_of_capture(hwnd);
         cx.new(|cx| SelectView::new(key_open, choices, search, main, surface, dark, false, w, cx))
     });
@@ -705,11 +705,10 @@ impl Render for SelectView {
                     )
             });
         }
-        v_flex()
+        p.menu_surface(v_flex(), self.surface, self.glass.as_ref(), false)
             .size_full()
             .px(px(m.pad_x))
             .py(px(m.pad_y))
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
             .text_color(p.text)
