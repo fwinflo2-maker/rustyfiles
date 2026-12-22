@@ -11002,10 +11002,21 @@ impl FolderView {
                     // below makes the same choice.
                     .when(list_body && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
                         d.child(
-                            Scrollbar::vertical(&self.scroll).id("list-scrollbar").mode(match scrollbar_mode() {
-                                ScrollbarMode::Always => ScrollbarMode::Always,
-                                _ => ScrollbarMode::Hover,
-                            }),
+                            Scrollbar::vertical(&self.scroll)
+                                .id("list-scrollbar")
+                                .mode(match scrollbar_mode() {
+                                    ScrollbarMode::Always => ScrollbarMode::Always,
+                                    _ => ScrollbarMode::Hover,
+                                })
+                                // A thumb with something to aim at: 8 px at rest and 12 px while the pointer is on it, inside
+                                // the bar's 16 px band (gpui-base widens 6 px to 8 px, which reads as no change, and it only
+                                // starts widening once the pointer is already on the 6 px thumb — the part that is hard to hit).
+                                .styles(|styles| {
+                                    styles
+                                        .thumb(|thumb| thumb.width(px(8.)).inset(px(4.)))
+                                        .thumb_hover(|thumb| thumb.width(px(12.)).inset(px(2.)))
+                                        .thumb_active(|thumb| thumb.width(px(12.)).inset(px(2.)))
+                                }),
                         )
                     })
                     .when(side_bar && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
