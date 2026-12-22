@@ -243,7 +243,7 @@ fn selectable(id: String, text: &str) -> AnyElement {
 /// A setting's description: whole when short or when it fits in two lines, else cut (`desc_cut`) with "More" after it, which opens
 /// or closes the rest. A setting a search result was picked for shows its description whole.
 fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
-    let text = div().text_xs().text_color(p.text_secondary);
+    let text = div().when(crate::i18n::active().is_rtl(), |d| d.flex().items_start()).text_xs().text_color(p.text_secondary);
     let Some(at) = desc_cut(&desc).filter(|_| !never_cut(title)) else {
         return text.child(selectable(format!("desc-text-{title}"), &desc)).into_any_element();
     };
@@ -977,7 +977,7 @@ pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experi
                                 .items_center()
                                 // (the title wraps inside the words' room: a long one, as the dock's ignored-apps row has, otherwise
                                 // stands on one line under the control and off the card, issue 3554)
-                                .child(div().flex_1().min_w_0().whitespace_normal().text_sm().child(title.clone()))
+                                .child(div().when(!crate::i18n::active().is_rtl(), |d| d.flex_1()).min_w_0().whitespace_normal().text_sm().child(title.clone()))
                                 .when(experimental, |r| r.child(experimental_pill(p))),
                         )
                         .children(desc.map(|d| desc_view(p, &title, d))),
@@ -1518,7 +1518,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                                     .size_full(),
                                 )
                                 .children(path)
-                                .child(div().pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(div().when(crate::i18n::active().is_rtl(), |d| d.flex()).pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
                                 .children(body),
                         )
                     },

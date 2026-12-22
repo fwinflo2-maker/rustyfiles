@@ -9,6 +9,25 @@ use gpui_kit::{
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Isolate each component only in the displayed copy. Adjacent Arabic folder names
+/// otherwise swap places around neutral separators in a single text run.
+pub fn display_path(path: &str) -> String {
+    if !has_rtl(path) || !path.contains(['\\', '/']) {
+        return path.to_owned();
+    }
+    let mut out = String::from("\u{200e}");
+    for ch in path.chars() {
+        if matches!(ch, '\\' | '/') {
+            out.push('\u{200e}');
+            out.push(ch);
+            out.push('\u{200e}');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn display_text(text: &str) -> String {
     if text.starts_with('\u{2067}') && text.ends_with('\u{2069}') {
         return text.to_owned();
@@ -454,6 +473,16 @@ mod tests {
         // "ab אב": bytes 3 and 5 are drawn in the reverse order, a selection of "b א" lies in two places
         let glyphs = vec![(0, px(0.)), (1, px(10.)), (2, px(20.)), (3, px(40.)), (5, px(30.))];
         assert_eq!(selection_spans(glyphs.into_iter(), px(50.), 1..5), vec![px(10.)..px(30.), px(40.)..px(50.)]);
+    }
+
+    #[test]
+    fn display_paths_keep_disk_order() {
+        for path in [r"C:\مشاريع\العميل\Logo-v2.psd", r"\\server\Share\حساب\تقرير 2026.pdf", "/tmp/صور/ملف/"] {
+            let label = display_path(path);
+            assert_eq!(label.replace('\u{200e}', ""), path);
+            assert_eq!(label.matches('\u{200e}').count(), 1 + 2 * path.matches(['\\', '/']).count());
+        }
+        assert_eq!(display_path(r"C:\Users\demo"), r"C:\Users\demo");
     }
 
     #[test]

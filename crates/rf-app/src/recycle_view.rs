@@ -1178,7 +1178,7 @@ impl Render for RecycleView {
                                         }
                                     }),
                                 )
-                                .child(name_cell(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(it.name.clone()), this.name_width))
+                                .child(name_cell(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&it.name)), this.name_width))
                                 .child(
                                     div()
                                         .w(px(this.location_width))
@@ -1187,7 +1187,7 @@ impl Render for RecycleView {
                                         .text_ellipsis()
                                         .whitespace_nowrap()
                                         .text_color(p.text_secondary)
-                                        .child(it.original_location.clone()),
+                                        .child(crate::rtl::display_path(&it.original_location)),
                                 )
                                 .child(div().w(px(this.deleted_width)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(p.text_secondary).child(format::datetime(it.deleted_ms)))
                                 .child(
