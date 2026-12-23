@@ -48,7 +48,6 @@ use rf_win::dock::startlist::{self, Cursor, Move, Row};
 use rf_win::dock::startpage::{self as page, Page, Spot};
 use rf_win::dock::startpins::{self, Loaded, PinFile, Plan};
 
-use super::backdrop::IslandGlass;
 use super::icons::{self, IconCache};
 use super::look::{Env, Palette};
 use super::search::{self, Entry, Files, Note, Selection};
@@ -97,6 +96,8 @@ struct AppMenu {
     at: Point<Pixels>,
     /// The program the app starts, once the shell has said (the item is shown only when there is one).
     location: Option<PathBuf>,
+    /// Whether the app is currently pinned on the dock (middle island or left island launchers).
+    pinned_dock: bool,
     /// The menu of an app in the open folder (it can be taken out of it).
     in_folder: bool,
 }
@@ -165,7 +166,6 @@ pub(super) fn dims(cx: &App) -> page::Dims {
 }
 
 pub struct StartView {
-    island: Rc<RefCell<IslandGlass>>,
     hwnd: isize,
     popup: Option<PopupGlass>,
     _watch: Option<Task<()>>,
@@ -250,6 +250,8 @@ pub struct StartView {
     /// The keyboard is on "Evet" (it starts on "Hayır").
     confirm_yes: bool,
     _grace: Option<Task<()>>,
+    /// The power menu is to open as soon as the panel is on the screen (asked for from the desktop's Alt+F4, issue 4166).
+    power_on_shown: bool,
     /// Keyboard stops (Tab goes field, "Tümü" or "Geri", the gear, power).
     page_focus: FocusHandle,
     settings_focus: FocusHandle,
@@ -428,7 +430,7 @@ fn set_pin(pins: &mut PinFile, app: &AppEntry, pin: bool) -> bool {
 }
 
 impl StartView {
-    pub fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(FieldAt::Top)));
         let subs = vec![cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
@@ -436,7 +438,6 @@ impl StartView {
             }
         })];
         let me = StartView {
-            island,
             hwnd: crate::look::window::hwnd_of(window),
             popup: None,
             _watch: None,
@@ -490,6 +491,7 @@ impl StartView {
             power_since: None,
             confirm_yes: false,
             _grace: None,
+            power_on_shown: false,
             page_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             power_focus: cx.focus_handle(),
@@ -608,6 +610,18 @@ impl StartView {
         }
     }
 
+    /// The power menu opens as the panel does (the desktop's Alt+F4, issue 4166). Open already: it opens now; still coming up: it
+    /// opens when the panel is on the screen (`on_shown`), because opening starts from a clean state.
+    pub fn show_power_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open() && self.shown {
+            self.app_menu = None;
+            self.power_hi = 0;
+            self.set_power(PowerMenu::Open, cx);
+        } else {
+            self.power_on_shown = true;
+        }
+    }
+
     /// Opens the text-box right-click menu for the search field at `screen_pos` (logical screen coords).
     pub fn open_field_menu(&mut self, screen_pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.open() {
@@ -629,6 +643,10 @@ impl StartView {
         }
         self.sync_placeholder(window, cx);
         self.focus_field(window, cx);
+        if std::mem::take(&mut self.power_on_shown) {
+            self.power_hi = 0;
+            self.set_power(PowerMenu::Open, cx);
+        }
         cx.notify();
     }
 
@@ -647,6 +665,7 @@ impl StartView {
         self.app_menu = None;
         self.folder = None;
         self.power = PowerMenu::Closed;
+        self.power_on_shown = false;
         cx.notify();
     }
 
@@ -690,6 +709,9 @@ impl StartView {
         self.entries.clear();
         self.selection = Selection::First;
         self.sel_ix = 0;
+        self.detail = detail::Detail::default();
+        self._detail = None;
+        self.pane_cursor = None;
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         super::panel::set_typed("", cx);
     }
@@ -1086,14 +1108,24 @@ impl StartView {
         self.app_hi = 0;
         let id = app.id.clone();
         let a = app.clone();
-        self.app_menu = Some(AppMenu { app, at, location: None, in_folder });
+        let pinned_dock = self.detail.loaded
+            && matches!(
+                self.entries.get(self.sel_ix),
+                Some(Entry::Item(Item { target: Target::App { id: sel, .. }, .. })) if sel.eq_ignore_ascii_case(&id)
+            )
+            && self.detail.pinned_dock;
+        self.app_menu = Some(AppMenu { app, at, location: None, pinned_dock, in_folder });
         cx.spawn(async move |this, cx| {
-            let loc = cx.background_executor().spawn(async move { startapps::location(&a) }).await;
+            let (loc, pinned_dock) = cx
+                .background_executor()
+                .spawn(async move { (startapps::location(&a), crate::dock::own_pins::is_start_app_pinned(&a)) })
+                .await;
             let _ = this.update(cx, |me, cx| {
                 if let Some(m) = me.app_menu.as_mut()
                     && m.app.id == id
                 {
                     m.location = loc;
+                    m.pinned_dock = pinned_dock;
                     cx.notify();
                 }
             });
@@ -1113,7 +1145,20 @@ impl StartView {
         // nothing happens").
         match item {
             AppMenuItem::Pin => self.toggle_pin(&m.app, cx),
+            AppMenuItem::PinDock if m.pinned_dock => {
+                if let Some(Entry::Item(Item { target: Target::App { id, .. }, .. })) = self.entries.get(self.sel_ix)
+                    && id.eq_ignore_ascii_case(&m.app.id)
+                {
+                    self.detail.pinned_dock = false;
+                }
+                crate::dock::own_pins::unpin_start_app(m.app, cx);
+            }
             AppMenuItem::PinDock => {
+                if let Some(Entry::Item(Item { target: Target::App { id, .. }, .. })) = self.entries.get(self.sel_ix)
+                    && id.eq_ignore_ascii_case(&m.app.id)
+                {
+                    self.detail.pinned_dock = true;
+                }
                 crate::dock::own_pins::pin_start_app(m.app, cx);
                 self.say(t!("Dock'a sabitlendi"), cx);
             }
@@ -1751,7 +1796,7 @@ impl Render for StartView {
             self.icon_scale = scale;
             self.icons.clear();
         }
-        let (pal, _) = super::host::frame_palette(&self.island, window);
+        let pal = super::panel::palette(cx);
         let dark = pal.mix < 0.5;
         // The island's glass is growing into this panel (the setting "Paneller adalardan büyüyerek açılsın"): the motion decides what is seen
         // (the glass's shape, the content's opacity, the field's place) and the panel's own 120 ms easing stays out of it.
@@ -2083,10 +2128,12 @@ impl StartView {
         // ---- the app menu
         if let Some(m) = &self.app_menu {
             let pinned = self.pins.is_pinned(&m.app.id);
+            let dock_pinned = m.pinned_dock;
             let items = m.items();
             let label_of = |it: AppMenuItem| match it {
                 AppMenuItem::Pin if pinned => (L::PinOff, t!("Sabitlemeyi kaldır")),
                 AppMenuItem::Pin => (L::Pin, t!("Başlat'a sabitle")),
+                AppMenuItem::PinDock if dock_pinned => (L::PinOff, t!("Dock'tan kaldır")),
                 AppMenuItem::PinDock => (L::Pin, t!("Dock'a sabitle")),
                 AppMenuItem::Admin => (L::ShieldCheck, t!("Yönetici olarak çalıştır")),
                 AppMenuItem::Location => (L::FolderOpen, t!("Dosya konumunu aç")),
@@ -2260,7 +2307,7 @@ mod tests {
     }
 
     fn menu(location: Option<&str>) -> AppMenu {
-        AppMenu { app: rf_win::apps::App { name: "Paint".into(), id: "p!App".into() }, at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)), location: location.map(Into::into), in_folder: false }
+        AppMenu { app: rf_win::apps::App { name: "Paint".into(), id: "p!App".into() }, at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)), location: location.map(Into::into), pinned_dock: false, in_folder: false }
     }
 
     /// The field in the island's row shows the word the island's own field shows (a long sentence was cut mid-word in the 220 unit pill:

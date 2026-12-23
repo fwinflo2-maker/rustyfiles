@@ -1030,6 +1030,8 @@ impl SidebarTree {
                     .size(px(16.))
                     .flex_shrink_0()
                     .child(match folder_picture.or(root_drive_icon) {
+                        // an animated pack icon plays only with an element id (scoped to this row's id)
+                        Some(picture) if picture.frame_count() > 1 => img(picture).size(px(16.)).id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(16.)).into_any_element(),
                         None if windows_home => crate::icons::windows_home_icon(px(16.)),
                         None => Icon::new(Self::row_icon(root, expanded))
@@ -1100,12 +1102,14 @@ impl SidebarTree {
             // files and folders dropped here go into this folder, exactly as on any other sidebar row
             .drag_over::<ExternalPaths>({
                 let cue_dir = drop_dir.clone();
-                move |s, _, _, cx| s.bg(crate::spring_load::cue(&cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border)
+                let slot = crate::spring_load::Slot::Tree(cx.entity().entity_id(), id as usize);
+                move |s, _, _, cx| s.bg(crate::spring_load::cue(slot, &cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border)
             })
             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(drop_dir.clone()))
             // files held over a folder of the tree open it, as a click on it does
             .on_drag_move::<ExternalPaths>({
                 let (tree, dir) = (cx.entity().downgrade(), drop_dir.clone());
+                let slot = crate::spring_load::Slot::Tree(cx.entity().entity_id(), id as usize);
                 move |ev, window, cx| {
                     let open = {
                         let (tree, dir) = (tree.clone(), dir.clone());
@@ -1114,7 +1118,7 @@ impl SidebarTree {
                         }
                     };
                     let inside = ev.bounds.contains(&ev.event.position) && !is_open;
-                    crate::spring_load::hover(&dir, ev, inside, window, cx, &open);
+                    crate::spring_load::hover(slot, &dir, ev, inside, window, cx, &open);
                 }
             })
             .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, drop_dir.clone(), cx))

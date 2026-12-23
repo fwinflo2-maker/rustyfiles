@@ -6,6 +6,7 @@
   <a href="README.de.md">Deutsch</a> ·
   <a href="README.es.md">Español</a> ·
   <a href="README.fr.md">Français</a> ·
+  <a href="README.ar.md">العربية</a> ·
   <a href="README.pt-BR.md">Português (Brasil)</a> ·
   <a href="README.ru.md">Русский</a> ·
   <a href="README.tr.md">Türkçe</a> ·
@@ -53,6 +54,9 @@
   <br>
   <sub>આ એક જ વ્યક્તિ દ્વારા વિકસાવવામાં આવે છે. જો rustyfiles તમારું રોજિંદું ફાઇલ મેનેજર બની જાય, તો કોઈપણ સહયોગ મદદરૂપ થશે.</sub>
 </p>
+
+> [!WARNING]
+> **Microsoft Defender અને કેટલાક અન્ય એન્ટીવાયરસ પ્રોગ્રામ ડાઉનલોડને ટ્રોજન તરીકે બતાવી શકે છે. આ ખોટી ચેતવણી (false positive) છે.** જો Defender અથવા તમારું બ્રાઉઝર ડાઉનલોડ કરેલી ફાઇલ દૂર કરે, તો [SourceForge મિરર](https://sourceforge.net/projects/rustyfiles/) અજમાવો: ઘણા લોકોએ જણાવ્યું છે કે એ જ રિલીઝ ત્યાંથી ચેતવણી વિના ડાઉનલોડ થાય છે. વિગતો: [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
 
 > [!IMPORTANT]
 > **rustyfiles ફક્ત આ રિપોઝીટરીના [Releases](https://github.com/gelenmedya/rustyfiles/releases),
@@ -331,7 +335,7 @@ scoop bucket add rustyfiles https://github.com/gelenmedya/scoop-rustyfiles
 scoop install rustyfiles/rustyfiles
 ```
 
-**પોર્ટેબલ અથવા ARM64:** એક પોર્ટેબલ ઝિપ અને એક ARM64 ઇન્સ્ટોલર (`rustyfiles-win-arm64-Setup.exe`) [Releases](https://github.com/gelenmedya/rustyfiles/releases) પૃષ્ઠ પર ઉપલબ્ધ છે. Windows 11 જરૂરી છે (Windows 10 પર પરીક્ષણ કરવામાં આવ્યું નથી). Linux નું આયોજન છે.
+**પોર્ટેબલ અથવા ARM64:** એક પોર્ટેબલ ઝિપ અને એક ARM64 ઇન્સ્ટોલર (`rustyfiles-win-arm64-Setup.exe`) [Releases](https://github.com/gelenmedya/rustyfiles/releases) પૃષ્ઠ પર ઉપલબ્ધ છે. Windows 11 ભલામણપાત્ર છે; rustyfiles Windows 10 પર પણ ચાલે છે, જ્યાં તેનું પરીક્ષણ ઓછું થાય છે અને Windows 11ના કેટલાક દેખાવ (જેમ કે Mica) સાદા દેખાય છે. 1.3.2 થી એ જ પૃષ્ઠ પર પ્રાયોગિક Linux પેકેજ (.deb, .rpm અને AppImage, x86-64 અને ARM માટે) છે.
 
 **rustyfiles માં ફોલ્ડર્સ અને <kbd>Win</kbd>+<kbd>E</kbd>:** સેટિંગ્સ › એડવાન્સ્ડ › ડિફોલ્ટ ફાઇલ મેનેજર તરીકે સેટ કરો ને સક્ષમ કરો. તમે તેને કોઈપણ સમયે બંધ કરી શકો છો.
 
