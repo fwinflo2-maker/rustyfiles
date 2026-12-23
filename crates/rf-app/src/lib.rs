@@ -198,7 +198,7 @@ use crate::workspace::Workspace;
 fn restored_bounds(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
     let prefs = cx.global::<settings::Settings>();
     let values @ [x, y, w, h, max] = prefs.window?;
-    if !values.iter().all(|v| v.is_finite()) || w < 500. || h < 350. {
+    if !valid_saved_window(values) {
         return None;
     }
     let mut b = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
@@ -217,6 +217,27 @@ fn restored_bounds(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
         None
     };
     Some((if max > 0.5 { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }, display))
+}
+
+fn valid_saved_window([x, y, w, h, max]: [f32; 5]) -> bool {
+    [x, y, w, h, max].iter().all(|v| v.is_finite()) && w >= 500. && h >= 350.
+}
+
+fn saved_window_is_maximized(window: Option<[f32; 5]>) -> bool {
+    window.is_some_and(|values| valid_saved_window(values) && values[4] > 0.5)
+}
+
+#[cfg(windows)]
+fn defer_maximized_window_until_first_frame() {
+    if std::env::var_os("GPUI_SHOW_AT_CREATION").is_some()
+        || !settings::Settings::load_readonly().is_some_and(|s| saved_window_is_maximized(s.window))
+    {
+        return;
+    }
+
+    // Issue 5381: don't show the maximized HWND before its DPI-adjusted first frame is presented.
+    // SAFETY: Called before this process starts any worker threads.
+    unsafe { std::env::set_var("GPUI_SHOW_AT_CREATION", "0") };
 }
 
 /// A window of `want` size in the middle of the main display's free area, made smaller when the display is smaller.
@@ -296,6 +317,15 @@ mod placement_tests {
         let centered = fit_window_bounds(original.size, None, primary);
         assert_eq!(centered.center(), primary.center());
         assert_eq!(centered.size, original.size);
+    }
+
+    #[test]
+    fn only_valid_saved_maximized_windows_wait_for_the_first_frame() {
+        assert!(super::saved_window_is_maximized(Some([0., 0., 1536., 864., 1.])));
+        assert!(!super::saved_window_is_maximized(Some([0., 0., 1536., 864., 0.])));
+        assert!(!super::saved_window_is_maximized(Some([0., 0., 400., 864., 1.])));
+        assert!(!super::saved_window_is_maximized(Some([0., 0., f32::NAN, 864., 1.])));
+        assert!(!super::saved_window_is_maximized(None));
     }
 }
 
@@ -1289,6 +1319,10 @@ pub fn main() {
     // A folder opened while rustyfiles already runs: handed over before anything else of the start is done (see `early_handover`)
     if early_handover() {
         return;
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).is_none_or(|arg| arg == workspace::WIN_E_ARG || arg == background::START_ARG) {
+        defer_maximized_window_until_first_frame();
     }
     // the id Velopack gives the Start menu / taskbar shortcuts: a pin survives updates
     rf_win::window::set_app_id(installer::window_app_id());
