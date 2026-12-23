@@ -212,6 +212,13 @@ pub fn is_fullscreen(cx: &App) -> bool {
     host::any_fullscreen(cx)
 }
 
+/// Typing on the keyboard hides the Dock (`dock_hide_on_typing`): puts every dock that is on show away until the pointer reaches the
+/// screen's edge or a panel of the Dock opens. False when no dock was put away (the setting is off, a panel or menu is open, or every
+/// dock is already hidden). Called by the shell host's keyboard layer for `Posted::Typing`.
+pub fn note_typing(cx: &mut App) -> bool {
+    host::note_typing(cx)
+}
+
 /// Whether Restart and Shut down run without asking first (issue 3196); defaults to asking if settings are unavailable.
 pub(super) fn skip_power_confirmation_for(s: Option<&crate::settings::Settings>) -> bool {
     s.is_some_and(|s| s.dock_power_skip_confirmation)

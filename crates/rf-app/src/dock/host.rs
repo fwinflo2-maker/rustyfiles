@@ -123,6 +123,9 @@ pub struct Prefs {
     pub start_main_only: bool,
     /// The dock hides at the bottom edge until the pointer reaches it.
     pub autohide: bool,
+    /// Typing on the keyboard tucks the dock away (`Settings::dock_hide_on_typing`); it comes back at the screen's edge or when a
+    /// panel of the dock opens.
+    pub hide_on_typing: bool,
     /// The islands on a solid fill, without glass.
     pub opaque: bool,
     /// The One bar's task buttons with window titles (`thin::titles_wanted`): the middle islands lay their items out again.
@@ -177,6 +180,7 @@ impl Prefs {
             search: s.dock_search,
             start_main_only: s.dock_start_main_only,
             autohide: s.dock_autohide,
+            hide_on_typing: s.dock_hide_on_typing,
             opaque: s.dock_opaque || s.dock_performance,
             window_titles: super::thin::titles_wanted(s),
             opacity: s.dock_opacity.map(|v| v.min(100)),
@@ -225,6 +229,8 @@ pub struct Changes {
     /// The left island's search.
     pub search: bool,
     pub autohide: bool,
+    /// The switch for hiding the dock while typing.
+    pub hide_on_typing: bool,
     pub opaque: bool,
     pub magnify: bool,
     pub opacity: bool,
@@ -247,6 +253,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
         autohide: old.autohide != new.autohide,
+        hide_on_typing: old.hide_on_typing != new.hide_on_typing,
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
         opacity: old.opacity != new.opacity,
@@ -393,6 +400,12 @@ struct Dock {
     slide_each: Vec<(isize, f32)>,
     /// Auto-hide: since when the pointer has been at the screen's edge without leaving it (`Settings::dock_reveal_delay`).
     edge_since: Option<Instant>,
+    /// Typing hid the dock (`Settings::dock_hide_on_typing`): it stays away until the pointer reaches the screen's edge or a panel
+    /// of the dock opens, whatever auto-hide says about a window covering it or the pointer being away.
+    typing_hidden: bool,
+    /// Typing hid the dock while the pointer was at its monitor's edge: the pointer has to leave that edge before it brings the dock
+    /// back, so a dock pointed at does not spring straight up again while the user types (`autohide_step`).
+    typing_edge_wait: bool,
 }
 
 impl Dock {
@@ -1471,8 +1484,60 @@ pub(super) fn bring_up(mon: MonId, cx: &mut App) {
         return;
     }
     dock.tucked = false;
+    dock.typing_hidden = false;
+    dock.typing_edge_wait = false;
     dock.inside_at = Some(Instant::now());
     apply_visibility(mon, cx);
+}
+
+/// Typing on the keyboard (`Settings::dock_hide_on_typing`): hides every dock that is on show, as auto-hide puts one away but without
+/// the pointer's part (`typing_hidden`): the docks come back when the pointer reaches the screen's edge or a panel of the dock opens
+/// (`bring_up`, `autohide_step`). A no-op while a panel, a menu or a preview is open (the user is typing in it), for a dock already
+/// away or hidden by a full-screen program, and while the setting is off. False when no dock was hidden.
+pub(super) fn note_typing(cx: &mut App) -> bool {
+    let Some(host) = cx.try_global::<Host>() else { return false };
+    if !host.prefs.hide_on_typing {
+        return false;
+    }
+    if super::panel::is_open(cx)
+        || super::app_menu::is_open(cx)
+        || super::island_menu::is_open(cx)
+        || super::sys_menu::is_open(cx)
+        || super::hover_preview::is_shown(cx)
+    {
+        return false;
+    }
+    let Some((x, y)) = cursor_px() else { return false };
+    let edge = host.prefs.position;
+    // (worked out before the host is borrowed mutably: the area is a question to the host itself)
+    let places: Vec<(MonId, bool)> = host
+        .docks
+        .iter()
+        .filter(|d| !d.tucked && !d.fullscreen)
+        .map(|d| {
+            let r = layout::edge_axes(host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect), edge);
+            let (px, py) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
+            let at_edge = px >= r.left && px < r.right && py < r.bottom && py >= r.bottom - 2;
+            (d.id, at_edge)
+        })
+        .collect();
+    let now = Instant::now();
+    let mut hidden = Vec::new();
+    if let Some(h) = host_mut(cx) {
+        for (id, at_edge) in places {
+            let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
+            d.tucked = true;
+            d.typing_hidden = true;
+            d.typing_edge_wait = at_edge;
+            d.edge_since = None;
+            d.inside_at = Some(now);
+            hidden.push(id);
+        }
+    }
+    for id in &hidden {
+        slide_tuck(*id, cx);
+    }
+    !hidden.is_empty()
 }
 
 /// Puts the (re)read system facts where the views and the glass can see them. `scale` is the home monitor's.
@@ -1789,6 +1854,8 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         slide_each: Vec::new(),
         inside_at: None,
         edge_since: None,
+        typing_hidden: false,
+        typing_edge_wait: false,
         region: None,
         side_drop: 0,
         told_bands: Vec::new(),
@@ -1981,12 +2048,37 @@ const AUTOHIDE_AFTER: Duration = Duration::from_millis(900);
 /// Auto-hide: how often the pointer is looked at (only while the setting is on).
 const AUTOHIDE_EVERY: Duration = Duration::from_millis(80);
 
-/// Auto-hide (Settings > Dock, issue 112): the watch runs only while the setting is on. Turned on, the docks stay up until the pointer
-/// has been away from them for [`AUTOHIDE_AFTER`]; turned off, every dock comes back up.
+/// Auto-hide (Settings > Dock, issue 112): the watch runs only while auto-hide or "hide the Dock while typing" is on. Turned on, the
+/// docks stay up until the pointer has been away from them for [`AUTOHIDE_AFTER`]; turned off, every dock comes back up. Typing hid
+/// docks (`typing_hidden`) need the watch to bring them back at the screen's edge even when auto-hide is off.
 fn sync_autohide(cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
-    let want = host.prefs.autohide;
+    let (autohide, hide_on_typing) = (host.prefs.autohide, host.prefs.hide_on_typing);
+    let want = autohide || hide_on_typing;
     if want == host.autohide_watch.is_some() {
+        if !want {
+            return;
+        }
+        // (the watch stays on: the docks only the switch that just went off was hiding come back at once)
+        let now = Instant::now();
+        let mut back = Vec::new();
+        if let Some(h) = host_mut(cx) {
+            for d in &mut h.docks {
+                let was_typing = d.typing_hidden && !hide_on_typing;
+                let was_autohide = d.tucked && !d.typing_hidden && !autohide;
+                if was_typing || was_autohide {
+                    d.tucked = false;
+                    d.typing_hidden = false;
+                    d.typing_edge_wait = false;
+                    d.inside_at = Some(now);
+                    d.edge_since = None;
+                    back.push(d.id);
+                }
+            }
+        }
+        for id in back {
+            apply_visibility(id, cx);
+        }
         return;
     }
     if !want {
@@ -1997,6 +2089,8 @@ fn sync_autohide(cx: &mut App) {
                 d.tucked = false;
                 d.inside_at = None;
                 d.edge_since = None;
+                d.typing_hidden = false;
+                d.typing_edge_wait = false;
             }
         }
         for id in tucked {
@@ -2023,19 +2117,24 @@ fn sync_autohide(cx: &mut App) {
     }
 }
 
-/// What auto-hide does with one dock: `Some(true)` puts it away, `Some(false)` brings it up, `None` leaves it as it is. `at_edge`: the
-/// pointer touches its monitor's bottom edge; `near`: the pointer is over the dock's band; `kept`: a panel, the app menu or a preview of
-/// this dock is open; `covered`: a window lies where the dock stands (always true unless the dock hides only for windows,
-/// `Settings::dock_autohide_windows`: then it stays up while nothing covers it and comes back when the last window there goes);
-/// `away_since`: since when the pointer has been away from it.
-fn autohide_decision(tucked: bool, at_edge: bool, near: bool, kept: bool, covered: bool, away_since: Instant, now: Instant, after: Duration) -> Option<bool> {
+/// What auto-hide does with one dock: `Some(true)` puts it away, `Some(false)` brings it up, `None` leaves it as it is. `tucked`: the
+/// dock is away; `typing_hidden`: typing put it away (`note_typing`), so only the screen's edge or an open panel of the dock brings it
+/// back — not the pointer resting over it, a window moving off it, or time passing; `autohide`: auto-hide is on (typing alone never
+/// tucks a dock because the pointer left it); `at_edge`: the pointer touches the dock's screen edge; `near`: the pointer is over the
+/// dock's band; `kept`: a panel, the app menu or a preview of this dock is open; `covered`: a window lies where the dock stands (always
+/// true unless the dock hides only for windows, `Settings::dock_autohide_windows`: then it stays up while nothing covers it and comes
+/// back when the last window there goes); `away_since`: since when the pointer has been away from it.
+fn autohide_decision(tucked: bool, typing_hidden: bool, autohide: bool, at_edge: bool, near: bool, kept: bool, covered: bool, away_since: Instant, now: Instant, after: Duration) -> Option<bool> {
+    if tucked && typing_hidden {
+        return (at_edge || kept).then_some(false);
+    }
     if tucked {
         return (at_edge || kept || !covered).then_some(false);
     }
     if near || kept || !covered {
         return None;
     }
-    (now.duration_since(away_since) >= after).then_some(true)
+    (autohide && now.duration_since(away_since) >= after).then_some(true)
 }
 
 /// Auto-hide's slide (`Settings::dock_autohide_slide`): how long going away takes, how long the spring that brings the dock up runs
@@ -2265,7 +2364,8 @@ fn cursor_px() -> Option<(i32, i32)> {
 /// One look at the pointer for auto-hide (see [`autohide_decision`]). False when the watch is to stop.
 fn autohide_step(cx: &mut App) -> bool {
     let Some(host) = cx.try_global::<Host>() else { return false };
-    if !host.prefs.autohide {
+    let (autohide, hide_on_typing) = (host.prefs.autohide, host.prefs.hide_on_typing);
+    if !autohide && !hide_on_typing {
         return false;
     }
     let Some((x, y)) = cursor_px() else { return true };
@@ -2303,9 +2403,9 @@ fn autohide_step(cx: &mut App) -> bool {
     let now = Instant::now();
     let mut changed = Vec::new();
     let Some(h) = host_mut(cx) else { return false };
+    let edge = h.prefs.position;
     for (id, r, band, covered) in looks {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
-        let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
         let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
         let in_x = x >= r.left && x < r.right;
@@ -2313,20 +2413,27 @@ fn autohide_step(cx: &mut App) -> bool {
         // `y >= bottom - band` also matches every point of the next monitor below, so the upper
         // dock would think the pointer is at its own edge while the user works underneath it)
         let in_y = y < r.bottom;
-        let (at_edge, near, kept) = (
+        let (at_edge_now, near, kept) = (
             in_x && in_y && y >= r.bottom - 2,
             in_x && in_y && y >= r.bottom - band - 16,
             (busy && id == active) || wanting,
         );
+        // (typing hid the dock while the pointer was on its edge: the pointer has to leave that place first, or it would bring the
+        // dock straight back up while the user is still typing)
+        if d.typing_edge_wait && !at_edge_now {
+            d.typing_edge_wait = false;
+        }
         // Only the pointer is made to wait: the Start panel opened by the Windows key (`kept`) still brings the dock up at once.
-        d.edge_since = if at_edge { Some(d.edge_since.unwrap_or(now)) } else { None };
-        let at_edge = edge_held(d.edge_since, now, reveal_after);
+        d.edge_since = if at_edge_now { Some(d.edge_since.unwrap_or(now)) } else { None };
+        let at_edge = at_edge_now && !d.typing_edge_wait && edge_held(d.edge_since, now, reveal_after);
         if !d.tucked && (near || kept) {
             d.inside_at = Some(now);
         }
-        match autohide_decision(d.tucked, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now, after) {
+        match autohide_decision(d.tucked, d.typing_hidden, autohide, at_edge, near, kept, covered, *d.inside_at.get_or_insert(now), now, after) {
             Some(down) => {
                 d.tucked = down;
+                d.typing_hidden = false;
+                d.typing_edge_wait = false;
                 d.inside_at = Some(now);
                 changed.push(id);
             }
@@ -2699,7 +2806,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if (ch.reserve || ch.autohide) && !ch.size {
         apply_reserve(cx);
     }
-    if ch.autohide {
+    if ch.autohide || ch.hide_on_typing {
         sync_autohide(cx);
     }
     if ch.opaque {
@@ -3041,6 +3148,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         slide_each: Vec::new(),
         inside_at: None,
         edge_since: None,
+        typing_hidden: false,
+        typing_edge_wait: false,
         region: None,
         side_drop: 0,
         told_bands: Vec::new(),
@@ -3381,7 +3490,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, hide_on_typing: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {
@@ -3483,24 +3592,52 @@ mod tests {
         use std::time::Instant;
         let t0 = Instant::now();
         // away below the edge: the bottom edge or an open panel brings it up, anything else leaves it away
-        assert_eq!(autohide_decision(true, true, true, false, true, t0, t0, AUTOHIDE_AFTER), Some(false));
-        assert_eq!(autohide_decision(true, false, false, true, true, t0, t0, AUTOHIDE_AFTER), Some(false), "the Start panel opened by the Windows key");
-        assert_eq!(autohide_decision(true, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None, "over the band, not at the edge");
+        assert_eq!(autohide_decision(true, false, true, true, true, false, true, t0, t0, AUTOHIDE_AFTER), Some(false));
+        assert_eq!(autohide_decision(true, false, true, false, false, true, true, t0, t0, AUTOHIDE_AFTER), Some(false), "the Start panel opened by the Windows key");
+        assert_eq!(autohide_decision(true, false, true, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None, "over the band, not at the edge");
         // up: stays while the pointer is over it or a panel is open, goes down once the pointer has been away long enough
-        assert_eq!(autohide_decision(false, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None);
-        assert_eq!(autohide_decision(false, false, false, true, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None);
-        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0 + AUTOHIDE_AFTER / 2, AUTOHIDE_AFTER), None);
-        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0 + AUTOHIDE_AFTER, AUTOHIDE_AFTER), Some(true));
+        assert_eq!(autohide_decision(false, false, true, false, true, false, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, true, false, false, true, true, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, true, false, false, false, true, t0, t0 + AUTOHIDE_AFTER / 2, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, true, false, false, false, true, t0, t0 + AUTOHIDE_AFTER, AUTOHIDE_AFTER), Some(true));
         // the wait set to "at once" (Settings › Dock): down as soon as the pointer is away
-        assert_eq!(autohide_decision(false, false, false, false, true, t0, t0, Duration::ZERO), Some(true));
+        assert_eq!(autohide_decision(false, false, true, false, false, false, true, t0, t0, Duration::ZERO), Some(true));
         // hiding only for windows: nothing over the dock keeps it up, and the last window there going brings it back
-        assert_eq!(autohide_decision(false, false, false, false, false, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None, "nothing covers it");
-        assert_eq!(autohide_decision(true, false, false, false, false, t0, t0, AUTOHIDE_AFTER), Some(false), "the window was closed or minimised");
+        assert_eq!(autohide_decision(false, false, true, false, false, false, false, t0, t0 + AUTOHIDE_AFTER * 3, AUTOHIDE_AFTER), None, "nothing covers it");
+        assert_eq!(autohide_decision(true, false, true, false, false, false, false, t0, t0, AUTOHIDE_AFTER), Some(false), "the window was closed or minimised");
         // and with the setting on it reserves no band
         let mut p = prefs(true, "");
         assert!(p.reserves());
         p.autohide = true;
         assert!(!p.reserves());
+    }
+
+    #[test]
+    fn typing_hides_the_dock_until_the_edge_or_a_panel_brings_it_back() {
+        use super::{AUTOHIDE_AFTER, autohide_decision};
+        use std::time::Instant;
+        let t0 = Instant::now();
+        let later = t0 + AUTOHIDE_AFTER * 10;
+        // typing put the dock away with auto-hide on: only the screen's edge or an open panel of the dock brings it back, not the
+        // pointer resting over its band, a window moving off it, or the pointer having been away for any length of time
+        assert_eq!(autohide_decision(true, true, true, true, false, false, true, t0, t0, AUTOHIDE_AFTER), Some(false), "the pointer reached the edge");
+        assert_eq!(autohide_decision(true, true, true, false, false, true, true, t0, t0, AUTOHIDE_AFTER), Some(false), "a panel of the dock opened");
+        assert_eq!(autohide_decision(true, true, true, false, true, false, true, t0, later, AUTOHIDE_AFTER), None, "over the band, away from the edge");
+        assert_eq!(autohide_decision(true, true, true, false, false, false, true, t0, later, AUTOHIDE_AFTER), None, "away long enough, nothing calls it back");
+        assert_eq!(autohide_decision(true, true, true, false, false, false, false, t0, t0, AUTOHIDE_AFTER), None, "the window rule does not bring a typing-hidden dock back");
+        // the same with auto-hide off: typing still hides the dock, and the edge or a panel still brings it back
+        assert_eq!(autohide_decision(true, true, false, true, false, false, true, t0, t0, AUTOHIDE_AFTER), Some(false));
+        assert_eq!(autohide_decision(true, true, false, false, false, true, true, t0, t0, AUTOHIDE_AFTER), Some(false));
+        assert_eq!(autohide_decision(true, true, false, false, false, false, false, t0, later, AUTOHIDE_AFTER), None);
+        // with auto-hide off, a dock that is up never goes down because the pointer left it (typing hides it, nothing else)
+        assert_eq!(autohide_decision(false, false, false, false, false, false, true, t0, later, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(false, false, false, false, false, false, false, t0, later, AUTOHIDE_AFTER), None);
+        // a dock auto-hide itself put away (not by typing) still follows the window rule with auto-hide on
+        assert_eq!(autohide_decision(true, false, true, false, false, false, true, t0, later, AUTOHIDE_AFTER), None);
+        assert_eq!(autohide_decision(true, false, true, false, false, false, false, t0, t0, AUTOHIDE_AFTER), Some(false));
+        // typing-only mode keeps a tucked dock until its edge or a panel
+        assert_eq!(autohide_decision(true, false, false, true, false, false, true, t0, t0, AUTOHIDE_AFTER), Some(false));
+        assert_eq!(autohide_decision(true, false, false, false, false, false, true, t0, later, AUTOHIDE_AFTER), None);
     }
 
     #[test]
@@ -3526,14 +3663,16 @@ mod tests {
         let d = Prefs::of(&Settings::default());
         assert!(d.reserve);
         assert!(d.city.is_empty());
+        assert!(!d.hide_on_typing, "off by default");
+        assert!(Prefs::of(&Settings { dock_hide_on_typing: true, ..Default::default() }).hide_on_typing);
     }
 
     #[test]
     fn the_switch_for_the_position_changes_the_weather_source_like_the_city_does() {
         let base = prefs(true, "Ankara");
         let located = Prefs { location: true, ..base.clone() };
-        assert_eq!(changes(&base, &located), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
-        assert_eq!(changes(&located, &located), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &located), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&located, &located), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         // off by default, and the settings carry it through
         assert!(!Prefs::of(&Settings::default()).location);
         assert!(Prefs::of(&Settings { dock_weather_location: true, ..Default::default() }).location);
@@ -3542,14 +3681,16 @@ mod tests {
     #[test]
     fn only_what_changed_is_applied() {
         let base = prefs(true, "Ankara");
-        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
-        assert_eq!(changes(&base, &prefs(false, "Ankara")), Changes { reserve: true, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
-        assert_eq!(changes(&base, &prefs(true, "İzmir")), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
-        assert_eq!(changes(&base, &prefs(false, "")), Changes { reserve: true, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &prefs(false, "Ankara")), Changes { reserve: true, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &prefs(true, "İzmir")), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &prefs(false, "")), Changes { reserve: true, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         let still = Prefs { magnify: crate::settings::DockMagnify::Off, ..base.clone() };
         assert!(changes(&base, &still).magnify, "issue 2431: the running dock redraws the icons when magnification changes");
         let bigger = Prefs { size: crate::dock::size_pref::DockSizePref::from_permille(1200), ..base.clone() };
-        assert_eq!(changes(&base, &bigger), Changes { reserve: false, city: false, size: true, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &bigger), Changes { reserve: false, city: false, size: true, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
+        let typed = Prefs { hide_on_typing: true, ..base.clone() };
+        assert_eq!(changes(&base, &typed), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: true, opaque: false, magnify: false, opacity: false, position: false });
     }
 
     /// What a window has before the first layout is the layout's own margins, times the dock's size factor.
@@ -3580,12 +3721,12 @@ mod tests {
     fn the_switch_and_the_apps_rule_are_changes_the_running_dock_acts_on() {
         let base = prefs(true, "Ankara");
         let off = Prefs { all_monitors: false, ..base.clone() };
-        assert_eq!(changes(&base, &off), Changes { reserve: false, city: false, size: false, monitors: true, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &off), Changes { reserve: false, city: false, size: false, monitors: true, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         let by_window = Prefs { apps_where: crate::settings::DockAppsWhere::Window, ..base.clone() };
-        assert_eq!(changes(&base, &by_window), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &by_window), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         let main_pins = Prefs { pins_main_only: true, ..base.clone() };
-        assert_eq!(changes(&base, &main_pins), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
-        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &main_pins), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
     }
 
     #[test]
@@ -3593,11 +3734,11 @@ mod tests {
         let base = prefs(true, "Ankara");
         assert!(changes(&base, &Prefs { window_titles: true, ..base.clone() }).apps, "task buttons lay the middle island out again");
         let tall = Prefs { side_tall: true, ..base.clone() };
-        assert_eq!(changes(&base, &tall), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &tall), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         let bigger_sides = Prefs { side_size: 125, ..base.clone() };
-        assert_eq!(changes(&base, &bigger_sides), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: true, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &bigger_sides), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: true, status: false, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         let reordered = Prefs { status: [vec!["volume".into()], Vec::new()], ..base.clone() };
-        assert_eq!(changes(&base, &reordered), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: true, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+        assert_eq!(changes(&base, &reordered), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: true, search: false, autohide: false, hide_on_typing: false, opaque: false, magnify: false, opacity: false, position: false });
         let hidden = Prefs { status: [Vec::new(), vec!["security".into()]], ..base.clone() };
         assert!(changes(&base, &hidden).status);
         // off and untouched by default, and the settings carry them through

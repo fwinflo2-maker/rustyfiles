@@ -109,6 +109,8 @@ pub struct Shared {
     /// Alt+` (the key above Tab) is left to the program in front: it does not open the switcher (a setting, off unless asked for;
     /// issue 4712). An open switcher still steps with it.
     grave_left: AtomicBool,
+    /// A key that types text tells the interface the user is typing, so that the dock can hide on typing (`dock_hide_on_typing`).
+    typing_on: AtomicBool,
     log_only: AtomicBool,
     fullscreen: AtomicBool,
     /// A remote-desktop client is in front (issue 4182): Alt+Tab and the Windows key are the remote computer's.
@@ -149,6 +151,7 @@ impl Shared {
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
             grave_left: AtomicBool::new(false),
+            typing_on: AtomicBool::new(false),
             clip_until: AtomicU64::new(0),
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
@@ -298,6 +301,10 @@ impl Shared {
         self.task_manager_on.load(Ordering::Relaxed)
     }
 
+    pub fn typing_on(&self) -> bool {
+        self.typing_on.load(Ordering::Relaxed)
+    }
+
     /// Ctrl+Shift+Esc is to be taken ([`Shared::task_manager_on`]).
     pub fn set_task_manager(&self, on: bool) {
         self.task_manager_on.store(on, Ordering::Relaxed);
@@ -310,6 +317,11 @@ impl Shared {
     /// Alt+` is to be left to the program in front ([`Shared::grave_left`]).
     pub fn set_grave_left(&self, on: bool) {
         self.grave_left.store(on, Ordering::Relaxed);
+    }
+
+    /// Typing keys are to be posted as `Posted::Typing` ([`Shared::typing_on`]).
+    pub fn set_typing(&self, on: bool) {
+        self.typing_on.store(on, Ordering::Relaxed);
     }
 
     /// Win+A and Win+N are to be taken ([`Shared::panel_on`]).
@@ -541,6 +553,16 @@ mod tests {
         s.set_wanted(true, false);
         assert!(s.win_on() && !s.alt_on());
         assert!(Shared::new(Arc::new(Clock::manual()), true).log_only());
+    }
+
+    #[test]
+    fn the_typing_flag_is_off_until_set_and_reads_back_on_the_hook_side() {
+        let (_, s) = shared();
+        assert!(!s.typing_on());
+        s.set_typing(true);
+        assert!(s.typing_on());
+        s.set_typing(false);
+        assert!(!s.typing_on());
     }
 
     #[test]
