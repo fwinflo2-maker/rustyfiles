@@ -2077,6 +2077,8 @@ pub struct FolderView {
     marquee_scrolling: bool,
     /// Type-to-select buffer and when it was last extended.
     typeahead: (String, Instant),
+    /// Settings → `vim_keys`: the first key of a pair (gg, yy, dd, gt, gT) and when it was typed.
+    vim_first: Option<(char, Instant)>,
     _rename_sub: Option<Subscription>,
     /// Pending WinUI-style content transition armed on navigation and started when content arrives.
     pending_nav_anim: Option<crate::nav_anim::NavTransition>,
@@ -2440,6 +2442,7 @@ impl FolderView {
             marquee_over: 0.,
             marquee_scrolling: false,
             typeahead: (String::new(), Instant::now()),
+            vim_first: None,
             recycle: None,
             _bin_sub: None,
             disk_usage: None,
@@ -5906,6 +5909,91 @@ impl FolderView {
         cx.notify();
     }
 
+    /// Whether Vim's keys (Settings → `vim_keys`) work here: a list of files or Home, not a page of another kind nor an Open / Save
+    /// dialog.
+    pub(crate) fn vim_list(&self, cx: &App) -> bool {
+        cx.global::<crate::settings::Settings>().vim_keys
+            && !self.picking
+            && !matches!(
+                self.location(),
+                Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew | Location::RecycleBin
+            )
+    }
+
+    /// The first key of a pair of Vim's keys that still waits for the second one.
+    pub(crate) fn vim_waiting(&self) -> Option<char> {
+        self.vim_first.filter(|(_, at)| at.elapsed() <= crate::vim_keys::PAIR_WAIT).map(|(c, _)| c)
+    }
+
+    /// A character typed in the list with Vim's keys. `held`: the key repeats itself, which only the moves follow.
+    fn vim_typed(&mut self, typed: &str, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::vim_keys::{PAIR_WAIT, Step, step};
+        let first = self.vim_waiting();
+        let next = step(&cx.global::<crate::settings::Settings>().vim_map, first, typed);
+        if held && !matches!(next, Step::Do(key) if first.is_none() && key.repeats()) {
+            return;
+        }
+        self.vim_first = None;
+        match next {
+            Step::Do(key) => self.vim_do(key, held, window, cx),
+            Step::Wait(c) => {
+                self.vim_first = Some((c, Instant::now()));
+                // (the status bar shows the key while it waits)
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PAIR_WAIT + std::time::Duration::from_millis(20)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            Step::Nothing => {}
+        }
+        cx.notify();
+    }
+
+    /// Carries out one of Vim's commands. It is the command of the ordinary key (j is Down, yy is Ctrl+C), so it does the same in
+    /// every layout.
+    pub(crate) fn vim_do(&mut self, key: crate::vim_keys::VimKey, held: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::vim_keys::VimKey;
+        self.vim_first = None;
+        // (Details is one column: h and l go out of a folder and into one there; in the other layouts they are Left and Right,
+        // which in Columns go out and in as well)
+        let one_column = self.view_mode == ViewMode::Details && !matches!(self.location(), Location::Home);
+        let action: Box<dyn gpui_kit::Action> = match key {
+            // (held down it would go on to the drive's root)
+            VimKey::Left | VimKey::Right if one_column && held => return,
+            VimKey::Right if one_column => {
+                // (a folder only: Enter opens files)
+                if let Some(ei) = self.cursor_entry().filter(|&ei| self.entries[ei as usize].is_dir()) {
+                    self.open_entry(ei, cx);
+                }
+                return;
+            }
+            // (half of what Page Down and Page Up move; on Home, which counts in rows, all of it)
+            VimKey::HalfDown | VimKey::HalfUp => {
+                let down = key == VimKey::HalfDown;
+                if !self.home_arrow(if down { HomeMove::PageDown } else { HomeMove::PageUp }, cx) {
+                    self.key_move(if down { PAGE_STEP / 2 } else { -PAGE_STEP / 2 }, cx);
+                }
+                return;
+            }
+            VimKey::Left if one_column => Box::new(GoUp),
+            VimKey::Left => Box::new(SelectLeft),
+            VimKey::Down => Box::new(SelectNext),
+            VimKey::Up => Box::new(SelectPrev),
+            VimKey::Right => Box::new(SelectRight),
+            VimKey::First => Box::new(SelectFirst),
+            VimKey::Last => Box::new(SelectLast),
+            VimKey::Parent => Box::new(GoUp),
+            VimKey::Search => Box::new(FocusSearch),
+            VimKey::Copy => Box::new(CopyItems),
+            VimKey::Cut => Box::new(CutItems),
+            VimKey::Paste => Box::new(PasteItems),
+            VimKey::NextTab => Box::new(NextTab),
+            VimKey::PrevTab => Box::new(PrevTab),
+        };
+        window.dispatch_action(action, cx);
+    }
+
     fn grid_tile_w(&self) -> Pixels {
         match self.grid_style {
             GridStyle::Tiles => px(GRID_SIZES[self.grid_size as usize].0),
@@ -7988,7 +8076,7 @@ impl FolderView {
     }
 
     /// Explorer-style type-ahead: typing selects the next item whose name starts with the typed text.
-    fn on_typeahead(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_typeahead(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
         // Ctrl+Alt together is AltGr on Windows (Turkish Q: AltGr+ı = i, AltGr+Q = @): that is text
         let altgr = m.control && m.alt;
@@ -8057,6 +8145,13 @@ impl FolderView {
             }
         }
         let Some(ch) = ev.keystroke.key_char.as_ref().filter(|c| !c.chars().any(|c| c.is_control())) else { return };
+        // Settings → "vim_keys": the letters are Vim's commands, and one that is no command does nothing (the letters of a name typed
+        // ahead would be commands too)
+        if self.vim_list(cx) {
+            self.vim_typed(ch, ev.is_held, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // Settings → "Typing in a folder": the letters go to the search box (File Pilot's way, Discord 2026-11-30) or to the filter bar
         // (OneCommander's way, issue 106) instead of selecting the item they begin
         let (to_search, to_filter) = {
@@ -13939,10 +14034,10 @@ impl Render for FolderView {
                 let bg = this.selected.is_empty();
                 this.show_context_menu(bg, window, cx)
             }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 // a key ends a wheel click's auto-scroll (and still does its own job)
                 this.end_autoscroll(cx);
-                this.on_typeahead(ev, cx)
+                this.on_typeahead(ev, window, cx)
             }))
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.on_key_up(ev, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.begin_autoscroll(ev.position, window, cx)))

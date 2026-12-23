@@ -15,7 +15,7 @@ impl Global for KeyCapture {}
 const MODIFIER_KEYS: [&str; 6] = ["control", "shift", "alt", "platform", "function", ""];
 
 /// GPUI keystroke string (`ctrl-shift-k`) from a keystroke, or `None` for a modifier-only press.
-fn keys_of(k: &Keystroke) -> Option<String> {
+pub(crate) fn keys_of(k: &Keystroke) -> Option<String> {
     if MODIFIER_KEYS.contains(&k.key.as_str()) {
         return None;
     }
@@ -106,6 +106,11 @@ pub fn init(cx: &mut App) {
             window.refresh();
             return;
         }
+        // one of Vim's keys (Settings → `vim_map`): a character, a pair of them, or Ctrl with a key
+        if let Some(id) = action.strip_prefix(crate::vim_keys::CAPTURE) {
+            crate::vim_keys::record(id, started, &ev.keystroke, window, cx);
+            return;
+        }
         // Delete or Backspace alone: the command keeps no shortcut at all (not for a global hotkey's)
         let clear = !quick_search && !usb_stop && matches!(ev.keystroke.key.as_str(), "delete" | "backspace") && !ev.keystroke.modifiers.modified();
         let Some(keys) = (if clear { Some(cleared_key(&action)) } else { keys_of(&ev.keystroke) }) else { return };
@@ -145,6 +150,7 @@ pub fn start(action: String, cx: &mut App) {
     if !usb_stop && capturing(cx).as_deref() == Some(crate::usb_hotkey::CAPTURE_ACTION) {
         crate::usb_hotkey::resync(cx);
     }
+    crate::vim_keys::begin_recording();
     let started = std::time::Instant::now();
     if quick_search || usb_stop {
         // the current global shortcut would swallow the keys being recorded
@@ -290,6 +296,12 @@ fn conflicts_on(entries: &[(&'static str, &'static str, String)], custom: &dyn F
 }
 
 pub fn reset(action: &str, cx: &mut App) {
+    if let Some(id) = action.strip_prefix(crate::vim_keys::CAPTURE) {
+        crate::settings::update(cx, |s| {
+            s.vim_map.remove(id);
+        });
+        return;
+    }
     let action = action.to_string();
     crate::settings::update(cx, |s| {
         s.keybindings.retain(|_, a| *a != action && a.strip_prefix("rustyfiles::") != Some(action.as_str()))

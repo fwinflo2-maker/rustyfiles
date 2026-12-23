@@ -108,6 +108,7 @@ mod image_cache;
 pub mod video_thumb;
 #[cfg(windows)]
 mod video_thumb_helper;
+mod vim_keys;
 #[cfg(windows)]
 mod installer;
 mod open_rules_page;

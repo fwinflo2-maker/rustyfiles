@@ -1618,6 +1618,15 @@ dock_own_notifications = 3
     }
 
     #[test]
+    fn vim_keys_default_off_and_round_trip() {
+        assert!(!Settings::default().vim_keys);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().vim_keys);
+        let custom = Settings { vim_keys: true, vim_map: [("cut".into(), "x".into())].into(), ..Default::default() };
+        let read = Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap();
+        assert!(read.vim_keys && read.vim_map == custom.vim_map);
+    }
+
+    #[test]
     fn tc_keys_default_off_and_round_trip() {
         assert!(!Settings::default().tc_keys);
         let older = Settings::parse_lenient("theme = \"dark\"
