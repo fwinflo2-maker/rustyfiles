@@ -469,7 +469,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { finish(root) } } } } } } } } } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { besideName(root) { replacedPicture(root) { folderAlias(root) { ownFolderIcon(root) { listWheel(root) { hyperSearch(root) { columnsView(root) { finish(root) } } } } } } } } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -1034,5 +1034,269 @@ enum SelfTest {
                 done()
             }
         }
+    }
+
+    /// 23. the Columns view in a real window (issues 319, 1306): a click in any column keeps the columns to its
+    /// left, another place and "/" fall back to two parents or none, a right click on a column's empty space opens
+    /// that folder's menu without touching the selection, the open folder or the columns.
+    private static func columnsView(_ root: URL, then done: @escaping () -> Void) {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent("columns")
+        let a = base.appendingPathComponent("a"), b = a.appendingPathComponent("b"), c = b.appendingPathComponent("c")
+        let x = c.appendingPathComponent("x"), other = root.appendingPathComponent("columns-other/1/2/3/4/p/q/r")  // deep, so that "/" is more than millerAncestorsMost folders above it wherever the scratch folder lies
+        for dir in [x.appendingPathComponent("inner"), other, b.appendingPathComponent("sibling")] { try? fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        fm.createFile(atPath: c.appendingPathComponent("file.txt").path, contents: Data("f".utf8))
+        // the user's settings are used: with one layout everywhere the view mode stays when the folder changes and no
+        // per-folder layout is written (the last part turns it off), and with "Adaptive layout" off a folder never switches the mode by its content
+        // ("/" holds few files); all put back as they were
+        let d = UserDefaults.standard, was = d.object(forKey: "viewMode"), sync = d.object(forKey: "syncLayout"), adaptive = d.object(forKey: "adaptiveLayout")
+        let atFolder = d.object(forKey: "columnViewStartAtFolder"), layouts = d.object(forKey: "folderLayouts")
+        AppSettings.columnViewStartAtFolder = false
+        AppSettings.syncLayout = true
+        AppSettings.adaptiveLayout = false
+        let wc = AppDelegate.shared.openWindow(at: c)
+        wc.window?.setContentSize(NSSize(width: 1700, height: 700))
+        wc.list.setViewMode(.columns)
+        if let was { d.set(was, forKey: "viewMode") } else { d.removeObject(forKey: "viewMode") }
+        @MainActor func finishCase() {
+            if let sync { d.set(sync, forKey: "syncLayout") } else { d.removeObject(forKey: "syncLayout") }
+            if let atFolder { d.set(atFolder, forKey: "columnViewStartAtFolder") } else { d.removeObject(forKey: "columnViewStartAtFolder") }
+            if let adaptive { d.set(adaptive, forKey: "adaptiveLayout") } else { d.removeObject(forKey: "adaptiveLayout") }
+            if let layouts { d.set(layouts, forKey: "folderLayouts") } else { d.removeObject(forKey: "folderLayouts") }
+            wc.close()
+            done()
+        }
+        let list = wc.list
+        func waitUntil(_ ready: @escaping () -> Bool, then next: @escaping (Bool) -> Void) {
+            let deadline = Date().addingTimeInterval(6)
+            func poll() {
+                if ready() { return next(true) }
+                if Date() >= deadline { return next(false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { MainActor.assumeIsolated { poll() } }
+            }
+            poll()
+        }
+        func same(_ u: URL?, _ v: URL) -> Bool { u?.standardizedFileURL.path == v.standardizedFileURL.path }
+        @MainActor func lefts() -> [String] { list.millerLeft.compactMap { $0.dir?.standardizedFileURL.path } }
+        @MainActor func ready(_ cols: [URL], at url: URL) -> Bool {
+            lefts() == cols.map { $0.standardizedFileURL.path } && same(list.url, url)
+                && (list.millerLeft + [list.millerNext]).allSatisfy { $0.dir == nil || $0.hasListing }
+        }
+        /// a real left click (mouse up) on the row named `name` of `column`
+        @MainActor func click(_ column: MillerColumn, _ name: String) -> Bool {
+            guard let rows = column.documentView, let i = (0..<column.count).first(where: { column.item($0)?.name == name }),
+                  let e = NSEvent.mouseEvent(with: .leftMouseUp, location: rows.convert(NSPoint(x: 60, y: 4 + CGFloat(i) * ColumnMetrics.rowH + 14), to: nil),
+                                             modifierFlags: [], timestamp: 0, windowNumber: wc.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+            else { return false }
+            rows.mouseUp(with: e)
+            return true
+        }
+        /// the menu a right click at `y` (top of the column, flipped) in `column` brings up
+        @MainActor func rightClick(_ column: MillerColumn, y: CGFloat) -> NSMenu? {
+            guard let rows = column.documentView,
+                  let e = NSEvent.mouseEvent(with: .rightMouseDown, location: rows.convert(NSPoint(x: 60, y: y), to: nil),
+                                             modifierFlags: [], timestamp: 0, windowNumber: wc.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { return nil }
+            return rows.menu(for: e)
+        }
+        let aStr = a.standardizedFileURL.path, bStr = b.standardizedFileURL.path, cStr = c.standardizedFileURL.path
+        waitUntil({ ready([a, b], at: c) }) { start in
+            check(start, "the Columns view shows the two parents of the open folder in a real window")
+            // the folder x selected in the list: its column opens at the right
+            if let row = list.folder?.rowOf(name: "x") { list.table.selectRowIndexes(IndexSet(integer: Int(row)), byExtendingSelection: false) }
+            waitUntil({ same(list.millerNext.dir, x) && list.millerNext.hasListing }) { next in
+                check(next, "a selected folder opens in the column at the right")
+                // 1a. a click on a folder in the rightmost (next) column
+                waitUntil({ list.millerNext.count == 1 }) { listed in
+                    check(listed && click(list.millerNext, "inner"), "the folder in the right column is clicked")
+                    let inner = x.appendingPathComponent("inner")
+                    waitUntil({ ready([a, b, c, x], at: inner) }) { keptRight in
+                        check(keptRight, "a click in the right column keeps the left column; the columns do not jump (got \(lefts().map { ($0 as NSString).lastPathComponent }))")
+                        // 1b. a click on a folder in a column further left (the column of a, row b)
+                        check(click(list.millerLeft[0], "b"), "the row b in the leftmost column is clicked")
+                        waitUntil({ ready([a], at: b) }) { keptLeft in
+                            check(keptLeft && list.millerLeft[0].dir.map { same($0, a) } == true,
+                                  "a click in a column further left keeps that column and drops those right of it (got \(lefts().map { ($0 as NSString).lastPathComponent }), open \(list.url?.lastPathComponent ?? "-"))")
+                            // 2. another place: two parents again
+                            wc.navigate(to: other)
+                            let p = other.deletingLastPathComponent().deletingLastPathComponent(), q = other.deletingLastPathComponent()
+                            waitUntil({ ready([p, q], at: other) }) { foreign in
+                                check(foreign, "another place shows its two parents again (got \(lefts().map { ($0 as NSString).lastPathComponent }))")
+                                // 3. "/" and the volume list's root URL: no parents
+                                wc.navigate(to: URL(fileURLWithPath: "/"))
+                                waitUntil({ ready([], at: URL(fileURLWithPath: "/")) }) { atRoot in
+                                    check(atRoot, "\"/\" has no parent columns (got \(lefts()))")
+                                    let volume = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil)?.first { $0.path == "/" }
+                                    wc.navigate(to: other)
+                                    waitUntil({ ready([p, q], at: other) }) { _ in
+                                        if let volume { wc.navigate(to: volume) }
+                                        waitUntil({ ready([], at: URL(fileURLWithPath: "/")) }) { atVolume in
+                                            check(volume != nil && atVolume, "the root URL of the volume list has no parent columns either (got \(lefts()))")
+                                            rightClicks()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        /// 4. and 5.: right clicks on the empty space
+        @MainActor func rightClicks() {
+            wc.navigate(to: c)
+            waitUntil({ ready([a, b], at: c) }) { back in
+                check(back, "the test folder is open again with its two parents")
+                if let row = list.folder?.rowOf(name: "x") { list.table.selectRowIndexes(IndexSet(integer: Int(row)), byExtendingSelection: false) }
+                waitUntil({ same(list.millerNext.dir, x) && list.millerNext.hasListing && list.millerLeft[1].hasListing }) { _ in
+                    wc.window?.contentView?.layoutSubtreeIfNeeded()
+                    let before = (list.selectedURLs.map(\.path), list.url?.path, lefts(), list.millerNext.dir?.path)
+                    let disk = String(localized: "Disk usage")
+                    let far = list.millerNext.frame.height - 10
+                    let leftMenu = rightClick(list.millerLeft[1], y: far), rightMenu = rightClick(list.millerNext, y: far)
+                    check(leftMenu?.items.map(\.title).contains(disk) == true, "a right click on the empty space of a left column opens a folder menu")
+                    check(rightMenu?.items.map(\.title).contains(disk) == true, "a right click on the empty space of the right column opens a folder menu")
+                    let after = (list.selectedURLs.map(\.path), list.url?.path, lefts(), list.millerNext.dir?.path)
+                    check(before == after && before.0 == [x.path] && before.1 == cStr, "a right click on empty space leaves selection, open folder and columns as they were")
+                    // right of the last column: no menu
+                    let card = list.card
+                    let spot = NSPoint(x: list.millerNext.frame.maxX + 100, y: list.millerNext.frame.midY)
+                    var hit = card.hitTest(card.superview.map { card.convert(spot, to: $0) } ?? spot)
+                    if let e = NSEvent.mouseEvent(with: .rightMouseDown, location: card.convert(spot, to: nil), modifierFlags: [], timestamp: 0,
+                                                  windowNumber: wc.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                        var menu: NSMenu?
+                        while let v = hit, menu == nil { menu = v.menu(for: e); hit = v === card ? nil : v.superview }
+                        check(menu == nil && spot.x < card.bounds.width, "a right click beside the last column opens no menu")
+                    } else {
+                        check(false, "a right click beside the last column opens no menu")
+                    }
+                    // 5. New > Folder in a column's menu makes the folder in that column's folder (b at the left, x at the right,
+                    // never the open c), the path at the right stays
+                    @MainActor func newFolder(_ menu: NSMenu?) -> Bool {
+                        guard let new = menu?.items.first(where: { $0.title == String(localized: "New") }), let sub = new.submenu,
+                              let item = sub.items.first(where: { $0.title == String(localized: "Folder") }) else { return false }
+                        sub.performActionForItem(at: sub.index(of: item))
+                        return true
+                    }
+                    let leftCount = list.millerLeft[1].count, rightCount = list.millerNext.count
+                    check(newFolder(leftMenu) && newFolder(rightMenu), "both menus have New > Folder")
+                    waitUntil({ list.millerLeft[1].count == leftCount + 1 && list.millerNext.count == rightCount + 1 }) { made in
+                        let names = { (u: URL) in ((try? fm.contentsOfDirectory(atPath: u.path)) ?? []).sorted() }
+                        check(made && names(b).count == 3 && names(x).count == 2 && names(c) == ["file.txt", "x"],
+                              "New > Folder in a column's menu makes the folder in that column's folder: b \(names(b)), x \(names(x)), c \(names(c))")
+                        check(same(list.url, c) && lefts() == [aStr, bStr] && same(list.millerNext.dir, x) && list.selectedURLs.map(\.path) == [x.path],
+                              "after it the path at the right, the selection and the columns are unchanged")
+                        startAtFolder()
+                    }
+                }
+            }
+        }
+        /// 6. "Start Column view at opened folder": a jump (sidebar, path, address bar) starts at its target, without
+        /// parent columns; walking deeper in the columns keeps those walked through, as do Up, Back and Forward among them
+        @MainActor func startAtFolder() {
+            AppSettings.columnViewStartAtFolder = true
+            /// the sidebar's own click on a place
+            func sidebarView(_ v: NSView) -> SidebarView? { (v as? SidebarView) ?? v.subviews.lazy.compactMap { sidebarView($0) }.first }
+            let sidebar = wc.window?.contentView.flatMap { sidebarView($0) }
+            @MainActor func jump(_ url: URL) { sidebar?.clicked(SidebarView.Item(kind: .pinned, title: url.lastPathComponent, icon: "folder", url: url)) }
+            func names() -> [String] { lefts().map { ($0 as NSString).lastPathComponent } }
+            @MainActor func step(_ act: @escaping () -> Void, _ cols: [URL], _ url: URL, _ what: String, then next: @escaping () -> Void) {
+                act()
+                waitUntil({ ready(cols, at: url) }) { ok in
+                    check(ok, "\(what) (got \(names()), open \(list.url?.lastPathComponent ?? "-"))")
+                    next()
+                }
+            }
+            /// a click on the folder `name` in the list, opened as a double click opens it
+            @MainActor func open(_ name: String) {
+                if let row = list.folder?.rowOf(name: name) { list.table.selectRowIndexes(IndexSet(integer: Int(row)), byExtendingSelection: false) }
+                list.openSelected()
+            }
+            /// an entry of the right click menu of the folder `name` in the side column `i`
+            @MainActor func menu(_ i: Int, _ name: String, _ title: String) {
+                let column = list.millerLeft[i]
+                guard let row = (0..<column.count).first(where: { column.item($0)?.name == name }),
+                      let m = rightClick(column, y: 4 + CGFloat(row) * ColumnMetrics.rowH + 14),
+                      let n = m.items.firstIndex(where: { $0.title == title }) else { return }
+                m.performActionForItem(at: n)
+            }
+            /// 7. tabs keep their own columns: with a layout per folder, and past a tab showing an error
+            @MainActor func tabSwitches() {
+                let locked = root.appendingPathComponent("columns-locked")
+                try? fm.createDirectory(at: locked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0])
+                AppSettings.syncLayout = false
+                for (url, view) in [(other, ViewMode.details), (a, .columns), (b, .columns)] {
+                    FolderLayouts.set(url, .init(view: view, sort: .name, ascending: true, group: .none))
+                }
+                wc.navigate(to: other)
+                waitUntil({ same(list.url, other) }) { _ in
+                wc.openTab(a, activate: true)
+                waitUntil({ ready([], at: a) }) { _ in
+                step({ open("b") }, [a], b, "a second tab walks into b") {
+                wc.selectPreviousTab(nil)
+                waitUntil({ same(list.url, other) && list.viewMode == .details }) { details in
+                check(details, "the first tab is in Details")
+                step({ wc.selectNextTab(nil) }, [a], b, "back from a tab in another view, the columns are as they were") {
+                wc.openTab(locked, activate: true)
+                waitUntil({ same(list.url, locked) }) { shown in
+                check(shown, "a tab shows a folder that can't be read")
+                list.setViewMode(.details)
+                list.setViewMode(.columns)
+                step({ wc.selectPreviousTab(nil) }, [a], b, "Columns picked in that tab leaves the other tab's columns alone") {
+                    try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path)
+                    finishCase()
+                } } } } } } }
+            }
+            let zipA = root.appendingPathComponent("columns-zip/a"), zipB = zipA.appendingPathComponent("b"), zip = zipB.appendingPathComponent("x.zip")
+            let packed = root.appendingPathComponent("columns-zip-source")
+            for dir in [zipB, packed.appendingPathComponent("sub")] { try? fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+            fm.createFile(atPath: packed.appendingPathComponent("sub/f.txt").path, contents: Data("f".utf8))
+            let ditto = try? Process.run(URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-c", "-k", packed.path, zip.path])
+            ditto?.waitUntilExit()
+            let sibling = b.appendingPathComponent("sibling")
+            check(sidebar != nil, "the window has its sidebar")
+            step({ jump(other) }, [], other, "with Start at opened folder another place has no parent columns") {
+            step({ jump(a) }, [], a, "a sidebar click has no parent columns") {
+            step({ open("b") }, [a], b, "a folder opened in the list keeps the column walked through") {
+            step({ open("c") }, [a, b], c, "and so does the next one") {
+            step({ wc.goUp(nil) }, [a], b, "Up keeps the columns above") {
+            step({ wc.goBack(nil) }, [a, b], c, "Back within the columns keeps them") {
+            step({ wc.goForward(nil) }, [a], b, "Forward keeps them too") {
+            step({ jump(a) }, [], a, "a sidebar click on the folder the columns started at drops them") {
+            step({ jump(c) }, [], c, "a sidebar click below it starts there, without parent columns") {
+            step({ jump(c) }, [], c, "the same place clicked again stays without them") {
+            step({ jump(a) }, [], a, "back up by the sidebar") {
+            step({ open("b") }, [a], b, "walking on from there") {
+            step({ jump(b) }, [], b, "a sidebar click on the open folder itself starts over at it") {
+            step({ open("c"); jump(c) }, [], c, "a sidebar click on a folder still loading from the columns starts over at it") {
+            step({ wc.navigate(to: a) }, [], a, "a path or address bar jump has no parent columns") {
+            step({ wc.navigate(to: c) }, [], c, "nor has one deeper down") {
+            step({ jump(a) }, [], a, "from the sidebar again") {
+            step({ open("b") }, [a], b, "into b") {
+            step({ open("c") }, [a, b], c, "into c") {
+            step({ _ = click(list.millerLeft[1], "sibling") }, [a, b], sibling, "a sibling clicked in a side column keeps them") {
+            step({ wc.goBack(nil) }, [a, b], c, "Back from the sibling has its columns") {
+            step({ jump(other) }, [], other, "a jump elsewhere") {
+            step({ wc.goBack(nil) }, [a, b], c, "Back after a jump shows the columns from before it") {
+            step({ menu(0, "b", String(localized: "Open")) }, [a], b, "Open in a side column's menu counts as a click") {
+            step({ open("c") }, [a, b], c, "into c again") {
+            step({ menu(1, "sibling", String(localized: "Show in folder")) }, [a], b, "Show in folder in a side column's menu keeps the columns") {
+            step({ jump(zipA) }, [], zipA, "the folder above the archive") {
+            step({ open("b") }, [zipA], zipB, "into the folder with the archive") {
+            step({ open("x.zip") }, [], zip, "into the archive") {
+            step({ open("sub") }, [], zip.appendingPathComponent("sub"), "and a folder in it") {
+            wc.goUp(nil)
+            // (only the folder is waited for: the column of the selected folder never lists inside an archive)
+            waitUntil({ same(list.url, zip) }) { up in
+            check(up, "Up in the archive")
+            step({ wc.goUp(nil) }, [zipA], zipB, "Up out of the archive keeps the column walked through") {
+            // the option switched while another tab is in front
+            wc.openTab(other, activate: true)
+            waitUntil({ ready([], at: other) }) { _ in
+                AppSettings.columnViewStartAtFolder = false
+                AppSettings.columnViewStartAtFolder = true
+                step({ wc.selectPreviousTab(nil) }, [], zipB, "the option switched in one tab starts the others over too") {
+                    tabSwitches()
+                } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }
     }
 }

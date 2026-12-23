@@ -23,14 +23,22 @@ final class BrowserTab {
         stopDiskScan()
         right?.stopDiskScan()
     }
-    var back: [URL] = []
-    var forward: [URL] = []
+    /// A history entry: the place, and where its columns started.
+    struct Visit {
+        let url: URL
+        let columns: String?
+    }
+    var back: [Visit] = []
+    var forward: [Visit] = []
+    var visit: Visit { Visit(url: url, columns: columns.root) }
     var folder: Folder?
     var error: (text: String, needsAccess: Bool)?
     /// Set while the tab shows a folder inside an archive.
     var archive: ArchiveView?
     var selection: [String] = []
     var scrollY: CGFloat?
+    /// The Columns view's first column; a jump to a folder starts a new one.
+    var columns = ColumnAnchor()
     var loadID = 0
     /// The listing on its way was asked for by the folder's watch (a change in it).
     var fromWatch = false
@@ -402,6 +410,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// lenses find their places again, or go, when the material changed).
     @objc private func settingsChanged(_ note: Notification) {
         let key = AppSettings.changedKey(note)
+        // every tab starts its columns over, not only those shown (the lists redraw theirs below)
+        if key == "columnViewStartAtFolder" {
+            for t in tabs.flatMap({ [$0] + ($0.right.map { [$0] } ?? []) }) {
+                t.columns.root = nil
+                t.back = t.back.map { BrowserTab.Visit(url: $0.url, columns: nil) }
+                t.forward = t.forward.map { BrowserTab.Visit(url: $0.url, columns: nil) }
+            }
+        }
         if key == "material" || key == "theme" { applyMaterial() }
         if key == "interfacePercent" { applyScale() }
         if key == "tabPath" || key == "tabCloseButtons" || key == "tabsFitNames" || key == "tabTerminal" || key == "dualPaneTabTitles" { refreshTabs() }
@@ -563,9 +579,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             }
         }
         l.onFocus = { [weak self] in self?.focusPane(right: right) }
-        l.onOpenFolder = { url in pane { $0.navigate(to: url) }() }
-        l.onColumnFolder = { url in pane { $0.navigateTakingKeyboard(to: url, markFirst: true, markOrigin: true) }() }
-        l.onColumnFile = { url in pane { $0.navigateTakingKeyboard(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent, markFirst: false) }() }
+        // a folder in the list is a step down the columns; Home's tiles and results from elsewhere are jumps
+        l.onOpenFolder = { [weak l] url in
+            let walking = url.isFileURL && url.deletingLastPathComponent().path == l?.url?.path
+            pane { $0.navigate(to: url, walking: walking) }()
+        }
+        l.onColumnFolder = { url in pane { $0.navigateTakingKeyboard(to: url, markFirst: true, markOrigin: true, walking: true) }() }
+        l.onColumnFile = { url in pane { $0.navigateTakingKeyboard(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent, markFirst: false, walking: true) }() }
+        l.onColumnReveal = { url in pane { $0.navigate(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent, walking: true) }() }
         l.onOpenInNewTab = { [weak self] url in self?.openTab(url) }
         l.onOpenInBackgroundTab = { [weak self] url in self?.openTab(url, activate: false) }
         l.onReveal = { url in pane { $0.navigate(to: url.deletingLastPathComponent(), selecting: url.lastPathComponent) }() }
@@ -723,8 +744,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.disk = l.showDiskUsage(root, scan: t.disk) { [weak t] scan in t?.disk = scan }
         } else if let folder = t.folder {
             if t.archive == nil, t.searchSpec == nil { l.prepareLayout(for: t.url) }
+            l.columnAnchor = t.columns
             l.show(folder, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: t.archive)
         } else if let error = t.error {
+            l.columnAnchor = t.columns  // or a view switch here writes into another tab's
             l.show(error: error.text, at: t.url, needsAccess: error.needsAccess)
         } else if t.loadID == 0 {
             // a tab never listed yet (the other tabs of a restored session, issue 1094): list it
@@ -1056,7 +1079,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     /// A folder opened with the mouse from the sidebar or a side column takes the keyboard: the arrows
     /// work in the list at once. Columns marks its first row (`markFirst`), or with `markOrigin` the
     /// folder this one was left from when the click went up the path; a list already there only takes focus.
-    func navigateTakingKeyboard(to url: URL, selecting name: String? = nil, markFirst: Bool, markOrigin: Bool = false) {
+    func navigateTakingKeyboard(to url: URL, selecting name: String? = nil, markFirst: Bool, markOrigin: Bool = false, walking: Bool = false) {
         let target = url.isFileURL ? url.standardizedFileURL : url
         var name = name
         if target != tab.url, list.viewMode == .columns {
@@ -1067,13 +1090,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                 list.selectFirstIn = target
             }
         }
-        navigate(to: url, selecting: name)
+        navigate(to: url, selecting: name, walking: walking)
         if !tab.isPage { list.focus() }
     }
 
-    func navigate(to url: URL, selecting name: String? = nil) {
+    /// `walking`: a step within the Columns view, which keeps its columns; anything else jumps there.
+    func navigate(to url: URL, selecting name: String? = nil, walking: Bool = false) {
         let url = url.isFileURL ? url.standardizedFileURL : url
-        guard url != tab.url else { return }
+        let jump = !walking && url.isFileURL
+        guard url != tab.url else {
+            // "Start Column view at opened folder": the open folder clicked again starts over too
+            if jump, AppSettings.columnViewStartAtFolder {
+                tab.columns = ColumnAnchor()
+                // still loading from a click in the columns: the arriving listing takes the new anchor
+                if list.url == url, tab.error == nil {
+                    list.columnAnchor = tab.columns
+                    list.updateMillerColumns()
+                }
+            }
+            return
+        }
         // Settings always gets a single pane: asked for from a split tab, it opens in a tab of
         // its own, as on Windows (a pane showing Settings could not be left again, issue 969)
         if url == BrowserTab.settingsURL || url == BrowserTab.downloadsURL, dual {
@@ -1081,8 +1117,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             return openTab(url, activate: true)
         }
         saveTabState()
-        tab.back.append(tab.url)
+        tab.back.append(tab.visit)
         tab.forward.removeAll()
+        if jump { tab.columns = ColumnAnchor() }
         tab.url = url
         tab.selection = name.map { [$0] } ?? []
         tab.scrollY = nil
@@ -1215,7 +1252,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         guard url != tab.url else { return }
         saveTabState()
         if tab.searchSpec == nil {
-            tab.back.append(tab.url)
+            tab.back.append(tab.visit)
             tab.forward.removeAll()
             list.filter = ""
         }
@@ -1384,7 +1421,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.selection = []
             t.scrollY = nil
             t.forward.removeAll()
-            t.back.removeAll(where: isOnVolume)
+            t.back.removeAll { isOnVolume($0.url) }
             if t === tab { navBar.omnibar.end() }
             load(t)
             changed = true
@@ -1582,10 +1619,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     // MARK: actions (menus, buttons, keys)
 
     @objc func goBack(_ sender: Any?) {
-        guard let url = tab.back.popLast() else { return }
+        guard let visit = tab.back.popLast() else { return }
         saveTabState()
-        tab.forward.append(tab.url)
-        tab.url = url
+        tab.forward.append(tab.visit)
+        tab.columns = ColumnAnchor(root: visit.columns)
+        tab.url = visit.url
         tab.selection = []
         tab.scrollY = nil
         load(tab)
@@ -1593,10 +1631,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     @objc func goForward(_ sender: Any?) {
-        guard let url = tab.forward.popLast() else { return }
+        guard let visit = tab.forward.popLast() else { return }
         saveTabState()
-        tab.back.append(tab.url)
-        tab.url = url
+        tab.back.append(tab.visit)
+        tab.columns = ColumnAnchor(root: visit.columns)
+        tab.url = visit.url
         tab.selection = []
         tab.scrollY = nil
         load(tab)
@@ -1616,7 +1655,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         if let r = tab.diskRoot { return navigate(to: r) }
         let parent = tab.url.deletingLastPathComponent()
         guard parent.path != tab.url.path else { return }
-        navigate(to: parent, selecting: alwaysSelecting || AppSettings.upSelectsPrevious ? tab.url.lastPathComponent : nil)
+        navigate(to: parent, selecting: alwaysSelecting || AppSettings.upSelectsPrevious ? tab.url.lastPathComponent : nil, walking: true)
     }
 
     @objc func goHome(_ sender: Any?) { navigate(to: BrowserTab.homeURL) }
