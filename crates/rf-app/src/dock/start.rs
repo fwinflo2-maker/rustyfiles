@@ -161,6 +161,12 @@ impl AppMenu {
     }
 }
 
+/// Whether the active monitor's left island is currently showing lyrics.
+fn lyrics_in_island(cx: &App) -> bool {
+    super::lyrics::current(cx).is_some()
+        && super::host::left_island_on(super::host::active(cx), cx).is_some_and(|l| l.read(cx).lyrics_showing())
+}
+
 /// Keep whole tiles and the chosen height. If even the smallest grid would cross
 /// the next island, leave the ordinary pop-up at the user's chosen size.
 fn fit_columns(mut d: page::Dims, room: i32, scale: f32) -> page::Dims {
@@ -179,11 +185,24 @@ fn fit_columns(mut d: page::Dims, room: i32, scale: f32) -> page::Dims {
     d
 }
 
-/// Keep Start attached to the left island when a narrower grid clears its neighbours.
+/// While Start is grown out of the left island, only narrow columns while lyrics
+/// are showing in that island; once lyrics leave, restore the user's chosen size
+/// as soon as the glass holds it again.
+fn grown_dims(chosen: page::Dims, current: page::Dims, width: i32, scale: f32, lyrics: bool) -> page::Dims {
+    if lyrics {
+        fit_columns(chosen, width, scale)
+    } else if rf_win::dock::layout::px(chosen.w, scale) <= width {
+        chosen
+    } else {
+        current
+    }
+}
+
+/// Keep Start attached to the left island while lyrics are showing when a narrower grid clears its neighbours.
 pub(super) fn dims(cx: &App) -> page::Dims {
     use super::host::{self, Kind};
     let d = cx.try_global::<Settings>().map_or(page::DIMS, |s| page::dims(s.dock_start_size));
-    if super::grow_host::config(PanelId::START, Kind::Left, cx).is_none() || host::vertical(cx) || host::start_in_middle(cx) {
+    if !lyrics_in_island(cx) || super::grow_host::config(PanelId::START, Kind::Left, cx).is_none() || host::vertical(cx) || host::start_in_middle(cx) {
         return d;
     }
     let Some((scale, work)) = host::monitor_work(cx) else { return d };
@@ -1835,11 +1854,12 @@ impl Render for StartView {
         // The island's glass is growing into this panel (the setting "Paneller adalardan büyüyerek açılsın"): the motion decides what is seen
         // (the glass's shape, the content's opacity, the field's place) and the panel's own 120 ms easing stays out of it.
         let grown = super::grow_host::view_frame(PanelId::START, cx);
-        // A running app can change the available width while Start is open.
+        // A running app can change the available width while Start is open with lyrics.
         // Use the final glass width, never the intermediate animation frames.
         if let Some(layout) = grown.and_then(|g| g.layout) {
+            let chosen = page::dims(cx.global::<Settings>().dock_start_size);
             let width = rf_win::dock::layout::px(layout.head.width, scale);
-            self.dims = fit_columns(page::dims(cx.global::<Settings>().dock_start_size), width, scale);
+            self.dims = grown_dims(chosen, self.dims, width, scale, lyrics_in_island(cx));
         }
         // (whether the plain fill is whole: while the glass grows, the engine's own report at this frame decides, not this view's watch,
         // which is up to 50 ms late and used to paint one opaque dark frame at the start of the motion, see `Run::wash`)
@@ -2348,6 +2368,17 @@ mod tests {
         assert_eq!(super::fit_columns(d, 680, 1.25), compact);
         assert_eq!(super::fit_columns(d, 679, 1.25).cols, 4);
         assert_eq!(super::fit_columns(d, 400, 1.0), d);
+    }
+
+    #[test]
+    fn grown_start_only_narrows_columns_while_lyrics_are_showing() {
+        let d = super::page::DIMS;
+        assert_eq!(super::grown_dims(d, d, 633, 1.0, false), d);
+        let compact = super::grown_dims(d, d, 633, 1.0, true);
+        assert_eq!(compact.cols, 5);
+        assert_eq!(compact.w, 5.0 * CELL_W + 2.0 * PAD);
+        assert_eq!(super::grown_dims(d, compact, 544, 1.0, false), compact);
+        assert_eq!(super::grown_dims(d, compact, 642, 1.0, false), d);
     }
 
     /// Typing in Start with no rustyfiles running starts one without a window for the files, at once the first time and then not

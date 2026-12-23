@@ -185,6 +185,11 @@ impl LeftIsland {
         self.pins_n
     }
 
+    /// Whether this island currently holds the lyrics slot.
+    pub(super) fn lyrics_showing(&self) -> bool {
+        self.lyrics_slot
+    }
+
     /// The width without the launchers: the padding, the logo, the search, the weather on the home dock, the padding.
     fn base_width(&self) -> f32 {
         if !self.mon.is_home() {
