@@ -58,6 +58,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     let tiles = TileCollectionView()
     private let tileLayout = NSCollectionViewFlowLayout()
     private let tileScroll = SwipeScrollView()
+    private var scopeURL: URL?
+    private var scopeGeneration = 0
+    private var resolvedLayoutTarget: LayoutScope.Target?
+    private var scopedMode: ViewMode?
+    private var pendingStyle: ViewMode?
     private(set) var viewMode: ViewMode = AppSettings.defaultView
     /// The Settings page, shown in the card in place of the folder.
     private(set) var settingsView: SettingsView?
@@ -605,19 +610,129 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: view mode
 
-    func setViewMode(_ mode: ViewMode, byHand: Bool = true) {
+    private var layoutTarget: LayoutScope.Target? {
+        guard !pageShown, folder != nil, archive == nil, let url, url == scopeURL, !TrashBin.contains(url) else { return nil }
+        return resolvedLayoutTarget
+    }
+
+    private func loadLayoutTarget(_ url: URL, ordinary: Bool) {
+        scopeGeneration += 1
+        let generation = scopeGeneration
+        scopeURL = nil
+        resolvedLayoutTarget = nil
+        scopedMode = nil
+        pendingStyle = nil
+        guard ordinary, url.isFileURL, !TrashBin.contains(url) else { return }
+        scopeURL = url
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let target = LayoutScope.Target.resolve(url)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.scopeGeneration == generation, self.url == url else { return }
+                self.resolvedLayoutTarget = target
+                if let style = self.pendingStyle, !AppSettings.syncLayout {
+                    self.recordScope(.folder, mode: style)
+                } else {
+                    self.refreshScope()
+                }
+            }
+        }
+    }
+
+    private func refreshScope() {
+        if AppSettings.syncLayout {
+            pendingStyle = nil
+            if scopedMode != nil {
+                scopedMode = nil
+                displayMode(AppSettings.defaultView)
+            }
+            return
+        }
+        guard let target = layoutTarget, let url else { return }
+        let active = AppSettings.layoutRules?.last { $0.matches(target) }
+        guard active != nil || scopedMode != nil else { return }
+        scopedMode = active.flatMap { ViewMode(rawValue: $0.style) }
+        let fallback = FolderLayouts.get(url)?.view ?? AppSettings.defaultView
+        displayMode(scopedMode ?? fallback)
+        if scopedMode == nil { adaptLayout(for: url) }
+    }
+
+    private func recordScope(_ kind: LayoutScope.Kind, mode: ViewMode) {
+        guard let target = layoutTarget, let rules = AppSettings.layoutRules else { return }
+        pendingStyle = nil
+        let rule = LayoutScope(kind, at: target, mode: mode)
+        AppSettings.saveLayoutRules(rule.replacing(in: rules))
+    }
+
+    func addLayoutScopes(to menu: MenuBuilder) {
+        menu.separator()
+        menu.add(String(localized: "Apply layout to"), enabled: false) {}
+        let target = layoutTarget
+        let rules = AppSettings.layoutRules
+        let matches = rules?.filter { rule in target.map(rule.matches) ?? false } ?? []
+        let available = target != nil && rules != nil
+        if !available {
+            menu.add(String(localized: "Open a folder on an identifiable volume"), enabled: false) {}
+        }
+        for kind in LayoutScope.Kind.allCases {
+            let checked = !AppSettings.syncLayout && matches.last?.kind == kind
+            menu.add(kind.title, enabled: available, checked: checked) { [weak self] in
+                guard let self, let target, self.layoutTarget == target else { return }
+                let mode = self.viewMode
+                if AppSettings.syncLayout {
+                    let alert = NSAlert()
+                    alert.messageText = String(localized: "Turn off shared layout and sorting?")
+                    alert.informativeText = String(localized: "Sharing pauses layout rules. Turn it off to apply this layout.")
+                    alert.addButton(withTitle: String(localized: "Turn Off and Apply"))
+                    alert.addButton(withTitle: String(localized: "Cancel"))
+                    guard alert.runModal() == .alertFirstButtonReturn, self.layoutTarget == target else { return }
+                    AppSettings.syncLayout = false
+                }
+                self.recordScope(kind, mode: mode)
+            }.toolTip = url?.path
+        }
+        let broad = matches.reversed().filter { $0.kind != .folder }
+        if !broad.isEmpty && !AppSettings.syncLayout {
+            menu.sub(String(localized: "Remove layout rule")) { sub in
+                for rule in broad {
+                    let label = rule.kind == .tree ? "/" + rule.path.joined(separator: "/") : rule.kind.title
+                    sub.add(label) {
+                        if let current = AppSettings.layoutRules { AppSettings.saveLayoutRules(current.filter { $0 != rule }) }
+                    }
+                }
+            }
+        }
+    }
+
+    func showLayoutScopes(from view: NSView) {
+        let builder = MenuBuilder()
+        addLayoutScopes(to: builder)
+        builder.done().popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.maxY), in: view)
+    }
+
+    func setViewMode(_ mode: ViewMode) {
         // A view picked by hand holds this folder while Adaptive is on (#3689).
         // Picking the view already shown counts too.
-        if byHand, AppSettings.adaptiveLayout, archive == nil, let url, url.isFileURL {
+        if AppSettings.adaptiveLayout, archive == nil, let url, url.isFileURL {
             AdaptiveManualViews.set(url, mode)
         }
+        if AppSettings.syncLayout {
+            UserDefaults.standard.set(mode.rawValue, forKey: "viewMode")
+            displayMode(mode)
+        } else if layoutTarget != nil && AppSettings.layoutRules != nil {
+            recordScope(.folder, mode: mode)
+            displayMode(mode)
+        } else {
+            if scopeURL != nil && scopeURL == url { pendingStyle = mode }
+            displayMode(mode)
+            rememberLayout()
+        }
+    }
+
+    private func displayMode(_ mode: ViewMode) {
         guard mode != viewMode else { return }
         let keep = selectedRows
         let wasFocused = isFocused
         viewMode = mode
-        // one layout everywhere: it becomes the default; else this folder remembers it
-        if AppSettings.syncLayout { UserDefaults.standard.set(mode.rawValue, forKey: "viewMode") }
-        rememberLayout()
         applyViewMode()
         reloadItems()
         selectRows(keep, scrollToFirst: true)
@@ -874,9 +989,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         case "showSystemFiles":
             setShowSystemFiles(show: AppSettings.showSystemFiles)
             rearrange()
+        case "layoutRules", "syncLayout":
+            refreshScope()
         case "viewMode":
+            if scopedMode != nil { return }
             if settingsView?.isHidden ?? true {
-                setViewMode(AppSettings.defaultView, byHand: false)
+                displayMode(AppSettings.defaultView)
             } else {
                 viewMode = AppSettings.defaultView
             }
@@ -919,7 +1037,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     // MARK: showing a folder
 
-    func show(_ folder: Folder, at url: URL, selecting names: [String], scrollTo y: CGFloat? = nil, archive: ArchiveView? = nil) {
+    func show(_ folder: Folder, at url: URL, selecting names: [String], scrollTo y: CGFloat? = nil, archive: ArchiveView? = nil, search: Bool = false) {
         setLoadingHold(false)
         let same = self.url == url
         // another folder: a rename left open here is over (its cell is reset when reused)
@@ -927,6 +1045,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         displayedFolder = folder
         self.url = url
         self.archive = archive
+        loadLayoutTarget(url, ordinary: archive == nil && !search)
         if isGathered != columnsGathered || isCloudFolder != columnsCloud { rebuildColumns() }
         arrange(folder)
         hideSettings()
@@ -2328,6 +2447,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             for (i, mode) in ViewMode.allCases.enumerated() where mode != .details {
                 m.add(mode.title, mode.icon, key: "\(i + 1)", checked: viewMode == mode) { [weak self] in self?.setViewMode(mode) }
             }
+            addLayoutScopes(to: m)
         }
         b.sub(String(localized: "Sort"), "arrow-up-down") { m in
             for col in ListColumn.allCases.filter(\.sortable) {
@@ -3404,7 +3524,7 @@ extension FileListController {
     /// Layout › Adaptive: a folder of mostly pictures and videos shows as tiles (unless it
     /// remembers a layout of its own).
     func adaptLayout(for url: URL) {
-        guard AppSettings.adaptiveLayout, archive == nil, let folder else { return }
+        guard scopedMode == nil, AppSettings.adaptiveLayout, archive == nil, let folder else { return }
         // A view picked by hand in this folder holds until Adaptive is turned on
         // again (#3689), so Back and Forward and the reload after a delete keep it.
         if url.isFileURL, let manual = AdaptiveManualViews.get(url) {
@@ -3435,7 +3555,8 @@ extension FileListController {
     /// Each folder keeps its own: the current layout is written for it.
     func rememberLayout() {
         guard !AppSettings.syncLayout, let url, archive == nil else { return }
-        FolderLayouts.set(url, .init(view: viewMode, sort: sortKey, ascending: ascending, group: groupBy))
+        let base = scopedMode == nil ? viewMode : FolderLayouts.get(url)?.view ?? AppSettings.defaultView
+        FolderLayouts.set(url, .init(view: base, sort: sortKey, ascending: ascending, group: groupBy))
     }
 }
 

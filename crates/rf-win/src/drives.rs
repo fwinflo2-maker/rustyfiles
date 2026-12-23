@@ -682,3 +682,45 @@ mod seek_tests {
         assert_eq!(super::seek_penalty(std::path::Path::new(r"\\server\share")), None);
     }
 }
+
+/// Resolve only the open folder's mount on a worker. A letter alone could belong to
+/// different media next time. Keep mapped paths within their own mapping.
+pub fn layout_volume(folder: &std::path::Path) -> Option<(String, String)> {
+    use std::path::{Component, Prefix};
+    use windows::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    if crate::ftp::is_remote(folder) || crate::network::server_root(folder).is_some()
+        || !std::fs::symlink_metadata(folder).ok()?.is_dir() {
+        return None;
+    }
+    let mut parts = folder.components();
+    let Component::Prefix(prefix) = parts.next()? else { return None };
+    if !folder.is_absolute() { return None }
+    let relative = || parts.as_path().to_str().map(str::to_owned);
+    let letter = match prefix.kind() {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            if server.is_empty() || share.is_empty() { return None }
+            return Some((format!(r"\\{}\{}", server.to_str()?, share.to_str()?), relative()?));
+        }
+        Prefix::Disk(b) | Prefix::VerbatimDisk(b) => b as char,
+        _ => return None,
+    };
+    if kind_of(letter) == DriveKind::Network {
+        let (_, share) = mapped_drives().into_iter().find(|(l, _)| *l == letter)?;
+        return Some((format!("{letter}:{share}"), relative()?));
+    }
+    let src = wide(folder);
+    let mut root = vec![0u16; 32768];
+    let mut name = [0u16; 64];
+    unsafe {
+        GetVolumePathNameW(PCWSTR(src.as_ptr()), &mut root).ok()?;
+        GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut name).ok()?;
+    }
+    let id = crate::recycle_settings::volume_id_from_name(&from_wide(&name))?;
+    let root = from_wide(&root);
+    let path = folder.to_str()?.trim_end_matches('\\');
+    let mount = root.trim_end_matches('\\');
+    if !path.get(..mount.len())?.eq_ignore_ascii_case(mount) { return None }
+    let rest = &path[mount.len()..];
+    if !rest.is_empty() && !rest.starts_with('\\') { return None }
+    Some((id, rest.to_owned()))
+}

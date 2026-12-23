@@ -186,7 +186,7 @@ extension SettingsContent {
                 control: .toggle(get: { AppSettings.wheelLayouts }, set: { AppSettings.wheelLayouts = $0 })),
             .card(
                 title: String(localized: "Same layout and sort in every folder"),
-                detail: String(localized: "Off: each folder remembers its own layout, sort and grouping."), icon: "folder-sync",
+                detail: String(localized: "Sharing pauses layout rules. When off, each folder remembers its own layout, sort and grouping."), icon: "folder-sync",
                 control: .toggle(get: { AppSettings.syncLayout }, set: { AppSettings.syncLayout = $0 })),
             .card(
                 title: String(localized: "Remember the sort order"),

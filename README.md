@@ -285,6 +285,17 @@ rustyfiles, and devices Windows lists under This PC (phones over USB or Phone Li
 Devices on the Home page. Cloud folders Windows knows (OneDrive, Proton Drive, Dropbox, MEGA and
 others) are in the sidebar.
 
+**Where a layout applies.** Pick a view in Layout, then use **Apply layout to** in the toolbar or
+the folder background menu. Choose this folder, its whole tree, the drive (volume on Mac), or all
+drives. The latest matching choice wins, even in customized folders. Later shortcuts change just
+the current folder. **Remove layout rule** lists matching broad rules, including those underneath a
+local choice. Removing one reveals the previous matching view. Sorting, grouping, sizes and columns
+stay separate. Sharing layout and sorting pauses these rules.
+
+Rules are kept in the app's preferences. Opening a folder checks its volume identity without
+listing descendants. Locations without an identifiable volume cannot set a scope. On Windows a
+mapped drive is keyed by its letter and share. A direct network path uses its server and share.
+
 **Files.** Undo and redo for renames, copies, moves, deleting to the Recycle Bin and folder
 flattening. Bulk rename. Duplicate, copy or move to the other pane, and paste copied text or a
 picture as a new file. Compare the two panes' folders (<kbd>Shift</kbd>+<kbd>F2</kbd>): what the other

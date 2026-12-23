@@ -723,7 +723,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             t.disk = l.showDiskUsage(root, scan: t.disk) { [weak t] scan in t?.disk = scan }
         } else if let folder = t.folder {
             if t.archive == nil, t.searchSpec == nil { l.prepareLayout(for: t.url) }
-            l.show(folder, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: t.archive)
+            l.show(folder, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: t.archive, search: t.searchSpec != nil)
         } else if let error = t.error {
             l.show(error: error.text, at: t.url, needsAccess: error.needsAccess)
         } else if t.loadID == 0 {
@@ -1300,7 +1300,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                     }
                     t.folder = f
                     t.searchDone = done
-                    self.listFor(t)?.show(f, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: nil)
+                    self.listFor(t)?.show(f, at: t.url, selecting: t.selection, scrollTo: t.scrollY, archive: nil, search: true)
                     self.listFor(t)?.showSearching(!done)
                 }
             }
@@ -1741,6 +1741,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func rename(_ sender: Any?) { list.beginRename() }
     @objc func moveToTrash(_ sender: Any?) { list.trashSelected() }
     @objc func toggleQuickLook(_ sender: Any?) { list.toggleQuickLook() }
+    @objc func chooseLayoutScope(_ sender: Any?) { list.showLayoutScopes(from: list.card) }
     @objc func showDetails(_ sender: Any?) { list.setViewMode(.details) }
     @objc func showTiles(_ sender: Any?) { list.setViewMode(.tiles) }
     @objc func showCards(_ sender: Any?) { list.setViewMode(.cards) }

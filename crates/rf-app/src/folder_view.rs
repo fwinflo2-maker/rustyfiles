@@ -2009,6 +2009,9 @@ pub struct FolderView {
     /// Folder sizes for the Size column: clicked ("Boyutu hesapla") or all visible ones
     /// (Settings → "Calculate folder sizes").
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
+    scope_target: Option<crate::layout_scopes::Target>,
+    scope_view: Option<u8>,
+    scope_pending: crate::layout_scopes::Pending,
     /// Settings → Layout → "Adaptive": decide details/grid once this folder's listing is in.
     adaptive_pending: bool,
     pending_layout_properties: Option<(Option<String>, Option<String>)>,
@@ -2217,7 +2220,14 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.folders_first, !s.folders_first && s.files_first)
         };
+        cx.observe_global::<crate::layouts::Scopes>(|this, cx| this.refresh_scope(cx)).detach();
+        let mut shared = cx.global::<crate::settings::Settings>().sync_layout;
         cx.observe_global::<crate::settings::Settings>(move |this, cx| {
+            let s = cx.global::<crate::settings::Settings>();
+            if shared != s.sync_layout {
+                shared = s.sync_layout;
+                this.refresh_scope(cx);
+            }
             let s = cx.global::<crate::settings::Settings>();
             let sizes = (s.default_row_size, s.default_grid_size);
             let before = std::mem::replace(&mut default_sizes, sizes);
@@ -2450,6 +2460,9 @@ impl FolderView {
             column_spec: None,
             column_reads: ColumnReads::default(),
             folder_sizes: Default::default(),
+            scope_target: None,
+            scope_view: None,
+            scope_pending: Default::default(),
             adaptive_pending: false,
             pending_layout_properties: None,
             layout_seeded: false,
@@ -5039,14 +5052,12 @@ impl FolderView {
 
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
         self.props_drop_group();
+        self.photo_group = false;
         self.group = g;
         // a grouping chosen in Photos is the user's own (issue 3848): None stays off on the way back in,
         // and a Month picked by hand is no longer the one Photos put on, so leaving Photos keeps it
         if self.photos() {
             self.photo_group_off = g == GroupBy::None;
-            if g != GroupBy::None {
-                self.photo_group = false;
-            }
         }
         self.collapsed.clear();
         if g == GroupBy::Tag {
@@ -5077,7 +5088,7 @@ impl FolderView {
             files_first: self.sort.files_first,
             row_size: self.row_size,
             grid_size: self.grid_size,
-            group: self.group.index(),
+            group: if self.photo_group && self.group == GroupBy::Month { 0 } else { self.group.index() },
             then: self.sort_then,
             // a property sort or group the folder was opened with is restored once the listing
             // is in: until then it is only pending, and saving the layout now (a size or view
@@ -5186,7 +5197,12 @@ impl FolderView {
         }
         match self.location().clone() {
             Location::Path(p) => {
-                let l = self.layout_now();
+                let mut l = self.layout_now();
+                // Sort and size changes must not promote an inherited style to a local choice.
+                if self.scope_view.is_some() {
+                    let settings = cx.global::<crate::settings::Settings>().clone();
+                    l.view = folder_layout_for(&p, &settings, cx).0.view;
+                }
                 crate::layouts::set(&p, l, cx);
             }
             // each shell folder (a phone's DCIM, Camera…) keeps its own sort and layout too (issue 1084)
@@ -5212,7 +5228,8 @@ impl FolderView {
     /// On entering a folder: its remembered layout, else the defaults from Settings (and the
     /// adaptive choice once the listing is in). With "sync layout" on the tab keeps its own.
     fn apply_folder_layout(&mut self, cx: &mut Context<Self>) {
-        let was_columns = self.view_mode == ViewMode::Columns;
+        let was_columns = self.view_mode == ViewMode::Columns && self.scope_view.is_none();
+        self.resolve_scope(cx);
         self.apply_folder_layout_inner(cx);
         // Columns is a way of walking the tree, not a look of one folder: it stays on from folder to folder (issue 51: going up to
         // a shallow folder switched back to the details layout, the folder's own remembered one, and the arrow keys stopped walking).
@@ -5306,8 +5323,9 @@ impl FolderView {
         self.row_size = l.row_size.min(ROW_SIZES.len() as u8 - 1);
         self.grid_size = l.grid_size.min(GRID_SIZES.len() as u8 - 1);
         self.group = GroupBy::from_index(l.group);
-        self.photo_group = false;
         self.photo_group_off = l.photo_group_off;
+        self.photo_group = self.photos() && !self.photo_group_off && self.group == GroupBy::None;
+        if self.photo_group { self.group = GroupBy::Month; }
         self.collapsed.clear();
         if self.group == GroupBy::Tag {
             self.refresh_tag_snap(cx);
@@ -6337,8 +6355,95 @@ impl FolderView {
         self.set_layout(m, GridStyle::Tiles, cx)
     }
 
-    /// View + grid look (Cards and List are grid styles).
+    fn resolve_scope(&mut self, cx: &mut Context<Self>) {
+        self.scope_target = None;
+        self.scope_view = None;
+        self.scope_pending = Default::default();
+        let pending = self.scope_pending.clone();
+        let Location::Path(path) = self.location().clone() else { return };
+        let work = cx.background_spawn(async move {
+            let (volume, relative) = rf_win::drives::layout_volume(&path)?;
+            crate::layout_scopes::Target::new(volume, &relative)
+        });
+        cx.spawn(async move |this, cx| {
+            let target = work.await;
+            if let Some(edit) = target.as_ref().and_then(|here| pending.finish(here)) {
+                let _ = cx.update(|cx| crate::layouts::edit_scopes(cx, edit));
+            }
+            let _ = this.update(cx, |v, cx| {
+                if v.scope_pending.current(&pending) {
+                    v.scope_target = target;
+                    v.refresh_scope(cx);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    pub(crate) fn scope_target(&self, cx: &App) -> Option<&crate::layout_scopes::Target> {
+        if !matches!(self.location(), Location::Path(_)) || !cx.has_global::<crate::layouts::Scopes>() {
+            return None;
+        }
+        self.scope_target.as_ref()
+    }
+
+    pub(crate) fn choose_scope(&mut self, scope: crate::layout_scopes::Scope, cx: &mut Context<Self>) {
+        let Some(target) = self.scope_target(cx).cloned() else { return };
+        let view = self.layout_now().view;
+        crate::layouts::edit_scopes(cx, crate::layout_scopes::Edit::set(&target, scope, view));
+    }
+
+    fn refresh_scope(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.scope_target(cx).cloned() else { return };
+        let shared = cx.global::<crate::settings::Settings>().sync_layout;
+        let rule = cx.global::<crate::layouts::Scopes>().rules.matching(&target).next().map(|r| r.view);
+        let next = if shared { None } else { rule };
+        if next.is_none() && self.scope_view.is_none() { return }
+        self.scope_view = next;
+        let mut adaptive = false;
+        let view = match next {
+            Some(view) => view,
+            None if shared => crate::layouts::get(Path::new(SHARED_LAYOUT), cx).map_or_else(|| self.layout_now().view, |l| l.view),
+            None => {
+                let Location::Path(path) = self.location() else { return };
+                let settings = cx.global::<crate::settings::Settings>().clone();
+                let (layout, pending) = folder_layout_for(path, &settings, cx);
+                adaptive = pending;
+                layout.view
+            }
+        };
+        self.adaptive_pending = adaptive;
+        let (mode, style) = match view {
+            1 => (ViewMode::Grid, GridStyle::Tiles),
+            2 => (ViewMode::Columns, GridStyle::Tiles),
+            3 => (ViewMode::Grid, GridStyle::Cards),
+            4 => (ViewMode::Grid, GridStyle::List),
+            5 => (ViewMode::Grid, GridStyle::Photos),
+            _ => (ViewMode::Details, GridStyle::Tiles),
+        };
+        self.display_layout(mode, style, cx);
+        if adaptive {
+            self.apply_adaptive();
+        }
+        cx.notify();
+    }
+
     pub fn set_layout(&mut self, m: ViewMode, style: GridStyle, cx: &mut Context<Self>) {
+        self.display_layout(m, style, cx);
+        if matches!(self.location(), Location::Path(_)) && !cx.global::<crate::settings::Settings>().sync_layout {
+            self.adaptive_pending = false;
+            // A resolved folder can receive a shortcut while saved rules are still loading.
+            if let Some(target) = &self.scope_target && crate::layouts::accepting_scopes(cx) {
+                let edit = crate::layout_scopes::Edit::set(target, crate::layout_scopes::Scope::Folder, self.layout_now().view);
+                crate::layouts::edit_scopes(cx, edit);
+                return;
+            }
+            self.scope_pending.choose(self.layout_now().view);
+        }
+        self.remember_layout(cx);
+    }
+
+    fn display_layout(&mut self, m: ViewMode, style: GridStyle, cx: &mut Context<Self>) {
         let style = if m == ViewMode::Grid { style } else { self.grid_style };
         if self.view_mode != m || self.grid_style != style {
             let was_photos = self.photos();
@@ -6360,7 +6465,6 @@ impl FolderView {
                 self.rebuild_visible();
             }
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-            self.remember_layout(cx);
             cx.notify();
         }
     }

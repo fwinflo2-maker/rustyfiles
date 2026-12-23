@@ -17,7 +17,32 @@ enum SelfTest {
         exit(failures == 0 ? 0 : 1)
     }
 
+    private static func layoutScopes() {
+        let parent = LayoutScope.Target(volume: "A", path: ["Media"])
+        let child = LayoutScope.Target(volume: "A", path: ["Media", "One"])
+        let other = LayoutScope.Target(volume: "B", path: ["Media"])
+        let neighbor = LayoutScope.Target(volume: "A", path: ["Media2"])
+        for mode in ViewMode.allCases {
+            for kind in LayoutScope.Kind.allCases {
+                let rule = LayoutScope(kind, at: parent, mode: mode)
+                let rules = rule.replacing(in: [rule])
+                check(rules == [rule] && rule.matches(parent) && rule.matches(child) == (kind != .folder)
+                      && rule.matches(other) == (kind == .all) && rule.matches(neighbor) == (kind == .volume || kind == .all),
+                      "layout scope " + mode.rawValue + " " + kind.rawValue)
+            }
+        }
+        let local = LayoutScope(.folder, at: child, mode: .details)
+        let tree = LayoutScope(.tree, at: parent, mode: .cards)
+        let all = LayoutScope(.all, at: other, mode: .tiles)
+        let rules = all.replacing(in: [all, tree, local])
+        check(rules.last { $0.matches(child) } == all && rules.dropLast().last { $0.matches(child) } == local,
+              "removing a later broad rule reveals the previous style")
+        let encoded = try? JSONEncoder().encode(rules)
+        check(encoded.flatMap { try? JSONDecoder().decode([LayoutScope].self, from: $0) } == rules, "layout rules round trip")
+    }
+
     static func run() {
+        layoutScopes()
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent("rf-selftest-\(UUID().uuidString)")
         let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")

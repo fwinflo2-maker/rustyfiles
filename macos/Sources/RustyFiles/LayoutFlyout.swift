@@ -49,6 +49,7 @@ final class LayoutFlyout: NSViewController {
             row.addArrangedSubview(t)
         }
         stack.addArrangedSubview(row)
+        stack.addArrangedSubview(NSButton(title: String(localized: "Apply layout to…"), target: self, action: #selector(scopes(_:))))
 
         stack.addArrangedSubview(heading(String(localized: "Tile size")))
         slider.numberOfTickMarks = TileMetrics.sizes.count
@@ -98,6 +99,11 @@ final class LayoutFlyout: NSViewController {
 
     private func pick(_ mode: ViewMode) {
         list?.setViewMode(mode)
+        refresh()
+    }
+
+    @objc private func scopes(_ button: NSButton) {
+        list?.showLayoutScopes(from: button)
         refresh()
     }
 
