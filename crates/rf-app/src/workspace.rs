@@ -2074,7 +2074,10 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         return true;
     }
     if let Some(pipe) = msg.strip_prefix(crate::picker::PICK_PREFIX) {
-        crate::picker::begin(pipe.to_string(), cx);
+        // Linux has no dialog-pipe implementation; its startup stub quits the app, so don't call it on an existing instance (#5411).
+        if crate::picker::supports_ipc() {
+            crate::picker::begin(pipe.to_string(), cx);
+        }
         return true;
     }
     match crate::look::ipc::ToApp::decode(&msg) {

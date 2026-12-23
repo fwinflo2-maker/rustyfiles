@@ -25,6 +25,8 @@ use crate::workspace::Workspace;
 /// Single-instance message: "pick this pipe's request".
 pub const PICK_PREFIX: &str = "\u{1}pick:";
 
+pub(crate) fn supports_ipc() -> bool { true }
+
 /// At most this many folders of rustyfiles' windows come into the dialog as tabs.
 const MORE_TABS: usize = 12;
 

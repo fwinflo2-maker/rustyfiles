@@ -311,6 +311,8 @@ pub mod picker {
 
     pub const PICK_PREFIX: &str = "\u{1}pick:";
 
+    pub(crate) fn supports_ipc() -> bool { false }
+
     pub struct PickSession {
         pub req: Request,
         pub name: Entity<InputState>,
@@ -336,6 +338,14 @@ pub mod picker {
     pub(crate) fn suggest_key(_s: &PickSession, _ev: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Workspace>) -> bool { false }
     pub(crate) fn footer(_ws: &mut Workspace, _s: &Rc<PickSession>, _p: &Palette, _window: &mut Window, _cx: &mut Context<Workspace>) -> AnyElement {
         div().into_any_element()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn forwarded_picker_requests_are_unsupported() {
+            assert!(!super::supports_ipc());
+        }
     }
 }
 
