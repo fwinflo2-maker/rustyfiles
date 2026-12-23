@@ -214,7 +214,8 @@ impl LeftIsland {
         } else if let Some(g) = &c.ghost {
             g.move_to(at);
         }
-        super::drop_hint::set(island_at_screen(Kind::Middle, Some(at), cx), cx);
+        // the middle island is where it can go: outlined from the first step, lit when the pointer is over it
+        super::drop_hint::show(super::drop_hint::hint(true, island_at_screen(Kind::Middle, Some(at), cx)), super::drop_hint::Hint::Off, cx);
         true
     }
 
@@ -222,7 +223,7 @@ impl LeftIsland {
     fn end_carry(&mut self, drop: bool, cx: &mut Context<Self>) {
         let Some(c) = self.carry.take() else { return };
         if c.moving {
-            super::drop_hint::set(false, cx);
+            super::drop_hint::clear(cx);
         }
         if drop {
             super::own_pins::unpin_left_to_middle(c.app, cx);
@@ -593,9 +594,14 @@ impl LeftIsland {
 
 impl Render for LeftIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
+        // language, as a dock reads the same both ways; `i18n::set`)
+        window.keep_left_to_right(true);
         // only the island whose Start panel is open shows what is typed in it (the others keep their word)
         let typed = (super::host::active(cx) == self.mon).then(|| super::panel::typed_text(cx)).flatten();
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
+        // (while this row stands on the Start panel's grown glass it takes the panel's tone, not its own; issue 4160)
+        let pal = if super::grow_host::island_fade(self.mon, Kind::Left, cx).is_some() { super::panel::palette(cx) } else { pal };
         let pressed = pal.pressed_fill().hsla();
         // (a button held down on the search field: a plate stronger than the hover's, so that the press can be seen)
         let plate = pal.press_plate().hsla();
@@ -866,8 +872,11 @@ impl Render for LeftIsland {
         // the New Year's snow on the island's glass (seasonal.rs; the box is exactly the glass), none while the merged bar has it
         let snow = (grown.is_none() && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(self.mon, cx))
             .then(|| crate::seasonal::snow_cap(None, rf_win::dock::layout::radius() * k, pal.mix < 0.5));
+        // where an icon in the hand can go (`drop_hint.rs`: nothing at rest). The box is exactly the glass.
+        let hint = super::drop_hint::overlay(super::drop_hint::left(cx), pal, None, px(rf_win::dock::layout::radius() * k), true);
         super::host::island_box(pal, fallback, k)
             .children(snow)
+            .children(hint)
             // a right click on the glass between and around the controls (or Shift+Right-click anywhere on the island): dock menu
             // (the controls are told from the glass by their boxes, `empty.rs::left_controls`, which mirror the row below: padding,
             // logo, gap, field; change one, change both)

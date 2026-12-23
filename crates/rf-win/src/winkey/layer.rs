@@ -30,6 +30,10 @@
 //!    moved on, and the next Enter must be a line break in what they write, not a paste.
 //!    A release of a taken key is swallowed because its press was, also after the panel closed or the layer stood down; injected
 //!    events and events told late pass.
+//! 10. Ctrl+Shift+Esc (`Shared::task_manager_on`, a setting; the interface only sets it while the HyperTask add-on is installed): the press
+//!    of Esc with Ctrl and Shift both down and no Alt or Windows key is swallowed and posted as `TaskManager`; its auto-repeats are
+//!    swallowed and not posted again; its release is swallowed because its press was (also after Ctrl or Shift came up, or the layer
+//!    stood down). Ctrl and Shift themselves pass (rule 3). Not while the layer stands down (rule 1); injected and late events pass.
 
 use std::sync::Arc;
 
@@ -40,6 +44,9 @@ use super::service::KeyProbe;
 use super::shared::{Shared, Tracked};
 use crate::switcher::chord::{Chord, Effect, Key};
 use crate::switcher::hook::{LLKHF_ALTDOWN, RawKey, VK_LMENU, VK_MENU, VK_RMENU, translate};
+
+/// The Esc key.
+const VK_ESCAPE: u32 = 0x1B;
 
 /// Which tracked keys reached the system, one flag each.
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,6 +83,8 @@ pub struct KeyLayer {
     combo_masked: bool,
     /// The clipboard panel's keys whose press was swallowed and whose release is still to come, indexed by `ClipKey::index`.
     clip_down: [bool; 9],
+    /// The Esc of Ctrl+Shift+Esc was swallowed and its release is still to come (rule 10).
+    task_manager_down: bool,
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
     probe: Option<Arc<dyn KeyProbe>>,
 }
@@ -96,6 +105,7 @@ impl KeyLayer {
             combo_down: [false; 23],
             combo_masked: false,
             clip_down: [false; 9],
+            task_manager_down: false,
             probe: None,
         }
     }
@@ -219,7 +229,7 @@ impl KeyLayer {
             if !self.win.any_down() {
                 self.combo_masked = false;
             }
-        } else if (win_key || self.shared.win_e_on()) && !stale {
+        } else if (win_key || self.shared.win_e_on()) && !stale && !self.shared.remote_in_front() {
             let shell_combos = win_key && self.shared.combos_on();
             // About to decide on a chord with a Windows key believed down: ask the keyboard once.
             // If neither Windows key is down, the belief is stale, so let the typing pass.
@@ -280,6 +290,11 @@ impl KeyLayer {
             return taken;
         }
 
+        // ---- Ctrl+Shift+Esc
+        if let Some(taken) = self.task_manager_step(k, stand_down, log_only) {
+            return taken;
+        }
+
         // ---- Alt+Tab
         let swallow = self.chord_step(k, stand_down, log_only);
         let swallow = swallow && !log_only;
@@ -328,8 +343,43 @@ impl KeyLayer {
         Some(!log_only)
     }
 
+    /// Ctrl+Shift+Esc (rule 10). `Some(swallow)` when the event is the Esc of that chord (or the follow-up of one taken) and was decided
+    /// here, `None` otherwise.
+    fn task_manager_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> Option<bool> {
+        if k.vk != VK_ESCAPE {
+            return None;
+        }
+        if !k.down {
+            // a release follows its press, whatever state the layer is in
+            if self.task_manager_down && !k.injected() {
+                self.task_manager_down = false;
+                return Some(!log_only);
+            }
+            return None;
+        }
+        if k.injected() || k.late {
+            return None;
+        }
+        if self.task_manager_down {
+            // an auto-repeat of the press we took: swallowed quietly, not posted again
+            return Some(!log_only);
+        }
+        let alt = k.flags & LLKHF_ALTDOWN != 0;
+        if stand_down || !self.shared.task_manager_on() || !k.mods.ctrl() || !k.mods.shift() || alt || self.win.any_down() {
+            return None;
+        }
+        self.task_manager_down = true;
+        self.shared.post(Posted::TaskManager);
+        Some(!log_only)
+    }
+
     fn chord_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> bool {
-        let input = translate(k.vk, k.scan, k.flags, k.down, k.mods);
+        let mut input = translate(k.vk, k.scan, k.flags, k.down, k.mods);
+        // Alt+` left to the program in front (a setting, issue 4712): its press opens nothing and is not swallowed. Only the press of a
+        // closed chord: a release still follows its press (rule 2), and an open switcher still steps with the key.
+        if k.down && input.key == Key::Grave && !self.chord.is_open() && self.shared.grave_left() {
+            input.key = Key::Other;
+        }
         if !k.down {
             // A release always goes through the chord, whatever the layer's state: it is swallowed exactly when its press was.
             let r = self.chord.feed(input);
@@ -343,6 +393,19 @@ impl KeyLayer {
                 self.post_effect(e);
             }
             return r.swallow;
+        }
+        // If Alt is down (LLKHF_ALTDOWN) on a Tab press while no chord is open and the hook never saw Alt go down,
+        // Alt+Tab started in a window our hook could not see (such as an elevated app under UIPI), so Windows' own
+        // switcher is already open. Give the rest of this hold to Windows until Alt is released (issue 4128).
+        if !self.chord.is_open()
+            && !self.held.lalt
+            && !self.held.ralt
+            && input.key == Key::Tab
+            && k.flags & LLKHF_ALTDOWN != 0
+            && !input.injected
+        {
+            self.given_up = true;
+            return false;
         }
         if self.shared.alt_on() && !stand_down && !self.given_up {
             let r = self.chord.feed(input);
@@ -776,6 +839,7 @@ mod tests {
     fn the_layer_comes_back_when_the_heartbeat_does() {
         let mut r = rig();
         r.clock.set(10_000 + STALE_AFTER_MS + 1);
+        r.alt_down();
         assert!(!r.tab_down());
         r.tab_up();
         r.shared.beat(false);
@@ -804,6 +868,28 @@ mod tests {
         assert_eq!(r.posted(), vec![Posted::StartTap]);
         r.alt_down();
         assert!(r.tab_down(), "the switcher is back when the program leaves");
+    }
+
+    #[test]
+    fn a_remote_desktop_client_in_front_keeps_alt_tab_and_the_windows_key_for_the_remote_pc() {
+        // issue 4182: Chrome Remote Desktop / mstsc in front, the keys belong to the remote session
+        let mut r = rig();
+        r.shared.set_remote(true);
+        r.alt_down();
+        assert!(!r.tab_down(), "Alt+Tab passes to the remote client");
+        r.tab_up();
+        r.alt_up();
+        r.win_down(VK_LWIN);
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![], "neither our switcher nor our Start was asked for");
+        assert_eq!(r.mask.sent(), 0, "the Windows key was not masked, the client gets a plain tap");
+        // the client leaves the front: both are ours again
+        r.shared.set_remote(false);
+        r.win_down(VK_LWIN);
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![Posted::StartTap]);
+        r.alt_down();
+        assert!(r.tab_down());
     }
 
     #[test]
@@ -862,6 +948,24 @@ mod tests {
         // after Alt is let go the next Alt+Tab is ours again
         r.alt_down();
         assert!(r.tab_down());
+    }
+
+    #[test]
+    fn alt_tab_started_behind_uipi_gives_the_hold_to_windows_until_alt_is_released() {
+        let mut r = rig();
+        // Alt down and the first Tab were hidden by UIPI (elevated foreground window); Windows' own Alt+Tab opened
+        // and took focus, so the hook sees the second Tab with LLKHF_ALTDOWN while neither Alt key is tracked as held.
+        assert!(!r.tab_down(), "second Tab passes to Windows' switcher");
+        assert!(!r.tab_up());
+        assert!(!r.tab_down(), "further Tabs in the same hold also pass");
+        assert!(!r.tab_up());
+        assert_eq!(r.posted(), vec![], "our switcher is never opened");
+        assert_eq!(r.mask.sent(), 0);
+        // once Alt is released, the next ordinary Alt+Tab is ours again
+        assert!(!r.alt_up());
+        r.alt_down();
+        assert!(r.tab_down());
+        assert!(matches!(r.posted().as_slice(), [Posted::Chord { effect: Effect::Open { .. }, .. }]));
     }
 
     #[test]
@@ -1816,6 +1920,177 @@ mod tests {
 
     fn open_panel(r: &Rig) {
         r.shared.set_clip_open(true, r.clock.now_ms() + 100_000);
+    }
+
+    // ---------------------------------------------------------------- Alt+` left to the program in front (issue 4712)
+
+    #[test]
+    fn alt_grave_passes_and_opens_nothing_while_it_is_left_to_the_program_in_front() {
+        let mut r = rig();
+        r.shared.set_grave_left(true);
+        r.alt_down();
+        assert!(!r.key(GRAVE, SCAN_GRAVE, true, true), "the press reaches the program in front");
+        assert!(!r.key(GRAVE, SCAN_GRAVE, false, true), "and so does its release");
+        r.alt_up();
+        assert_eq!(r.posted(), vec![], "no switcher opened");
+        assert_eq!(r.mask.sent(), 0, "nothing was swallowed, so Alt needs no mask");
+    }
+
+    #[test]
+    fn alt_grave_opens_the_switcher_for_the_front_app_while_the_setting_is_off() {
+        let mut r = rig();
+        r.alt_down();
+        assert!(r.key(GRAVE, SCAN_GRAVE, true, true));
+        assert!(r.key(GRAVE, SCAN_GRAVE, false, true), "its release follows its press");
+        assert!(matches!(r.posted().as_slice(), [Posted::Chord { effect: Effect::Open { scope: Scope::ThisApp, .. }, .. }]));
+    }
+
+    #[test]
+    fn the_key_above_tab_still_steps_a_switcher_alt_tab_opened_while_alt_grave_is_left() {
+        let mut r = rig();
+        r.shared.set_grave_left(true);
+        r.alt_down();
+        assert!(r.tab_down());
+        r.tab_up();
+        assert!(r.key(GRAVE, SCAN_GRAVE, true, true), "inside the open switcher the key still steps");
+        assert!(r.key(GRAVE, SCAN_GRAVE, false, true));
+        let effects: Vec<Effect> = r.posted().into_iter().filter_map(|p| match p { Posted::Chord { effect, .. } => Some(effect), _ => None }).collect();
+        assert!(matches!(effects.as_slice(), [Effect::Open { scope: Scope::AllWindows, .. }, Effect::Step { backwards: false }]), "{effects:?}");
+    }
+
+    // ---------------------------------------------------------------- Ctrl+Shift+Esc
+
+    fn task_manager_rig() -> Rig {
+        let r = rig();
+        r.shared.set_task_manager(true);
+        r
+    }
+
+    fn ctrl_shift_down(r: &mut Rig) {
+        assert!(!r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true), "Ctrl is never swallowed");
+        assert!(!r.feed.push_raw(VK_LSHIFT, 0x2A, 0, true), "Shift is never swallowed");
+    }
+
+    fn ctrl_shift_up(r: &mut Rig) {
+        assert!(!r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false));
+        assert!(!r.feed.push_raw(VK_LSHIFT, 0x2A, 0, false));
+    }
+
+    #[test]
+    fn ctrl_shift_esc_is_swallowed_and_posted_once_with_its_release() {
+        let mut r = task_manager_rig();
+        ctrl_shift_down(&mut r);
+        assert!(r.feed.push_raw(ESC, 0x01, 0, true), "the press is swallowed");
+        assert!(r.feed.push_raw(ESC, 0x01, 0, true), "so is an auto-repeat");
+        assert!(r.feed.push_raw(ESC, 0x01, 0, false), "and the release");
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted(), vec![Posted::TaskManager], "posted once, not for the repeat");
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false), "a release with no press of ours passes");
+    }
+
+    #[test]
+    fn ctrl_shift_esc_passes_while_the_setting_is_off() {
+        let mut r = rig();
+        ctrl_shift_down(&mut r);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false));
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted(), vec![]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_needs_exactly_ctrl_and_shift() {
+        let mut r = task_manager_rig();
+        // Esc alone, Ctrl+Esc and Shift+Esc are Windows' (Ctrl+Esc is the Start menu)
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        r.feed.push_raw(ESC, 0x01, 0, false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        r.feed.push_raw(ESC, 0x01, 0, false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false);
+        r.feed.push_raw(VK_LSHIFT, 0x2A, 0, true);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        r.feed.push_raw(ESC, 0x01, 0, false);
+        // with Alt too (Ctrl+Shift+Alt+Esc)
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        assert!(!r.feed.push_raw(ESC, 0x01, ALT_DOWN, true));
+        r.feed.push_raw(ESC, 0x01, ALT_DOWN, false);
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false);
+        r.feed.push_raw(VK_LSHIFT, 0x2A, 0, false);
+        // with the Windows key too
+        ctrl_shift_down(&mut r);
+        r.win_down(VK_LWIN);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        r.feed.push_raw(ESC, 0x01, 0, false);
+        r.win_up(VK_LWIN);
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted().iter().filter(|p| **p == Posted::TaskManager).count(), 0);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_works_with_the_right_hand_keys_too() {
+        let mut r = task_manager_rig();
+        r.feed.push_raw(0xA3, 0x1D, 0, true);
+        r.feed.push_raw(0xA1, 0x36, 0, true);
+        assert!(r.feed.push_raw(ESC, 0x01, 0, true));
+        assert!(r.feed.push_raw(ESC, 0x01, 0, false));
+        r.feed.push_raw(0xA1, 0x36, 0, false);
+        r.feed.push_raw(0xA3, 0x1D, 0, false);
+        assert_eq!(r.posted(), vec![Posted::TaskManager]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_release_follows_its_press_after_ctrl_came_up_or_the_layer_stood_down() {
+        let mut r = task_manager_rig();
+        ctrl_shift_down(&mut r);
+        assert!(r.feed.push_raw(ESC, 0x01, 0, true));
+        ctrl_shift_up(&mut r);
+        r.clock.set(r.clock.now_ms() + STALE_AFTER_MS + 1);
+        assert!(r.feed.push_raw(ESC, 0x01, 0, false), "the release of a taken press is swallowed though the layer stood down");
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false), "and only once");
+    }
+
+    #[test]
+    fn ctrl_shift_esc_fails_open_on_a_stale_heartbeat() {
+        let mut r = task_manager_rig();
+        r.clock.set(r.clock.now_ms() + STALE_AFTER_MS + 1);
+        ctrl_shift_down(&mut r);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true), "no beat for a second: Windows gets the key");
+        r.feed.push_raw(ESC, 0x01, 0, false);
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted(), vec![]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_passes_while_the_switcher_stands_down_for_a_full_screen_program() {
+        let mut r = task_manager_rig();
+        r.shared.beat(true);
+        ctrl_shift_down(&mut r);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        r.feed.push_raw(ESC, 0x01, 0, false);
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted(), vec![]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_sent_by_a_program_passes() {
+        let mut r = task_manager_rig();
+        ctrl_shift_down(&mut r);
+        assert!(!r.feed.push_raw(ESC, 0x01, LLKHF_INJECTED, true));
+        assert!(!r.feed.push_raw(ESC, 0x01, LLKHF_INJECTED, false));
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted(), vec![]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_in_log_only_mode_posts_but_swallows_nothing() {
+        let mut r = rig_with(true, true, true);
+        r.shared.set_task_manager(true);
+        ctrl_shift_down(&mut r);
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, true));
+        assert!(!r.feed.push_raw(ESC, 0x01, 0, false));
+        ctrl_shift_up(&mut r);
+        assert_eq!(r.posted(), vec![Posted::TaskManager]);
     }
 
     #[test]
