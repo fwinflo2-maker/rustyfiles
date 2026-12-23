@@ -159,16 +159,20 @@ enum MacMaintenance {
         try fm.trashItem(at: app, resultingItemURL: nil)
     }
 
-    private nonisolated static func cleanProfile(purge: Bool) throws {
-        let fm = FileManager.default
-        let library = try fm.url(for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+    nonisolated static func profilePaths(purge: Bool) -> [String] {
         var paths = ["Logs/rustyfiles/rustyfiles.log", "Caches/com.rustyfiles.mac", "Application Support/rustyfiles/folder_sizes.json"]
         if purge {
             paths += ["HTTPStorages/com.rustyfiles.mac", "Saved Application State/com.rustyfiles.mac.savedState"]
             paths += ["app-icon", "bookmarks.json", "folder_history.json", "addons", "themes", "hyperdownload", "nearby"]
                 .map { "Application Support/rustyfiles/" + $0 }
         }
-        for path in paths {
+        return paths
+    }
+
+    private nonisolated static func cleanProfile(purge: Bool) throws {
+        let fm = FileManager.default
+        let library = try fm.url(for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        for path in profilePaths(purge: purge) {
             let url = library.appendingPathComponent(path)
             guard fm.fileExists(atPath: url.path) else { continue }
             // Never traverse a redirected profile directory. Only known app files go to Trash.
