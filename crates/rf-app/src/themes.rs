@@ -3,7 +3,8 @@
 //!
 //! A theme is a folder in `<settings folder>\themes\` (Settings > Appearance > Theme folder picks one):
 //! * `theme.toml`: optional font family and text size at the top level, and colours over the built-in palette, in a `[dark]` and a `[light]` table (one is enough), each key a colour of the
-//!   palette (`accent`, `text`, `window_bg` ...: [`COLOR_KEYS`]) and each value `#RRGGBB` or `#RRGGBBAA`;
+//!   palette (`accent`, `text`, `window_bg` ...: [`COLOR_KEYS`]) and each value `#RRGGBB` or `#RRGGBBAA`. The optional
+//!   `[dark.heatmap]` and `[light.heatmap]` tables give colours by file age.
 //! * `fonts/`: optional TrueType or OpenType faces of the selected family.
 //! * `icons\`: pictures (`.png`, `.svg` or `.ico`) for folders (`folder`), for file types by extension (`pdf`, `zip` ...) and for
 //!   every other file (`file`). A program's own icon (an .exe's, a shortcut's) stays unless the theme has a picture for exactly
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use gpui_kit::Hsla;
+use gpui_kit::{Hsla, Rgba};
 
 use crate::theme::Palette;
 
@@ -37,12 +38,81 @@ pub struct Theme {
     pub name: String,
     dark: Vec<(String, Hsla)>,
     light: Vec<(String, Hsla)>,
+    dark_heatmap: Option<Heatmap>,
+    light_heatmap: Option<Heatmap>,
     font: Option<String>,
     text_percent: Option<u16>,
     font_started: std::sync::OnceLock<()>,
     resolved_font: std::sync::OnceLock<Option<String>>,
     /// "folder", "file" or an extension (lower case) -> its picture.
     icons: HashMap<String, PathBuf>,
+}
+
+/// Issue 352: a theme may choose both the ages and their colours. Keep the stops in
+/// log(1 + minutes), the built-in scale, so only the file's age needs converting at draw time.
+#[derive(Clone, Debug)]
+pub(crate) struct Heatmap(Arc<[(f64, Rgba)]>);
+
+impl Heatmap {
+    fn parse(value: &toml::Value, mode: &str) -> Option<Self> {
+        let Some(table) = value.as_table() else {
+            log::warn!("theme: {mode}.heatmap should be a table of ages and colours");
+            return None;
+        };
+        let mut stops = Vec::new();
+        for (age, value) in table {
+            let Some(minutes) = age_minutes(age) else {
+                log::warn!("theme: {mode}.heatmap.{age} is not an age like 30m, 1h or 7d");
+                continue;
+            };
+            let Some(color) = value.as_str().and_then(parse_rgba) else {
+                log::warn!("theme: {mode}.heatmap.{age} is no #RRGGBB or #RRGGBBAA colour");
+                continue;
+            };
+            stops.push((f64::from(minutes).ln_1p(), color));
+        }
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Equivalent ages (e.g. 24h and 1d) must not create a zero-length interval.
+        stops.dedup_by_key(|stop| stop.0);
+        if stops.len() < 2 {
+            log::warn!("theme: {mode}.heatmap needs at least two distinct ages, using the built-in colours");
+            return None;
+        }
+        Some(Self(stops.into()))
+    }
+
+    /// Interpolate the supplied channels directly, so a grey stop never introduces a hue.
+    pub(crate) fn color(&self, minutes: f32) -> Rgba {
+        let x = f64::from(minutes.max(0.)).ln_1p();
+        let i = self.0.partition_point(|&(age, _)| age < x);
+        if i == self.0.len() {
+            return self.0[i - 1].1;
+        }
+        if i == 0 || self.0[i].0 == x {
+            return self.0[i].1;
+        }
+        let ((start, a), (end, b)) = (self.0[i - 1], self.0[i]);
+        let t = ((x - start) / (end - start)) as f32;
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Rgba { r: mix(a.r, b.r), g: mix(a.g, b.g), b: mix(a.b, b.b), a: mix(a.a, b.a) }
+    }
+}
+
+fn age_minutes(age: &str) -> Option<u32> {
+    let unit = age.chars().next_back()?;
+    let scale = match unit {
+        'm' => 1,
+        'h' => 60,
+        'd' => 1440,
+        'w' => 7 * 1440,
+        'y' => 365 * 1440,
+        _ => return None,
+    };
+    let number = age.strip_suffix(unit)?;
+    if !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u32>().ok()?.checked_mul(scale)
 }
 
 static CURRENT: RwLock<Option<Arc<Theme>>> = RwLock::new(None);
@@ -100,6 +170,11 @@ pub fn text_percent() -> Option<u16> {
     current()?.text_percent
 }
 
+/// Take one snapshot for a batch of rows or tiles, without locking for each file.
+pub(crate) fn heatmap(dark: bool) -> Option<Heatmap> {
+    current()?.heatmap(dark)
+}
+
 /// Reads a theme folder. Colours that cannot be read are left out and logged.
 pub fn load(folder: &Path, name: &str) -> Theme {
     let mut t = Theme { name: name.to_string(), ..Default::default() };
@@ -129,7 +204,8 @@ pub fn load(folder: &Path, name: &str) -> Theme {
         }
     }
     // what was found, in the log, so that a theme that "does nothing" says why (issue 997: "Nothing is written to rustyfiles.log")
-    log::info!(target: "rustyfiles::start", "theme {name}: {} dark and {} light colours, {} icons", t.dark.len(), t.light.len(), t.icons.len());
+    log::info!(target: "rustyfiles::start", "theme {name}: {} dark and {} light colours, {} icons, heatmap dark={} light={}",
+        t.dark.len(), t.light.len(), t.icons.len(), t.dark_heatmap.is_some(), t.light_heatmap.is_some());
     t
 }
 
@@ -150,6 +226,10 @@ fn rank(ext: &str) -> usize {
 }
 
 impl Theme {
+    pub(crate) fn heatmap(&self, dark: bool) -> Option<Heatmap> {
+        if dark { self.dark_heatmap.clone() } else { self.light_heatmap.clone() }
+    }
+
     #[cfg(test)]
     pub fn has_both_palettes(&self) -> bool {
         !self.dark.is_empty() && !self.light.is_empty()
@@ -157,16 +237,21 @@ impl Theme {
 
     pub fn has_overrides(&self) -> bool {
         !self.dark.is_empty() || !self.light.is_empty() || self.font.is_some() || self.text_percent.is_some()
+            || self.dark_heatmap.is_some() || self.light_heatmap.is_some()
     }
 }
 
 /// Invalid overrides are independent: keep the rest of the theme.
 pub fn parse(text: &str) -> Result<Theme, String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let heatmap = |key: &str| Heatmap::parse(table.get(key)?.get("heatmap")?, key);
     let part = |key: &str| -> Vec<(String, Hsla)> {
         let Some(toml::Value::Table(t)) = table.get(key) else { return Vec::new() };
         t.iter()
             .filter(|(k, _)| {
+                if k.as_str() == "heatmap" {
+                    return false;
+                }
                 let known = COLOR_KEYS.contains(&k.as_str());
                 if !known {
                     log::warn!("theme: {key}.{k} is no colour key of the palette (docs/themes.md lists them)");
@@ -196,16 +281,27 @@ pub fn parse(text: &str) -> Result<Theme, String> {
         }
         size.map(|n| n as u16)
     });
-    Ok(Theme { dark: part("dark"), light: part("light"), font, text_percent, ..Default::default() })
+    Ok(Theme {
+        dark: part("dark"), light: part("light"), font, text_percent,
+        dark_heatmap: heatmap("dark"), light_heatmap: heatmap("light"),
+        ..Default::default()
+    })
 }
 
 /// `#RRGGBB` or `#RRGGBBAA`. Pure.
 pub fn parse_hex(s: &str) -> Option<Hsla> {
+    parse_rgba(s).map(Into::into)
+}
+
+fn parse_rgba(s: &str) -> Option<Rgba> {
     let h = s.trim().strip_prefix('#')?;
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let v = u32::from_str_radix(h, 16).ok()?;
     match h.len() {
-        6 => Some(gpui_kit::rgb(v).into()),
-        8 => Some(gpui_kit::rgba(v).into()),
+        6 => Some(gpui_kit::rgb(v)),
+        8 => Some(gpui_kit::rgba(v)),
         _ => None,
     }
 }
@@ -341,6 +437,69 @@ accent = \"#4CC3FF\"
         assert_eq!(light.len(), 1);
         assert!((dark[1].1.a - 0.8).abs() < 0.01, "#RRGGBBAA keeps its alpha");
         assert!(parse("[dark\n").is_err());
+    }
+
+    #[test]
+    fn heatmap_stops_are_ordered_by_age_and_interpolate_in_log_time() {
+        let theme = parse(r##"
+            font = "Inal Sans"
+            text_percent = 112
+            [dark]
+            accent = "#ABCDEF"
+            [dark.heatmap]
+            1y = "#112233"
+            15m = "#FFFFFF"
+            0m = "#00000000"
+            2h = "#FF0000"
+            [light.heatmap]
+            2d = "#00FF00"
+            1w = "#0000FF"
+        "##).unwrap();
+        assert_eq!(theme.dark.len(), 1);
+        assert_eq!(theme.font.as_deref(), Some("Inal Sans"));
+        assert_eq!(theme.text_percent, Some(112));
+        assert!(!theme.has_both_palettes(), "a heatmap does not supply a missing palette");
+        let dark = theme.heatmap(true).unwrap();
+        assert_eq!(dark.color(0.), gpui_kit::rgba(0));
+        // log(1 + 3) is halfway between log(1 + 0) and log(1 + 15).
+        assert_eq!(dark.color(3.), Rgba { r: 0.5, g: 0.5, b: 0.5, a: 0.5 });
+        assert_eq!(dark.color(120.), gpui_kit::rgb(0xff0000));
+        assert_eq!(dark.color(365. * 1440.), gpui_kit::rgb(0x112233));
+        let light = theme.heatmap(false).unwrap();
+        assert_eq!(light.color(0.), gpui_kit::rgb(0x00ff00));
+        assert_eq!(light.color(2. * 1440.), gpui_kit::rgb(0x00ff00));
+        assert_eq!(light.color(7. * 1440.), gpui_kit::rgb(0x0000ff));
+        assert_eq!(light.color(30. * 1440.), gpui_kit::rgb(0x0000ff));
+    }
+
+    #[test]
+    fn a_heatmap_alone_is_an_override_only_in_its_own_mode() {
+        let theme = parse("[light.heatmap]\n0m = '#ABCDEF'\n1h = 'bad'\n2h = '#12345600'").unwrap();
+        assert!(theme.has_overrides());
+        assert!(theme.heatmap(true).is_none());
+        let light = theme.heatmap(false).unwrap();
+        assert_eq!(light.color(0.), gpui_kit::rgb(0xabcdef));
+        assert_eq!(light.color(120.), gpui_kit::rgba(0x12345600));
+    }
+
+    #[test]
+    fn invalid_heatmap_stops_do_not_break_the_palette_or_replace_the_default() {
+        let theme = parse(r##"
+            [dark]
+            accent = "#ABCDEF"
+            [dark.heatmap]
+            1d = "#FF0000"
+            24h = "#0000FF"
+            2y = "blue"
+            4294967295w = "#111111"
+            yesterday = "#FFFFFF"
+            3h = 3
+            "+5m" = "#123456"
+            6h = "#+12345"
+        "##).unwrap();
+        assert_eq!(theme.dark.len(), 1);
+        assert!(theme.heatmap(true).is_none(), "only one distinct age remains");
+        assert!(!parse("[dark]\nheatmap = 42\n[light.heatmap]\n").unwrap().has_overrides());
     }
 
     #[test]
