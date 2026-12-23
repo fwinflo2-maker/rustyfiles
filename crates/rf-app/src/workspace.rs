@@ -7288,6 +7288,8 @@ impl Workspace {
         let has_settings_button = cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "settings");
         let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button);
         let tab = self.active_tab().read(cx);
+        let finder = crate::settings::mac_finder_theme();
+        let title = finder.then(|| tab.title(cx));
         let can_back = tab.can_back(cx);
         let can_fwd = tab.can_forward(cx);
         let loc = tab.location().clone();
@@ -7307,6 +7309,8 @@ impl Workspace {
             crate::rtl::selection(&self.search, rems(0.875), crate::text_menu::input(&self.search).appearance(false).cleanable(true)).into_any_element()
         } else if self.editing_address {
             crate::rtl::selection(&self.address, rems(0.875), crate::text_menu::input(&self.address).appearance(false)).into_any_element()
+        } else if finder {
+            div().text_color(p.text_secondary).child(t!("Ara")).into_any_element()
         } else {
             self.render_breadcrumb(&loc, p, window, cx).into_any_element()
         };
@@ -7440,7 +7444,7 @@ impl Workspace {
                     cx.notify();
                 }))
             })
-            .when(!chrome.compact, |d| {
+            .when(!finder && !chrome.compact, |d| {
                 d.child(mode_btn("omni-cmd", L::SquareChevronRight, self.palette.is_some(), "Komut paleti  (Ctrl+Shift+P)", cx, |this, window, cx| {
                     this.toggle_command_palette(window, cx)
                 }))
@@ -7448,9 +7452,9 @@ impl Workspace {
             .when(!chrome.compact || !searching, |d| {
                 d.child(mode_btn("omni-search", L::Search, searching, "Ara  (Ctrl+F)", cx, |this, window, cx| this.enter_search(window, cx)))
             })
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if !this.editing_address && !this.search_mode {
-                    this.begin_address_edit(window, cx);
+                    if finder { this.enter_search(window, cx); } else { this.begin_address_edit(window, cx); }
                 }
             }));
 
@@ -7475,8 +7479,19 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| this.show_history_menu(false, window, cx)))
                     .child(self.nav_button("fwd", L::ArrowRight, nav_px, can_fwd, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.forward(cx)))),
             )
-            .child(self.nav_button("up", L::ArrowUp, nav_px, can_up, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.up(cx))))
-            .child(self.nav_button("refresh", L::RotateCw, nav_px, true, p, cx, |this, _, cx| this.with_tab(cx, |v, cx| v.refresh(cx))))
+            .when_some(title, |d, title| {
+                d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).child(title))
+                    .when(loc.path().is_some(), |d| d
+                        .child(self.nav_button("v-grid", L::LayoutGrid, nav_px, true, p, cx, |this, _, cx| this.with_tab(cx, |v, cx| v.set_view_mode(ViewMode::Grid, cx))))
+                        .child(self.nav_button("finder-list", L::List, nav_px, true, p, cx, |this, _, cx| this.with_tab(cx, |v, cx| v.set_layout(ViewMode::Grid, crate::folder_view::GridStyle::List, cx)))))
+                    .child(self.nav_button("finder-new", L::FolderPlus, nav_px, loc.path().is_some(), p, cx, |_, w, cx| w.dispatch_action(Box::new(NewFolder), cx)))
+                    .child(self.nav_button("finder-more", L::Ellipsis, nav_px, loc.path().is_some(), p, cx, |this, w, cx| {
+                        let pos = w.mouse_position();
+                        this.with_tab(cx, |v, cx| v.show_bar_menu(crate::ctx_menu::BarMenu::More, pos, w, cx));
+                    }))
+            })
+            .when(!finder, |d| d.child(self.nav_button("up", L::ArrowUp, nav_px, can_up, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.up(cx))))
+            .child(self.nav_button("refresh", L::RotateCw, nav_px, true, p, cx, |this, _, cx| this.with_tab(cx, |v, cx| v.refresh(cx)))))
             .child(omnibar)
             .child(crate::status_center::render_button(&self.ops, p, cx))
             // Settings as a button of its own (in place of the sidebar's row, when asked for): beside the Status Center, in the row
@@ -8642,6 +8657,7 @@ impl Workspace {
         } else {
             None
         };
+        let finder_tag = crate::settings::mac_finder_theme() && matches!(target, Location::Tag(_));
         let tag_dot = target3.path().filter(|p| p.parent().is_some()).and_then(|p| crate::tags::first_color(p, cx));
         // the row's place among the places for the keyboard (Settings → "tab_focus_cycle"), and its ring when the keyboard is on it
         let kb_ix = {
@@ -8687,6 +8703,7 @@ impl Workspace {
                     .relative()
                     .flex_shrink_0()
                     .child(match themed {
+                        _ if finder_tag => div().size(px(11.)).rounded_full().bg(icon_color).into_any_element(),
                         // an animated pack icon plays only with an element id (scoped to this row's id)
                         Some(picture) if picture.frame_count() > 1 => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().into_any_element(),
@@ -8917,7 +8934,18 @@ impl Workspace {
         }
         let cur = self.active_tab().read(cx).location().clone();
         let places = self.places.read(cx);
-        let pinned = places.pinned.clone();
+        let finder = crate::settings::mac_finder_theme();
+        let mut favorites = Vec::new();
+        if finder {
+            use rf_win::KnownFolder::*;
+            for (kind, label) in [(Downloads, t!("İndirilenler")), (Documents, t!("Belgeler")), (Pictures, t!("Resimler")), (Music, t!("Müzik")), (Videos, t!("Videolar"))] {
+                if let Some((_, f)) = places.user_folders.iter().find(|(k, _)| *k == kind) {
+                    favorites.push((label, f.clone()));
+                }
+            }
+        }
+        // Without an explicit pin list Places returns the known folders themselves.
+        let pinned = if finder && cx.global::<crate::settings::Settings>().pinned.is_none() { Vec::new() } else { places.pinned.clone() };
         // (a drive hidden from the sidebar only stays on Home: `hidden_places`, a discussion of 2026-11-30)
         let side_hidden = &cx.global::<crate::settings::Settings>().hidden_places;
         let drives: Vec<_> = places
@@ -9030,7 +9058,7 @@ impl Workspace {
                     cx.notify();
                 }
             }));
-        head = head.child(self.sidebar_item(
+        head = head.when(!finder, |d| d.child(self.sidebar_item(
             "sb-home".into(),
             L::House,
             p.accent,
@@ -9042,7 +9070,7 @@ impl Workspace {
             p,
             cx,
             &["user-home", "folder-home"],
-        ));
+        )));
         if !rail && explorer_look {
             head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
         }
@@ -9051,7 +9079,8 @@ impl Workspace {
         // files are dragged. (That row first stood under the pins and pushed everything below it down, issue 301; then the header said
         // it itself.)
         let pins_folded = folded("pinned");
-        let pin_header = self.sidebar_fold(header(t!("Sabitlenenler")), t!("Sabitlenenler"), "pinned", pins_folded, rail, p, cx);
+        let pins_title = if finder { t!("Favoriler") } else { t!("Sabitlenenler") };
+        let pin_header = self.sidebar_fold(header(pins_title), pins_title, "pinned", pins_folded, rail, p, cx);
         // (folded, there are no pins on screen: a folder dropped on the heading lights it up and is pinned at the end, as with none
         // pinned, and an open pinned folder is the tree's to show)
         let pinned = if pins_folded { Vec::new() } else { pinned };
@@ -9081,17 +9110,26 @@ impl Workspace {
                     None => this.pin_dropped(paths, cx),
                 })),
         );
+        if finder && !pins_folded {
+            head = head.child(self.sidebar_item("sb-home".into(), L::Clock, p.accent, t!("Son kullanılanlar").into(),
+                Location::Home, cur == Location::Home, false, None, p, cx, &[]));
+            for (i, (label, f)) in favorites.iter().enumerate() {
+                let loc = Location::Path(f.path.clone());
+                let active = cur == loc;
+                head = head.child(self.sidebar_item(("sb-favorite", i).into(), f.icon, p.accent, (*label).into(), loc, active, false, None, p, cx, &[]));
+            }
+        }
         let accent = p.accent;
         let (hd_top, recycle_place, recycle_shown, recycle_position) = {
             let s = cx.global::<crate::settings::Settings>();
             (
-                self.hd_installed && s.hd_pinned_top,
+                !finder && self.hd_installed && s.hd_pinned_top,
                 s.sidebar_recycle_place,
-                !s.sidebar_hidden.iter().any(|k| k == "recycle"),
+                !finder && !s.sidebar_hidden.iter().any(|k| k == "recycle"),
                 s.recycle_pin_position,
             )
         };
-        let bin_layout = sidebar_bin_layout(recycle_place, recycle_shown, self.hd_installed, hd_top);
+        let bin_layout = sidebar_bin_layout(recycle_place, recycle_shown, !finder && self.hd_installed, hd_top);
         // the open folder is already a selected row of the sidebar (a pinned folder or a drive): the tree draws no second selection
         let mut shown_elsewhere = pinned.iter().any(|f| cur == Location::Path(f.path.clone()));
         let labels = {
@@ -9102,6 +9140,7 @@ impl Workspace {
         };
         let mut recycle_item = bin_layout.recycle_in_pinned.then(|| self.pinned_recycle_item(p, cx).into_any_element());
         for (i, f) in pinned.into_iter().enumerate() {
+            if favorites.iter().any(|(_, known)| known.path == f.path) { continue; }
             if recycle_position == Some(i) {
                 head = head.children(recycle_item.take());
             }
@@ -9173,7 +9212,7 @@ impl Workspace {
         }
         // The folders visited last (`sidebar_recent`, off by default), in view with the pins. Not on the rail, where they all look alike.
         let recent = cx.global::<crate::settings::Settings>().sidebar_recent;
-        if recent > 0 && !rail {
+        if !finder && recent > 0 && !rail {
             let list = crate::folder_history::listed(recent, &self.current_pins(cx));
             if list.is_none() {
                 cx.spawn(async move |this, cx| {
@@ -9207,7 +9246,7 @@ impl Workspace {
                 );
             }
         }
-        let pins_apart = self.shows_tree(rail) && !explorer_look;
+        let pins_apart = !finder && self.shows_tree(rail) && !explorer_look;
         if explorer_look && !pins_apart {
             head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
         }
@@ -9229,13 +9268,13 @@ impl Workspace {
         // the folder tree stands right under the pinned folders, above the drives and the tags (the
         // tree is what one works in, the drives and tags are looked at less often)
         // the user's folder groups, under the pins (`sidebar_groups_on`, off by default)
-        let (with_groups, group_shown) = self.append_sidebar_groups(col, &cur, rail, p, cx);
+        let (with_groups, group_shown) = if finder { (col, false) } else { self.append_sidebar_groups(col, &cur, rail, p, cx) };
         col = with_groups;
         shown_elsewhere |= group_shown;
         let hidden = cx.global::<crate::settings::Settings>().sidebar_hidden.clone();
-        let shown = |k: &str| !hidden.iter().any(|h| h == k);
+        let shown = |k: &str| if finder { matches!(k, "tags" | "drives") } else { !hidden.iter().any(|h| h == k) };
         // (with the folder tree on, the drives are the tree's roots: the user found the second list of them needless)
-        let drives_section = shown("drives") && !self.shows_tree(rail);
+        let drives_section = shown("drives") && (finder || !self.shows_tree(rail));
         let drives = if drives_section { drives } else { Vec::new() };
         let drives_folded = folded("drives");
         // force-stopped USB drives (#3065): greyed rows with a Reconnect button, under the active drives
@@ -9247,7 +9286,7 @@ impl Workspace {
         // they are in the alphabetical order of their names in the interface's language, as "This PC" listed them. In the Windows look
         // their pictures are their "This PC" items', as Explorer shows them: the folder's path gives a plain folder once the folder is
         // in a sync folder that left its desktop.ini out (a Nextcloud user: all six were plain yellow folders).
-        if cx.global::<crate::settings::Settings>().sidebar_user_folders {
+        if !finder && cx.global::<crate::settings::Settings>().sidebar_user_folders {
             let mut folders: Vec<(String, rf_win::KnownFolder, places::Pinned)> =
                 self.places.read(cx).user_folders.iter().map(|(k, f)| (crate::i18n::td(&f.title), *k, f.clone())).collect();
             let turkish = crate::i18n::is_tr();
@@ -9276,14 +9315,15 @@ impl Workspace {
                 col = col.child(row);
             }
         }
-        col = self.append_tree(col, &cur, shown_elsewhere, rail, p, cx);
+        if !finder { col = self.append_tree(col, &cur, shown_elsewhere, rail, p, cx); }
         // the user's own places of the Drives section, after the drives (issue 408)
-        let drive_places: Vec<PathBuf> = if shown("drives") { cx.global::<crate::settings::Settings>().drive_places.clone() } else { Vec::new() };
+        let drive_places: Vec<PathBuf> = if !finder && shown("drives") { cx.global::<crate::settings::Settings>().drive_places.clone() } else { Vec::new() };
         // network drives under Network instead (discussion 1174): their rows are made with the others and put there below
         let net_apart = shown("network") && cx.global::<crate::settings::Settings>().sidebar_network_drives_apart;
         let is_net = |d: &rf_win::drives::Drive| net_apart && d.kind == rf_win::drives::DriveKind::Network;
-        if drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty() || !stopped.is_empty() {
-            col = col.child(self.sidebar_fold(header(t!("Sürücüler")), t!("Sürücüler"), "drives", drives_folded, rail, p, cx));
+        if finder || drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty() || !stopped.is_empty() {
+            let title = if finder { t!("Konumlar") } else { t!("Sürücüler") };
+            col = col.child(self.sidebar_fold(header(title), title, "drives", drives_folded, rail, p, cx));
         }
         // (a folded section's rows are not made at all; the network drives listed under Network go with that section, not this one)
         let net_folded = folded("network");
@@ -9535,11 +9575,15 @@ impl Workspace {
             }
             col = col.children(net_drive_rows);
         }
+        if finder && !drives_folded {
+            col = col.child(self.sidebar_item("sb-recycle".into(), L::Trash, p.text_secondary, t!("Geri Dönüşüm Kutusu").into(),
+                Location::RecycleBin, cur == Location::RecycleBin, false, None, p, cx, &["user-trash"]));
+        }
         // The tags are known at once, the pins and drives above them a moment later: drawn before those, the coloured tag rows stood
         // at the top of the sidebar for the first 90 ms of a cold start and then jumped down (seen frame by frame:
         // a red and blue flash when a folder is opened with the app closed). They wait for the places.
         let tag_defs = if shown("tags") && places_loaded { cx.global::<crate::tags::Tags>().0.defs.clone() } else { Vec::new() };
-        if !tag_defs.is_empty() {
+        if finder || !tag_defs.is_empty() {
             col = col.child(self.sidebar_fold(header(t!("Etiketler")), t!("Etiketler"), "tags", folded("tags"), rail, p, cx));
         }
         let tag_defs = if folded("tags") { Vec::new() } else { tag_defs };
@@ -9625,7 +9669,7 @@ impl Workspace {
         v_flex()
             .w(px(if self.sidebar_rail { RAIL_W } else { self.sidebar_w }))
             .h_full()
-            .when(explorer_look, |d| d.bg(p.sidebar_bg))
+            .when(finder || explorer_look, |d| d.bg(p.sidebar_bg))
             .child(
                 v_flex()
                     .relative()
@@ -9817,7 +9861,15 @@ impl Workspace {
         let mut busy = false;
         let mut has_dur = false;
         if in_folder {
-            left = left.child(crate::i18n::items(count));
+            let mut summary = crate::i18n::items(count);
+            if crate::settings::mac_finder_theme() {
+                if let Some(drive) = tab.location().path().and_then(|path| self.places.read(cx).drives.iter()
+                    .filter(|d| !d.no_media && d.total > 0 && path.starts_with(&d.root))
+                    .max_by_key(|d| d.root.components().count())) {
+                    summary.push_str(&format!(" · {:.1} GB {}", drive.free as f64 / 1e9, t!("boş")));
+                }
+            }
+            left = left.child(summary);
             if sel > 0 {
                 let (s, dur_shown) = format_selection_status(sel, sel_size, has_dir, sel_dur);
                 has_dur = dur_shown;
@@ -10556,6 +10608,9 @@ fn accessible_name(tooltip: &str) -> SharedString {
 /// Toolbar tooltips (with shortcuts).
 fn tooltip_text(id: &str) -> &'static str {
     match id {
+        "finder-list" => t!("Liste"),
+        "finder-new" => t!("Yeni klasör  (Ctrl+Shift+N)"),
+        "finder-more" => t!("Diğer"),
         "back" => t!("Geri  (Alt+←)"),
         "fwd" => t!("İleri  (Alt+→)"),
         "up" => t!("Üst klasör  (Alt+↑)"),
@@ -11449,7 +11504,7 @@ impl Render for Workspace {
             prefs.background_image.clone(),
             prefs.background_opacity,
             prefs.show_toolbar,
-            prefs.show_statusbar,
+            prefs.show_statusbar || crate::settings::mac_finder_theme(),
         );
         let windows_theme = prefs.windows_file_explorer_theme;
         let compact = prefs.compact_window;
@@ -11596,7 +11651,8 @@ impl Render for Workspace {
         };
         let show_commandbar = matches!(self.active_tab().read(cx).location(), Location::Path(_) | Location::Search { .. } | Location::Library { .. } | Location::Tag(_) | Location::Shell { .. } | Location::RecycleBin)
             || (on_home && matches!(self.active_tab().read(cx).location(), Location::Home));
-        let commandbar = (show_commandbar && show_toolbar).then(|| self.render_commandbar(&p, window, cx).into_any_element());
+        let finder_folder = crate::settings::mac_finder_theme() && matches!(self.active_tab().read(cx).location(), Location::Path(_));
+        let commandbar = (show_commandbar && show_toolbar && !finder_folder).then(|| self.render_commandbar(&p, window, cx).into_any_element());
         // (Settings › "The command bar over the list only" keeps it over the list in the Windows look too, clear of the sidebar)
         let over_list = cx.global::<crate::settings::Settings>().commandbar_over_list;
         let (top_commandbar, content_commandbar) = if windows_theme && !over_list { (commandbar, None) } else { (None, commandbar) };

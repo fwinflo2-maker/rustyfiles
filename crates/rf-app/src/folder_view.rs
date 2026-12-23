@@ -2011,6 +2011,14 @@ pub struct FolderView {
     folder_sizes: std::collections::HashMap<PathBuf, DirSize>,
     /// Settings → Layout → "Adaptive": decide details/grid once this folder's listing is in.
     adaptive_pending: bool,
+    #[cfg(target_os = "linux")]
+    finder_active: bool,
+    #[cfg(target_os = "linux")]
+    tile_counts: HashMap<PathBuf, Option<usize>>,
+    #[cfg(target_os = "linux")]
+    count_queue: Vec<PathBuf>,
+    #[cfg(target_os = "linux")]
+    count_batches: Vec<(Arc<rf_win::foldersize::SizeBatch>, Vec<PathBuf>)>,
     pending_layout_properties: Option<(Option<String>, Option<String>)>,
     /// The view's first folder has been given its layout (with "sync layout" on, only that first one takes the shared layout).
     layout_seeded: bool,
@@ -2231,11 +2239,18 @@ impl FolderView {
             }
             this.follow_settings_columns(cx);
             let s = cx.global::<crate::settings::Settings>();
+            #[cfg(target_os = "linux")]
+            if this.finder_active && !s.mac_finder_theme {
+                this.finder_active = false;
+                this.clear_tile_counts();
+            }
             let (hidden, system, dot) = (s.show_hidden, s.show_system_files, !s.show_dot_files);
             if (this.filter.show_hidden, this.filter.show_system, this.filter.dot_hidden) != (hidden, system, dot) {
                 this.filter.show_hidden = hidden;
                 this.filter.show_system = system;
                 this.filter.dot_hidden = dot;
+                #[cfg(target_os = "linux")]
+                this.clear_tile_counts();
                 // (the side columns were listed with the old rules)
                 this.invalidate_columns();
                 this.rebuild_visible();
@@ -2451,6 +2466,14 @@ impl FolderView {
             column_reads: ColumnReads::default(),
             folder_sizes: Default::default(),
             adaptive_pending: false,
+            #[cfg(target_os = "linux")]
+            finder_active: false,
+            #[cfg(target_os = "linux")]
+            tile_counts: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            count_queue: Vec::new(),
+            #[cfg(target_os = "linux")]
+            count_batches: Vec::new(),
             pending_layout_properties: None,
             layout_seeded: false,
             layout_dir: None,
@@ -2496,6 +2519,9 @@ impl FolderView {
     }
 
     pub fn title(&self, cx: &App) -> String {
+        if crate::settings::mac_finder_theme() && matches!(self.location(), Location::Home) {
+            return t!("Son kullanılanlar").to_string();
+        }
         if let Location::Tag(id) = self.location() {
             if let Some(d) = cx.global::<crate::tags::Tags>().0.def(*id) {
                 return format!("{} {}", crate::t!("Etiket:"), crate::i18n::td(&d.name));
@@ -3585,6 +3611,8 @@ impl FolderView {
         // A folder's size covers everything under it, and its parent's change notices say nothing of what happens inside it: after a
         // deletion or a paste inside a folder of this list, its size stayed as it was until F5 (issue 965). Those folders are
         // measured again, as F5 does, not forgotten.
+        #[cfg(target_os = "linux")]
+        self.tile_counts.retain(|d, _| !touched.inside(d));
         let stale: Vec<PathBuf> = self.folder_sizes.keys().filter(|d| touched.inside(d)).cloned().collect();
         if !stale.is_empty() {
             for d in stale {
@@ -3811,6 +3839,8 @@ impl FolderView {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
         self._load_task = None;
+        #[cfg(target_os = "linux")]
+        self.clear_tile_counts();
         // a soft reload (watcher) keeps sizes and running walks; a real load starts over
         if !soft {
             self.hover_detail_target = None;
@@ -5342,7 +5372,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
             Some(l) => (l, false),
             // Adaptive, like Explorer's folder types: Pictures and Videos as a grid, Downloads
             // newest first in date groups (the rest is decided once the folder is listed)
-            None if s.default_view == crate::settings::DefaultView::Adaptive && known_kind(p).is_some() => {
+            None if !crate::settings::mac_finder_theme() && s.default_view == crate::settings::DefaultView::Adaptive && known_kind(p).is_some() => {
                 let grid = known_kind(p) != Some(KnownKind::Downloads);
                 (
                     crate::layouts::FolderLayout {
@@ -5365,6 +5395,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
             None => (
                 crate::layouts::FolderLayout {
                     view: match s.default_view {
+                        _ if crate::settings::mac_finder_theme() => 1,
                         crate::settings::DefaultView::Grid => 1,
                         crate::settings::DefaultView::Columns => 2,
                         crate::settings::DefaultView::List => 4,
@@ -5383,7 +5414,7 @@ fn folder_layout_for(p: &Path, s: &crate::settings::Settings, cx: &mut App) -> (
                     group_property: None,
                     photo_group_off: false,
                 },
-                s.default_view == crate::settings::DefaultView::Adaptive,
+                !crate::settings::mac_finder_theme() && s.default_view == crate::settings::DefaultView::Adaptive,
             ),
         }
 }
@@ -5921,7 +5952,7 @@ impl FolderView {
             // (the size line under the name, when it is on, is one more line of the name's height: issue 841)
             GridStyle::Tiles => px(tile_row_h(
                 GRID_SIZES[self.grid_size as usize].1 - if crate::settings::compact_items() { COMPACT_TILE_SAVE } else { 0. },
-                extra_name_lines() + usize::from(crate::settings::tile_size_line()),
+                extra_name_lines() + usize::from(crate::settings::tile_size_line() || crate::settings::mac_finder_theme()),
                 self.name_line,
             )),
             GridStyle::Cards => px(CARD_ROW_H),
@@ -6544,6 +6575,14 @@ impl FolderView {
         let list_text = crate::settings::list_text_px(window);
         let renamed = &g.renamed;
         let &ei = self.visible.get(vi)?;
+        let finder_dir = crate::settings::mac_finder_theme() && self.entries[ei as usize].is_dir();
+        #[cfg(not(target_os = "linux"))]
+        let count_line: Option<String> = None;
+        #[cfg(target_os = "linux")]
+        let count_line = if finder_dir && style == GridStyle::Tiles && matches!(self.location(), Location::Path(_))
+            && !self.location().path().is_some_and(crate::archive_view::is_browsable_path_by_name) {
+            self.path_of(ei).and_then(|path| self.tile_count(path, cx)).map(crate::i18n::items)
+        } else { None };
         // a folder's size on its card, as the Size column has it (issue 568): measured with Settings › "Calculate folder sizes",
         // otherwise only one measured already
         // (a folder's size for a card, and for a tile with the size line on)
@@ -6570,7 +6609,7 @@ impl FolderView {
         };
         // the pixels the picture's box has on this screen: a picture that comes bigger is made to fit them (issue 253)
         let box_px = (f32::from(visual_px) * window.scale_factor()).ceil() as u32;
-        let thumb = self.parent_of(ei).map(|d| d.to_path_buf()).and_then(|d| {
+        let thumb = self.parent_of(ei).filter(|_| !finder_dir).map(|d| d.to_path_buf()).and_then(|d| {
             self.images.update(cx, |c, cx| {
                 if thumbs_on {
                     c.thumbnail_fit(&d, e, thumb_px, box_px, cx)
@@ -6592,7 +6631,7 @@ impl FolderView {
         });
         // Settings › "Windows' icons while pictures load": until the tile's own picture comes, Windows' icon for the type (one for
         // every plain folder, one per file type) instead of ours
-        let placeholder = thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons.applies(e.is_dir());
+        let placeholder = !finder_dir && thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons.applies(e.is_dir());
         let thumb = if placeholder {
             self.parent_of(ei).map(|d| d.to_path_buf()).and_then(|d| self.images.update(cx, |c, cx| c.windows_icon(&d, e, thumb_px, cx)))
         } else {
@@ -6620,6 +6659,11 @@ impl FolderView {
                 let pic = if animated { pic.id(("anim-icon", ei as usize)).into_any_element() } else { pic.into_any_element() };
                 (pic, visual_px, (fw, fh))
             }
+            None if finder_dir => (
+                Icon::new(L::Folder).size(visual_px * 0.85).text_color(p.accent).into_any_element(),
+                visual_px * 0.85,
+                (visual_px, visual_px),
+            ),
             None => (
                 crate::settings::loading_icon(icons::icon_for(cat), visual_px * 0.6, theme::kind_color(cat, p.dark), e.is_dir()),
                 visual_px * 0.6,
@@ -6827,7 +6871,8 @@ impl FolderView {
         // Settings › "Size under the name" (discussion 529): a file's size, a folder's when it is known
         let size_line = (style == GridStyle::Tiles && !renaming_here && crate::settings::tile_size_line())
             .then(|| if e.is_dir() { card_dir_size.clone() } else { Some(format::size(e.size)) })
-            .flatten()
+            .flatten();
+        let size_line = (if !renaming_here && count_line.is_some() { count_line } else { size_line })
             .map(|s| div().w_full().text_xs().line_height(px(self.name_line)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
         // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
@@ -8441,6 +8486,46 @@ impl FolderView {
     /// Measures `dirs` by walking them on the disk (the shared workers), the running totals shown as they grow.
     fn walk_sizes(&mut self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.size_batches.push((rf_win::foldersize::SizeBatch::start(dirs.clone()), dirs));
+        self.poll_size_batches(cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn clear_tile_counts(&mut self) {
+        self.tile_counts.clear();
+        self.count_queue.clear();
+        for (batch, _) in self.count_batches.drain(..) {
+            batch.cancel();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn tile_count(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<usize> {
+        if let Some(count) = self.tile_counts.get(&path) {
+            return *count;
+        }
+        // Use the mounts Places already read. Probing a drive here would hold up painting.
+        if !cx.global::<crate::settings::Settings>().folder_sizes_on_network
+            && self.places.read(cx).drives.iter().any(|d| d.kind == rf_win::drives::DriveKind::Network && path.starts_with(&d.root)) {
+            return None;
+        }
+        self.tile_counts.insert(path.clone(), None);
+        if self.count_queue.is_empty() {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |v, cx| {
+                    let dirs = std::mem::take(&mut v.count_queue);
+                    if dirs.is_empty() { return; }
+                    let batch = rf_win::foldersize::SizeBatch::count_children(dirs.clone(), v.filter.show_hidden || !v.filter.dot_hidden);
+                    v.count_batches.push((batch, dirs));
+                    v.poll_size_batches(cx);
+                });
+            });
+        }
+        self.count_queue.push(path);
+        None
+    }
+
+    fn poll_size_batches(&mut self, cx: &mut Context<Self>) {
         if self.size_polling {
             return;
         }
@@ -8455,6 +8540,16 @@ impl FolderView {
                 let more = this
                     .update(cx, |v, cx| {
                         let (mut changed, mut finished) = (false, false);
+                        #[cfg(target_os = "linux")]
+                        v.count_batches.retain(|(batch, dirs)| {
+                            let done = batch.finished();
+                            for (i, path) in dirs.iter().enumerate() {
+                                if let (Some(n), Some(slot)) = (batch.child_count(i), v.tile_counts.get_mut(path)) {
+                                    changed |= slot.replace(n) != Some(n);
+                                }
+                            }
+                            !done
+                        });
                         for (b, dirs) in &v.size_batches {
                             for (i, d) in dirs.iter().enumerate() {
                                 let now = DirSize::from(b.state(i));
@@ -8476,6 +8571,8 @@ impl FolderView {
                             cx.notify();
                         }
                         let more = !v.size_batches.is_empty();
+                        #[cfg(target_os = "linux")]
+                        let more = more || !v.count_batches.is_empty();
                         v.size_polling = more;
                         more
                     })
@@ -11251,7 +11348,7 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.home_hidden.clone(), s.recent_cleared_ms, s.recent_removed.clone())
         };
-        let shown = |k: &str| !hidden.iter().any(|h| h == k);
+        let shown = |k: &str| if crate::settings::mac_finder_theme() { k == "recent" } else { !hidden.iter().any(|h| h == k) };
         let hidden_recent = cx.global::<crate::settings::Settings>().recent_hidden.clone();
         // "Clear" (cleared) and an item taken off on its own (removed, issue 2360) both only hide here until the item is used
         // again: nothing of Windows' own recent items is touched.
@@ -13581,6 +13678,14 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
 
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Start the first folder in tiles without persisting a layout over the user's choice.
+        #[cfg(target_os = "linux")]
+        if crate::settings::mac_finder_theme() && !self.finder_active && matches!(self.location(), Location::Path(_)) {
+            self.finder_active = true;
+            self.adaptive_pending = false;
+            self.view_mode = ViewMode::Grid;
+            self.grid_style = GridStyle::Tiles;
+        }
         self.tc_on = cx.global::<crate::settings::Settings>().tc_keys;
         self.tc_unmark = cx.global::<crate::settings::Settings>().tc_arrows_unmark;
         // (the tiles' height follows the names' lines, which follow the text size: issue 841)

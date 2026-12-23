@@ -269,6 +269,17 @@ impl Palette {
     }
 
     pub fn for_window(window: &Window) -> Self {
+        if crate::settings::mac_finder_theme() {
+            let mut p = Self::light();
+            p.window_bg = hex(0xf6f6f8);
+            p.sidebar_bg = hex(0xededf0);
+            p.content_bg = hex(0xffffff);
+            p.card_bg = p.content_bg;
+            p.accent = hex(0x007aff);
+            p.selection = hex(0xcce4ff);
+            p.selection_border = hexa(0x007aff, 0.55);
+            return p;
+        }
         let mut p = match crate::settings::theme_override() {
             crate::settings::ThemePref::Light => Self::light(),
             crate::settings::ThemePref::Dark => Self::dark(),
