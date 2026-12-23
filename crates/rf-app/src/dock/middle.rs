@@ -1024,6 +1024,20 @@ impl MiddleIsland {
         .detach();
     }
 
+    fn preview_info(&self, ix: usize, cx: &mut App) -> Option<hover_preview::IconInfo> {
+        let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
+            (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
+                Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
+            }
+            _ => None,
+        };
+        // (the preview is placed on the monitor of the dock the pointer is on; while a panel is open on another monitor's dock the
+        // pop-ups belong to that one, and no preview opens here)
+        let info = info.filter(|_| host::claim_active(self.mon, cx));
+        // (nor while a panel is open: the pointer did not come to the icon, the layout moved it there; issue 570)
+        info.filter(|_| !super::panel::is_open(cx))
+    }
+
     /// The pointer came onto item `ix` (`on`) or left it: a running app's icon is what a preview belongs to.
     fn item_hover(&mut self, ix: usize, on: bool, cx: &mut Context<Self>) {
         // (no preview opens over an icon in the hand)
@@ -1036,17 +1050,10 @@ impl MiddleIsland {
         }
         if on {
             self.hover_ix = Some(ix);
-            let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
-                (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
-                }
-                _ => None,
-            };
-            // (the preview is placed on the monitor of the dock the pointer is on; while a panel is open on another monitor's dock the
-            // pop-ups belong to that one, and no preview opens here)
-            let info = info.filter(|_| host::claim_active(self.mon, cx));
-            // (nor while a panel is open: the pointer did not come to the icon, the layout moved it there; issue 570)
-            let info = info.filter(|_| !super::panel::is_open(cx));
+            if hover_preview::is_pinned(cx) {
+                return;
+            }
+            let info = self.preview_info(ix, cx);
             hover_preview::icon_hover(info, cx);
         } else if self.hover_ix == Some(ix) {
             // (a leave that arrives after the next icon's enter is not news)
@@ -1255,7 +1262,13 @@ impl MiddleIsland {
         if std::mem::take(&mut self.swallow_click) {
             return;
         }
-        // (a click answers the question a preview asks: it goes)
+        // A group click asks which window to use. Do not touch the foreground window yet.
+        if matches!(self.items.get(ix), Some(DockItem::App(app)) if app.windows.len() > 1)
+            && let Some(info) = self.preview_info(ix, cx)
+            && hover_preview::pin(info, cx)
+        {
+            return;
+        }
         hover_preview::clicked(cx);
         match self.items.get(ix).cloned() {
             Some(DockItem::App(app)) => self.click_app(ix, app, cx),

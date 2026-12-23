@@ -1,4 +1,4 @@
-//! The dock's hover previews (shell plan increment B8): resting the pointer on a RUNNING app's icon for about 400 ms opens a small glass
+//! The dock's hover previews (shell plan increment B8): resting the pointer on a RUNNING app's icon opens a small glass
 //! preview above the icon with one card per window of the app: a live picture of the window (DWM, through the switcher's `ThumbApi`,
 //! with this pop-up as the destination), the app's large icon for a minimised window, the title, and on the card under the pointer a
 //! small x. A click on a card brings that window to the front with the switcher's activation sequence; the x asks the window to close,
@@ -6,8 +6,8 @@
 //!
 //! THE TIMING is `rf_win::dock::preview::Machine` (pure, tested): this file feeds it the icons' hover events and the preview's own, carries
 //! out what it answers, and sleeps until its next deadline (no polling for the timing). Moving from the icon into the preview keeps it
-//! open, resting on a neighbouring running icon swaps it (crossing one on the way to a card does not), leaving both closes it after 300 ms, a click on an icon closes it, a
-//! right click replaces it with the menu (the menu blocks the machine while it is open), and it closes when the dock hides.
+//! open, resting on a neighbouring running icon swaps it (crossing one on the way to a card does not), leaving both closes it after 300 ms, a click on a group
+//! pins it until a card is chosen, a click outside or Escape. A right click replaces it with the menu (the menu blocks the machine while it is open), and it closes when the dock hides.
 //!
 //! IT IS NEVER ACTIVATED AND NEVER TAKES THE KEYBOARD. The dock's panels are activated (they need the keys); this is not a panel. Its
 //! window is an island-styled one (`island::make_island`: a tool window with `WS_EX_NOACTIVATE` and an answer of `MA_NOACTIVATE` to
@@ -88,6 +88,7 @@ struct PreviewHost {
     t0: Instant,
     timer: Option<Task<()>>,
     looker: Option<Task<()>>,
+    pin_watch: Option<Task<()>>,
     /// The window is on the screen.
     shown: bool,
     /// Bumped at every show and hide: a task of an earlier state sees that and does nothing.
@@ -110,6 +111,7 @@ fn host_g(cx: &mut App) -> &mut PreviewHost {
             t0: Instant::now(),
             timer: None,
             looker: None,
+            pin_watch: None,
             shown: false,
             generation: 0,
             basis: None,
@@ -123,30 +125,86 @@ fn enabled(cx: &App) -> bool {
     cx.try_global::<Settings>().is_none_or(|s| s.dock_hover_previews)
 }
 
-/// The pointer is on the icon of a running app (`Some`), or on nothing a preview belongs to (`None`).
+pub fn is_pinned(cx: &App) -> bool {
+    cx.try_global::<PreviewHost>().is_some_and(|h| h.machine.is_pinned())
+}
+
+/// Hover and click use the same validated windows and stable card order.
+fn prepare(i: IconInfo, cx: &mut App) -> String {
+    let key = i.app.key.clone();
+    let mut refs = winops::refs(&i.app.windows);
+    let host = host_g(cx);
+    // (the app's list follows which of its windows was in front last; the cards do not)
+    let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
+    let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
+    refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
+    if refs.is_empty() {
+        host.orders.remove(&key);
+    }
+    host.refs = refs;
+    host.info = Some(i);
+    key
+}
+
+/// The pointer is on the icon of a running app (Some), or on nothing a preview belongs to (None).
 pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
-    if !enabled(cx) {
+    // Even replacing the cached window list would change a pinned preview on its next refresh.
+    if !enabled(cx) || is_pinned(cx) {
         return;
     }
-    let input = match info {
-        Some(i) => {
-            let key = i.app.key.clone();
-            let mut refs = winops::refs(&i.app.windows);
-            let host = host_g(cx);
-            // (the app's list follows which of its windows was in front last; the cards do not)
-            let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
-            let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
-            refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
-            if refs.is_empty() {
-                host.orders.remove(&key);
+    let key = info.map(|i| prepare(i, cx));
+    feed(Input::Icon(key), cx);
+}
+
+/// A group click can arrive before the first hover event, during the wait, or over an open preview.
+pub fn pin(info: IconInfo, cx: &mut App) -> bool {
+    if !enabled(cx) || host_g(cx).machine.is_blocked() {
+        return false;
+    }
+    let host = host_g(cx);
+    let same = host.machine.shown() == Some(&info.app.key);
+    let moved = host.info.as_ref().is_none_or(|old| old.anchor_x != info.anchor_x || !Rc::ptr_eq(&old.glass, &info.glass));
+    let old_refs = std::mem::take(&mut host.refs);
+    let key = prepare(info, cx);
+    let host = host_g(cx);
+    if host.refs.len() < 2 {
+        return false;
+    }
+    let refresh = same && (!host.shown || moved || old_refs != host.refs);
+    feed(Input::Pin(key.clone()), cx);
+    if refresh {
+        act(Output::Swap(key), cx);
+    }
+    watch_pinned(cx);
+    true
+}
+
+/// This window never takes focus. Sample button edges only while pinned, separately from
+/// the slower window checks, so a short click in the foreground app can dismiss it too.
+fn watch_pinned(cx: &mut App) {
+    let mut was_down = geo::any_button_down();
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            if !cx.update(|cx| {
+                let Some(h) = cx.try_global::<PreviewHost>() else { return false };
+                if !h.machine.is_pinned() {
+                    return false;
+                }
+                let down = geo::any_button_down();
+                let outside = down && !was_down && geo::cursor().is_some_and(|(x, y)| !h.rect.contains(x, y));
+                was_down = down;
+                if outside || rf_win::dock::dragkeys::escape_down() {
+                    dismiss(cx);
+                    return false;
+                }
+                true
+            }) {
+                break;
             }
-            host.refs = refs;
-            host.info = Some(i);
-            Input::Icon(Some(key))
         }
-        None => Input::Icon(None),
-    };
-    feed(input, cx);
+    });
+    host_g(cx).pin_watch = Some(task);
 }
 
 /// A button was pressed on an icon.
@@ -220,6 +278,7 @@ fn act(out: Output<String>, cx: &mut App) {
             .detach();
         }
         Output::Close => {
+            host_g(cx).pin_watch = None;
             cx.spawn(async move |cx| {
                 // Hiding makes Windows send the window messages at once, and the toolkit answers them by updating the app: the call is
                 // made here, from the message loop and outside any update, as the panels do. Made inside an update it left "RefCell
@@ -309,9 +368,10 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         dismiss(cx);
         return;
     }
-    let Some((scale, work, glass)) = popup_win::anchor_basis(cx) else { return };
+    let Some((scale, work, glass)) = popup_win::anchor_basis(cx) else { return dismiss(cx) };
     let Some((handle, hwnd, made_now)) = ensure_window(&info.glass, cx) else {
         log::warn!("dock: cannot make the hover preview's window");
+        dismiss(cx);
         return;
     };
     let alive: Vec<WinRef> = cx.try_global::<PreviewHost>().map(|h| h.refs.iter().copied().filter(|w| w.is_still()).collect()).unwrap_or_default();
@@ -415,7 +475,8 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     // The pointer. Windows tells a window that the pointer left it but sends no last move, so a pointer that goes from a card out of
     // the preview, or from an icon up out of the dock's window, is never reported by the toolkit's hover events. Read it here; the
     // machine ignores a repeat of what it already knows.
-    if let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
+    if !is_pinned(cx)
+        && let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
         && { let edge = host::dock_edge(cx); let axes = |r| rf_win::dock::layout::edge_axes(r, edge); let pointer = if host::vertical(cx) { (cursor.1, cursor.0) } else { cursor }; preview::pointer_away(pointer, axes(rect), axes(glass), scale, host::size_on(host::active(cx), cx)) }
     {
         feed(Input::Icon(None), cx);

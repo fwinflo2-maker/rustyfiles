@@ -10,8 +10,8 @@
 //!   neighbouring icons, and the preview turned into a neighbour's under it. A pointer that only crosses an icon swaps nothing;
 //! * moving from the icon into the preview keeps it open; leaving both (onto nothing, onto a gap, onto an icon that is not running)
 //!   closes it after [`GRACE_MS`], and coming back to the icon or the preview inside that time cancels the closing;
-//! * a click on an icon closes it and it does not come back until the pointer has left that icon (clicking is an answer, not a
-//!   question: a preview popping up under a window that has just come forward would be noise);
+//! * clicking a group pins its preview immediately. Only an explicit dismissal ends it, even over a neighbouring icon;
+//! * other clicks close the preview and suppress it until the pointer has left that icon;
 //! * a block (a menu is open, the dock hides, the setting is off) closes it at once and keeps it from opening.
 //!
 //! There is no polling: [`Machine::deadline`] says when the next [`Machine::tick`] is due and the caller sleeps until then.
@@ -34,7 +34,9 @@ pub enum Input<K> {
     Icon(Option<K>),
     /// The pointer entered (`true`) or left (`false`) the preview window.
     Preview(bool),
-    /// A button was pressed on an icon.
+    /// A group was clicked. The pointer no longer decides when to close or swap.
+    Pin(K),
+    /// A card or an ungrouped icon was clicked.
     Click,
     /// Something forbids a preview (`true`) or no longer does (`false`).
     Block(bool),
@@ -54,6 +56,7 @@ pub enum Output<K> {
 #[derive(Clone, Debug)]
 pub struct Machine<K> {
     shown: Option<K>,
+    pinned: bool,
     /// An icon the pointer rests on and since when (ms), while no preview is open for it.
     dwell: Option<(K, u64)>,
     on_icon: Option<K>,
@@ -69,7 +72,7 @@ pub struct Machine<K> {
 
 impl<K> Default for Machine<K> {
     fn default() -> Self {
-        Machine { shown: None, dwell: None, on_icon: None, in_preview: false, away_since: None, blocked: false, suppressed: None, swap: None }
+        Machine { shown: None, pinned: false, dwell: None, on_icon: None, in_preview: false, away_since: None, blocked: false, suppressed: None, swap: None }
     }
 }
 
@@ -87,7 +90,12 @@ impl<K: Clone + PartialEq> Machine<K> {
         self.blocked
     }
 
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
     fn close(&mut self) -> Output<K> {
+        self.pinned = false;
         self.dwell = None;
         self.away_since = None;
         self.in_preview = false;
@@ -109,6 +117,23 @@ impl<K: Clone + PartialEq> Machine<K> {
                 self.blocked = on;
                 if on { self.close() } else { Output::Nothing }
             }
+            Input::Pin(k) => {
+                if self.blocked {
+                    return Output::Nothing;
+                }
+                self.dwell = None;
+                self.swap = None;
+                self.away_since = None;
+                self.suppressed = None;
+                self.on_icon = Some(k.clone());
+                self.pinned = true;
+                match self.shown.replace(k.clone()) {
+                    None => Output::Open(k),
+                    Some(old) if old == k => Output::Nothing,
+                    Some(_) => Output::Swap(k),
+                }
+            }
+            Input::Icon(_) | Input::Preview(_) if self.pinned => Output::Nothing,
             Input::Click => {
                 self.suppressed = self.on_icon.clone();
                 self.close()
@@ -732,6 +757,55 @@ mod tests {
         off(&mut m, 5_100);
         on(&mut m, 6_000, "a");
         assert_eq!(m.tick(6_000 + DWELL_MS), Output::Open("a"));
+    }
+
+    #[test]
+    fn clicking_a_group_skips_the_wait_and_ignores_hover_until_dismissed() {
+        let mut m = M::new();
+        on(&mut m, 0, "a");
+        assert_eq!(m.input(1, Input::Pin("a")), Output::Open("a"));
+        off(&mut m, 2);
+        m.input(3, Input::Preview(true));
+        m.input(4, Input::Preview(false));
+        on(&mut m, 5, "b");
+        assert_eq!(m.deadline(), None);
+        assert_eq!(m.tick(1000), Output::Nothing);
+        assert_eq!(m.shown(), Some(&"a"));
+        assert_eq!(m.input(1001, Input::Pin("b")), Output::Swap("b"));
+        assert_eq!(m.dismiss(), Output::Close);
+        assert!(!m.is_pinned());
+        on(&mut m, 1002, "c");
+        assert_eq!(m.tick(1002 + DWELL_MS), Output::Open("c"));
+    }
+
+    #[test]
+    fn pinning_an_open_preview_cancels_pending_swaps_and_closes() {
+        let mut m = M::new();
+        on(&mut m, 0, "a");
+        m.tick(DWELL_MS);
+        on(&mut m, DWELL_MS + 1, "b");
+        assert_eq!(m.input(DWELL_MS + 2, Input::Pin("a")), Output::Nothing);
+        assert!(m.is_pinned());
+        assert_eq!(m.deadline(), None);
+        assert_eq!(m.input(1000, Input::Click), Output::Close);
+        assert!(!m.is_pinned());
+        assert_eq!(m.input(1001, Input::Pin("a")), Output::Open("a"));
+        assert_eq!(m.input(1002, Input::Block(true)), Output::Close);
+        assert_eq!(m.input(1003, Input::Pin("a")), Output::Nothing);
+        assert!(!m.is_pinned());
+    }
+
+    #[test]
+    fn pinning_during_the_grace_period_cancels_the_close() {
+        let mut m = M::new();
+        on(&mut m, 0, "a");
+        m.tick(DWELL_MS);
+        off(&mut m, DWELL_MS + 1);
+        assert!(m.deadline().is_some());
+        m.input(DWELL_MS + 2, Input::Pin("a"));
+        assert_eq!(m.deadline(), None);
+        assert_eq!(m.tick(DWELL_MS + GRACE_MS + 3), Output::Nothing);
+        assert!(m.is_pinned());
     }
 
     #[test]
