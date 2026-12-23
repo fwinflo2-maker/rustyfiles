@@ -1393,6 +1393,11 @@ pub fn main() {
     // (a Dock started in a process group of its own passed "Ctrl+C off" on to every cmd it opened, issue 3318)
     #[cfg(windows)]
     rf_win::shell_switch::allow_ctrl_c();
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(installer::maintenance::ARG)) {
+        installer::maintenance::run();
+        return;
+    }
     // Only the Dock's fixed switch takes this value. Remove it before starting any other process.
     #[cfg(windows)]
     let island_select = if std::env::args().nth(1).as_deref() == Some(dock::hyperisland::open::SELECT_ARG) {

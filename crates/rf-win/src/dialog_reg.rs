@@ -18,7 +18,11 @@ fn registered(classes_root: &str, clsid: &str) -> Option<String> {
 }
 
 fn ours(path: &str) -> bool {
-    path.to_lowercase().ends_with(DLL_NAME)
+    std::path::Path::new(path).file_name().is_some_and(|n| n.eq_ignore_ascii_case(DLL_NAME))
+}
+
+fn previous(root: &str, clsid: &str) -> String {
+    format!(r"{}\rustyfiles\PreviousDialogs\{clsid}", root.strip_suffix(r"\Classes").unwrap_or(root))
 }
 
 /// Points both classes at `dll`.
@@ -26,6 +30,15 @@ pub fn enable(dll: &str, classes_root: &str) -> anyhow::Result<()> {
     anyhow::ensure!(std::path::Path::new(dll).exists(), "{dll} not found");
     for c in CLSIDS {
         let k = CURRENT_USER.create(server_key(classes_root, c))?;
+        if !registered(classes_root, c).is_some_and(|p| ours(&p)) {
+            let saved = previous(classes_root, c);
+            if CURRENT_USER.open(&saved).is_ok() { CURRENT_USER.remove_tree(&saved)?; }
+            if let Ok(server) = k.get_value("") {
+                let backup = CURRENT_USER.create(&saved)?;
+                backup.set_value("", &server)?;
+                if let Ok(model) = k.get_value("ThreadingModel") { backup.set_value("ThreadingModel", &model)?; }
+            }
+        }
         k.set_string("", dll)?;
         k.set_string("ThreadingModel", "Apartment")?;
     }
@@ -35,9 +48,29 @@ pub fn enable(dll: &str, classes_root: &str) -> anyhow::Result<()> {
 /// Removes our registrations (Windows' own dialog comes back); someone else's stays.
 pub fn disable(classes_root: &str) -> anyhow::Result<()> {
     for c in CLSIDS {
+        let saved = previous(classes_root, c);
         if registered(classes_root, c).is_some_and(|p| ours(&p)) {
-            let _ = CURRENT_USER.remove_tree(format!(r"{classes_root}\CLSID\{c}"));
+            let path = server_key(classes_root, c);
+            let k = CURRENT_USER.options().read().write().open(&path)?;
+            let backup = CURRENT_USER.open(&saved).ok()
+                .filter(|b| b.get_string("").is_ok_and(|p| std::path::Path::new(&p).is_file()));
+            for name in ["ThreadingModel", ""] {
+                if !name.is_empty() && !k.get_string(name).is_ok_and(|s| s == "Apartment") { continue; }
+                if let Some(value) = backup.as_ref().and_then(|b| b.get_value(name).ok()) {
+                    k.set_value(name, &value)?;
+                } else {
+                    k.remove_value(name)?;
+                }
+            }
+            // Other programs can have unrelated values under this same CLSID.
+            for key in [path, format!(r"{classes_root}\CLSID\{c}")] {
+                let parent = CURRENT_USER.open(&key)?;
+                if parent.keys()?.next().is_none() && parent.values()?.next().is_none() {
+                    CURRENT_USER.remove_tree(key)?;
+                }
+            }
         }
+        let _ = CURRENT_USER.remove_tree(saved);
     }
     Ok(())
 }
@@ -74,12 +107,38 @@ pub fn point_to(dll: &str, classes_root: &str) -> bool {
 /// file dialog broken: point the registration at `dll`. True when it changed something.
 pub fn heal(dll: &str, classes_root: &str) -> bool {
     let stale = CLSIDS.iter().any(|c| registered(classes_root, c).is_some_and(|p| ours(&p) && !p.eq_ignore_ascii_case(dll) && !std::path::Path::new(&p).exists()));
-    stale && std::path::Path::new(dll).exists() && enable(dll, classes_root).is_ok()
+    stale && is_enabled(classes_root) && std::path::Path::new(dll).exists() && enable(dll, classes_root).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_restores_a_working_server_and_leaves_a_later_choice_alone() {
+        let scratch = format!(r"Software\rf-recovery-{}", std::process::id());
+        let root = format!(r"{scratch}\Classes");
+        let dir = std::env::temp_dir().join(format!("rf-recovery-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let dll = dir.join(DLL_NAME);
+        let other = dir.join("other.dll");
+        for path in [&dll, &other] { std::fs::write(path, b"test").unwrap(); }
+        let a = CURRENT_USER.create(server_key(&root, CLSIDS[0])).unwrap();
+        a.set_string("", other.to_str().unwrap()).unwrap();
+        a.set_string("ThreadingModel", "Both").unwrap();
+        enable(dll.to_str().unwrap(), &root).unwrap();
+        enable(dll.to_str().unwrap(), &root).unwrap();
+        let b = CURRENT_USER.create(server_key(&root, CLSIDS[1])).unwrap();
+        b.set_string("", "later.dll").unwrap();
+        std::fs::remove_file(&dll).unwrap();
+        assert!(drop_dangling(&root));
+        disable(&root).unwrap();
+        assert_eq!(a.get_string("").unwrap(), other.to_str().unwrap());
+        assert_eq!(a.get_string("ThreadingModel").unwrap(), "Both");
+        assert_eq!(b.get_string("").unwrap(), "later.dll");
+        CURRENT_USER.remove_tree(scratch).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn enable_disable_heal_in_scratch_key() {

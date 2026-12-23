@@ -9241,6 +9241,13 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             crate::open_main_window_in_front(Some(rf_core::history::Location::Path(d)), cx);
         }
     }));
+    #[cfg(windows)]
+    if !rf_win::package::is_packaged() {
+        v.push(link_row(p, "uninstall-rustyfiles", L::Trash, t!("rustyfiles'ı kaldır"),
+            Some(t!("Windows ayarlarını geri yükleyin veya rustyfiles'ı kaldırın.")), |_, _| {
+                std::thread::spawn(crate::installer::maintenance::launch);
+            }));
+    }
     v
 }
 

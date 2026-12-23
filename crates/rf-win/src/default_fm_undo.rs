@@ -44,7 +44,7 @@ pub fn unregister_app(classes_root: &str) {
         }
     }
     let root = software_root(classes_root);
-    let _ = CURRENT_USER.remove_tree(format!(r"{root}\rustyfiles"));
+    let _ = CURRENT_USER.remove_tree(format!(r"{root}\rustyfiles\Capabilities"));
     if let Ok(k) = CURRENT_USER.options().read().write().open(format!(r"{root}\RegisteredApplications")) {
         let _ = k.remove_value(APP_NAME);
     }
@@ -55,7 +55,10 @@ pub fn verb_command(classes_root: &str, verb: &str) -> Option<String> {
 }
 
 pub fn ours(classes_root: &str, verb: &str) -> bool {
-    verb_command(classes_root, verb).is_some_and(|v| v.to_lowercase().contains("rustyfiles"))
+    verb_command(classes_root, verb).and_then(|v| program_of(&v)).is_some_and(|exe| {
+        exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case("rustyfiles.exe") || name.eq_ignore_ascii_case("rustyfiles-open.exe"))
+            || std::env::current_exe().is_ok_and(|me| me == exe)
+    })
 }
 
 /// Our old archive verb overrides go (another app's own ones stay).
@@ -126,11 +129,12 @@ pub fn command_still_works(command: &str) -> bool {
 /// its place, and its values put back then made Windows start a program that is gone for every folder: Explorer's windows failed
 /// and the user had to edit the registry (issue 4454). With the program gone, our values go and Windows' own folder handling takes
 /// over, as when there was nothing to give back.
-pub fn give_back_folders(classes_root: &str) {
-    let Ok(backup) = CURRENT_USER.open(backup_key(classes_root)) else { return };
+pub fn give_back_folders(classes_root: &str) -> windows_registry::Result<()> {
+    let Ok(backup) = CURRENT_USER.open(backup_key(classes_root)) else { return Ok(()) };
+    let base = CURRENT_USER.create(classes_root)?;
     // (each class that was taken over, `Directory` and `Drive`: see `HANDLER_CLASSES`)
     for (class, default_name, open_name, saved_name) in HANDLER_CLASSES {
-        if backup.get_string(saved_name).is_err() {
+        if backup.get_string(saved_name).is_err() || !ours(classes_root, &format!(r"{class}\shell\open")) {
             continue;
         }
         let (mut default, mut open) = (backup.get_string(default_name).unwrap_or_default(), backup.get_string(open_name).unwrap_or_default());
@@ -143,48 +147,91 @@ pub fn give_back_folders(classes_root: &str) {
         if auto.as_ref().is_some_and(|saved| verb_command(classes_root, r"Directory\shell\open").as_ref() != Some(saved)) {
             continue;
         }
-        if let Ok(base) = CURRENT_USER.create(classes_root) {
-            if open.is_empty() {
-                let _ = base.remove_tree(format!(r"{class}\shell\open"));
-            } else if let Ok(k) = base.create(format!(r"{class}\shell\open\command")) {
-                let _ = k.set_string("", &open);
-                let _ = k.remove_value("DelegateExecute");
+        let shell = base.create(format!(r"{class}\shell"))?;
+        if shell.get_string("").is_ok_and(|v| v == "open") {
+            if default.is_empty() { shell.remove_value("")?; } else { shell.set_string("", &default)?; }
+        }
+        if open.is_empty() {
+            restore_command(&base, classes_root, &format!(r"{class}\shell\open"))?;
+        } else {
+            let k = base.create(format!(r"{class}\shell\open\command"))?;
+            if k.get_string("DelegateExecute").is_ok_and(|v| v.is_empty()) {
+                k.remove_value("DelegateExecute")?;
             }
-            if let Ok(shell) = base.create(format!(r"{class}\shell")) {
-                if auto.is_some() && !shell.get_string("").is_ok_and(|v| v == "open") {
-                    continue;
-                }
-                let _ = if default.is_empty() { shell.remove_value("") } else { shell.set_string("", &default) };
-            }
+            k.set_string("", &open)?;
         }
     }
-    let _ = CURRENT_USER.remove_tree(backup_key(classes_root));
+    CURRENT_USER.remove_tree(backup_key(classes_root))
 }
 
 /// Removes our overrides (the system defaults under HKLM take over again), and gives another program's folder handler back when we
 /// had taken its place.
 pub fn disable(classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
-    for sub in [r"Folder\shell\open", r"Folder\shell\explore", WIN_E_CLSID] {
-        // missing keys are fine
-        let _ = base.remove_tree(sub);
-    }
-    // Only our open verbs go. The rest of each class may hold a choice of the user.
-    for (clsid, _) in SHELL_CLASS_VERBS {
-        if ours(classes_root, &format!(r"{clsid}\shell\open")) {
-            let _ = base.remove_tree(format!(r"{clsid}\shell\open"));
+    for verb in managed_verbs() {
+        if ours(classes_root, &verb) {
+            restore_command(&base, classes_root, &verb)?;
         }
     }
-    give_back_folders(classes_root);
+    let _ = CURRENT_USER.remove_tree(saved_commands(classes_root));
+    give_back_folders(classes_root)?;
+    // An older or incomplete install may no longer have the Directory/Drive backup.
+    for (class, ..) in HANDLER_CLASSES {
+        let verb = format!(r"{class}\shell\open");
+        if ours(classes_root, &verb) { restore_command(&base, classes_root, &verb)?; }
+    }
     remove_archive_verbs(classes_root);
     unregister_app(classes_root);
     Ok(())
 }
 
+fn managed_verbs() -> Vec<String> {
+    let mut verbs = vec![r"Folder\shell\open".into(), r"Folder\shell\explore".into(), format!(r"{WIN_E_CLSID}\shell\opennewwindow")];
+    verbs.extend(SHELL_CLASS_VERBS.iter().map(|(id, _)| format!(r"{id}\shell\open")));
+    verbs
+}
+
+fn saved_commands(root: &str) -> String {
+    format!(r"{}\rustyfiles\PreviousCommands", software_root(root))
+}
+
+// Discussion 5118: an update re-registers the same verbs. Keep the original command across updates.
+pub fn save_commands(root: &str) -> windows_registry::Result<()> {
+    for verb in managed_verbs() {
+        if ours(root, &verb) { continue; }
+        let saved = format!(r"{}\{verb}", saved_commands(root));
+        if CURRENT_USER.open(&saved).is_ok() { CURRENT_USER.remove_tree(&saved)?; }
+        if let Ok(key) = CURRENT_USER.open(format!(r"{root}\{verb}\command")) {
+            let backup = CURRENT_USER.create(&saved)?;
+            for name in ["", "DelegateExecute"] {
+                if let Ok(value) = key.get_value(name) { backup.set_value(name, &value)?; }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn restore_command(base: &windows_registry::Key, root: &str, verb: &str) -> windows_registry::Result<()> {
+    let path = format!(r"{verb}\command");
+    let key = base.options().read().write().open(&path)?;
+    let saved = CURRENT_USER.open(format!(r"{}\{verb}", saved_commands(root))).ok()
+        .filter(|k| k.get_string("").map_or(true, |s| s.is_empty() || command_still_works(&s)));
+    for name in ["DelegateExecute", ""] {
+        if !name.is_empty() && !key.get_string(name).is_ok_and(|s| s.is_empty()) { continue; }
+        if let Some(value) = saved.as_ref().and_then(|k| k.get_value(name).ok()) {
+            key.set_value(name, &value)?;
+        } else {
+            key.remove_value(name)?;
+        }
+    }
+    if key.values()?.next().is_none() && key.keys()?.next().is_none() {
+        base.remove_tree(&path)?;
+        let parent = base.open(verb)?;
+        if parent.values()?.next().is_none() && parent.keys()?.next().is_none() { base.remove_tree(verb)?; }
+    }
+    Ok(())
+}
+
 pub fn is_enabled(classes_root: &str) -> bool {
-    CURRENT_USER
-        .open(format!(r"{classes_root}\Folder\shell\open\command"))
-        .and_then(|k| k.get_string(""))
-        .map(|v| v.to_lowercase().contains("rustyfiles"))
-        .unwrap_or(false)
+    ours(classes_root, r"Folder\shell\open")
 }
