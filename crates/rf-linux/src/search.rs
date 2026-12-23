@@ -30,7 +30,8 @@ const NOT_WALKED: &[&str] = &["/proc", "/sys", "/dev"];
 #[derive(Debug, Clone)]
 pub struct SearchQuery {
     pub root: PathBuf,
-    /// Case-insensitive substring, or a glob when it contains `*` / `?` (matched against the whole name).
+    /// Case-insensitive substring, or a glob when it contains `*` / `?` (matched against the whole name). `ext:` and `date:` words
+    /// ask for the extension and the day of the last change.
     pub pattern: String,
     pub include_hidden: bool,
     pub max_results: usize,
@@ -56,6 +57,7 @@ pub struct SearchStats {
 
 struct Shared<'a> {
     matcher: &'a Matcher,
+    dates: Option<rf_core::datefilter::DateRange>,
     include_hidden: bool,
     max: usize,
     stop: &'a AtomicBool,
@@ -110,6 +112,10 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
             let path = de.path();
             let Ok(meta) = (if link { std::fs::metadata(&path).or_else(|_| de.metadata()) } else { de.metadata() }) else { continue };
             let entry = crate::platform::listing::entry_from(&name, &meta, link);
+            // (the "date:" words need the date read just above, so they are asked after the name)
+            if sh.dates.is_some_and(|d| !d.holds(entry.modified_ms)) {
+                continue;
+            }
             if sh.reserved.fetch_add(1, Ordering::Relaxed) >= sh.max {
                 sh.stop.store(true, Ordering::Relaxed);
                 break;
@@ -139,7 +145,9 @@ pub fn search(
     on_batch: &mut dyn FnMut(Vec<SearchHit>),
 ) -> anyhow::Result<SearchStats> {
     anyhow::ensure!(q.root.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &q.root.display().to_string()));
-    let matcher = Matcher::new(&q.pattern);
+    // ("date:today" words: the walk has every file's date at hand, so it is asked here and `max_results` counts what fits; issue 5286)
+    let dated = rf_core::datefilter::take(&q.pattern);
+    let matcher = Matcher::new(dated.as_ref().map_or(q.pattern.as_str(), |(rest, _)| rest.as_str()));
     let max = q.max_results;
     let stop = AtomicBool::new(false);
     let reserved = AtomicUsize::new(0);
@@ -163,6 +171,7 @@ pub fn search(
 
     let shared = Shared {
         matcher: &matcher,
+        dates: dated.as_ref().map(|(_, d)| *d),
         include_hidden: q.include_hidden,
         max,
         stop: &stop,

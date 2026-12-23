@@ -5840,6 +5840,42 @@ impl Workspace {
         }
         let clear_sel = self.search_hist_sel == Some(history.len());
         let mut list = rf_ui::tokens::raised(v_flex()).absolute().top(px(38.)).left_0().right_0().py_1().bg(p.card_bg).border_color(p.border);
+        // what was changed lately (issue 5286): a click searches this folder and its subfolders by date; the words it writes can be typed
+        // beside a name too
+        let mut dates = h_flex().mx_1().px_2().py_1().gap_1().flex_wrap().items_center().child(div().text_xs().text_color(p.text_secondary).child(t!("Değiştirilme")));
+        for (label, word) in [
+            (t!("Bugün"), "date:today"),
+            (t!("Dün"), "date:yesterday"),
+            (t!("Bu hafta"), "date:thisweek"),
+            (t!("Geçen hafta"), "date:lastweek"),
+            (t!("Bu ay"), "date:thismonth"),
+            (t!("Geçen ay"), "date:lastmonth"),
+            (t!("Bu yıl"), "date:thisyear"),
+        ] {
+            dates = dates.child(
+                div()
+                    .id(word)
+                    .role(Role::Button)
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_xs()
+                    .cursor_pointer()
+                    .text_color(p.text)
+                    .hover(|s| s.bg(p.hover))
+                    .child(label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.search.update(cx, |s, cx| s.set_value(word, window, cx));
+                            this.run_search(word.to_string(), window, cx);
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+        list = list.child(dates).child(div().h(px(1.)).my_1().bg(p.divider));
         let row = |id: ElementId| h_flex().id(id).mx_1().px_2().h(px(28.)).gap_2().items_center().rounded(theme::RADIUS_SM).text_sm().hover(|s| s.bg(p.hover)).cursor_pointer();
         for (i, q) in history.into_iter().enumerate() {
             let query = q.clone();
