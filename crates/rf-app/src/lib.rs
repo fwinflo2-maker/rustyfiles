@@ -98,6 +98,8 @@ mod i18n;
 #[cfg(test)]
 pub(crate) use rf_i18n::i18n_en;
 mod folder_history;
+mod folder_icon_picker;
+mod folder_icons;
 mod folder_view;
 mod icons;
 mod icon_theme;
@@ -1786,6 +1788,7 @@ pub fn main() {
         start_mark("settings loaded");
         // (an update may have written the shortcuts again: the chosen icon goes back on them)
         if !dock {
+            folder_icons::load(cx);
             app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
         }
         rf_core::sort::set_turkish_collation(rf_win::encoding::user_locale_is_turkish());

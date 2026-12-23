@@ -970,7 +970,10 @@ impl SidebarTree {
         let (dir, name) = (info.path.parent().unwrap_or_else(|| std::path::Path::new("")), info.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let e = rf_core::Entry::new(&name, rf_core::EntryKind::Dir, 0, 0, 0, 0x10 | 0x1);
         // Pack lookup (including `desktop.ini`) runs on a worker. The shell call stays the native path when no pack is active.
-        let folder_picture = if freedesktop {
+        let chosen = crate::folder_icons::get(info.path);
+        let folder_picture = if chosen.is_some() {
+            None
+        } else if freedesktop {
             let mut names: Vec<&'static str> = match root {
                 Some(kind) => root_icon_names(kind).to_vec(),
                 None => crate::icon_theme::special_folder_names(info.path).to_vec(),
@@ -1086,6 +1089,7 @@ impl SidebarTree {
                     .size(px(16.))
                     .flex_shrink_0()
                     .child(match folder_picture.or(root_drive_icon) {
+                        None if let Some(choice) = chosen => choice.render(icon::MD, p.accent),
                         // an animated pack icon plays only with an element id (scoped to this row's id)
                         Some(picture) if picture.frame_count() > 1 => img(picture).size(icon::MD).id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(icon::MD).into_any_element(),

@@ -2394,6 +2394,7 @@ impl Render for PropsView {
         // header: big icon / thumbnail + name
         let icon: AnyElement = match (self.entry(), &self.drive) {
             (_, Some(_)) => Icon::new(L::HardDrive).size(px(40.)).text_color(p.text_secondary).into_any_element(),
+            (Some(e), None) if e.is_dir() && let Some(choice) = crate::folder_icons::get(&self.paths[0]) => choice.render(px(48.), p.accent),
             (Some(e), None) => {
                 let dir = self.paths[0].parent().map(Path::to_path_buf).unwrap_or_default();
                 let pic = if e.is_dir() {

@@ -277,6 +277,7 @@ impl Workspace {
         match b {
             Bookmark::Folder { .. } => (Icon::new(L::Folder).size(icon::MD).text_color(folder_color).into_any_element(), None),
             Bookmark::Link { target, .. } => match bookmarks::local_path(target) {
+                Some(path) if let Some(choice) = crate::folder_icons::get(&path) => (choice.render(icon::MD, p.accent), None),
                 Some(path) => match self.images.update(cx, |im, cx| im.shell_icon_ui(&path.to_string_lossy(), 16, cx)) {
                     Some(picture) => (img(picture.clone()).size(px(16.)).flex_shrink_0().into_any_element(), Some(picture)),
                     None => (Icon::new(L::Folder).size(icon::MD).text_color(folder_color).into_any_element(), None),

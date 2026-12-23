@@ -1809,6 +1809,9 @@ impl FolderView {
             }
             v.push(item(MENU_ZIP, t!("ZIP olarak sıkıştır")));
             v.push(item(MENU_7Z, t!("7z olarak sıkıştır")));
+            if single_dir {
+                v.extend(crate::folder_icon_picker::classic_item(&items[0]));
+            }
             v.push(item(MENU_TAGS, t!("Etiketle…")));
             if tag_view_id.is_some() {
                 v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır")));
@@ -1890,6 +1893,10 @@ impl FolderView {
                 v.native_menu = false;
                 cx.notify();
             });
+            if outcome == MenuOutcome::Custom(crate::folder_icon_picker::CLASSIC_ID) {
+                let _ = handle.update(cx, |_, window, cx| crate::folder_icon_picker::open(target_dir, window, cx));
+                return;
+            }
             // The menu is shown for the shell thread's own window, brought to the front for it, and that window stays in front after
             // the menu closes. The rename box would then open in an inactive window, with no selection and no caret.
             if classic_outcome_opens_rename(&outcome) {

@@ -115,6 +115,10 @@ impl Drop for RecycleReplay {
 }
 
 pub fn push(op: UndoOp) {
+    // The list, sidebar, desktop and Properties all report a completed rename here.
+    if let UndoOp::Renamed { from, to } = &op {
+        crate::folder_icons::renamed(std::iter::once_with(|| (from.clone(), to.clone())));
+    }
     HISTORY.lock().push(op);
 }
 
@@ -294,7 +298,9 @@ fn undo_op(op: UndoOp, cx: &mut App) {
         UndoOp::Renamed { from, to } => {
             let name = from.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             crate::status_center::start(cx, format!("{} {name}", t!("Geri alınıyor: yeniden adlandırma →")), move |_| {
-                rf_win::fileops::rename(&to, &name)
+                let done = rf_win::fileops::rename(&to, &name)?;
+                if done { crate::folder_icons::renamed([(to, from)]); }
+                Ok(done)
             });
         }
         UndoOp::Created { path } => crate::status_center::delete_ex(cx, vec![path], false, DeleteHistory::Ignore),
@@ -347,7 +353,9 @@ pub fn redo(cx: &mut App) {
         UndoOp::Renamed { from, to } => {
             let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             crate::status_center::start(cx, format!("{} {name}", t!("Yineleniyor: yeniden adlandırma →")), move |_| {
-                rf_win::fileops::rename(&from, &name)
+                let done = rf_win::fileops::rename(&from, &name)?;
+                if done { crate::folder_icons::renamed([(from, to)]); }
+                Ok(done)
             });
         }
         UndoOp::Created { .. } | UndoOp::CreatedAll { .. } => {}

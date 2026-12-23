@@ -1379,6 +1379,10 @@ fn transfer_now(
         };
         let pairs = t.results.lock().unwrap().clone();
         *tags_went.lock().unwrap() = rf_core::tags::moved_to(&tagged, &pairs);
+        if kind == Transfer::Move {
+            let folders = crate::folder_icons::paths_under(&sources);
+            crate::folder_icons::follow(&rf_core::tags::moved_to(&folders, &pairs));
+        }
         // what now sits directly in the destination: the new item, or the folder a merge went into
         let mut tops: Vec<std::path::PathBuf> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -2338,6 +2342,7 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         reread(cx);
         crate::disk_usage::forget_deleted(cx, deleted.clone());
+        crate::folder_icons::forget_deleted(cx, &deleted);
         // what was deleted leaves the tags (only what is really gone: a part that failed keeps its tags)
         crate::tags::forget_deleted(cx, deleted);
         if !permanent {

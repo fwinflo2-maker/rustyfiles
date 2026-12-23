@@ -93,10 +93,13 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx);
-            let inside: AnyElement = match thumb {
-                Some(im) => img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element(),
-                None => Icon::new(icons::icon_for(cat)).size(px((vh * 0.5).clamp(32., 72.))).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+            let side = px((vh * 0.5).clamp(32., 72.));
+            let inside = if let Some(choice) = crate::folder_icons::for_entry(&e, Some(&path)) {
+                choice.render(side, p.accent)
+            } else if let Some(im) = self.thumb_or_hold(&dir, &e, PREVIEW_PX, cx) {
+                img(im).w_full().h_full().object_fit(ObjectFit::Contain).into_any_element()
+            } else {
+                Icon::new(icons::icon_for(cat)).size(side).text_color(theme::kind_color(cat, p.dark)).into_any_element()
             };
             div()
                 .w(px(vw))
