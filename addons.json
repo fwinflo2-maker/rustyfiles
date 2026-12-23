@@ -219,6 +219,30 @@
       "summary": "A living notch at the top of the screen: music and video with lyrics, clipboard history, Pomodoro, to-dos, a shelf for files and system HUDs",
       "description": "A notch at the top edge of the screen that opens when you hover it. Music shows the cover, controls, volume and synced lyrics, looked up on LRCLIB only when you open them. A video, also one in the browser, shows its thumbnail, 10 seconds back and forward and a button that brings its window to the front. The clipboard history keeps the text you copy, with pins; copies that password managers mark as private are never recorded, and it stays in memory unless you choose to keep it. There is a Pomodoro timer, a water reminder, to-dos with a month planner, a shelf where you drop files to carry them, the battery of your wireless devices, and HUDs for volume, brightness, Caps Lock and keyboard language. It hides while a program is full screen. Frost and Liquid glass styles, or one that follows rustyfiles' own backdrop and accent. It draws nothing while nothing moves: 0 % CPU at rest. Nothing else leaves the PC. In English and Spanish, with the language and light or dark look of rustyfiles (or of Windows); both can be changed in its Settings.",
       "usage": "Install it, then Open it. The first time it asks, on the notch, whether to start with Windows; nothing is set until you answer. Hover the top edge of the screen; the wheel or the dots change pages. Open again (or run notchi.exe --settings) for Settings; notchi.exe --quit closes it. Pressing Open after an update replaces the running version. It never updates itself: rustyfiles does. Settings and data are in %APPDATA%\\Notchi."
+    },
+    {
+      "id": "docklyrics",
+      "name": "DockLyrics",
+      "version": "0.3.1",
+      "license": "MIT",
+      "by": "community",
+      "author": "vicode360",
+      "source": "https://github.com/vicode360/docklyrics",
+      "files": {
+        "x64": {
+          "url": "https://github.com/vicode360/docklyrics/releases/download/v0.3.1/docklyrics-0.3.1-x64-ci.zip",
+          "sha256": "5b6d1297c2d2eb211d045cbc7688ff36d9b78b2c1669cc5f2f3fc49b640a26db",
+          "size": 6501201
+        }
+      },
+      "icon": "https://raw.githubusercontent.com/vicode360/docklyrics/v0.3.1/assets/icon.png",
+      "screenshots": [
+        "https://raw.githubusercontent.com/vicode360/docklyrics/v0.3.1/docs/lyrics.png",
+        "https://raw.githubusercontent.com/vicode360/docklyrics/v0.3.1/docs/controls.png"
+      ],
+      "summary": "Follow the current and next lines of a song inside the Dock’s left island",
+      "description": "The left island grows to show the cover and two lines beside Search. DockLyrics reads Windows media sessions and sends the song title, artist and available duration to LRCLIB for synchronized lyrics. If no timed lyrics are available, it shows the title and artist. Requires a version of rustyfiles with DockLyrics support.",
+      "usage": "Click Open and play a song in Spotify, Apple Music or YouTube Music. Hover over the lines for playback controls. Right-click to adjust timing or turn off Show lyrics. Closing Settings keeps DockLyrics running. Choose Quit DockLyrics to exit."
     }
   ]
 }
