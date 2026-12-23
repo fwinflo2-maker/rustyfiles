@@ -2514,7 +2514,7 @@ fn item_title(it: &Item) -> Option<String> {
     match it {
         Item::Action { label, .. } | Item::Sub { label, .. } => Some(label.to_string()),
         Item::Pair { right, .. } => Some(right.label.to_string()),
-        Item::Separator => None,
+        Item::Separator | Item::Quota(_) => None,
     }
 }
 

@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
+pub(crate) const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
 
 /// One registered sync root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub fn shown_name(display: Option<&str>, id: &str) -> String {
     }
 }
 
-fn resolve_resource(reference: &str) -> Option<String> {
+pub(crate) fn resolve_resource(reference: &str) -> Option<String> {
     use windows::Win32::UI::Shell::SHLoadIndirectString;
     use windows::core::PCWSTR;
     let from = crate::wide::wide(reference);

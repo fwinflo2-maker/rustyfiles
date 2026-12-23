@@ -88,6 +88,8 @@ pub enum Item {
         click: Option<Run>,
     },
     Separator,
+    /// A read-only storage usage bar. The provider-supplied label remains its own row.
+    Quota(f32),
     /// One row with two commands side by side, each its own half (rotate left and right: one row, two
     /// columns). The keyboard takes the row as one: Enter does the right half.
     Pair {
@@ -145,7 +147,7 @@ impl Item {
     pub fn mnemonic(mut self, key: Option<char>) -> Self {
         match &mut self {
             Item::Action { mnemonic, .. } | Item::Sub { mnemonic, .. } => *mnemonic = key,
-            Item::Separator | Item::Pair { .. } => {}
+            Item::Separator | Item::Quota(_) | Item::Pair { .. } => {}
         }
         self
     }
@@ -170,12 +172,13 @@ impl Item {
     fn height(&self, m: &Metrics) -> f32 {
         match self {
             Item::Separator => m.sep_h,
+            Item::Quota(_) => m.row_h / 2.,
             _ => m.row_h,
         }
     }
     fn selectable(&self) -> bool {
         match self {
-            Item::Separator => false,
+            Item::Separator | Item::Quota(_) => false,
             Item::Action { enabled, .. } => *enabled,
             Item::Sub { .. } => true,
             Item::Pair { .. } => true,
@@ -1617,6 +1620,15 @@ impl MenuView {
                 .items_center()
                 .child(div().h(px(1.)).flex_1().mx(px(m.sep_inset)).bg(p.divider))
                 .into_any_element(),
+            Item::Quota(fraction) => div()
+                .h(px(item.height(&m)))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .px_3()
+                .child(div().w_full().h(px(8.)).rounded_full().bg(p.pressed).overflow_hidden()
+                    .child(div().h_full().rounded_full().bg(if *fraction > 0.9 { p.danger } else { p.accent }).w(relative(*fraction))))
+                .into_any_element(),
             Item::Action { label, icon, hint, enabled, checked, side, .. } => {
                 let enabled = *enabled;
                 let side = side_col.then(|| side.as_ref().filter(|_| enabled).map(|s| side_button(level, ix, s, p, cx)));
@@ -2282,6 +2294,17 @@ mod tests {
         assert_eq!(capsule_target(Some((0, 1)), &[4], 0, &items), Capsule::Row(4));
         // ... but a chosen row under the pointer wins
         assert_eq!(capsule_target(Some((0, 0)), &[4], 0, &items), Capsule::Row(0));
+    }
+
+    #[test]
+    fn quota_bar_uses_half_a_row_and_is_not_a_command() {
+        let item = Item::Quota(0.5);
+        assert!(!item.selectable());
+        assert_eq!(item.mnemonic_char(), None);
+        for liquid in [true, false] {
+            let m = metrics(liquid);
+            assert_eq!(item.height(&m), m.row_h / 2.);
+        }
     }
 
     #[test]
