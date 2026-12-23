@@ -101,16 +101,22 @@ pub fn sync(s: &Settings) {
         return;
     }
     let want = s.quick_search.then(|| s.quick_search_keys.clone()).filter(|k| !k.trim().is_empty());
+    let hook_hotkey = uses_win_space_hotkey(s);
     let mut held = HELD.lock().unwrap();
     // (a shortcut another app held is tried again: that app may have let it go)
     if held.as_ref().is_some_and(|(k, e)| *k == want && e.is_none()) {
         return;
     }
-    let r = rf_win::hotkey::set(want.as_deref());
+    // Windows reserves Win+Space for layout switching, so only this binding uses the keyboard layer (issue 5415).
+    let r = rf_win::hotkey::set(if hook_hotkey { None } else { want.as_deref() });
     if let Err(e) = &r {
         log::warn!("quick search hotkey {want:?}: {e:?}");
     }
     *held = Some((want, r.err()));
+}
+
+pub(crate) fn uses_win_space_hotkey(s: &Settings) -> bool {
+    s.quick_search && s.quick_search_keys.trim().eq_ignore_ascii_case("win-space")
 }
 
 /// Lets the next `sync` register again (after the shortcut editor let go of the keys).
@@ -2374,6 +2380,18 @@ impl Render for QuickSearch {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_enabled_win_space_quick_search_uses_the_keyboard_layer() {
+        let mut settings = super::Settings::default();
+        settings.quick_search_keys = "win-space".into();
+        assert!(super::uses_win_space_hotkey(&settings));
+        settings.quick_search = false;
+        assert!(!super::uses_win_space_hotkey(&settings));
+        settings.quick_search = true;
+        settings.quick_search_keys = "alt-space".into();
+        assert!(!super::uses_win_space_hotkey(&settings));
+    }
+
     #[test]
     fn the_section_titles_do_not_take_result_rows_away() {
         use super::{LIST_ROWS, ROW_H, TITLE_H, list_height};

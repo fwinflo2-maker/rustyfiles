@@ -130,6 +130,8 @@ pub trait Actions {
     fn dock_app(&mut self, n: u8);
     /// Win+S or Win+Q: the dock's search, as a click on it. False when it could not be opened.
     fn open_search(&mut self) -> bool;
+    /// Win+Space when it is the configured global shortcut: toggle HyperSearch.
+    fn toggle_quick_search(&mut self);
     /// Win+A: the dock's control centre, as a click on its network or volume symbol. False when it could not be opened.
     fn toggle_control_centre(&mut self) -> bool;
     /// Win+N: the dock's notification panel, as a click on the bell. False when it could not be opened.
@@ -296,6 +298,14 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.next_layout();
             }
         }
+        Posted::QuickSearch => {
+            if log_only {
+                a.log("win+space: would toggle HyperSearch (log only)");
+            } else {
+                a.toggle_quick_search();
+                a.log("win+space: HyperSearch toggled");
+            }
+        }
         Posted::EmojiKey { key, session } => {
             if !log_only && session != 0 && session == shared.emoji_session() {
                 a.emoji_key(key, session);
@@ -460,6 +470,10 @@ impl Actions for GpuiActions<'_> {
         crate::dock::open_search(self.cx)
     }
 
+    fn toggle_quick_search(&mut self) {
+        crate::quick_search::toggle(self.cx);
+    }
+
     fn toggle_control_centre(&mut self) -> bool {
         crate::dock::toggle_control_centre(self.cx)
     }
@@ -535,6 +549,8 @@ struct KeysHost {
     shared: Option<Arc<Shared>>,
     installed: bool,
     log_only: bool,
+    quick_search: bool,
+    service_commands: futures::channel::mpsc::UnboundedSender<ServiceCommand>,
     /// The last "ready" line written, so that the same state is not written again at every reload of the settings.
     last_ready: String,
     // (kept alive: dropping a task stops it)
@@ -682,6 +698,7 @@ fn apply(cx: &mut App, role: Role) {
     let dock_enabled = dock_in_charge(role, s.dock_enabled, probes.dock_answers);
     let win_e = win_e_wanted(role, probes.default_fm, dock_enabled);
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
+    let quick_search = eligible(role, dock_enabled, mode) && crate::quick_search::hotkey_owner() && crate::quick_search::uses_win_space_hotkey(s);
     let combos = role == Role::Dock && combos_wanted(win, mode);
     let emoji = s.emoji_panel;
     let history = clip_panel_takes(View::Clipboard, s.shell_clip_panel, win, mode);
@@ -691,13 +708,13 @@ fn apply(cx: &mut App, role: Role) {
         cx.set_global(PanelOwner { _claim: claim });
     }
     let owner = cx.has_global::<PanelOwner>();
-    if !win && !alt && !win_e && !task_manager && !owner {
+    if !win && !alt && !win_e && !task_manager && !quick_search && !owner {
         stop_because(cx, "no shortcuts wanted");
         if role == Role::Dock { note_hook(win, alt, true); }
         return;
     }
     if !cx.has_global::<KeysHost>() {
-        start(cx, role);
+        start(cx, role, quick_search);
     }
     let (emoji, history) = (owner && emoji, owner && history);
     let win_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_win_search);
@@ -707,12 +724,19 @@ fn apply(cx: &mut App, role: Role) {
     let grave_left = cx.try_global::<Settings>().is_some_and(|s| s.dock_switcher_leave_grave);
     let (own_cc, own_notes) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_own_control_centre, s.dock_own_notifications));
     let host = cx.global_mut::<KeysHost>();
+    if host.quick_search != quick_search {
+        host.quick_search = quick_search;
+        if host.service_commands.unbounded_send(ServiceCommand::QuickSearch(quick_search)).is_err() {
+            log::warn!("keys: the worker stopped before the HyperSearch shortcut could be updated");
+        }
+    }
     let Some(shared) = &host.shared else { return };
     shared.set_combos(combos);
     shared.set_win_e(win_e && host.installed);
     shared.set_emoji(emoji && host.installed);
     if !history || !host.installed { shared.set_history(false); }
     shared.set_task_manager(task_manager && host.installed);
+    shared.set_quick_search(quick_search && host.installed);
     shared.set_grave_left(grave_left);
     let dock_keys = role == Role::Dock && win && dock_enabled;
     shared.set_digits(dock_keys);
@@ -794,6 +818,7 @@ fn stop_because(cx: &mut App, why: &str) {
         shared.set_wanted(false, false);
         shared.set_win_e(false);
         shared.set_task_manager(false);
+        shared.set_quick_search(false);
     }
     drop(host);
     log::info!("keys: stopping the layer ({why})");
@@ -802,7 +827,13 @@ fn stop_because(cx: &mut App, why: &str) {
     crate::clip_panel::sync(cx);
 }
 
-fn start(cx: &mut App, role: Role) {
+#[derive(Clone, Copy)]
+enum ServiceCommand {
+    Beat,
+    QuickSearch(bool),
+}
+
+fn start(cx: &mut App, role: Role, quick_search: bool) {
     let log_only = log_only_from(std::env::var(ENV_LOG_ONLY).ok().as_deref());
     if log_only {
         log::info!("keys: log-only mode ({ENV_LOG_ONLY}): decisions are logged, no key is swallowed or sent, nothing is opened");
@@ -819,10 +850,12 @@ fn start(cx: &mut App, role: Role) {
     // Starting, reinstalling and joining the hook can wait on Windows. Only the UI
     // stamps the heartbeat. The worker gets one request per reply and exits when
     // the host drops its task, even if the first install is still in progress.
-    let (tick, mut ticks) = futures::channel::mpsc::unbounded::<()>();
+    let (service_commands, mut commands) = futures::channel::mpsc::unbounded::<ServiceCommand>();
+    let beat_commands = service_commands.clone();
     let (report, mut reports) = futures::channel::mpsc::unbounded::<(Arc<Shared>, bool, bool, Beat)>();
     cx.background_executor().spawn(async move {
         let mut service = KeyService::system(deliver, log_only);
+        service.set_quick_search(quick_search);
         if let Err(e) = service.start_disarmed() {
             log::warn!("keys: the keyboard layer could not start: {e:#}");
         }
@@ -832,10 +865,14 @@ fn start(cx: &mut App, role: Role) {
             shared.set_remote(rf_win::winkey::remote::foreground_is_remote_client());
             let full = rf_win::dock::fullscreen::exclusive_d3d();
             let live = service.installed() && shared.delivery_available();
-            if report.unbounded_send((shared.clone(), live, full, result)).is_err() || ticks.next().await.is_none() {
+            if report.unbounded_send((shared.clone(), live, full, result)).is_err() {
                 break;
             }
-            result = service.check_hook();
+            match commands.next().await {
+                Some(ServiceCommand::QuickSearch(on)) => service.set_quick_search(on),
+                Some(ServiceCommand::Beat) => result = service.check_hook(),
+                None => break,
+            }
         }
     }).detach();
     let beat = cx.spawn(async move |cx| {
@@ -851,10 +888,19 @@ fn start(cx: &mut App, role: Role) {
                 }
             });
             cx.background_executor().timer(Duration::from_millis(HEARTBEAT_EVERY_MS)).await;
-            if tick.unbounded_send(()).is_err() { break; }
+            if beat_commands.unbounded_send(ServiceCommand::Beat).is_err() { break; }
         }
     });
-    cx.set_global(KeysHost { shared: None, installed: false, log_only, last_ready: String::new(), _beat: beat, _posts: posts });
+    cx.set_global(KeysHost {
+        shared: None,
+        installed: false,
+        log_only,
+        quick_search,
+        service_commands,
+        last_ready: String::new(),
+        _beat: beat,
+        _posts: posts,
+    });
 }
 
 fn on_posted(p: Posted, cx: &mut App) {
@@ -984,6 +1030,9 @@ mod tests {
         fn open_search(&mut self) -> bool {
             self.searches += 1;
             true
+        }
+        fn toggle_quick_search(&mut self) {
+            self.quick_searches += 1;
         }
         fn toggle_control_centre(&mut self) -> bool {
             true
@@ -1296,6 +1345,19 @@ mod tests {
         assert!(f.lines.last().unwrap().contains("would"));
         handle(Posted::WinCombo(rf_win::winkey::Combo::NextLayout), false, &shared(), &mut f);
         assert_eq!(f.layouts, 1);
+    }
+
+    #[test]
+    fn configured_win_space_toggles_hypersearch_and_log_only_does_not() {
+        let mut shared = shared();
+        shared.set_quick_search(true);
+        let mut f = Fake::default();
+        handle(Posted::QuickSearch, true, &shared, &mut f);
+        assert_eq!(f.quick_searches, 0);
+        handle(Posted::QuickSearch, false, &shared, &mut f);
+        assert_eq!(f.quick_searches, 1);
+        assert_eq!(f.layouts, 0);
+        assert_eq!(f.lines, vec!["win+space: would toggle HyperSearch (log only)", "win+space: HyperSearch toggled"]);
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub enum Posted {
     EmojiKey { key: EmojiKey, session: u16 },
     /// Ctrl+Shift+Esc was pressed while the interface wants it (`Shared::task_manager_on`) and its Esc was taken: open the task manager.
     TaskManager,
+    /// Win+Space was pressed while it is the configured HyperSearch shortcut (issue 5415).
+    QuickSearch,
 }
 
 /// Only an open Emoji session takes text. Layout lookup and decoding belong to its worker.
@@ -136,6 +138,7 @@ const CODE_COMBO_CONTROL_CENTRE: u32 = 24;
 const CODE_COMBO_NOTIFICATIONS: u32 = 25;
 /// Ctrl+Shift+Esc: the task manager (below the chord codes, which start at 0x20).
 const CODE_TASK_MANAGER: u32 = 26;
+const CODE_QUICK_SEARCH: u32 = 27;
 
 fn effect_code(e: Effect) -> u32 {
     match e {
@@ -202,6 +205,7 @@ impl Posted {
                 };
             }
             Posted::TaskManager => CODE_TASK_MANAGER,
+            Posted::QuickSearch => CODE_QUICK_SEARCH,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         };
         u64::from(code)
@@ -228,6 +232,7 @@ impl Posted {
             CODE_COMBO_CONTROL_CENTRE => Some(Posted::WinCombo(Combo::ControlCentre)),
             CODE_COMBO_NOTIFICATIONS => Some(Posted::WinCombo(Combo::Notifications)),
             CODE_TASK_MANAGER => Some(Posted::TaskManager),
+            CODE_QUICK_SEARCH => Some(Posted::QuickSearch),
             c @ CODE_COMBO_APP..=14 => Some(Posted::WinCombo(Combo::App((c - CODE_COMBO_APP) as u8))),
             c @ CODE_EMOJI_KEY..=0x5B => emoji(EmojiKey::Nav(ClipKey::ALL[(c - CODE_EMOJI_KEY) as usize])),
             0x60 => emoji(EmojiKey::BackTab),
@@ -351,6 +356,12 @@ mod tests {
     fn the_task_manager_post_survives_the_trip_and_stays_clear_of_the_chord_codes() {
         assert_eq!(Posted::decode(Posted::TaskManager.encode()), Some(Posted::TaskManager));
         assert!(Posted::TaskManager.encode() < u64::from(CODE_CHORD));
+    }
+
+    #[test]
+    fn the_quick_search_post_survives_the_trip_and_stays_clear_of_the_chord_codes() {
+        assert_eq!(Posted::decode(Posted::QuickSearch.encode()), Some(Posted::QuickSearch));
+        assert!(Posted::QuickSearch.encode() < u64::from(CODE_CHORD));
     }
 
     fn every_effect() -> Vec<Effect> {
