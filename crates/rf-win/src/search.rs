@@ -362,6 +362,21 @@ mod tests {
     }
 
     #[test]
+    fn every_word_is_found_anywhere_in_any_order() {
+        let m = |p: &str| Matcher::new(p).is_match("Squirrel - Winter.png");
+        assert!(m("squirrel wint") && m("wint squirrel") && m("  SQUIRREL   winter "));
+        assert!(!m("squirrel summer"), "every word must be in the name");
+        assert!(m("squirrel") && !m("squirrels"));
+        assert!(m("wint ext:png") && !m("wint ext:jpg"));
+        assert!(m("squirrel*.png") && !m("winter*.png"), "a pattern stays one pattern");
+        assert!(Matcher::new("sarki listesi").is_match("Şarkı listesi.mp3"));
+        // a part in double quotes is one word, spaces and all
+        assert!(Matcher::new(r#""test test""#).is_match("Test test.txt") && !Matcher::new(r#""test test""#).is_match("test.txt"));
+        assert!(m(r#""squirrel - w" png"#) && !m(r#""winter squirrel""#));
+        assert!(Matcher::new(r#""sarki l" ext:mp3"#).is_match("Şarkı listesi.mp3"));
+    }
+
+    #[test]
     fn glob_edge_cases() {
         let g = |p: &str, n: &str| glob_match(&fold(p), &fold(n));
         assert!(g("a*b*c", "aXXbYYc"));

@@ -11,7 +11,10 @@ pub(crate) fn fold(s: &str) -> Vec<char> {
 
 pub(crate) enum Matcher {
     All,
-    Substr(Vec<char>),
+    /// The words of the text (`rf_core::entry::search_words`: a part in double quotes is one word), folded: a name matches when
+    /// it holds every one, anywhere and in any order, as Everything does ("squirrel wint" finds "Squirrel - Winter.png"). The
+    /// whole text was one substring, its spaces included.
+    Words(Vec<Vec<char>>),
     Glob(Vec<char>),
     /// `ext:pdf` words in the text: the extension is one of those, and the name matches what the other words ask.
     Ext(Box<Matcher>, rf_core::namefilter::NameFilter),
@@ -29,16 +32,17 @@ impl Matcher {
         } else if p.iter().any(|&c| c == '*' || c == '?') {
             Matcher::Glob(p)
         } else {
-            Matcher::Substr(p)
+            // (a word that folds to nothing, Arabic marks alone, asks for nothing: `windows(0)` would panic)
+            Matcher::Words(rf_core::entry::search_words(pattern).into_iter().map(fold).filter(|w| !w.is_empty()).collect())
         }
     }
 
     pub(crate) fn is_match(&self, name: &str) -> bool {
         match self {
             Matcher::All => true,
-            Matcher::Substr(p) => {
+            Matcher::Words(words) => {
                 let n = fold(name);
-                n.len() >= p.len() && n.windows(p.len()).any(|w| w == p.as_slice())
+                words.iter().all(|p| n.len() >= p.len() && n.windows(p.len()).any(|w| w == p.as_slice()))
             }
             Matcher::Glob(p) => glob_match(p, &fold(name)),
             Matcher::Ext(m, f) => f.ext_ok(name) && m.is_match(name),

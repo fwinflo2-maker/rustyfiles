@@ -149,8 +149,11 @@ enum Cond {
     Regex(regex::Regex),
     /// `*` / `?` patterns, folded.
     Patterns(Vec<String>),
-    /// Folded: see [`contains_folded`].
-    Text(String),
+    /// The words of the text ([`search_words`]: a part in double quotes is one word), each folded: see [`contains_folded`]. A name
+    /// is found when it holds every word, anywhere and in any order, as Everything and Listary do: "squirrel wint" finds
+    /// "Squirrel - Winter.png". (The whole text was one needle, its spaces included, so two words found only a name with them
+    /// side by side.)
+    Words(Vec<String>),
 }
 
 impl Query {
@@ -164,7 +167,7 @@ impl Query {
             Some(re) => Cond::Regex(re),
             None if p.contains(['*', '?']) => Cond::Patterns(p.split(';').map(|p| fold_case(p.trim())).filter(|p| !p.is_empty()).collect()),
             // (folded once here, not once per name)
-            None => Cond::Text(fold_case(p)),
+            None => Cond::Words(search_words(p).into_iter().map(fold_case).collect()),
         };
         let conds = if text.is_empty() {
             Vec::new()
@@ -181,7 +184,7 @@ impl Query {
             || self.conds.iter().any(|c| match c {
                 Cond::Regex(re) => re.is_match(name),
                 Cond::Patterns(p) => matches_folded(p, name),
-                Cond::Text(t) => contains_folded(name, t),
+                Cond::Words(w) => w.iter().all(|t| contains_folded(name, t)),
             })
     }
 }
@@ -275,6 +278,36 @@ pub fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
         haystack.as_bytes().windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
     } else {
         fold_case(haystack).contains(&fold_case(needle))
+    }
+}
+
+/// The words of a search text, as every search box reads them: split at spaces, each looked for on its own, except a part in
+/// double quotes, which is one word, spaces and all, as in Everything: `"test test"` finds only a name holding that text, while
+/// `test test` finds every name with "test" in it. A quote that is not closed runs to the end of the text. (A name on Windows
+/// cannot hold a double quote, so the quotes take nothing a search could find.)
+pub fn search_words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return words;
+        }
+        let (word, next) = match rest.strip_prefix('"') {
+            Some(quoted) => match quoted.find('"') {
+                Some(end) => (&quoted[..end], &quoted[end + 1..]),
+                None => (quoted, ""),
+            },
+            None => {
+                let end = rest.find(|c: char| c.is_whitespace() || c == '"').unwrap_or(rest.len());
+                (&rest[..end], &rest[end..])
+            }
+        };
+        // (`""` and `" "` ask for nothing)
+        if !word.trim().is_empty() {
+            words.push(word);
+        }
+        rest = next;
     }
 }
 
@@ -623,6 +656,34 @@ mod tests {
         assert!(f.accepts(&txt) && !f.accepts(&pdf));
         let f = Filter { query: "rapor ext:txt".into(), ..Default::default() };
         assert!(!f.accepts(&txt) && !f.accepts(&pdf));
+    }
+
+    #[test]
+    fn every_word_of_the_query_is_found_anywhere_in_any_order() {
+        let png = Entry::new("Squirrel - Winter.png", EntryKind::File, 0, 0, 0, 0);
+        let kept = |q: &str| Filter { query: q.into(), ..Default::default() }.accepts(&png);
+        assert!(kept("squirrel wint") && kept("wint squirrel") && kept("  SQUIRREL   winter  "));
+        assert!(!kept("squirrel summer"), "every word must be in the name");
+        assert!(kept("squirrel") && kept("rel - win") && !kept("squirrels"));
+        // the words beside ext: and a pattern keep their own rules
+        assert!(kept("wint squirrel ext:png") && !kept("wint squirrel ext:jpg"));
+        assert!(kept("squirrel*.png") && !kept("winter*.png"));
+    }
+
+    #[test]
+    fn a_part_in_double_quotes_is_one_word_spaces_and_all() {
+        assert_eq!(search_words(r#"test test"#), ["test", "test"]);
+        assert_eq!(search_words(r#""test test""#), ["test test"]);
+        assert_eq!(search_words(r#"png "squirrel - winter"  x"#), ["png", "squirrel - winter", "x"]);
+        assert_eq!(search_words(r#"a"b c"d"#), ["a", "b c", "d"]);
+        // a quote that is not closed runs to the end; empty quotes ask for nothing
+        assert_eq!(search_words(r#"png "squirrel wi"#), ["png", "squirrel wi"]);
+        assert!(search_words(r#""" " "  "#).is_empty());
+
+        let kept = |name: &str, q: &str| Filter { query: q.into(), ..Default::default() }.accepts(&Entry::new(name, EntryKind::File, 0, 0, 0, 0));
+        assert!(kept("test test.txt", r#""test test""#) && !kept("test.txt", r#""test test""#));
+        assert!(kept("test.txt", "test test"), "without quotes the same word twice is one word");
+        assert!(kept("Squirrel - Winter.png", r#""squirrel - w" png"#) && !kept("Winter - Squirrel.png", r#""squirrel - w""#));
     }
 }
 

@@ -915,7 +915,8 @@ impl Index {
         let ascii = pattern.trim().to_ascii_lowercase();
         // (the plain-bytes search is for a plain part of a name only: not a pattern, not a text with `ext:` words)
         let fast = !ascii.is_empty() && ascii.is_ascii() && !ascii.contains(['*', '?']) && !matches!(m, Matcher::Ext(..));
-        let needle = ascii.as_bytes();
+        // one needle per word, every one must be in the name (see `Matcher::Words`): still plain byte compares, nothing made per name
+        let needles: Vec<&[u8]> = rf_core::entry::search_words(&ascii).into_iter().map(str::as_bytes).collect();
         let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
         // each different name once: which ones match (a bit per name)
         let names = self.names.len();
@@ -925,7 +926,7 @@ impl Index {
         let words_per = matched.len().div_ceil(threads).max(1);
         std::thread::scope(|s| {
             for (t, out) in matched.chunks_mut(words_per).enumerate() {
-                let (m, any) = (&m, &any);
+                let (m, any, needles) = (&m, &any, &needles);
                 s.spawn(move || {
                     let lo = t * words_per * 64;
                     for (w, word) in out.iter_mut().enumerate() {
@@ -936,7 +937,7 @@ impl Index {
                             }
                             let name = self.names.get(k as u32);
                             let hit = if fast && name.is_ascii() {
-                                name.len() >= needle.len() && name.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+                                needles.iter().all(|n| name.len() >= n.len() && name.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n)))
                             } else {
                                 m.is_match(std::str::from_utf8(name).unwrap_or(""))
                             };
@@ -1610,6 +1611,28 @@ mod tests {
         // the full path comes back
         let p = ix.search("main", None, false, 10).unwrap();
         assert_eq!(p, [root.join("Proje").join("main.rs")]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every word of the text is looked for on its own, anywhere and in any order, on the plain-bytes path (ASCII names) and on
+    /// the folding one (a Turkish letter in the name).
+    #[test]
+    fn every_word_is_found_anywhere_in_any_order() {
+        let root = tree("words");
+        std::fs::write(root.join("Squirrel - Winter.png"), b"x").unwrap();
+        std::fs::write(root.join("Sincap - Kış.png"), b"x").unwrap();
+        let ix = Index::build(&root, &AtomicBool::new(false));
+        let found = |q: &str| names(&ix.search(q, None, false, 100).unwrap());
+        assert_eq!(found("squirrel wint"), ["Squirrel - Winter.png"]);
+        assert_eq!(found("wint  SQUIRREL"), ["Squirrel - Winter.png"]);
+        assert!(found("squirrel summer").is_empty());
+        assert_eq!(found("kis sincap"), ["Sincap - Kış.png"]);
+        assert_eq!(found("eski rapor"), ["RAPOR eski.docx"]);
+        assert_eq!(found("rapor"), ["RAPOR eski.docx", "Rapor.pdf"]);
+        // a part in double quotes is one word, on both paths
+        assert_eq!(found(r#""squirrel - w""#), ["Squirrel - Winter.png"]);
+        assert!(found(r#""winter squirrel""#).is_empty());
+        assert_eq!(found(r#""sincap - k" png"#), ["Sincap - Kış.png"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
