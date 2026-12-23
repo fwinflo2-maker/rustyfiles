@@ -11069,12 +11069,30 @@ impl FolderView {
                         ))
                         .with_priority(2)
                     }))
-                    // last child: painted over the list, so its clicks and drags come first. Shown
-                    // while scrolling and fading out after, like File Explorer's on Windows 11,
-                    // so it doesn't sit over the right-aligned Size column; always, when Windows is
-                    // told to keep scrollbars shown (issue 86)
+                    // last child: painted over the list, so its clicks and drags come first. Shown while scrolling and
+                    // fading out after, like File Explorer's on Windows 11, so it doesn't sit over the right-aligned Size
+                    // column; always, when Windows is told to keep scrollbars shown (issue 86). Hover reveals it as well as
+                    // scrolling does (issue 628: a wheel that skips, or none at all, left nothing to grab, because in
+                    // `Scrolling` mode the bar is drawn only once a scroll has already happened). The columns' sideways bar
+                    // below makes the same choice.
                     .when(list_body && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
-                        d.child(Scrollbar::vertical(&self.scroll).id("list-scrollbar").mode(scrollbar_mode()))
+                        d.child(
+                            Scrollbar::vertical(&self.scroll)
+                                .id("list-scrollbar")
+                                .mode(match scrollbar_mode() {
+                                    ScrollbarMode::Always => ScrollbarMode::Always,
+                                    _ => ScrollbarMode::Hover,
+                                })
+                                // A thumb with something to aim at: 8 px at rest and 12 px while the pointer is on it, inside
+                                // the bar's 16 px band (gpui-base widens 6 px to 8 px, which reads as no change, and it only
+                                // starts widening once the pointer is already on the 6 px thumb — the part that is hard to hit).
+                                .styles(|styles| {
+                                    styles
+                                        .thumb(|thumb| thumb.width(px(8.)).inset(px(4.)))
+                                        .thumb_hover(|thumb| thumb.width(px(12.)).inset(px(2.)))
+                                        .thumb_active(|thumb| thumb.width(px(12.)).inset(px(2.)))
+                                }),
+                        )
                     })
                     .when(side_bar && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
                         let base = self.scroll.0.borrow().base_handle.clone();
