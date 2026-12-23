@@ -2054,6 +2054,44 @@ pub fn route_ipc(msg: String, cx: &mut App) {
     route_ipc_shown(msg, cx);
 }
 
+fn route_picker_ipc(msg: &str, supported: bool, begin: impl FnOnce(String)) -> bool {
+    let Some(pipe) = msg.strip_prefix(crate::picker::PICK_PREFIX) else {
+        return false;
+    };
+    if supported {
+        begin(pipe.to_string());
+    }
+    true
+}
+
+#[cfg(test)]
+mod picker_ipc_routing_tests {
+    use super::route_picker_ipc;
+
+    #[test]
+    fn unsupported_picker_ipc_does_not_start_the_picker() {
+        let mut started = None;
+        let message = format!("{}pipe", crate::picker::PICK_PREFIX);
+        assert!(route_picker_ipc(&message, false, |pipe| started = Some(pipe)));
+        assert!(started.is_none());
+    }
+
+    #[test]
+    fn supported_picker_ipc_starts_the_picker_with_its_pipe() {
+        let mut started = None;
+        let message = format!("{}pipe", crate::picker::PICK_PREFIX);
+        assert!(route_picker_ipc(&message, true, |pipe| started = Some(pipe)));
+        assert_eq!(started.as_deref(), Some("pipe"));
+    }
+
+    #[test]
+    fn other_ipc_messages_are_not_routed_to_the_picker() {
+        let mut started = false;
+        assert!(!route_picker_ipc("open-folder", true, |_| started = true));
+        assert!(!started);
+    }
+}
+
 /// [`route_ipc`], saying whether the request is taken care of: false only when it needed a window and none could be made. The
 /// launch of a second process waits for this answer (see `rf_win::handover`) and shows the folder itself on false.
 pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
@@ -2073,11 +2111,8 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         }
         return true;
     }
-    if let Some(pipe) = msg.strip_prefix(crate::picker::PICK_PREFIX) {
-        // Linux has no dialog-pipe implementation; its startup stub quits the app, so don't call it on an existing instance (#5411).
-        if crate::picker::supports_ipc() {
-            crate::picker::begin(pipe.to_string(), cx);
-        }
+    // Linux has no dialog-pipe implementation; its startup stub quits the app, so don't call it on an existing instance (#5411).
+    if route_picker_ipc(&msg, crate::picker::supports_ipc(), |pipe| crate::picker::begin(pipe, cx)) {
         return true;
     }
     match crate::look::ipc::ToApp::decode(&msg) {

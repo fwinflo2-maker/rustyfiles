@@ -339,14 +339,6 @@ pub mod picker {
     pub(crate) fn footer(_ws: &mut Workspace, _s: &Rc<PickSession>, _p: &Palette, _window: &mut Window, _cx: &mut Context<Workspace>) -> AnyElement {
         div().into_any_element()
     }
-
-    #[cfg(test)]
-    mod tests {
-        #[test]
-        fn forwarded_picker_requests_are_unsupported() {
-            assert!(!super::supports_ipc());
-        }
-    }
 }
 
 pub mod update_splash {
