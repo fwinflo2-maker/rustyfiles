@@ -7022,6 +7022,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     out.extend([
         card(
             p,
+            L::ClipboardCopy,
+            t!("Tanılama bilgisini kopyala"),
+            Some(t!("Sürüm, Windows, ekranlar, ayarlar ve günlüğün sonu tek bir metin olarak panoya kopyalanır; bir sorunu bildirirken yapıştırılabilir. Arama geçmişi ve oturumlar gibi kişisel ayarlar metne girmez.")),
+            button("diag-copy", p, t!("Kopyala"), |_, cx| copy_diagnostics(cx)),
+        ),
+        card(
+            p,
             L::ScrollText,
             t!("Günlük dosyası"),
             Some(t!("Uyarılar ve hatalar rustyfiles.log dosyasına yazılır (en çok 1 MB; dolunca eskisi .old olur). Bir sorunu bildirirken eklenebilir.")),
@@ -7038,6 +7045,27 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     out.push(section(p, t!("Önbellek")));
     out.extend(crate::thumb_cache::cards(p, s, cx));
     out
+}
+
+/// Settings › Advanced › Diagnostics › "Copy diagnostics" (issue 2118): the block is put together on a background thread (the two
+/// log files can be a megabyte each) and put on the clipboard when it is ready, to paste straight into a bug report.
+fn copy_diagnostics(cx: &mut App) {
+    let machine = crate::diagnostics::machine_lines();
+    let settings = cx.global::<Settings>().clone();
+    // (the Open / Save dialog choice is in the registry, like the export writes it)
+    let dialogs = rf_win::dialog_reg::is_enabled(rf_win::dialog_reg::CLASSES);
+    let (tx, rx) = futures::channel::oneshot::channel::<String>();
+    std::thread::spawn(move || {
+        let (log, crash) = crate::diagnostics::read_logs();
+        let text = crate::diagnostics::diagnostics_text(&machine, &settings, dialogs, &crate::settings_transfer::profile(), &log, &crash);
+        let _ = tx.send(text);
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(text) = rx.await {
+            let _ = cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+        }
+    })
+    .detach();
 }
 
 fn open_url(url: &'static str) {
@@ -8461,6 +8489,7 @@ mod placement_tests {
         assert_eq!(on("advanced", "Windows kabuğu olarak rustyfiles (deneysel)").as_deref(), Some("Integration"));
         assert_eq!(on("advanced", "Kopyaları doğrula").as_deref(), Some("FilesCopy"));
         assert_eq!(on("advanced", "Günlük dosyası").as_deref(), Some("Diagnostics"));
+        assert_eq!(on("advanced", "Tanılama bilgisini kopyala").as_deref(), Some("Diagnostics"));
         assert_eq!(on("advanced", "Ayarları dışa aktar").as_deref(), Some("GeneralBackup"));
         // (review: DirectLook's window settings had landed on İçerik)
         assert_eq!(on("look", "Her zaman üstte"), None, "a window setting stays on DirectLook › Pencere");

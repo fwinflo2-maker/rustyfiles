@@ -47,6 +47,7 @@ mod fast_start;
 mod brand;
 mod ui_font;
 mod settings_transfer;
+mod diagnostics;
 mod donate;
 mod ferry;
 mod addons;
