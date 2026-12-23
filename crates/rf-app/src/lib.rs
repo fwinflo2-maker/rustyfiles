@@ -223,19 +223,21 @@ fn valid_saved_window([x, y, w, h, max]: [f32; 5]) -> bool {
     [x, y, w, h, max].iter().all(|v| v.is_finite()) && w >= 500. && h >= 350.
 }
 
-fn saved_window_is_maximized(window: Option<[f32; 5]>) -> bool {
-    window.is_some_and(|values| valid_saved_window(values) && values[4] > 0.5)
+fn should_defer_first_frame(window: Option<[f32; 5]>, run_in_background: bool, catch_explorer_windows: bool) -> bool {
+    saved_window_is_maximized(window) || run_in_background && catch_explorer_windows
 }
 
 #[cfg(windows)]
 fn defer_maximized_window_until_first_frame() {
     if std::env::var_os("GPUI_SHOW_AT_CREATION").is_some()
-        || !settings::Settings::load_readonly().is_some_and(|s| saved_window_is_maximized(s.window))
+        || !settings::Settings::load_readonly().is_some_and(|s| {
+            should_defer_first_frame(s.window, s.run_in_background, s.catch_explorer_windows)
+        })
     {
         return;
     }
 
-    // Issue 5381: don't show the maximized HWND before its DPI-adjusted first frame is presented.
+    // Issue 5381: defer first show for maximized and background-caught windows to avoid stale frame placement.
     // SAFETY: Called before this process starts any worker threads.
     unsafe { std::env::set_var("GPUI_SHOW_AT_CREATION", "0") };
 }
@@ -320,12 +322,14 @@ mod placement_tests {
     }
 
     #[test]
-    fn only_valid_saved_maximized_windows_wait_for_the_first_frame() {
-        assert!(super::saved_window_is_maximized(Some([0., 0., 1536., 864., 1.])));
-        assert!(!super::saved_window_is_maximized(Some([0., 0., 1536., 864., 0.])));
-        assert!(!super::saved_window_is_maximized(Some([0., 0., 400., 864., 1.])));
-        assert!(!super::saved_window_is_maximized(Some([0., 0., f32::NAN, 864., 1.])));
-        assert!(!super::saved_window_is_maximized(None));
+    fn first_frame_wait_is_limited_to_maximized_or_background_caught_windows() {
+        assert!(super::should_defer_first_frame(Some([0., 0., 1536., 864., 1.]), false, false));
+        assert!(!super::should_defer_first_frame(Some([0., 0., 1536., 864., 0.]), false, false));
+        assert!(!super::should_defer_first_frame(Some([0., 0., 400., 864., 1.]), false, false));
+        assert!(!super::should_defer_first_frame(Some([0., 0., f32::NAN, 864., 1.]), false, false));
+        assert!(super::should_defer_first_frame(None, true, true));
+        assert!(!super::should_defer_first_frame(None, true, false));
+        assert!(!super::should_defer_first_frame(None, false, true));
     }
 }
 
