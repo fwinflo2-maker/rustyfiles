@@ -492,6 +492,12 @@ enum SettingsContent {
                         ("zip, sevenz-rust2, tar, flate2, zstd, bzip2, lzma-rust2", "MIT / Apache-2.0", nil), ("rayon, serde, chrono", "MIT / Apache-2.0", nil),
                     ],
                     empty: "", rowActions: [], buttons: []),
+                .section(String(localized: "Uninstall")),
+                .card(
+                    title: String(localized: "Uninstall rustyfiles"),
+                    detail: String(localized: "Restore folder and archive defaults or remove the app."),
+                    icon: "trash-2",
+                    control: .buttons([(String(localized: "Options…"), { MacMaintenance.ask() })])),
             ]
     }
 }

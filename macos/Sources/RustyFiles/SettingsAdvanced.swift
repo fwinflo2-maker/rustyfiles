@@ -516,6 +516,7 @@ enum ArchiveDefaults {
         let types = ["public.zip-archive", "org.7-zip.7-zip-archive", "com.rarlab.rar-archive"].compactMap { UTType($0) }
         let app = Bundle.main.bundleURL
         for t in types {
+            MacMaintenance.remember(t)
             NSWorkspace.shared.setDefaultApplication(at: app, toOpen: t) { error in
                 if let error { Log.write("default app for \(t.identifier): \(error.localizedDescription)") }
             }
@@ -555,6 +556,8 @@ enum DefaultFileManager {
     }
 
     static func claim() {
+        MacMaintenance.rememberViewer()
+        MacMaintenance.remember(.folder)
         defaults(["write", "-g", "NSFileViewer", "-string", id])
         // the file manager is always there: it starts at login and stays when its windows close
         AppSettings.keepRunning = true
