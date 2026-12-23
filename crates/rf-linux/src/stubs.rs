@@ -1863,6 +1863,7 @@ pub mod wt_profiles {
         pub icon: Option<Bgra>,
     }
     pub fn profiles(_px: u32) -> Vec<Profile> { Vec::new() }
+    pub fn wsl_distributions() -> Vec<String> { Vec::new() }
 }
 
 pub mod cursor_blur {

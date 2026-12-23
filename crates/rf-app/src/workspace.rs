@@ -863,6 +863,13 @@ pub struct Workspace {
     shelf_open: bool,
     address: Entity<InputState>,
     editing_address: bool,
+    /// The path kind picked in the address bar's drop-down, with the tab location it was picked at:
+    /// it reads the typed text until the tab navigates, after which the mode follows the tab again.
+    address_mode_override: Option<(crate::address_mode::AddressMode, Location)>,
+    /// The installed WSL distributions and the known network servers, loaded off the UI thread for
+    /// the address mode's menu.
+    wsl_distros: Vec<String>,
+    network_servers: Vec<String>,
     /// Location shown when inline address editing started, so any navigation away refreshes the bar.
     address_edit_loc: Option<Location>,
     /// The Omnibar is in search mode (Ctrl+F / its search button) instead of showing the path.
@@ -2790,6 +2797,9 @@ impl Workspace {
             shelf_open: false,
             address,
             editing_address: false,
+            address_mode_override: None,
+            wsl_distros: Vec::new(),
+            network_servers: Vec::new(),
             address_edit_loc: None,
             search_mode: false,
             search_everywhere: false,
@@ -2935,6 +2945,32 @@ impl Workspace {
                 None => this.open_tab(loc, window, cx),
             }
         }
+        let wsl_work = cx.background_spawn(async {
+            // the address mode's menu: the WSL distributions and the servers the mapped drives and
+            // the saved network locations point at (no network discovery: it must not block startup)
+            let servers: Vec<String> = rf_win::drives::mapped_drives()
+                .into_iter()
+                .map(|(_, share)| share)
+                .chain(rf_win::network::network_shortcuts().into_iter().map(|(_, target)| target.to_string_lossy().into_owned()))
+                .filter_map(|p| match crate::address_mode::AddressMode::from_path(Path::new(&p)) {
+                    crate::address_mode::AddressMode::Network(Some(server)) => Some(server),
+                    _ => None,
+                })
+                .collect();
+            (rf_win::wt_profiles::wsl_distributions(), servers)
+        });
+        cx.spawn(async move |this, cx| {
+            let (mut list, mut servers) = wsl_work.await;
+            list.sort_by(|a, b| rf_core::sort::natural_cmp(a, b));
+            servers.sort_by(|a, b| rf_core::sort::natural_cmp(a, b));
+            servers.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            let _ = this.update(cx, |ws, cx| {
+                ws.wsl_distros = list;
+                ws.network_servers = servers;
+                cx.notify();
+            });
+        })
+        .detach();
         // The tabs a window opens WITH are simply there: the opening animation is for a tab that is opened in a window one is looking
         // at. WHY: `open_tab` started it for the first tab too, so every new window spent its first third of a second growing its
         // tab and sliding the "+" in (seen frame by frame, 2026-11-16: the folder is listed in the first picture, the tab strip moves
@@ -5154,7 +5190,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let expanded = expand_env(text.trim());
+        let mode = self.address_mode(cx);
+        let resolved = mode.resolve_text(text.trim());
+        let expanded = expand_path_env(&resolved, !mode.is_wsl());
         if !rf_win::complete::completable(&expanded) {
             self.clear_suggestions();
             cx.notify();
@@ -5188,7 +5226,10 @@ impl Workspace {
         }
         let pick = self.addr_sel.unwrap_or(0);
         if let Some(p) = self.addr_suggest.get(pick).cloned() {
-            let text = format!("{}\\", p.to_string_lossy().trim_end_matches('\\'));
+            let mode = self.address_mode(cx);
+            let sep = mode.separator();
+            let shown = mode.display_path(&p);
+            let text = format!("{}{sep}", shown.trim_end_matches(['\\', '/']));
             self.address.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
             self.update_suggestions(text, cx);
         }
@@ -5219,7 +5260,7 @@ impl Workspace {
                 // the highlighted folder goes into the box too, as in Explorer (issue 2196), so
                 // typing "\" next goes on into it; set_value sends no Change, so the list stays
                 if let Some(p) = self.addr_sel.and_then(|i| self.addr_suggest.get(i)) {
-                    let text = p.to_string_lossy().into_owned();
+                    let text = self.address_mode(cx).display_path(p);
                     self.address.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
                 cx.stop_propagation();
@@ -5343,9 +5384,11 @@ impl Workspace {
             .border_1()
             .border_color(p.border)
             .shadow_lg();
+        let mode = self.address_mode(cx);
         for (i, path) in self.addr_suggest.iter().enumerate() {
             let sel = self.addr_sel == Some(i);
             let target = path.clone();
+            let shown = if alias_mode { path.to_string_lossy().into_owned() } else { mode.display_path(path) };
             list = list.child(
                 h_flex()
                     .id(("addr-sug", i))
@@ -5363,7 +5406,7 @@ impl Workspace {
                     .children(alias_mode.then(|| crate::aliases::name_of(path)).flatten().map(|n| {
                         div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(format!("@{n}"))
                     }))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().when(alias_mode, |d| d.text_color(p.text_secondary)).child(path.to_string_lossy().into_owned()))
+                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().when(alias_mode, |d| d.text_color(p.text_secondary)).child(shown))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -5381,9 +5424,10 @@ impl Workspace {
 
     fn begin_address_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let loc = self.active_tab().read(cx).location().clone();
+        let mode = self.address_mode(cx);
         let text = match &loc {
-            Location::Path(p) => p.to_string_lossy().into_owned(),
-            Location::Search { root, .. } => root.to_string_lossy().into_owned(),
+            Location::Path(p) => mode.display_path(p),
+            Location::Search { root, .. } => mode.display_path(root),
             _ => String::new(),
         };
         self.editing_address = true;
@@ -5394,6 +5438,114 @@ impl Workspace {
             s.select_all(window, cx);
         });
         cx.notify();
+    }
+
+    /// The path kind the address field reads now: the menu's pick while the tab stays where it was
+    /// picked, otherwise what the tab's own folder implies (its WSL distribution or its server).
+    fn address_mode(&self, cx: &App) -> crate::address_mode::AddressMode {
+        let loc = self.active_tab().read(cx).location();
+        if let Some((mode, at)) = &self.address_mode_override
+            && at == loc
+        {
+            return mode.clone();
+        }
+        match loc {
+            Location::Path(p) | Location::Search { root: p, .. } => crate::address_mode::AddressMode::from_path(p),
+            _ => crate::address_mode::AddressMode::Windows,
+        }
+    }
+
+    /// Picks what kind of path the address field reads (the drop-down left of its home button).
+    /// The pick holds until the tab navigates; then the mode follows the new folder again.
+    fn set_address_mode(&mut self, mode: crate::address_mode::AddressMode, cx: &mut Context<Self>) {
+        let loc = self.active_tab().read(cx).location().clone();
+        self.address_mode_override = Some((mode, loc));
+        if self.editing_address {
+            let text = self.address.read(cx).value().to_string();
+            self.update_suggestions(text, cx);
+        }
+        cx.notify();
+    }
+
+    /// The drop-down of path kinds: a Windows path, a WSL distribution's Linux path, or a network
+    /// path on one of the known servers (or one typed in).
+    fn address_mode_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::address_mode::AddressMode;
+        use crate::fluent_menu::{Item, Menu, MenuIcon};
+        let current = self.address_mode(cx);
+        let me = cx.entity().downgrade();
+        let me_dialog = me.clone();
+        let pick = move |mode: AddressMode| {
+            let me = me.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let mode = mode.clone();
+                let _ = me.update(cx, |ws, cx| ws.set_address_mode(mode, cx));
+            }
+        };
+        let mut items = vec![
+            Item::action(t!("Windows yolu"), MenuIcon::Lucide(L::Computer), pick(AddressMode::Windows))
+                .checked(current == AddressMode::Windows),
+        ];
+        let wsl_items: Vec<Item> = if self.wsl_distros.is_empty() {
+            vec![Item::action(t!("WSL dağıtımı yok"), MenuIcon::Lucide(L::Terminal), |_, _| {}).enabled(false)]
+        } else {
+            self.wsl_distros
+                .iter()
+                .map(|d| {
+                    Item::action(d.clone(), MenuIcon::Lucide(L::Terminal), pick(AddressMode::Wsl(d.clone())))
+                        .checked(matches!(&current, AddressMode::Wsl(cur) if cur.eq_ignore_ascii_case(d)))
+                })
+                .collect()
+        };
+        items.push(Item::sub(t!("WSL yolu"), MenuIcon::Lucide(L::Terminal), wsl_items));
+        // the servers the user can pick: the known ones plus the one the tab is on now
+        let mut servers = self.network_servers.clone();
+        if let AddressMode::Network(Some(now)) = &current
+            && !servers.iter().any(|s| s.eq_ignore_ascii_case(now))
+        {
+            servers.push(now.clone());
+        }
+        servers.sort_by(|a, b| rf_core::sort::natural_cmp(a, b));
+        let mut net_items: Vec<Item> = servers
+            .iter()
+            .map(|s| {
+                Item::action(s.clone(), MenuIcon::Lucide(L::Server), pick(AddressMode::Network(Some(s.clone()))))
+                    .checked(matches!(&current, AddressMode::Network(Some(cur)) if cur.eq_ignore_ascii_case(s)))
+            })
+            .collect();
+        net_items.push(Item::Separator);
+        net_items.push(Item::action(t!("Başka sunucu…"), MenuIcon::Lucide(L::Plus), move |w, cx| {
+            let me = me_dialog.clone();
+            crate::prompt::show(
+                t!("Ağ sunucusu"),
+                Some(t!("Sunucu adı (örn. DESKTOP-5AP70BD)").to_string()),
+                Some((String::new(), t!("sunucu").to_string())),
+                vec![
+                    crate::prompt::Button::new(t!("Tamam"), crate::prompt::Kind::Primary, move |text, _, cx| {
+                        let name = text.unwrap_or_default().trim().trim_start_matches(['\\', '/']).to_string();
+                        if name.is_empty() || name.contains(['\\', '/']) {
+                            return Err(t!("Geçerli bir sunucu adı girin").to_string());
+                        }
+                        let _ = me.update(cx, |ws, cx| {
+                            if !ws.network_servers.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                                ws.network_servers.push(name.clone());
+                            }
+                            ws.set_address_mode(crate::address_mode::AddressMode::Network(Some(name)), cx);
+                        });
+                        Ok(())
+                    }),
+                    crate::prompt::Button::cancel(),
+                ],
+                w,
+                cx,
+            );
+        }));
+        net_items.push(
+            Item::action(t!("Sunucu/paylaşım yolu"), MenuIcon::Lucide(L::Network), pick(AddressMode::Network(None)))
+                .checked(current == AddressMode::Network(None)),
+        );
+        items.push(Item::sub(t!("Ağ yolu"), MenuIcon::Lucide(L::Network), net_items));
+        crate::fluent_menu::show(Menu { quick: Vec::new(), items }, window.mouse_position(), window, cx);
     }
 
     // ---------- rendering ----------
@@ -7353,6 +7505,14 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
         };
+        // the path kind follows the tab (its WSL distribution, its server), until a menu pick
+        let addr_mode = self.address_mode(cx);
+        let (addr_mode_icon, addr_mode_label) = match &addr_mode {
+            crate::address_mode::AddressMode::Windows => (L::Computer, "Windows".to_string()),
+            crate::address_mode::AddressMode::Wsl(distro) => (L::Terminal, distro.clone()),
+            crate::address_mode::AddressMode::Network(Some(server)) => (L::Network, server.clone()),
+            crate::address_mode::AddressMode::Network(None) => (L::Network, t!("Ağ").to_string()),
+        };
         let omnibar = h_flex()
             .id("omnibar")
             // a press anywhere else (the title bar, the toolbar, the tabs: they take no focus) ends the address's editing, as Explorer's does
@@ -7412,6 +7572,35 @@ impl Workspace {
                 }
             }))
             .when(searching && !chrome.compact, |d| d.child(Icon::new(L::Search).size(px(14.)).text_color(p.text_secondary)))
+            .when(!searching, |d| {
+                d.child(
+                    div()
+                        .id("addr-mode")
+                        .role(Role::Button)
+                        .aria_label(accessible_name(t!("Adres türü")))
+                        .h(px(24.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .px_1()
+                        .rounded(theme::RADIUS_SM)
+                        .text_xs()
+                        .text_color(p.text_secondary)
+                        .hover(|s| s.bg(p.hover))
+                        .when(!popups_open, |d| {
+                            d.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Adres türü")).build(w, cx))
+                        })
+                        .child(Icon::new(addr_mode_icon).size(px(14.)))
+                        .child(div().max_w(px(150.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(addr_mode_label))
+                        .child(Icon::new(L::ChevronDown).size(px(11.)).text_color(p.text_tertiary))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.address_mode_menu(window, cx);
+                        })),
+                )
+            })
             .child(div().flex_1().min_w_0().overflow_hidden().child(field))
             .children(suggestions)
             .children(chip)
@@ -11164,6 +11353,12 @@ pub(crate) fn untargeted_launch_tab(settings: &crate::settings::Settings) -> Loc
 }
 
 fn parse_location(text: &str) -> Option<Location> {
+    parse_location_mode(text, &crate::address_mode::AddressMode::Windows)
+}
+
+/// `parse_location` with the kind of path picked in the address bar: a WSL distribution's Linux
+/// path, a network `server/share` path, or a drive on a chosen server (`D:\CCF` → `\\server\D\CCF`).
+fn parse_location_mode(text: &str, mode: &crate::address_mode::AddressMode) -> Option<Location> {
     let t = text.trim().trim_matches('"');
     if t.is_empty() {
         return None;
@@ -11178,8 +11373,10 @@ fn parse_location(text: &str) -> Option<Location> {
     if let Some(place) = Location::from_shell_name(t) {
         return Some(place);
     }
-    // Environment variables like %USERPROFILE%; a drive or server path written as Explorer writes it (e:/ -> E:\)
-    let expanded = rf_core::addrcmd::tidy_typed_path(&expand_env(t));
+    // the text read as the chosen kind of path (WSL Linux path, network path), then
+    // environment variables like %USERPROFILE%; a drive or server path written as Explorer writes it (e:/ -> E:\)
+    let resolved = mode.resolve_text(t);
+    let expanded = rf_core::addrcmd::tidy_typed_path(&expand_path_env(&resolved, !mode.is_wsl()));
     let mut p = PathBuf::from(&expanded);
     if expanded.starts_with(crate::aliases::PREFIX) {
         // "@name\sub": a folder alias; unknown names fall through as a plain path
@@ -11194,11 +11391,17 @@ fn parse_location(text: &str) -> Option<Location> {
 }
 
 fn expand_env(s: &str) -> String {
+    expand_path_env(s, true)
+}
+
+/// `expand_env` with `~` optionally expanded against the Windows profile folder (off in WSL mode:
+/// `~` there names the Linux home, not the Windows one).
+fn expand_path_env(s: &str, tilde_home: bool) -> String {
     if let Some(r) = crate::aliases::resolve(s) {
         return r;
     }
     // "~\Downloads": the user's folder, as in a shell (issue 212)
-    if let Some(r) = std::env::var("USERPROFILE").ok().and_then(|home| rf_core::addrcmd::expand_home(s, &home)) {
+    if tilde_home && let Some(r) = std::env::var("USERPROFILE").ok().and_then(|home| rf_core::addrcmd::expand_home(s, &home)) {
         return r;
     }
     let mut out = String::new();
@@ -12663,7 +12866,8 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, tab_hints, tab_path_shown, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
+    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, parse_location_mode, tab_hints, tab_path_shown, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
+    use crate::address_mode::AddressMode;
     use crate::folder_view::SelectionDuration;
     use crate::t;
     use crate::workspace::tab_terminal_dir;
@@ -12752,6 +12956,22 @@ mod tests {
         assert_eq!(s, vec![("synology".to_string(), Location::Path(PathBuf::from(r"\\synology")))]);
         let share = breadcrumbs(Path::new(r"\\synology\series\a"), false);
         assert_eq!(share.last().map(|c| &c.1), Some(&Location::Path(PathBuf::from(r"\\synology\series\a"))));
+    }
+
+    #[test]
+    fn the_address_field_reads_the_path_kind_picked_before_it() {
+        let wsl = AddressMode::Wsl("Ubuntu".into());
+        assert_eq!(parse_location_mode("/home/wkq/code/", &wsl), Some(Location::Path(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\wkq\code"))));
+        assert_eq!(parse_location_mode(r"\\wsl$\Ubuntu\home", &wsl), Some(Location::Path(PathBuf::from(r"\\wsl$\Ubuntu\home"))));
+        assert_eq!(parse_location_mode(r"D:\x", &wsl), Some(Location::Path(PathBuf::from(r"D:\x"))));
+        let net = AddressMode::Network(None);
+        assert_eq!(parse_location_mode("nas/share/dir", &net), Some(Location::Path(PathBuf::from(r"\\nas\share\dir"))));
+        assert_eq!(parse_location_mode(r"\\nas\share", &net), Some(Location::Path(PathBuf::from(r"\\nas\share"))));
+        // a drive path on a chosen server is that server's share of the same name
+        let server = AddressMode::Network(Some("DESKTOP-5AP70BD".into()));
+        assert_eq!(parse_location_mode(r"D:\CCF", &server), Some(Location::Path(PathBuf::from(r"\\DESKTOP-5AP70BD\D\CCF"))));
+        // Windows mode is unchanged
+        assert_eq!(parse_location_mode("/home/wkq", &AddressMode::Windows), Some(Location::Path(PathBuf::from("/home/wkq"))));
     }
 
     /// Issue 1800: an FTP folder's crumbs keep its address. Built from the path's parts, `ftp://u:pw@host/enpub` came out as

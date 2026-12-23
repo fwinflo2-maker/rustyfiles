@@ -3625,6 +3625,17 @@ pub const EN: &[(&str, &str)] = &[
     // Hide system tray icon (issue 2504): English in both places (Turkish left for the maintainer)
     ("Hide system tray icon", "Hide system tray icon"),
     ("Keep running in the background without showing an icon in the notification area", "Keep running in the background without showing an icon in the notification area"),
+    // Address bar path type (Windows / WSL / network)
+    ("Windows yolu", "Windows path"),
+    ("WSL yolu", "WSL path"),
+    ("WSL dağıtımı yok", "No WSL distribution"),
+    ("Adres türü", "Address type"),
+    ("Başka sunucu…", "Another server…"),
+    ("Ağ sunucusu", "Network server"),
+    ("Sunucu adı (örn. DESKTOP-5AP70BD)", "Server name (e.g. DESKTOP-5AP70BD)"),
+    ("sunucu", "server"),
+    ("Geçerli bir sunucu adı girin", "Enter a valid server name"),
+    ("Sunucu/paylaşım yolu", "Server/share path"),
     // Add-on cards: a check and a settings button of their own
     ("Güncel", "Up to date"),
     ("HyperTask ayarları", "HyperTask settings"),

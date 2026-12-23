@@ -146,7 +146,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let Some(loc) = parse_location(&text) else {
+        let mode = self.address_mode(cx);
+        let Some(loc) = parse_location_mode(&text, &mode) else {
             self.focus_active(window, cx);
             cx.notify();
             return;

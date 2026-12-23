@@ -49,6 +49,7 @@ mod ui_font;
 mod settings_transfer;
 mod donate;
 mod ferry;
+mod address_mode;
 mod addons;
 mod addons_page;
 mod hyperdownload;

@@ -316,7 +316,8 @@ fn visual_studios() -> Option<Vec<String>> {
     Some(out)
 }
 
-fn wsl_distributions() -> Vec<String> {
+/// The WSL distributions registered for the current user (in registry order).
+pub fn wsl_distributions() -> Vec<String> {
     let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") else { return Vec::new() };
     let Ok(keys) = lxss.keys() else { return Vec::new() };
     keys.filter_map(|k| lxss.open(&k).ok()?.get_string("DistributionName").ok()).collect()
