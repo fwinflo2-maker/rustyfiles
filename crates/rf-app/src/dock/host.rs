@@ -340,7 +340,7 @@ pub fn insets_on(mon: MonId, kind: Kind, cx: &App) -> Insets {
     };
     let mut insets = Insets::of(&geo, kind);
     if kind != Kind::Middle {
-        insets.margins[if vertical(cx) { 0 } else { 1 }] += drop as f32 / geo.scale;
+        insets.margins[dock_edge(cx).inward_margin()] += drop as f32 / geo.scale;
     }
     insets
 }
@@ -497,8 +497,8 @@ impl Host {
         let Some((mon, area)) = self.area_of(dock) else { return dock.content };
         let unit = rf_win::dock::size::unit(mon.scale(), fitted_factor(self.prefs.size, &mon, self.prefs.position)).max(0.01);
         let side_unit = rf_win::dock::size::unit(mon.scale(), fitted_side_factor(&self.prefs, &mon)).max(0.01);
-        // (on the right edge the side islands stand, and are measured along it: issue 2192)
-        let vertical = self.prefs.position == DockEdge::Right;
+        // (on a side edge the side islands stand, and are measured along it: issue 2192)
+        let vertical = self.prefs.position.is_vertical();
         let (left_field, right_with_bell) = plan::secondary_lengths(vertical, Search::Field, self.clock_width, true);
         let (left_button, _) = plan::secondary_lengths(vertical, Search::Button, self.clock_width, true);
         // (the launchers at the left island's right end are part of what it wants, so the search field gives way before the middle
@@ -544,7 +544,7 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: 
     let scale = mon.scale();
     let unit = rf_win::dock::size::unit(scale, size);
     let side_unit = rf_win::dock::size::unit(scale, side_size);
-    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge == DockEdge::Right, edge, apps_left, left_centre.map(f32::from));
+    let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge.is_vertical(), edge, apps_left, left_centre.map(f32::from));
     Geo {
         scale,
         unit,
@@ -588,7 +588,16 @@ pub fn start_in_middle(cx: &App) -> bool {
 }
 
 pub fn vertical(cx: &App) -> bool {
-    dock_edge(cx) == DockEdge::Right
+    dock_edge(cx).is_vertical()
+}
+
+/// A screen point in the dock's logical axes (along the edge, inward): the point form of [`layout::edge_axes`], for the pointer
+/// checks that compare a cursor with logical rectangles. The PIXEL under the pointer is converted, not a point without a size: on the
+/// left and top edges the axes are mirrored, and there a bare point on the outermost row fell just outside the monitor, so a dock that
+/// had hidden itself did not come back when the pointer was pushed against its edge (issue 1996).
+pub fn logical_point(cursor: (i32, i32), edge: DockEdge) -> (i32, i32) {
+    let r = layout::edge_axes(Rect::new(cursor.0, cursor.1, cursor.0 + 1, cursor.1 + 1), edge);
+    (r.left, r.top)
 }
 
 pub fn size_drag_active(cx: &App) -> bool {
@@ -628,7 +637,7 @@ pub fn dock_away_on(mon: MonId, cx: &App) -> bool {
 pub fn current_glass_rect_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rect> {
     let dock = cx.try_global::<Host>()?.dock(mon)?;
     let glass = dock.geo?.glass(kind);
-    Some(if kind == Kind::Middle { glass } else { layout::edge_axes(lowered_rect(layout::edge_axes(glass, dock_edge(cx)), dock.side_drop), dock_edge(cx)) })
+    Some(if kind == Kind::Middle { glass } else { lowered_on(glass, dock.side_drop, dock_edge(cx)) })
 }
 
 /// [`current_glass_rect_on`] for the dock in use.
@@ -646,7 +655,7 @@ pub fn full_glass_span_on(mon: MonId, cx: &App) -> Option<Rect> {
     let edge = host.prefs.position;
     let axes = |r| layout::edge_axes(r, edge);
     let logical = Islands { left: axes(geo.islands.left), middle: axes(geo.islands.middle), right: axes(geo.islands.right) };
-    Some(axes(full_glass_span(&logical, host.prefs.side_tall || edge == DockEdge::Right)))
+    Some(layout::edge_axes_back(full_glass_span(&logical, host.prefs.side_tall || edge.is_vertical()), edge))
 }
 
 fn full_glass_span(islands: &Islands, side_tall: bool) -> Rect {
@@ -988,13 +997,25 @@ fn lowered(glass: [f32; 4], drop: i32) -> [f32; 4] {
 }
 
 fn lowered_on_edge(glass: [f32; 4], drop: i32, edge: DockEdge) -> [f32; 4] {
-    if edge == DockEdge::Bottom { return lowered(glass, drop); }
-    let b = lowered([glass[1], glass[0], glass[3], glass[2]], drop);
-    [b[1], b[0], b[3], b[2]]
+    // (the glass keeps the side towards its own edge and shrinks from the side facing the desktop: Bottom keeps its bottom,
+    // Top its top, Right its right, Left its left; the vertical cases are the transposed `lowered`)
+    let d = drop as f32;
+    match edge {
+        DockEdge::Bottom => lowered(glass, drop),
+        DockEdge::Top => [glass[0], glass[1], glass[2], (glass[3] - d).max(0.0)],
+        DockEdge::Right => [glass[0] + d, glass[1], (glass[2] - d).max(0.0), glass[3]],
+        DockEdge::Left => [glass[0], glass[1], (glass[2] - d).max(0.0), glass[3]],
+    }
 }
 
 fn lowered_rect(glass: Rect, drop: i32) -> Rect {
     Rect { top: glass.top + drop.clamp(0, glass.height().max(0)), ..glass }
+}
+
+/// A glass rectangle lowered by `drop` px on `edge`: lowered in the logical frame (its top moves down) and converted back.
+/// The screen-coordinate form of [`lowered_on_edge`].
+fn lowered_on(glass: Rect, drop: i32, edge: DockEdge) -> Rect {
+    layout::edge_axes_back(lowered_rect(layout::edge_axes(glass, edge), drop), edge)
 }
 
 /// How far (device px) the side islands' glass is lowered at this moment. With the setting for side islands as tall as the dock the
@@ -1025,7 +1046,7 @@ pub fn set_side_squeeze(mon: MonId, sq: &Squeeze, cx: &mut App) {
     let edge = host.prefs.position;
     // (a vertical dock's side islands are columns as wide as the middle island at rest and keep that width while the dock is thin:
     // the date needs it, see `size_pref::band_thickness_for`)
-    let tall = host.prefs.side_tall && edge != DockEdge::Right;
+    let tall = host.prefs.side_tall && !edge.is_vertical();
     let Some(dock) = host.dock_mut(mon) else { return };
     let Some(geo) = dock.geo else { return };
     let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, sq);
@@ -1076,7 +1097,7 @@ pub fn request_layout(cx: &mut App) {
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
     // (a vertical dock's side columns are not lowered: see `set_side_squeeze`)
-    let tall = host.prefs.side_tall && edge != DockEdge::Right;
+    let tall = host.prefs.side_tall && !edge.is_vertical();
     let mut jobs: Vec<Job> = Vec::new();
     for (id, sq) in squeezes {
         // (what the dock holds depends on the room it has, and the layout on what it holds: the content first)
@@ -1267,7 +1288,7 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let wanted = rf_win::dock::band_backdrop::wanted(host.prefs.reserve, d.fullscreen, d.tucked, stands, always, hide_maximized);
             let rest_side = |kind: Kind| {
                 let g = d.geo?.glass(kind);
-                Some(layout::edge_axes(lowered_rect(layout::edge_axes(g, edge), d.side_drop), edge))
+                Some(lowered_on(g, d.side_drop, edge))
             };
             let left_glass = rest_side(Kind::Left);
             let sq = super::thin::squeeze(d.id, cx);
@@ -1279,7 +1300,7 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
                     rf_win::dock::thin::glass_height_px(&sq, unit, raw.height() as f32).round() as i32
                 };
                 let drop = (raw.height() - cur_h).max(0);
-                layout::edge_axes(lowered_rect(raw, drop), edge)
+                lowered_on(layout::edge_axes_back(raw, edge), drop, edge)
             });
             let right_glass = rest_side(Kind::Right);
             let left_win = d.geo.map(|g| g.placement(Kind::Left).window);
@@ -1452,7 +1473,7 @@ pub(super) fn gaps(cx: &App) -> Vec<rf_win::dock::gaps::Gap> {
             .iter()
             .map(|p| {
                 let rest = geo.glass(p.kind);
-                if p.kind == Kind::Middle { rest } else { layout::edge_axes(lowered_rect(layout::edge_axes(rest, edge), d.side_drop), edge) }
+                if p.kind == Kind::Middle { rest } else { lowered_on(rest, d.side_drop, edge) }
             })
             .collect();
         let hwnds: Vec<isize> = d.placed.iter().map(|p| p.hwnd).collect();
@@ -1529,7 +1550,7 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
                     let (scale, size) = host.scale_size_of(d)?;
                     let unit = rf_win::dock::size::unit(scale, size);
                     let side_unit = host.scale_side_size_of(d).map_or(unit, |(s, z)| rf_win::dock::size::unit(s, z));
-                    Some((name, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin_on(d.id, cx))))
+                    Some((name, band_thickness_for(unit, side_unit, host.prefs.position.is_vertical(), super::thin::band_is_thin_on(d.id, cx))))
                 })
                 .collect()
         }
@@ -1565,7 +1586,7 @@ fn apply_home_reserve(cx: &mut App) {
             )
         });
         // (the thin band while the thin dock's setting is on, whatever the windows do: see thin.rs)
-        let thickness = band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, super::thin::band_is_thin(cx));
+        let thickness = band_thickness_for(unit, side_unit, host.prefs.position.is_vertical(), super::thin::band_is_thin(cx));
         system.reserve_on(Some(thickness), host.prefs.position);
         Some(thickness)
     } else {
@@ -1795,7 +1816,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     };
     dock.content = host.content_of(&dock);
     // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
-    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
+    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(host.prefs.position.is_vertical(), dock.content.search, plan::clock_width(&lines), dock.content.bell);
     let Some(geo) = host.compute_geo(&dock) else { return };
     let scale = d.info.scale();
     dock.geo = Some(geo);
@@ -2054,18 +2075,28 @@ fn island_windows(dock: &Dock) -> Vec<(isize, Rect)> {
     dock.placed.iter().map(|p| (p.hwnd, geo.placement(p.kind).window)).collect()
 }
 
-/// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along y for
-/// a dock at the bottom, along x for one at the right. A `p` a little below 0 puts them a little above their places (the rise before
-/// going, the spring's swing past its place coming up).
+/// How far a slide has moved the islands at `p` (0 up, 1 away), device px: at 1 all of them are past the screen's edge. Along
+/// the inward normal of the dock's edge: down for the bottom, right for the right, up for the top, left for the left.
+/// A `p` a little below 0 puts them a little above their places (the rise before going, the spring's swing past its place coming up).
 fn slide_offset(edge: DockEdge, screen: Rect, wins: &[(isize, Rect)], p: f32) -> (i32, i32) {
     let far = wins
         .iter()
-        .map(|(_, r)| if edge == DockEdge::Right { screen.right - r.left } else { screen.bottom - r.top })
+        .map(|(_, r)| match edge {
+            DockEdge::Bottom => screen.bottom - r.top,
+            DockEdge::Top => r.bottom - screen.top,
+            DockEdge::Right => screen.right - r.left,
+            DockEdge::Left => r.right - screen.left,
+        })
         .max()
         .unwrap_or(0)
         .max(0);
     let d = (far as f32 * p.clamp(-0.2, 1.0)).round() as i32;
-    if edge == DockEdge::Right { (d, 0) } else { (0, d) }
+    match edge {
+        DockEdge::Bottom => (0, d),
+        DockEdge::Top => (0, -d),
+        DockEdge::Right => (d, 0),
+        DockEdge::Left => (-d, 0),
+    }
 }
 
 /// Whether sliding all the way would put an island on another monitor (`others`): past this dock's edge there is no void to
@@ -2294,7 +2325,7 @@ fn autohide_step(cx: &mut App) -> bool {
                 || d.geo.as_ref().is_some_and(|g| {
                     rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right])
                 });
-            (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered)
+            (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position.is_vertical(), false), covered)
         })
         .collect();
     // Each dock answers for its own monitor: with hiding only for windows a window over one dock
@@ -2307,7 +2338,7 @@ fn autohide_step(cx: &mut App) -> bool {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
-        let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
+        let (x, y) = logical_point((x, y), edge);
         let in_x = x >= r.left && x < r.right;
         // (the inward coordinate must still be inside this monitor: on stacked monitors a bare
         // `y >= bottom - band` also matches every point of the next monitor below, so the upper
@@ -3475,6 +3506,18 @@ mod tests {
         let side = [(1, Rect::new(2470, 10, 2552, 300))];
         assert!(slide_enters_other(DockEdge::Right, left, &side, &[Rect::new(2560, 0, 5120, 1440)]));
         assert!(!slide_enters_other(DockEdge::Right, left, &side, &[Rect::new(0, 1440, 2560, 2880)]));
+    }
+
+    /// The outermost pixel of each side of the screen is the dock's own edge there, and is still on the monitor.
+    #[test]
+    fn a_pointer_pushed_against_the_docks_edge_is_at_it() {
+        let screen = Rect::new(0, 0, 1920, 1080);
+        for (edge, at) in [(DockEdge::Bottom, (900, 1079)), (DockEdge::Right, (1919, 500)), (DockEdge::Top, (900, 0)), (DockEdge::Left, (0, 500))] {
+            let r = rf_win::dock::layout::edge_axes(screen, edge);
+            let (x, y) = super::logical_point(at, edge);
+            assert!(r.contains(x, y), "{edge:?}");
+            assert_eq!(y, r.bottom - 1, "{edge:?}");
+        }
     }
 
     #[test]
