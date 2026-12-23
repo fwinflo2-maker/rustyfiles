@@ -1770,6 +1770,11 @@ pub struct Settings {
     /// searches"): the folder is filtered live by the letters and Enter searches its subfolders too, as the search box always does.
     /// Wins over `type_to_filter`; Settings shows the typing modes as one choice.
     pub type_to_search: bool,
+    /// Typing in a folder's list finds instead, as Directory Opus's find-as-you-type field does (discussion 3652): the first item
+    /// whose name has the letters anywhere in it is selected, nothing is hidden, the letters are highlighted in every name that has
+    /// them and the scrollbar is marked where those are. The letters stay until Esc, a click on an item or another folder. Off;
+    /// one of the choices of the same setting as `type_to_filter` and `type_to_search`, and wins over both.
+    pub type_to_find: bool,
     /// Ctrl+double-click on a folder opens it in a new tab, as a middle click does (discussion 3256). Off by default: Ctrl+double-
     /// click keeps doing what it did, as in Explorer, until someone turns this on.
     pub ctrl_double_new_tab: bool,
@@ -2684,6 +2689,7 @@ impl Default for Settings {
             type_to_filter: false,
             filter_arrow_navigation: false,
             type_to_search: false,
+            type_to_find: false,
             ctrl_double_new_tab: false,
             double_click_up: true,
             parent_row: false,
