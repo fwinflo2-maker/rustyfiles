@@ -9100,6 +9100,44 @@ fn about_wordmark(p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
+#[cfg(target_os = "linux")]
+fn linux_maintenance(window: &mut Window, cx: &mut App) {
+    use crate::prompt::{Button, Check, Kind};
+    let origin = window.window_handle();
+    let purge = std::rc::Rc::new(std::cell::Cell::new(false));
+    let check = Check {
+        label: t!("Ayarları ve temaları da kaldır").into(),
+        note: t!("Yalnızca kaldırırken uygulanır. Kişisel dosyalarınız korunur.").into(),
+        on: purge.clone(),
+    };
+    let action = |remove: bool| {
+        let purge = purge.clone();
+        Button::new(if remove { t!("rustyfiles'ı kaldır") } else { t!("Yalnızca onar") },
+            if remove { Kind::Danger } else { Kind::Normal }, move |_, _, cx| {
+                static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                use std::sync::atomic::Ordering;
+                if cx.try_global::<crate::status_center::OpsGlobal>().is_some_and(|g| g.0.read(cx).running() > 0)
+                    || BUSY.swap(true, Ordering::AcqRel) {
+                    return Err(t!("Önce devam eden işlemlerin bitmesini bekleyin.").into());
+                }
+                let purge = remove && purge.get();
+                cx.spawn(async move |cx| {
+                    let result = cx.background_executor().spawn(async move { rf_win::maintenance::run(remove, purge) }).await;
+                    BUSY.store(false, Ordering::Release);
+                    cx.update(|cx| match result {
+                        Ok(()) if remove => cx.quit(),
+                        Ok(()) => notice_on(origin, t!("Yalnızca onar"), t!("Klasör ve başlangıç ayarları geri yüklendi.").into(), cx),
+                        Err(e) => notice_on(origin, t!("rustyfiles'ı kaldır"), format!("{e:#}"), cx),
+                    });
+                }).detach();
+                Ok(())
+            })
+    };
+    crate::prompt::show_with_checks(t!("rustyfiles'ı kaldır"),
+        Some(t!("Paket yöneticisi rustyfiles'ı kaldırır veya AppImage Çöp Kutusu'na taşınır. Uygulama kapanır.").into()),
+        vec![], vec![check], vec![Button { kind: Kind::Primary, ..Button::cancel() }, action(false), action(true)], None, window, cx);
+}
+
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let ver = crate::installer::version_full();
     let version = format!("{} {ver}", t!("Sürüm:"));
@@ -9241,6 +9279,9 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             crate::open_main_window_in_front(Some(rf_core::history::Location::Path(d)), cx);
         }
     }));
+    #[cfg(target_os = "linux")]
+    v.push(link_row(p, "uninstall-rustyfiles", L::Trash, t!("rustyfiles'ı kaldır"),
+        Some(t!("Klasör ayarlarını geri yükleyin veya rustyfiles'ı kaldırın.")), linux_maintenance));
     #[cfg(windows)]
     if !rf_win::package::is_packaged() {
         v.push(link_row(p, "uninstall-rustyfiles", L::Trash, t!("rustyfiles'ı kaldır"),

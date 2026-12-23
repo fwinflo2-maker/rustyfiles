@@ -1,6 +1,14 @@
 //! English translations: (Turkish source string, English). Generated table; keep keys unique.
 
 pub const EN: &[(&str, &str)] = &[
+    ("Klasör ayarlarını geri yükleyin veya rustyfiles'ı kaldırın.", "Restore folder settings or uninstall rustyfiles."),
+    ("Klasörleri ve otomatik başlatmayı geri yükle", "Restore folder handling and startup"),
+    ("Ayarları ve temaları da kaldır", "Also remove settings and themes"),
+    ("Yalnızca kaldırırken uygulanır. Kişisel dosyalarınız korunur.", "Only applies to uninstall. Your personal files stay in place."),
+    ("Önce devam eden işlemlerin bitmesini bekleyin.", "Wait for running operations to finish first."),
+    ("Klasör ve başlangıç ayarları geri yüklendi.", "Folder and startup settings restored."),
+    ("Paket yöneticisi rustyfiles'ı kaldırır veya AppImage Çöp Kutusu'na taşınır. Uygulama kapanır.", "The package manager will remove rustyfiles or the AppImage will move to Trash. The app will close."),
+    ("Yalnızca onar", "Repair only"),
     ("rustyfiles'ı kaldır", "Uninstall rustyfiles"),
     ("Windows ayarlarını geri yükleyin veya rustyfiles'ı kaldırın.", "Restore Windows settings or uninstall rustyfiles."),
     ("Evet: rustyfiles'ı kaldır.\nHayır: Yalnızca Windows ayarlarını geri yükle.\nİptal: Hiçbir şeyi değiştirme.", "Yes: Uninstall rustyfiles.\nNo: Only restore Windows settings.\nCancel: Change nothing."),
