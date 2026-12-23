@@ -576,6 +576,50 @@ pub fn close(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// What closing one dialog does. Only one dialog is hosted at a time. A later
+/// dialog takes that place. An earlier dialog in a window of its own is still
+/// on screen though. Its buttons must close its own window. They must not
+/// close the hosted dialog. They must not do nothing once no dialog is
+/// hosted. Issue 5371.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosePlan {
+    Hosted,
+    OwnWindow,
+    OwnWindowAndOwner,
+    Nothing,
+}
+
+fn close_plan(hosted: bool, another_hosted: bool, windowed: bool) -> ClosePlan {
+    if hosted {
+        ClosePlan::Hosted
+    } else if !windowed {
+        ClosePlan::Nothing
+    } else if another_hosted {
+        ClosePlan::OwnWindow
+    } else {
+        ClosePlan::OwnWindowAndOwner
+    }
+}
+
+fn close_own(me: EntityId, owner: Option<AnyWindowHandle>, window: &mut Window, cx: &mut App) {
+    let host = cx.try_global::<Host>().and_then(|h| h.0.clone());
+    let hosted = host.as_ref().is_some_and(|(_, view, _, _)| view.entity_id() == me);
+    match close_plan(hosted, host.is_some(), owner.is_some()) {
+        ClosePlan::Hosted => close(window, cx),
+        ClosePlan::Nothing => {}
+        ClosePlan::OwnWindow => window.remove_window(),
+        ClosePlan::OwnWindowAndOwner => {
+            window.remove_window();
+            if let Some(owner) = owner {
+                let _ = owner.update(cx, |_, w, _| {
+                    w.activate_window();
+                    w.refresh();
+                });
+            }
+        }
+    }
+}
+
 impl DialogView {
     /// The buttons, with the side button (if any) at the row's left end.
     fn button_row(&self, buttons: Div, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -622,7 +666,7 @@ impl DialogView {
             None => run(value, window, cx),
         };
         match r {
-            Ok(()) => close(window, cx),
+            Ok(()) => close_own(cx.entity_id(), self.owner, window, cx),
             Err(e) => {
                 self.error = (!e.is_empty()).then(|| e.into());
                 cx.notify();
@@ -811,7 +855,7 @@ impl Render for DialogView {
                     || this.body.as_ref().is_some_and(|b| (b.has_keys)(window, cx));
                 match ev.keystroke.key.as_str() {
                     "escape" => {
-                        close(window, cx);
+                        close_own(cx.entity_id(), this.owner, window, cx);
                         cx.stop_propagation();
                     }
                     "left" | "up" if !in_box => {
@@ -1024,6 +1068,15 @@ mod main_button_tests {
         use super::next_button;
         assert_eq!((next_button(Some(0), 1, 2), next_button(Some(1), 1, 2)), (1, 0));
         assert_eq!((next_button(Some(0), -1, 2), next_button(None, 1, 3), next_button(None, -1, 3)), (1, 0, 2));
+    }
+
+    #[test]
+    fn an_earlier_windowed_dialog_closes_its_own_window() {
+        use super::{ClosePlan, close_plan};
+        assert_eq!(close_plan(true, true, true), ClosePlan::Hosted);
+        assert_eq!(close_plan(false, true, true), ClosePlan::OwnWindow);
+        assert_eq!(close_plan(false, false, true), ClosePlan::OwnWindowAndOwner);
+        assert_eq!(close_plan(false, false, false), ClosePlan::Nothing);
     }
 
     #[test]
