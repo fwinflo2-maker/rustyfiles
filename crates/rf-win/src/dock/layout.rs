@@ -40,6 +40,16 @@ impl Rect {
         self.left <= other.left && self.top <= other.top && self.right >= other.right && self.bottom >= other.bottom
     }
 
+    /// This rectangle mirrored across the middle of `area`: as far from its right edge as it was from its left one.
+    pub const fn mirrored_in(&self, area: &Rect) -> Rect {
+        Rect { left: area.left + area.right - self.right, right: area.left + area.right - self.left, ..*self }
+    }
+
+    /// The pixel column `x` mirrored across the middle of this rectangle.
+    pub const fn mirrored_x(&self, x: i32) -> i32 {
+        self.left + self.right - 1 - x
+    }
+
     pub const fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
@@ -154,6 +164,14 @@ pub struct Islands {
     pub left: Rect,
     pub middle: Rect,
     pub right: Rect,
+}
+
+impl Islands {
+    /// The dock of a right-to-left interface, as Windows' own taskbar has it: Start and search at the right end of `area`, the clock
+    /// at the left one. `left` stays the island with Start and `right` the one with the clock; only where they stand changes.
+    pub fn mirrored(&self, area: &Rect) -> Islands {
+        Islands { left: self.left.mirrored_in(area), middle: self.middle.mirrored_in(area), right: self.right.mirrored_in(area) }
+    }
 }
 
 /// The rectangles for a work area. All three bottoms are `MARGIN_BOTTOM` above the work area's bottom; the left island sits
@@ -345,7 +363,9 @@ pub fn placements_on_edge(islands: &Islands, monitor: Rect, scale: f32, shadow: 
 pub fn growth_room(islands: &Islands, scale: f32) -> i32 {
     let reserve = px(MIDDLE_RESERVE, scale);
     let gap = px(MIN_GAP, scale);
-    let (to_left, to_right) = (islands.middle.left - (islands.left.right + gap), (islands.right.left - gap) - islands.middle.right);
+    // (whichever of the two side islands stands on that side: `Islands::mirrored`)
+    let (first, last) = if islands.left.left <= islands.right.left { (islands.left, islands.right) } else { (islands.right, islands.left) };
+    let (to_left, to_right) = (islands.middle.left - (first.right + gap), (last.left - gap) - islands.middle.right);
     reserve.min(to_left).min(to_right).max(0)
 }
 
@@ -391,6 +411,27 @@ mod tests {
     use super::*;
 
     const W: Widths = Widths { left: 330.0, middle: 600.0, right: 280.0 };
+
+    #[test]
+    fn a_right_to_left_dock_has_start_at_the_right_end() {
+        // (a monitor left of the primary one too: the mirror is the area's own, not the screen's)
+        for work in [Rect::from_xywh(0, 0, 1920, 1080), Rect::from_xywh(-1920, 0, 1920, 1080)] {
+            for apps_left in [false, true] {
+                let ltr = islands_sized_on_edge(work, 1.25, 1.0, W, false, DockEdge::Bottom, apps_left, None);
+                let rtl = ltr.mirrored(&work);
+                assert_eq!(work.right - rtl.left.right, ltr.left.left - work.left, "Start as far from the right edge as it was from the left");
+                assert_eq!(rtl.right.left - work.left, work.right - ltr.right.right, "the clock at the left edge");
+                assert!(rtl.right.right < rtl.middle.left && rtl.middle.right < rtl.left.left);
+                for (a, b) in [(ltr.left, rtl.left), (ltr.middle, rtl.middle), (ltr.right, rtl.right)] {
+                    assert_eq!((a.width(), a.top, a.bottom), (b.width(), b.top, b.bottom));
+                }
+                assert_eq!(growth_room(&rtl, 1.25), growth_room(&ltr, 1.25), "the icons have the same room to grow");
+                assert_eq!(rtl.mirrored(&work), ltr);
+            }
+        }
+        let r = Rect::new(100, 0, 200, 10);
+        assert_eq!((r.mirrored_x(100), r.mirrored_x(199)), (199, 100));
+    }
 
     #[test]
     fn bottom_apps_can_start_next_to_the_left_island() {

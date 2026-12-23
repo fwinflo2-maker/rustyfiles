@@ -9,7 +9,8 @@ pub fn set(lang: Lang) {
     rf_win::tr::set_translator(t);
     rf_archive::tr::set_translator(t);
     rf_i18n::set(lang);
-    // Arabic, Hebrew and Persian read from the right: every window is laid out mirrored (rf-gpui's `set_layout_rtl`), but for the
-    // Dock's islands, which keep theirs (`Window::keep_left_to_right`). The windows are drawn again by the settings change.
+    // Arabic, Hebrew and Persian read from the right: every window is laid out mirrored (rf-gpui's `set_layout_rtl`), the
+    // Dock's too (`dock::host::mirrored`), but for its row of apps, which keeps its order (`Window::keep_left_to_right`). The windows are drawn
+    // again by the settings change.
     gpui::set_layout_rtl(lang.resolve().is_rtl());
 }

@@ -28,6 +28,17 @@ pub enum Side {
     Right,
 }
 
+impl Side {
+    /// The side a panel of the same island lines up with when the dock is mirrored (`layout::Islands::mirrored`).
+    pub fn mirrored(self, on: bool) -> Side {
+        match self {
+            Side::Left if on => Side::Right,
+            Side::Right if on => Side::Left,
+            side => side,
+        }
+    }
+}
+
 /// A panel's name. Only one panel is open at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PanelId(pub &'static str);

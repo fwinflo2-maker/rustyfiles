@@ -579,7 +579,8 @@ fn placed(kind: Kind, glass: Rect, size: (f32, f32), scale: f32, side: Side, wor
 }
 
 pub(super) fn grown_content(id: PanelId, window: Rect, panel: Rect, side: Side) -> Rect {
-    if side == Side::Right && id != OVERFLOW {
+    // (the clock island's panels, whichever side of the screen that island stands at)
+    if id != PanelId::START && id != OVERFLOW {
         grow_panels::content_rect_full_width(window, panel)
     } else {
         grow_panels::content_rect_in(window, panel, Corner::from(side), id != OVERFLOW)
@@ -643,7 +644,7 @@ fn open_panel(id: PanelId, cx: &mut App) {
     let Some((scale, work)) = host::monitor_work(cx) else { return };
     let Some(p) = cx.try_global::<PanelHost>() else { return };
     let Some(slot) = p.slot(id) else { return };
-    let (kind, side, hwnd, hooks) = (slot.kind, slot.side, slot.hwnd, slot.hooks.clone());
+    let (kind, side, hwnd, hooks) = (slot.kind, slot.side.mirrored(host::mirrored(cx)), slot.hwnd, slot.hooks.clone());
     // the glass the panel grows out of is that of the island of the active monitor (the panel's own slot remembers the home dock's)
     let island = host::island_glass(kind, cx).unwrap_or_else(|| slot.island.clone());
     let other = p.open.filter(|o| *o != id);
@@ -813,7 +814,7 @@ fn refit(id: PanelId, size: Option<(f32, f32)>, cx: &mut App) {
         return;
     }
     let Some(slot) = p.slot(id) else { return };
-    let (kind, side, hwnd, hooks) = (slot.kind, slot.side, slot.hwnd, slot.hooks.clone());
+    let (kind, side, hwnd, hooks) = (slot.kind, slot.side.mirrored(host::mirrored(cx)), slot.hwnd, slot.hooks.clone());
     let island = host::island_glass(kind, cx).unwrap_or_else(|| slot.island.clone());
     let Some((scale, work)) = host::monitor_work(cx) else { return };
     let Some(glass) = host::current_glass_rect(kind, cx) else { return };

@@ -388,6 +388,8 @@ impl LeftIsland {
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let vertical = super::host::vertical(cx);
         let point = if vertical { (point.1, point.0) } else { point };
+        // (the boxes below are the unmirrored row's: the pointer is looked at in the mirror instead)
+        let point = if super::host::mirrored(cx) { (self.wanted_length(cx) - point.0, point.1) } else { point };
         let controls = if vertical {
             let mut c = super::empty::left_controls_secondary(Search::Button);
             let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
@@ -615,9 +617,9 @@ impl LeftIsland {
 
 impl Render for LeftIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
-        // language, as a dock reads the same both ways; `i18n::set`)
-        window.keep_left_to_right(true);
+        // (a right-to-left language has Start at the screen's right corner and the row running from it, `host::mirrored`; what this
+        // island works out from its left edge is turned round in `on_glass`)
+        window.keep_left_to_right(!super::host::mirrored(cx));
         // only the island whose Start panel is open shows what is typed in it (the others keep their word)
         let typed = (super::host::active(cx) == self.mon).then(|| super::panel::typed_text(cx)).flatten();
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);

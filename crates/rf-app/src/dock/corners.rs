@@ -1,4 +1,5 @@
-//! The screen's bottom corners (issue 313): bottom left does what the Start button does, bottom right shows the desktop.
+//! The screen's bottom corners (issue 313): bottom left does what the Start button does, bottom right shows the desktop (the other
+//! way round when the dock is mirrored, `host::mirrored`).
 //!
 //! The windows and the rules are `rf_win::dock::corners`; here they are kept up to date and their clicks are carried out. The dock's
 //! changes call [`refresh`]; a slow watch calls it too, for the hide of Windows' taskbar taking force, which nothing announces.
@@ -52,11 +53,11 @@ pub(super) fn refresh(cx: &mut App) {
     if !cx.has_global::<Watch>() {
         return;
     }
-    let want = host::corner_monitors(cx);
+    let (want, mirrored) = (host::corner_monitors(cx), host::mirrored(cx));
     // (window work from the message loop, not from inside this update)
     host::on_message_loop(cx, move || {
         if ON.load(Ordering::Relaxed) {
-            rf_win::dock::corners::sync(&want);
+            rf_win::dock::corners::sync(&want, mirrored);
         }
     });
 }

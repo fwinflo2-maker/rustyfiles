@@ -84,6 +84,8 @@ pub struct Layout {
     /// away meanwhile, `grow_host::IslandFade::weather`), or to the pinned apps when the island holds them (`pins_room`, dock units):
     /// they stay where they are and keep taking clicks, so the field never covers them. Never less than the island's own field.
     pub field_wide: f32,
+    /// The dock is mirrored (`host::mirrored`): `field`'s x is counted from the glass's right edge ([`Layout::field_left`]).
+    pub mirrored: bool,
 }
 
 impl Layout {
@@ -91,6 +93,12 @@ impl Layout {
     /// row at 1, so the field widens with the glass and narrows with it (when Start opens, the search field widens too).
     pub fn field_width(&self, u: f32) -> f32 {
         self.field[2] + (self.field_wide - self.field[2]) * u.clamp(0.0, 1.0)
+    }
+
+    /// Where the field's left edge is while it is `width` wide: it widens away from the logo, so on a mirrored dock its right edge
+    /// is the one that stays.
+    pub fn field_left(&self, width: f32) -> f32 {
+        if self.mirrored { self.head.width - self.field[0] - width } else { self.field[0] }
     }
 }
 
@@ -103,13 +111,16 @@ pub fn weather_alpha(u: f32) -> f32 {
 /// The layout of the glass `grown` that has grown out of `island` for a panel whose own rectangle is `panel` (all device px, screen
 /// coordinates). `unit` is device px per side-island dock unit (`host::side_unit`), `scale` the monitor's.
 pub fn layout(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32) -> Layout {
-    layout_with_field(island, panel, grown, unit, scale, pins_room, plan::SEARCH_W)
+    layout_with_field(island, panel, grown, unit, scale, pins_room, plan::SEARCH_W, false)
 }
 
 /// [`layout`] for an island whose own search is `field_units` dock units wide: the search as a round button is only as wide as the
 /// logo, and the panel's field starts at that size and widens over the weather alone (Discord 2026-12-13: with the search as a button
-/// and pinned apps on the left, the field took the full field's width and ran over the pinned apps).
-pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32, field_units: f32) -> Layout {
+/// and pinned apps on the left, the field took the full field's width and ran over the pinned apps). `mirrored`: the island's row runs
+/// from the right, so everything is worked out for its mirror image and [`Layout::field_left`] turns it back.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32, field_units: f32, mirrored: bool) -> Layout {
+    let island = if mirrored { island.mirrored_in(&grown) } else { island };
     let s = if scale > 0.0 { scale } else { 1.0 };
     let k = unit / s;
     let width = grown.width() as f32 / s;
@@ -162,6 +173,7 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
         field: [field_x, row_top + (row_height - field_h) / 2.0, field_w, field_h],
         field_k: k,
         field_wide,
+        mirrored,
     }
 }
 
@@ -214,12 +226,27 @@ mod tests {
     fn a_button_search_widens_only_up_to_the_launchers() {
         let (island, panel_rect, grown, unit) = setup(1.0, 1.0, plan::SEARCH_LEFT + plan::SEARCH_BUTTON + 70.0 + 96.0 + plan::SIDE_PAD);
         let pins_room = 96.0;
-        let l = layout_with_field(island, panel_rect, grown, unit, 1.0, pins_room, plan::SEARCH_BUTTON);
+        let l = layout_with_field(island, panel_rect, grown, unit, 1.0, pins_room, plan::SEARCH_BUTTON, false);
         let k = l.field_k;
         let launchers_left = (island.left - grown.left) as f32 + island.width() as f32 - (plan::SIDE_PAD + pins_room) * k;
         assert!((l.field[2] - plan::SEARCH_BUTTON * k).abs() < 0.01, "closed: the button's own size");
         assert!(l.field[0] + l.field_wide <= launchers_left + 0.01, "open: stops before the launchers");
         assert!(l.field_wide > l.field[2], "it still widens over the weather");
+    }
+
+    /// On a mirrored dock the field is the mirror image of the usual one at every width: its right edge stays beside the logo.
+    #[test]
+    fn a_mirrored_field_widens_to_the_left() {
+        for pins_room in [0.0, 96.0] {
+            let (island, panel_rect, grown, unit) = setup(1.25, 1.0, 500.0);
+            let ltr = layout(island, panel_rect, grown, unit, 1.25, pins_room);
+            let rtl = layout_with_field(island.mirrored_in(&grown), panel_rect, grown, unit, 1.25, pins_room, plan::SEARCH_W, true);
+            for u in [0.0, 0.5, 1.0] {
+                let w = rtl.field_width(u);
+                assert_eq!(w, ltr.field_width(u));
+                assert!((rtl.field_left(w) + w + ltr.field_left(w) - rtl.head.width).abs() < 0.01);
+            }
+        }
     }
 
     #[test]

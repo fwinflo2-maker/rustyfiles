@@ -327,7 +327,7 @@ pub fn fits(cfg: Cfg, island_glass: Rect, panel: Rect, scale: f32, cx: &App) -> 
     let kinds: Vec<Kind> = [Kind::Left, Kind::Middle, Kind::Right].into_iter().filter(|k| *k != cfg.kind).collect();
     // (an island with no glass rectangle yet is an empty one, which is no island)
     let others: Vec<Rect> = kinds.iter().map(|k| host::visible_glass_rect(*k, cx).unwrap_or_default()).collect();
-    match grow_panels::grown_if_clear(island_glass, panel, cfg_corner(cfg), &others, margin) {
+    match grow_panels::grown_if_clear(island_glass, panel, cfg_corner(cfg, host::mirrored(cx)), &others, margin) {
         Ok(_) => true,
         Err(grow_panels::Blocked::CornerMoves) => {
             log::info!("dock: grow skipped: the panel is not lined up with its island's edge on this screen; it opens as an ordinary pop-up");
@@ -349,12 +349,9 @@ pub fn fits(cfg: Cfg, island_glass: Rect, panel: Rect, scale: f32, cx: &App) -> 
     }
 }
 
-/// The corner of its island a panel's growth is anchored by.
-fn cfg_corner(cfg: Cfg) -> Corner {
-    match cfg.kind {
-        Kind::Right => Corner::BottomRight,
-        Kind::Left | Kind::Middle => Corner::BottomLeft,
-    }
+/// The corner of its island a panel's growth is anchored by: the one at the screen's edge (the other one on a `mirrored` dock).
+fn cfg_corner(cfg: Cfg, mirrored: bool) -> Corner {
+    Corner::from(if cfg.kind == Kind::Right { Side::Right } else { Side::Left }.mirrored(mirrored))
 }
 
 /// The size (logical px) a panel that grows is placed with, from the size it would have as an ordinary panel: one that draws a header
@@ -384,7 +381,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
     // (the island's search may be a round button: the panel's field starts at its size, left.rs's `button`)
     let button = host::vertical(cx) || super::plan::shown_search(host::content_on(mon, cx).search) == Some(rf_win::dock::monitors::Search::Button);
     let field_units = if button { super::plan::SEARCH_BUTTON } else { super::plan::SEARCH_W };
-    let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout_with_field(p.island_glass, p.panel, grown, unit, p.scale, pins_room, field_units));
+    let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout_with_field(p.island_glass, p.panel, grown, unit, p.scale, pins_room, field_units, host::mirrored(cx)));
     let animate = crate::settings::animations();
     let now = backdrop::now_ms();
     let work_top = host::monitor_work(cx).map_or(grown.top, |(_, w)| w.top);
@@ -971,8 +968,10 @@ mod tests {
     fn a_panel_is_anchored_by_its_islands_corner_and_only_the_start_panel_gives_up_a_row() {
         let right = Cfg { kind: Kind::Right, stays: Stays::Row };
         let left = Cfg { kind: Kind::Left, stays: Stays::RowAndField };
-        assert_eq!(cfg_corner(right), Corner::BottomRight);
-        assert_eq!(cfg_corner(left), Corner::BottomLeft);
+        assert_eq!(cfg_corner(right, false), Corner::BottomRight);
+        assert_eq!(cfg_corner(left, false), Corner::BottomLeft);
+        assert_eq!(cfg_corner(right, true), Corner::BottomLeft);
+        assert_eq!(cfg_corner(left, true), Corner::BottomRight);
         for size in [(360.0, 480.0), (340.0, 520.0), (380.0, 300.0), (136.0, 64.0)] {
             assert_eq!(panel_size(right, size), size, "the right island's panels keep the size they have");
         }
