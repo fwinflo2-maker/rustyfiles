@@ -158,6 +158,7 @@ const MENU_COPY_NAME: u32 = 26;
 const MENU_COPY_STEM: u32 = 27;
 const MENU_REMOVE_TAG: u32 = 28;
 const MENU_REFRESH: u32 = 29;
+const MENU_NOTE: u32 = 30;
 /// The rows of the classic menu's second menu for Ferry: a device nearby each, then the settings.
 const MENU_FERRY_BASE: u32 = 10_000;
 
@@ -173,6 +174,7 @@ pub(crate) fn classic_extra_shown(id: u32, background: bool, mp: &crate::setting
         MENU_TERMINAL | MENU_TERMINAL_ADMIN => mp.terminal,
         MENU_EXTRACT_HERE | MENU_EXTRACT_SMART | MENU_EXTRACT_TO | MENU_EXTRACT_PICK | MENU_ZIP | MENU_7Z => mp.compress,
         MENU_TAGS | MENU_REMOVE_TAG => mp.tags,
+        MENU_NOTE => mp.note,
         MENU_SHELF => mp.shelf,
         MENU_REFRESH => mp.refresh,
         _ => true,
@@ -1713,6 +1715,7 @@ impl FolderView {
                             crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
                             let _ = cx.update(|cx| {
                                 crate::tags::update(cx, |t| t.moved(&from, &to));
+                                crate::notes::renamed(&from, &to, cx);
                                 // a pinned folder renamed in the list: its pin follows it
                                 crate::places::pins_follow(cx, &from, Some(&to));
                             });
@@ -1805,6 +1808,9 @@ impl FolderView {
             v.push(item(MENU_ZIP, t!("ZIP olarak sıkıştır")));
             v.push(item(MENU_7Z, t!("7z olarak sıkıştır")));
             v.push(item(MENU_TAGS, t!("Etiketle…")));
+            if items.len() == 1 && crate::notes::can_have(&items[0]) && !(crate::archive_view::split(&items[0]).is_some() && !items[0].exists()) {
+                v.push(item(MENU_NOTE, t!("Not…")));
+            }
             if tag_view_id.is_some() {
                 v.push(item(MENU_REMOVE_TAG, t!("Etiketi kaldır")));
             }
@@ -1956,6 +1962,11 @@ impl FolderView {
                     }
                 }
                 MenuOutcome::Custom(MENU_TAGS) => v.tag_menu(tag_items.clone(), cx),
+                MenuOutcome::Custom(MENU_NOTE) => {
+                    if let [path] = &tag_items[..] {
+                        crate::notes::edit(path.clone(), handle, cx);
+                    }
+                }
                 MenuOutcome::Custom(MENU_REMOVE_TAG) => {
                     if let Some(id) = tag_view_id {
                         crate::tags::update(cx, |t| {
@@ -2615,7 +2626,7 @@ mod tests {
     use super::{
         MENU_7Z, MENU_BULK_RENAME, MENU_COPY_NAME, MENU_COPY_PATH, MENU_COPY_STEM, MENU_EXTRACT_HERE, MENU_EXTRACT_PICK, MENU_EXTRACT_SMART, MENU_EXTRACT_TO,
         MENU_NEW_FOLDER, MENU_NEW_TAB, MENU_NEW_TEXT, MENU_OPEN_LOCATION, MENU_OTHER_COPY, MENU_OTHER_MOVE, MENU_OTHER_OPEN, MENU_PASTE,
-        MENU_PIN, MENU_REFRESH, MENU_SHELF, MENU_TAGS, MENU_TERMINAL, MENU_TERMINAL_ADMIN, MENU_ZIP, classic_extra_shown, classic_outcome_opens_rename,
+        MENU_NOTE, MENU_PIN, MENU_REFRESH, MENU_SHELF, MENU_TAGS, MENU_TERMINAL, MENU_TERMINAL_ADMIN, MENU_ZIP, classic_extra_shown, classic_outcome_opens_rename,
     };
     use crate::settings::MenuPrefs;
     use std::sync::Arc;
@@ -2694,6 +2705,9 @@ mod tests {
             vec![MENU_EXTRACT_HERE, MENU_EXTRACT_SMART, MENU_EXTRACT_TO, MENU_EXTRACT_PICK, MENU_ZIP, MENU_7Z]
         );
         assert_eq!(one(|m| m.tags = false), vec![MENU_TAGS]);
+        // (a new row of the item menu: only once it is switched on)
+        assert!(!classic_extra_shown(MENU_NOTE, false, &on));
+        assert!(classic_extra_shown(MENU_NOTE, false, &MenuPrefs { note: true, ..MenuPrefs::default() }));
         assert_eq!(one(|m| m.shelf = false), vec![MENU_SHELF]);
         // the background's Refresh row (issue 3696) goes with our menu's Refresh switch
         assert!(classic_extra_shown(MENU_REFRESH, true, &on));

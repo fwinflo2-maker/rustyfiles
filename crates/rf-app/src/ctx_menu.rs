@@ -905,6 +905,10 @@ impl FolderView {
         if mp.tags && !in_archive {
             v.push(Item::sub(t!("Etiketler"), icon(L::Tag), tag_items(me, items, cx)));
         }
+        if mp.note && !in_archive && items.len() == 1 && crate::notes::can_have(&items[0]) {
+            let path = items[0].clone();
+            v.push(Item::action(t!("Not…"), icon(L::MessageSquare), act(me, move |_, window, cx| crate::notes::edit(path.clone(), window.window_handle(), cx))));
+        }
         if mp.select {
             v.push(Item::sub(t!("Seç"), icon(L::SquareCheck), select_items(me, true, self.is_compared(), cx)));
         }

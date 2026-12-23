@@ -28,6 +28,7 @@ pub mod sort;
 pub mod sortkeys;
 pub mod dcjpeg;
 pub mod thumbcache;
+pub mod notes;
 pub mod tags;
 pub mod touched;
 pub mod transfer;

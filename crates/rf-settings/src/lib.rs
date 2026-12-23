@@ -838,6 +838,8 @@ pub struct MenuPrefs {
     /// pointer, and letting go on one converts them (the converter's step 1c, Filee-style).
     pub convert_ring: bool,
     pub tags: bool,
+    /// "Not…": a note on the item, kept in its folder (`rf_core::notes`). Off by default, as a new row of the item menu is.
+    pub note: bool,
     /// "Seç": select all, none, invert (Discord, 2026-11-29: "a new context sub menu that gives you options to quickly select/de-select
     /// items without having to rely on keyboard shortcuts").
     pub select: bool,
@@ -903,6 +905,7 @@ impl Default for MenuPrefs {
             convert: true,
             convert_ring: true,
             tags: true,
+            note: false,
             select: true,
             shelf: true,
             terminal: true,
@@ -955,6 +958,9 @@ pub struct ColumnPrefs {
     pub git_date: bool,
     pub git_hash: bool,
     pub git_widths: [u16; 4],
+    /// The notes of a folder's items; shown only where an item has one, as the tag column is.
+    pub note: bool,
+    pub note_width: u16,
     /// Columns for Windows properties the user added ("Diğer sütunlar…"): `System.Media.Duration:140`
     /// (canonical name, width), in the order they show after the fixed columns. Empty = none, and
     /// then nothing of the property columns runs and the file has no such key.
@@ -1022,6 +1028,8 @@ impl Default for ColumnPrefs {
             git_date: false,
             git_hash: false,
             git_widths: [240, 130, 140, 90],
+            note: true,
+            note_width: 220,
             properties: Vec::new(),
             name_width: 0,
             location_width: 0,
@@ -1048,6 +1056,7 @@ impl ColumnPrefs {
         self.git_author = settings.git_author;
         self.git_date = settings.git_date;
         self.git_hash = settings.git_hash;
+        self.note = settings.note;
     }
 
     /// A change to which columns are on is the choice of that folder from then on. A width or order change alone is not.
@@ -1055,7 +1064,7 @@ impl ColumnPrefs {
         let shown = |c: &Self| {
             (
                 c.modified, c.created, c.kind, c.size, c.tags, c.git, c.sync, c.git_message, c.git_author, c.git_date,
-                c.git_hash,
+                c.git_hash, c.note,
             )
         };
         // (a function, not a closure: a closure cannot say that the names borrow from its argument)

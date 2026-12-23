@@ -620,7 +620,10 @@ impl DesktopView {
             match rx.await.unwrap_or(Ok(false)) {
                 Ok(true) => {
                     crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
-                    cx.update(|cx| crate::tags::update(cx, |t| t.moved(&from, &to)));
+                    cx.update(|cx| {
+                        crate::tags::update(cx, |t| t.moved(&from, &to));
+                        crate::notes::renamed(&from, &to, cx);
+                    });
                     // the cell goes with the item; the folder watcher shows the new name a moment later
                     let _ = this.update(cx, |v, cx| {
                         v.store.edit().rename(&old_id, &new_id);

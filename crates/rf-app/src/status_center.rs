@@ -1335,8 +1335,12 @@ fn transfer_now(
     let tagged = if kind == Transfer::Move { crate::tags::under(cx, &sources) } else { Vec::new() };
     let tag_moves = Arc::new(std::sync::Mutex::new(Vec::<(std::path::PathBuf, std::path::PathBuf)>::new()));
     let tags_went = tag_moves.clone();
+    // the notes go along too, a copy's as well: they are in a file of the folder, so the worker does it
+    let note_moves = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
+    let notes_went = note_moves.clone();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         crate::tags::follow(cx, &std::mem::take(&mut *tag_moves.lock().unwrap()));
+        crate::notes::changed(&std::mem::take(&mut *note_moves.lock().unwrap()), cx);
         if let Some(f) = after {
             f(std::mem::take(&mut *arrived.lock().unwrap()), cx);
         }
@@ -1376,6 +1380,13 @@ fn transfer_now(
         };
         let pairs = t.results.lock().unwrap().clone();
         *tags_went.lock().unwrap() = rf_core::tags::moved_to(&tagged, &pairs);
+        if !is_shell_name(&dest) && !sources.iter().any(|s| is_shell_name(s)) {
+            let went = rf_core::tags::moved_to(&rf_core::notes::noted(&sources), &pairs);
+            if let Err(e) = rf_core::notes::carry(&went, kind == Transfer::Copy, &crate::notes::hide) {
+                log::warn!("notes: a transfer could not take every note along: {e}");
+            }
+            *notes_went.lock().unwrap() = went.into_iter().flat_map(|(from, to)| [from, to]).collect();
+        }
         // what now sits directly in the destination: the new item, or the folder a merge went into
         let mut tops: Vec<std::path::PathBuf> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -2362,6 +2373,10 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
             }
             fileops::delete_tracked(&paths, permanent, t.clone())
         };
+        // (only for good: what went to the bin has its note again when it is restored)
+        if permanent && !paths.iter().any(|p| is_shell_name(p)) && let Err(e) = rf_core::notes::forget(&paths, &crate::notes::hide) {
+            log::warn!("notes: the notes of deleted items stay: {e}");
+        }
         let pairs = t.results.lock().unwrap().clone();
         if let DeleteHistory::Redo(mut replay) = history {
             // Each delete allocates new bin names, even for the same paths.

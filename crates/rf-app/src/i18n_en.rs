@@ -73,6 +73,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Bul", "Find"),
     ("Değiştir", "Replace"),
     ("Büyük/küçük harfe duyarsız", "Ignore case"),
+    // notes on files (rf_core::notes)
+    ("Not", "Note"),
+    ("Not…", "Note…"),
+    ("Notu silmek için kutuyu boşaltın", "Empty the box to remove the note"),
+    ("Bu klasörün notları okunamadı.", "The notes of this folder could not be read."),
+    ("Bu not siz yazarken değişti. Kaydederseniz şimdiki hâlinin yerine sizinki geçer:", "This note was changed while you were writing. If you save, yours replaces what it says now:"),
+    ("Not kaydedilemedi.", "The note could not be saved."),
     ("Düzenli ifade (regex, $1 grupları)", "Regular expression (regex, $1 groups)"),
     ("Başlangıç", "Start"),
     ("Adım", "Step"),

@@ -7012,6 +7012,7 @@ impl Workspace {
                                     crate::undo::push(crate::undo::UndoOp::Renamed { from: from.clone(), to: to.clone() });
                                 }
                                 crate::tags::update(cx, |t| t.moved(&from, &to));
+                                crate::notes::renamed(&from, &to, cx);
                                 let _ = me.update(cx, |ws, cx| ws.place_renamed(&from, &to, cx));
                             });
                         }

@@ -155,6 +155,7 @@ mod status_center;
 mod stopped_drives;
 mod usb_hotkey;
 mod transfer_view;
+mod notes;
 mod tags;
 mod undo;
 mod preview;
