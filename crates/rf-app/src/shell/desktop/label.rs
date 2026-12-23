@@ -91,6 +91,68 @@ pub fn middle_ellipsis(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) ->
     }
 }
 
+fn has_visible_extension(text: &str) -> bool {
+    let Some(dot) = text.rfind('.') else { return false };
+    if dot == 0 {
+        return false;
+    }
+    let ext = &text[dot + 1..];
+    (1..=6).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// `text` cut at the end with an ellipsis so that it fits `max_w` (used for extensionless names such as shortcuts and folders).
+pub fn trailing_ellipsis(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let (mut lo, mut hi) = (0usize, chars.len());
+    let fits = |n: usize| {
+        let end = if n == 0 { 0 } else { chars[n - 1].0 + chars[n - 1].1.len_utf8() };
+        let head = text[..end].trim_end();
+        measure(&format!("{head}{ELLIPSIS}")) <= max_w
+    };
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let end = if lo == 0 { 0 } else { chars[lo - 1].0 + chars[lo - 1].1.len_utf8() };
+    format!("{}{ELLIPSIS}", text[..end].trim_end())
+}
+
+/// Wraps `text` into up to `max_lines` lines within `max_w`, showing the whole name whenever it fits within `max_lines`.
+pub fn wrap_full(text: &str, max_w: f32, max_lines: usize, measure: &dyn Fn(&str) -> f32) -> Vec<String> {
+    let mut rem = text.trim();
+    if rem.is_empty() {
+        return vec![String::new()];
+    }
+    let cap = max_lines.max(1);
+    let mut out = Vec::new();
+    while !rem.is_empty() {
+        if measure(rem) <= max_w {
+            out.push(rem.to_string());
+            break;
+        }
+        if out.len() + 1 >= cap {
+            let last = if has_visible_extension(rem) { middle_ellipsis(rem, max_w, measure) } else { trailing_ellipsis(rem, max_w, measure) };
+            out.push(last);
+            break;
+        }
+        let fit = longest_prefix(rem, max_w, measure);
+        let allowed = |p: usize| {
+            rem.is_char_boundary(p) && p > 0 && p < rem.len() && (rem[..p].chars().next_back().is_some_and(breaks_after) || rem[p..].starts_with(' '))
+        };
+        let cut = (1..=fit).rev().find(|&p| allowed(p)).filter(|&p| measure(rem[..p].trim_end()) * 3.0 >= max_w).unwrap_or(fit);
+        out.push(rem[..cut].trim_end().to_string());
+        rem = rem[cut..].trim_start();
+    }
+    out
+}
+
 pub fn wrap(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> Lines {
     let text = text.trim();
     if text.is_empty() || measure(text) <= max_w {
@@ -108,7 +170,8 @@ pub fn wrap(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> Lines {
     if rest.is_empty() {
         return Lines { first, second: None };
     }
-    Lines { first, second: Some(middle_ellipsis(rest, max_w, measure)) }
+    let second = if has_visible_extension(rest) { middle_ellipsis(rest, max_w, measure) } else { trailing_ellipsis(rest, max_w, measure) };
+    Lines { first, second: Some(second) }
 }
 
 #[cfg(test)]
@@ -130,10 +193,10 @@ mod tests {
         // as on Explorer's desktop
         let l = wrap("Geri\u{a0}Dönüşüm Kutusu", 11.0, &unit);
         assert_eq!((l.first.as_str(), l.second.as_deref()), ("Geri\u{a0}Dönüşü", Some("m Kutusu")));
-        // with an ordinary space the words stay whole and the second line loses its middle
+        // with an ordinary space the words stay whole and the second line ends with a trailing ellipsis (no extension)
         let l = wrap("Geri Dönüşüm Kutusu", 11.0, &unit);
         assert_eq!(l.first, "Geri");
-        assert!(l.second.as_deref().is_some_and(|s| s.contains('…') && unit(s) <= 11.0), "{l:?}");
+        assert!(l.second.as_deref().is_some_and(|s| s.ends_with('…') && unit(s) <= 11.0), "{l:?}");
         // several words: between words, like Explorer
         let l = wrap("Ultimate Vocal Remover", 11.0, &unit);
         assert_eq!(l.first, "Ultimate");
@@ -163,11 +226,20 @@ mod tests {
     fn a_name_without_a_break_is_cut_where_it_stops_fitting() {
         let l = wrap("abcdefghijklmnopqrstuvwxyz", 10.0, &unit);
         assert_eq!(l.first, "abcdefghij");
-        // 16 characters left do not fit in 10: the middle goes, the end stays
+        // 16 characters left do not fit in 10: no extension, so trailing ellipsis keeps the readable start
         let second = l.second.unwrap();
         assert!(unit(&second) <= 10.0, "{second}");
-        assert!(second.contains('…') && second.ends_with("wxyz"), "{second}");
-        assert!(second.starts_with('k'), "{second}");
+        assert!(second.ends_with('…') && second.starts_with('k'), "{second}");
+    }
+
+    #[test]
+    fn extensionless_shortcuts_use_trailing_ellipsis_and_wrap_full_shows_all_lines() {
+        let l = wrap("Start AgentServer", 9.0, &unit);
+        assert_eq!(l.first, "Start");
+        assert_eq!(l.second.as_deref(), Some("AgentSer…"));
+
+        let full = wrap_full("OnlyMonsterBrowser", 9.0, 6, &unit);
+        assert_eq!(full, vec!["OnlyMonst", "erBrowser"]);
     }
 
     #[test]
