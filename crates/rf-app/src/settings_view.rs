@@ -2534,6 +2534,13 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
         ),
         card(
             p,
+            L::Info,
+            t!("Tab ayrıntıları ve eylemleri açar"),
+            Some(t!("Kapalıyken Tab bir sonraki sonuca geçer")),
+            sw("qs-tab-details", p, s.quick_search_tab_details, |s, v| s.quick_search_tab_details = v),
+        ),
+        card(
+            p,
             L::Sparkles,
             t!("Çubuk görünümü"),
             Some(t!("HyperSearch, ekranın üst kısmında açılan, yuvarlak köşeli dar bir çubuk olur")),

@@ -689,6 +689,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("web_search", Some(HyperSearch), Top),
     p("quick_search_bookmarks", Some(HyperSearch), Top),
     p("quick_search_recent", Some(HyperSearch), Top),
+    p("quick_search_tab_details", Some(HyperSearch), Top),
     p("quick_search_bar", Some(HyperSearch), Top),
     p("quick_search_bar_moved", Some(HyperSearch), Child),
     // 1.8 search/files
@@ -1372,6 +1373,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("quick_search_bookmarks", "Chrome ve Edge yer imlerini de ara", Shown::Switch),
     ("quick_search_file_limit", "Gösterilen dosya ve klasör sayısı", Shown::Name),
     ("quick_search_recent", "Boşken son kullanılanları göster", Shown::Switch),
+    ("quick_search_tab_details", "Tab ayrıntıları ve eylemleri açar", Shown::Switch),
     ("web_search", "Web araması", Shown::Name),
     ("index_hard_drives", "Sabit diskleri de dizinle", Shown::Switch),
     ("name_index", "rustyfiles'ın ad dizini (hızlı)", Shown::Switch),

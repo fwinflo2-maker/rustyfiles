@@ -1892,6 +1892,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Kayıtlı oturumlar bu pencerede açılsın", "Open saved sessions in this window"),
     ("Sekme menüsünden açılan oturum, yeni pencere yerine bu penceredeki sekmelerin yerini alır (kapanan sekmeler Ctrl+Shift+T ile geri gelir).", "A session opened from the tab menu replaces this window's tabs instead of opening a new window (the closed tabs come back with Ctrl+Shift+T)."),
     ("Kapalıyken HyperSearch bir şey yazılana kadar boş açılır", "When off, HyperSearch stays empty until something is typed"),
+    ("Tab ayrıntıları ve eylemleri açar", "Tab opens details and actions"),
+    ("Kapalıyken Tab bir sonraki sonuca geçer", "When off, Tab goes to the next result"),
     ("Çubuk görünümü", "Bar look"),
     ("Çubuğun yeri", "Bar position"),
     ("Çubuğu simgesinden sürükleyin; simgeye çift tıklamak onu kendi yerine döndürür", "Drag the bar by its icon; a double click on the icon puts it back in its own place"),
