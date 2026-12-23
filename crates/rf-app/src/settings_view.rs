@@ -4949,7 +4949,7 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         None,
         move || {
             type Set = fn(&mut Settings, bool);
-            let rows: [(&str, bool, Set); 11] = [
+            let rows: [(&str, bool, Set); 13] = [
                 (t!("Değiştirme tarihi"), c.modified, |s, v| s.columns.modified = v),
                 (t!("Oluşturma tarihi"), c.created, |s, v| s.columns.created = v),
                 (t!("Tür"), c.kind, |s, v| s.columns.kind = v),
@@ -4961,6 +4961,8 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (t!("Commit yazarı"), c.git_author, |s, v| s.columns.git_author = v),
                 (t!("Commit tarihi"), c.git_date, |s, v| s.columns.git_date = v),
                 (t!("Commit hash"), c.git_hash, |s, v| s.columns.git_hash = v),
+                (t!("Sahip"), c.owner, |s, v| s.columns.owner = v),
+                (t!("Grup"), c.group, |s, v| s.columns.group = v),
             ];
             rows.into_iter()
                 .enumerate()

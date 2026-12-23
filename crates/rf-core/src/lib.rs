@@ -31,7 +31,7 @@ pub mod touched;
 pub mod transfer;
 pub mod treemap;
 
-pub use entry::{Entry, EntryKind, attrs};
+pub use entry::{Entry, EntryKind, Owner, attrs};
 pub use history::{History, Location};
 pub use sort::{SortDir, SortKey, SortSpec, SortThen};
 

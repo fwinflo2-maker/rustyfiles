@@ -408,6 +408,8 @@ pub mod shell_view {
     pub fn read_only_notice(_cx: &mut gpui_kit::App) {}
     pub fn sftp_read_only_notice(_cx: &mut gpui_kit::App) {}
     pub fn take_server_cut(_pasted: &[PathBuf], _dir_url: &str) -> Option<Vec<String>> { None }
+    pub fn pending_server_copy(_dir_url: &str) -> Option<Vec<String>> { None }
+    pub fn server_copy_of(_pasted: &[PathBuf], _dir_url: &str) -> Option<Vec<String>> { None }
 
     impl crate::folder_view::FolderView {
         pub fn show_shell_folder_menu(&mut self, _background: bool, _cx: &mut gpui_kit::Context<Self>) {}

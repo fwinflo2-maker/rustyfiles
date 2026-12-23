@@ -383,6 +383,8 @@ pub struct BarContents {
     pub ide: bool,
     /// "Güncelleme hazır".
     pub update: bool,
+    /// An SFTP folder's "31,6 GB boş / 216 GB" (issue 1379).
+    pub space: bool,
 }
 
 /// The status bar's own padding (12 px each side) and the strip's margins (12 px each side).
@@ -400,6 +402,7 @@ pub fn strip_room(bar_w: f32, c: BarContents) -> f32 {
         (c.git, 250.0),
         (c.ide, 64.0),
         (c.update, 140.0),
+        (c.space, 140.0),
     ] {
         if on {
             used += w + GAP_W;
@@ -1190,6 +1193,8 @@ mod tests {
         assert_eq!(strip_room(1000.0, empty), 952.0);
         let busy = BarContents { items: true, selected: true, git: true, ide: true, update: true, ..empty };
         assert!(strip_room(1000.0, busy) < strip_room(1000.0, BarContents { items: true, ..empty }));
+        // an SFTP folder's free space takes its own room (issue 1379)
+        assert!(strip_room(1000.0, BarContents { items: true, space: true, ..empty }) < strip_room(1000.0, BarContents { items: true, ..empty }));
         // never negative
         assert_eq!(strip_room(100.0, busy), 0.0);
         assert_eq!(strip_room(0.0, empty), 0.0);

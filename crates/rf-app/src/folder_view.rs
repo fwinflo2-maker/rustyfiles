@@ -990,12 +990,14 @@ struct Cols {
     sync: bool,
     /// commit message, author, date, hash
     commit: [bool; 4],
+    /// the owner's and the group's names, where a server gives them (issue 1379)
+    owner: [bool; 2],
 }
 
 /// The widths the Details columns after Name are drawn at (see `FolderView::drawn_widths`).
 struct DrawnWidths {
     /// as `FolderView::col_widths`
-    cols: [f32; 12],
+    cols: [f32; 14],
     /// the Type column's (Location in results from several folders)
     kind: Pixels,
     /// the property columns', in their order
@@ -1006,11 +1008,13 @@ struct DrawnWidths {
 
 /// The heatmap's age column's index for the column drag (see `col_widths`).
 const AGE_COL: usize = 11;
-/// The Name column's index for the column drag (the other columns are 0..12, see `col_widths`).
-const NAME_COL: usize = 12;
+/// The owner and group columns' first index for the column drag (see `col_widths`).
+const OWNER_COL: usize = 12;
+/// The Name column's index for the column drag (the other columns are 0..14, see `col_widths`).
+const NAME_COL: usize = 14;
 /// The Location column's index for the column drag: in search results it stands where the Type column stands in a folder, but it
 /// keeps a width of its own (`ColumnPrefs::location_width`, issue 2417).
-const LOCATION_COL: usize = 13;
+const LOCATION_COL: usize = 15;
 
 /// With the heatmap on and its style "column", Details shows the age as a coloured badge in a column of its own instead of
 /// tinting every row (issue 352 asked for the date column coloured by age, as One Commander's "Color File Age"); the other
@@ -1055,11 +1059,13 @@ pub(crate) enum ColKey {
     Created,
     Kind,
     Size,
+    Owner,
+    Group,
 }
 
 impl ColKey {
     /// The order they always stood in.
-    pub(crate) const DEFAULT: [ColKey; 12] = [
+    pub(crate) const DEFAULT: [ColKey; 14] = [
         ColKey::Tags,
         ColKey::Git,
         ColKey::Sync,
@@ -1072,6 +1078,8 @@ impl ColKey {
         ColKey::Created,
         ColKey::Kind,
         ColKey::Size,
+        ColKey::Owner,
+        ColKey::Group,
     ];
 
     /// The name the order is saved under.
@@ -1089,6 +1097,8 @@ impl ColKey {
             ColKey::Created => "created",
             ColKey::Kind => "type",
             ColKey::Size => "size",
+            ColKey::Owner => "owner",
+            ColKey::Group => "group",
         }
     }
 
@@ -1715,7 +1725,7 @@ pub struct FolderView {
     row_size: u8,
     /// Column resize in progress: (column, mouse x at start, width at start), live widths.
     col_drag: Option<(usize, f32, f32)>,
-    col_live: Option<[f32; 12]>,
+    col_live: Option<[f32; 14]>,
     /// While the heatmap's age column shows, a redraw every 30 seconds, so that "5 min" does not stay "5 min".
     age_refresh: Option<Task<()>>,
     /// The grouped Grid's lines and, per visible index, the line its row of tiles starts at; with what they were made for (rows,
@@ -1791,6 +1801,8 @@ pub struct FolderView {
     /// Whether any entry is a cloud file, for the entries generation it was worked out for (the
     /// Sync column; asked several times per frame).
     cloud_cache: std::cell::Cell<Option<(u64, bool)>>,
+    /// Whether any entry has an owner by name, as `cloud_cache` (the owner and group columns, issue 1379).
+    owner_cache: std::cell::Cell<Option<(u64, bool)>>,
     pub sort: SortSpec,
     /// The columns after `sort.key` in a sort by several (Shift+click on headers, Details). Empty
     /// for the menu's sorts and a plain click. Whoever changes it drops `sorted_cache`: the cache
@@ -2317,6 +2329,7 @@ impl FolderView {
             view_job: 0,
             grouped_at: 0,
             cloud_cache: Default::default(),
+            owner_cache: Default::default(),
             parents: Vec::new(),
             tag_paths: Vec::new(),
             shell_items: Vec::new(),
@@ -9344,12 +9357,12 @@ impl FolderView {
 
     /// Column widths (modified, created, type, size, tags, git, sync): the live drag, else Settings, with every column nobody has
     /// dragged at the width its content measures (`auto_cols.rs`).
-    /// …then the commit columns at 7..11 and the modified age at 11.
-    fn col_widths(&self, cx: &App) -> [f32; 12] {
+    /// …then the commit columns at 7..11, the modified age at 11, and the owner and the group at 12 and 13.
+    fn col_widths(&self, cx: &App) -> [f32; 14] {
         self.col_live.unwrap_or_else(|| {
             let c = self.col_prefs(cx);
-            let (a, b, g) = (c.widths, c.extra_widths, c.git_widths);
-            self.auto_cols.apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3], c.modified_age_width].map(f32::from))
+            let (a, b, g, o) = (c.widths, c.extra_widths, c.git_widths, c.owner_widths);
+            self.auto_cols.apply([a[0], a[1], a[2], a[3], b[0], b[1], b[2], g[0], g[1], g[2], g[3], c.modified_age_width, o[0], o[1]].map(f32::from))
         })
     }
 
@@ -9410,7 +9423,19 @@ impl FolderView {
         let author = take(c.git_author && repo, w[8]);
         let hash = take(c.git_hash && repo, w[10]);
         let modified_age = heat_column(cx.global::<crate::settings::Settings>()) && self.view_mode == ViewMode::Details;
-        Cols { modified, modified_age, created, kind, size, tags, git, sync, commit: [message, author, date, hash] }
+        // (only where a server named the owners: an SFTP folder whose server lists users-groups-by-id@openssh.com, issue 1379)
+        let owners = (c.owner || c.group) && {
+            match self.owner_cache.get() {
+                Some((g, any)) if g == self.entries_gen => any,
+                _ => {
+                    let any = self.entries.iter().any(|e| e.owner.is_some());
+                    self.owner_cache.set(Some((self.entries_gen, any)));
+                    any
+                }
+            }
+        };
+        let owner = [c.owner && owners, c.group && owners];
+        Cols { modified, modified_age, created, kind, size, tags, git, sync, commit: [message, author, date, hash], owner }
     }
 
     /// The Details columns after Name, sideways: how wide they are together, and how much of that the pane shows beside the Name
@@ -9448,6 +9473,8 @@ impl FolderView {
                     ColKey::Created => (vis.created, 1),
                     ColKey::Kind => (vis.kind, 2),
                     ColKey::Size => (vis.size, 3),
+                    ColKey::Owner => (vis.owner[0], OWNER_COL),
+                    ColKey::Group => (vis.owner[1], OWNER_COL + 1),
                 };
                 on.then_some(i)
             })
@@ -9501,6 +9528,11 @@ impl FolderView {
         for (i, on) in vis.commit.iter().enumerate() {
             if *on {
                 used += w[7 + i];
+            }
+        }
+        for (i, on) in vis.owner.iter().enumerate() {
+            if *on {
+                used += w[OWNER_COL + i];
             }
         }
         used
@@ -9599,6 +9631,11 @@ impl FolderView {
         for (i, on) in vis.commit.iter().enumerate() {
             if *on {
                 used += w[7 + i];
+            }
+        }
+        for (i, on) in vis.owner.iter().enumerate() {
+            if *on {
+                used += w[OWNER_COL + i];
             }
         }
         (f32::from(self.content_width) - self.name_fixed(cx).unwrap_or(180.) - 24. - self.gutter() - used).max(0.)
@@ -9757,6 +9794,11 @@ impl FolderView {
                         cells.push((ColKey::commit(i), plain(id, label, w[7 + i]).child(handle(7 + i, cx))));
                     }
                 }
+                for (i, (id, key, label)) in [("h-owner", ColKey::Owner, t!("Sahip")), ("h-group", ColKey::Group, t!("Grup"))].into_iter().enumerate() {
+                    if vis.owner[i] {
+                        cells.push((key, plain(id, label, w[OWNER_COL + i]).child(handle(OWNER_COL + i, cx))));
+                    }
+                }
                 if vis.modified_age {
                     cells.push((ColKey::ModifiedAge, col("h-age", t!("Dosya yaşı"), SortKey::Modified, Some(px(w[AGE_COL])), false, cx).justify_center().relative().child(handle(AGE_COL, cx))));
                 }
@@ -9848,6 +9890,7 @@ impl FolderView {
             0..=3 => c.widths[ix] = width,
             4..=6 => c.extra_widths[ix - 4] = width,
             AGE_COL => c.modified_age_width = width,
+            OWNER_COL.. => c.owner_widths[(ix - OWNER_COL).min(1)] = width,
             _ => c.git_widths[(ix - 7).min(3)] = width,
         }
     }
@@ -9914,6 +9957,7 @@ impl FolderView {
             c.widths = d.widths;
             c.extra_widths = d.extra_widths;
             c.git_widths = d.git_widths;
+            c.owner_widths = d.owner_widths;
             if !search {
                 c.location_width = d.location_width;
             }
@@ -9948,6 +9992,7 @@ impl FolderView {
             0..=3 => d.widths[ix],
             4..=6 => d.extra_widths[ix - 4],
             AGE_COL => d.modified_age_width,
+            OWNER_COL.. => d.owner_widths[(ix - OWNER_COL).min(1)],
             _ => d.git_widths[(ix - 7).min(3)],
         };
         self.update_cols(cx, |c| Self::store_col_width(c, ix, stock));
@@ -10197,6 +10242,31 @@ impl FolderView {
                         .child(Self::held_text(text, cx))
                         .into_any_element();
                     (ColKey::commit(i), cell)
+                })
+                .collect();
+            // owner and group, as the server names them (issue 1379)
+            let owner_cells: Vec<(ColKey, AnyElement)> = [ColKey::Owner, ColKey::Group]
+                .into_iter()
+                .enumerate()
+                .filter(|&(i, _)| vis.owner[i])
+                .map(|(i, key)| {
+                    let text: String = match (i, &e.owner) {
+                        (_, None) => String::new(),
+                        (0, Some(o)) => o.user.to_string(),
+                        (_, Some(o)) => o.group.to_string(),
+                    };
+                    let cell = div()
+                        .w(px(cw[OWNER_COL + i]))
+                        .flex_shrink_0()
+                        .px_2()
+                        .flex()
+                        .text_color(p.text_secondary)
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(Self::held_text(text, cx))
+                        .into_any_element();
+                    (key, cell)
                 })
                 .collect();
             let tag_cell = col_tags.then(|| {
@@ -10473,6 +10543,7 @@ impl FolderView {
                     cells.extend(git_cell.map(|c| (ColKey::Git, c.into_any_element())));
                     cells.extend(sync_cell.map(|c| (ColKey::Sync, c.into_any_element())));
                     cells.extend(commit_cells);
+                    cells.extend(owner_cells);
                     cells.extend(age_now.map(|now| {
                         // the later of modified and created, as the tint of the other views (a copied file keeps its source's date);
                         // minutes rounded as Date modified's "22 min ago" is, so that the two agree

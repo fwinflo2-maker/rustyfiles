@@ -9780,6 +9780,9 @@ impl Workspace {
         };
         let dur_enabled = cx.global::<crate::settings::Settings>().statusbar_media_duration;
         self.active_tab().update(cx, |tab, cx| tab.sync_selection_duration(in_folder && dur_enabled, cx));
+        // an SFTP folder: its disk's free space, where the server says it (issue 1379; asked in the background)
+        let server_dir = self.active_tab().read(cx).location().path().filter(|d| rf_win::sftp::is_sftp(d)).map(|d| d.to_string_lossy().replace('\\', "/"));
+        let space = server_dir.and_then(|url| crate::server_space::of(&url, cx));
         let tab = self.active_tab().read(cx);
         let count = tab.item_count();
         let (sel, sel_size, has_dir) = tab.selection_summary();
@@ -9818,6 +9821,9 @@ impl Workspace {
         let mut has_dur = false;
         if in_folder {
             left = left.child(crate::i18n::items(count));
+            if let Some((free, total)) = space {
+                left = left.child(crate::rtl::capacity_line(&format::size(free), &t!("boş"), &format::size(total)));
+            }
             if sel > 0 {
                 let (s, dur_shown) = format_selection_status(sel, sel_size, has_dir, sel_dur);
                 has_dur = dur_shown;
@@ -9867,6 +9873,7 @@ impl Workspace {
                 git: git.is_some(),
                 ide: ide_button.is_some(),
                 update: matches!(crate::installer::state(), crate::installer::State::Ready(_)) || crate::addons_page::update_waiting().is_some(),
+                space: in_folder && space.is_some(),
             };
             crate::transfer_view::strip(&self.ops, p, rf_core::transfer::strip_room(bar_w, held), window, cx)
         });

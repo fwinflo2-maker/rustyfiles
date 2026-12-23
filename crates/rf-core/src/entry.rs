@@ -45,6 +45,16 @@ pub struct Entry {
     /// mark their folders only with the tag, without the "online only" attributes, issue 1719: Huawei Family Storage) or it stands
     /// inside a registered sync root (a folder on this device has no tag left, issue 4222). Set by the folder listing.
     pub cloud: bool,
+    /// The owner and the group a server names for the item (SFTP, `users-groups-by-id@openssh.com`, issue 1379), shared by the
+    /// items that have the same two. None everywhere else.
+    pub owner: Option<Arc<Owner>>,
+}
+
+/// An item's owner and group, by name, as `ls -l` shows them.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct Owner {
+    pub user: Arc<str>,
+    pub group: Arc<str>,
 }
 
 impl Entry {
@@ -53,7 +63,7 @@ impl Entry {
             Some(i) if kind == EntryKind::File && i > 0 && i + 1 < name.len() => shared_ext(&name[i + 1..]),
             _ => shared_ext(""),
         };
-        Self { name: name.into(), ext, kind, size, modified_ms, created_ms, attrs, label: None, link: false, cloud: false }
+        Self { name: name.into(), ext, kind, size, modified_ms, created_ms, attrs, label: None, link: false, cloud: false, owner: None }
     }
 
     /// The name to show (and sort and type-select by): the localized one when there is one.

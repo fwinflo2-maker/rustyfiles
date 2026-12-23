@@ -129,6 +129,7 @@ pub mod shell;
 #[cfg(windows)]
 mod snip;
 mod sftp_ask;
+mod server_space;
 #[cfg(windows)]
 mod shell_view;
 mod select_box;

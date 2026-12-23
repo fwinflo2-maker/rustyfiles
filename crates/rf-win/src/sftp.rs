@@ -20,7 +20,12 @@ use rf_core::{Entry, EntryKind};
 use russh::MethodKind;
 use russh::client::{self, AuthResult};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{RawSftpSession, SftpSession};
+
+// (a path, so the Linux build, which takes this file by its path, finds it too; issue 1379)
+#[path = "sftp/server_copy.rs"]
+mod server_copy;
+pub use server_copy::{copies_itself, into_folder};
 
 /// How long connecting and signing in may take.
 const CONNECT_FOR: Duration = Duration::from_secs(15);
@@ -395,7 +400,10 @@ async fn real_path(sftp: &SftpSession, path: &str) -> std::io::Result<String> {
     Ok(format!("{}{rest}", home.trim_end_matches('/')))
 }
 
-async fn list_on(sftp: &SftpSession, path: &str) -> std::io::Result<Vec<Entry>> {
+/// An entry with its owner's and group's ids, as the server sent them, for [`with_owners`].
+type Listed = (Entry, Option<u32>, Option<u32>);
+
+async fn list_on(sftp: &SftpSession, path: &str) -> std::io::Result<Vec<Listed>> {
     let dir = real_path(sftp, path).await?;
     let read = sftp.read_dir(dir.as_str()).await.map_err(|e| fail(format!("{dir}: {}", says(&e))))?;
     let mut out = Vec::new();
@@ -405,13 +413,15 @@ async fn list_on(sftp: &SftpSession, path: &str) -> std::io::Result<Vec<Entry>> 
             continue;
         }
         let mut meta = e.metadata();
+        // (the link's own owner, as `ls -l` shows it, not that of what it points to)
+        let (uid, gid) = (meta.uid, meta.gid);
         if e.file_type().is_symlink() {
             // a link is listed as what it points to, a folder one opened like a folder; a broken one stays a file
             if let Ok(m) = sftp.metadata(join(&dir, &name)).await {
                 meta = m;
             }
         }
-        out.push(entry(&name, meta.is_dir(), meta.size.unwrap_or(0), meta.mtime));
+        out.push((entry(&name, meta.is_dir(), meta.size.unwrap_or(0), meta.mtime), uid, gid));
     }
     Ok(out)
 }
@@ -463,25 +473,182 @@ fn join(dir: &str, name: &str) -> String {
 pub fn list(url: &str) -> std::io::Result<Vec<Entry>> {
     let u = SftpUrl::parse(url).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?;
     runtime().block_on(async {
-        let c = conn(&u).await?;
-        match list_on(&c.sftp, &u.path).await {
-            Ok(v) => Ok(v),
+        let mut c = conn(&u).await?;
+        let listed = match list_on(&c.sftp, &u.path).await {
+            Ok(v) => v,
             Err(e) => {
                 // a connection the server closed meanwhile is opened again once; a folder that cannot be read fails as it is
-                if c._handle.is_closed() {
-                    pool().lock().unwrap().remove(&u.target());
-                    let c = conn(&u).await?;
-                    return list_on(&c.sftp, &u.path).await;
+                if !c._handle.is_closed() {
+                    return Err(e);
                 }
-                Err(e)
+                pool().lock().unwrap().remove(&u.target());
+                c = conn(&u).await?;
+                list_on(&c.sftp, &u.path).await?
             }
-        }
+        };
+        Ok(with_owners(&c, &u.target(), listed).await)
     })
+}
+
+/// The extension that names a server's users and groups by their ids (OpenSSH 8.9 and later).
+const NAMES_EXT: &str = "users-groups-by-id@openssh.com";
+/// How long the server may take to name them: a directory service (LDAP) behind it can be slow, and the listing waits for it.
+const NAMES_ASK_SECS: u64 = 5;
+
+/// What a server calls its users and groups, kept per server for as long as the program runs: the same ids come back in every
+/// folder, so each is asked about once. `asker` is a session of its own for the questions, kept with the connection.
+#[derive(Default)]
+struct Names {
+    users: HashMap<u32, Arc<str>>,
+    groups: HashMap<u32, Arc<str>>,
+    asker: Option<Arc<RawSftpSession>>,
+    /// The server does not list the extension: it is not asked again, and its items have no owner, as before.
+    unlisted: bool,
+}
+
+fn names() -> &'static Mutex<HashMap<String, Names>> {
+    static NAMES: OnceLock<Mutex<HashMap<String, Names>>> = OnceLock::new();
+    NAMES.get_or_init(Default::default)
+}
+
+/// The entries with the names of their owner and group, where the server lists [`NAMES_EXT`] (issue 1379). Anything that goes
+/// wrong leaves them without, as before: a name is never worth failing a listing for.
+async fn with_owners(c: &Conn, target: &str, listed: Vec<Listed>) -> Vec<Entry> {
+    let (users, groups, asker) = {
+        let mut all = names().lock().unwrap();
+        let n = all.entry(target.to_string()).or_default();
+        if n.unlisted {
+            return listed.into_iter().map(|(e, ..)| e).collect();
+        }
+        let mut users: Vec<u32> = listed.iter().filter_map(|l| l.1).filter(|id| !n.users.contains_key(id)).collect();
+        let mut groups: Vec<u32> = listed.iter().filter_map(|l| l.2).filter(|id| !n.groups.contains_key(id)).collect();
+        users.sort_unstable();
+        users.dedup();
+        groups.sort_unstable();
+        groups.dedup();
+        (users, groups, n.asker.clone())
+    };
+    if !users.is_empty() || !groups.is_empty() {
+        let asker = match asker {
+            Some(a) => Some(a),
+            None => match name_asker(c).await {
+                Ok(Some(a)) => Some(Arc::new(a)),
+                Ok(None) => {
+                    names().lock().unwrap().entry(target.to_string()).or_default().unlisted = true;
+                    None
+                }
+                // (no second session now: asked again at the next listing)
+                Err(()) => None,
+            },
+        };
+        let answer = match &asker {
+            Some(a) => match a.extended(NAMES_EXT, names_request(&users, &groups)).await {
+                Ok(russh_sftp::protocol::Packet::ExtendedReply(r)) => names_reply(&r.data, users.len(), groups.len()),
+                Ok(other) => {
+                    log::info!("sftp {NAMES_EXT}: {other:?}");
+                    None
+                }
+                Err(e) => {
+                    log::info!("sftp {NAMES_EXT}: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let mut all = names().lock().unwrap();
+        let n = all.entry(target.to_string()).or_default();
+        match answer {
+            Some((user_names, group_names)) => {
+                n.asker = asker;
+                n.users.extend(users.iter().copied().zip(user_names).map(named));
+                n.groups.extend(groups.iter().copied().zip(group_names).map(named));
+            }
+            // (a session that failed is opened again at the next listing)
+            None => n.asker = None,
+        }
+    }
+    let all = names().lock().unwrap();
+    let Some(n) = all.get(target) else { return listed.into_iter().map(|(e, ..)| e).collect() };
+    let mut shared: HashMap<(u32, u32), Arc<rf_core::Owner>> = HashMap::new();
+    listed
+        .into_iter()
+        .map(|(mut e, uid, gid)| {
+            if let (Some(u), Some(g)) = (uid, gid)
+                && let (Some(user), Some(group)) = (n.users.get(&u), n.groups.get(&g))
+            {
+                e.owner = Some(shared.entry((u, g)).or_insert_with(|| Arc::new(rf_core::Owner { user: user.clone(), group: group.clone() })).clone());
+            }
+            e
+        })
+        .collect()
+}
+
+/// A session of its own for [`NAMES_EXT`] on the connection already open (`SftpSession` keeps its raw one to itself). `Ok(None)`
+/// when the server does not list the extension; `Err` when no session could be opened now.
+async fn name_asker(c: &Conn) -> Result<Option<RawSftpSession>, ()> {
+    let channel = c._handle.channel_open_session().await.map_err(|e| log::info!("sftp: no session for names: {e}"))?;
+    channel.request_subsystem(true, "sftp").await.map_err(|e| log::info!("sftp: no session for names: {e}"))?;
+    let raw = RawSftpSession::new(channel.into_stream());
+    let version = raw.init().await.map_err(|e| log::info!("sftp: no session for names: {e}"))?;
+    if version.extensions.get(NAMES_EXT).map(String::as_str) != Some("1") {
+        return Ok(None);
+    }
+    raw.set_timeout(NAMES_ASK_SECS);
+    Ok(Some(raw))
+}
+
+/// An id with its name, or with its number where the server has no name for it.
+fn named((id, name): (u32, String)) -> (u32, Arc<str>) {
+    (id, if name.is_empty() { id.to_string().into() } else { name.into() })
+}
+
+/// The question: the user ids, then the group ids, each list one string of 4-byte numbers.
+fn names_request(users: &[u32], groups: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + 4 * (users.len() + groups.len()));
+    for ids in [users, groups] {
+        out.extend_from_slice(&(4 * ids.len() as u32).to_be_bytes());
+        for id in ids {
+            out.extend_from_slice(&id.to_be_bytes());
+        }
+    }
+    out
+}
+
+/// The answer: the user names, then the group names, each list one string of strings, in the order asked. A name the server does
+/// not know comes empty and is shown as its number, as `ls -l` does. None when the answer does not hold as many as asked for.
+fn names_reply(data: &[u8], users: usize, groups: usize) -> Option<(Vec<String>, Vec<String>)> {
+    fn take<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let len = u32::from_be_bytes(data.get(..4)?.try_into().ok()?) as usize;
+        let s = data.get(4..4 + len)?;
+        *data = &data[4 + len..];
+        Some(s)
+    }
+    let mut rest = data;
+    let mut lists = Vec::with_capacity(2);
+    for want in [users, groups] {
+        let mut blob = take(&mut rest)?;
+        let mut names = Vec::with_capacity(want);
+        while !blob.is_empty() {
+            names.push(String::from_utf8_lossy(take(&mut blob)?).into_owned());
+        }
+        if names.len() != want {
+            return None;
+        }
+        lists.push(names);
+    }
+    let groups = lists.pop()?;
+    let users = lists.pop()?;
+    Some((users, groups))
 }
 
 /// Runs `work` on `url`'s server with the server's path of `url` (`/~` resolved). A connection the server already closed is opened
 /// again first; nothing that changes the server is tried twice, since a connection lost halfway may have done its part.
 fn on_server<T>(url: &str, work: impl AsyncFn(&SftpSession, String) -> std::io::Result<T>) -> std::io::Result<T> {
+    on_conn(url, async |c, path| work(&c.sftp, path).await)
+}
+
+/// [`on_server`] for work that needs the connection itself, not only its session.
+fn on_conn<T>(url: &str, work: impl AsyncFn(&Conn, String) -> std::io::Result<T>) -> std::io::Result<T> {
     let u = SftpUrl::parse(url).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?;
     runtime().block_on(async {
         let mut c = conn(&u).await?;
@@ -490,7 +657,7 @@ fn on_server<T>(url: &str, work: impl AsyncFn(&SftpSession, String) -> std::io::
             c = conn(&u).await?;
         }
         let path = real_path(&c.sftp, &u.path).await?;
-        work(&c.sftp, path).await
+        work(&c, path).await
     })
 }
 
@@ -544,53 +711,37 @@ pub fn rename(url: &str, new_name: &str) -> std::io::Result<()> {
     })
 }
 
+/// The free and the total bytes of the disk that holds `url`, as the server's `statvfs@openssh.com` says them (issue 1379), for the
+/// status bar. None when the server does not list the extension: then nothing is shown, as before.
+pub fn space(url: &str) -> std::io::Result<Option<(u64, u64)>> {
+    on_server(url, async |sftp, path| {
+        let s = sftp.fs_info(path.as_str()).await.map_err(|e| sftp_error("SFTP free space", &path, e))?;
+        Ok(s.as_ref().map(free_and_total))
+    })
+}
+
+/// What `df` shows: free is what this user may still write (`f_bavail`, without the part kept for root), in the unit the counts are
+/// in (`f_frsize`; `f_bsize` where a server leaves that out).
+fn free_and_total(s: &russh_sftp::extensions::Statvfs) -> (u64, u64) {
+    let unit = if s.fragment_size > 0 { s.fragment_size } else { s.block_size };
+    (s.blocks_avail.saturating_mul(unit), s.blocks.saturating_mul(unit))
+}
+
 /// Whether `a` and `b` are on the same server, as the same user: a move between them can be done on the server.
 pub fn same_server(a: &str, b: &str) -> bool {
     matches!((SftpUrl::parse(a), SftpUrl::parse(b)), (Some(a), Some(b)) if a.target() == b.target())
 }
 
 /// Moves the items `urls` into the folder `dir_url` on the same server, each by a rename on the server: nothing goes down to the
-/// PC and back up (a move cut and pasted within a server was downloaded, uploaded and deleted, PR 1490 / issue 1379). Uses
-/// `posix-rename@openssh.com` when the server lists it, the plain rename otherwise. A name already in the folder is never
-/// replaced (posix-rename would replace it): that item is left where it was and reported, the others still move. A folder is
-/// not moved into itself.
+/// PC and back up (a move cut and pasted within a server was downloaded, uploaded and deleted, PR 1490 / issue 1379). A name already
+/// in the folder is never replaced: that item is left where it was and reported, the others still move. A folder is not moved into
+/// itself. Between two of the server's disks, where a rename fails, the item is copied by the server (`copy-data`) and its original
+/// removed ([`into_folder`]).
 pub fn move_into(urls: &[String], dir_url: &str) -> std::io::Result<()> {
-    let target = SftpUrl::parse(dir_url).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?.target();
-    let mut from = Vec::new();
-    for url in urls {
-        let u = SftpUrl::parse(url).filter(|u| u.target() == target).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?;
-        from.push(u.path);
+    match into_folder(urls, dir_url, true, &crate::fileops::Tracker::new(Box::new(|_, _, _| {}), Arc::new(std::sync::atomic::AtomicBool::new(false))))?.unwrap_or_default().first() {
+        Some(left) => Err(fail(left.clone())),
+        None => Ok(()),
     }
-    on_server(dir_url, async |sftp, dir| {
-        let mut first_error = None;
-        for path in &from {
-            let path = real_path(sftp, path).await?;
-            let name = path.rsplit('/').next().unwrap_or_default();
-            if !safe_name(name) {
-                continue;
-            }
-            let to = join(&dir, name);
-            if to == path {
-                continue;
-            }
-            let moved = async {
-                if dir == path || dir.starts_with(&format!("{path}/")) {
-                    return Err(sftp_error("SFTP move", &path, crate::tr::tr("a folder cannot go into itself")));
-                }
-                if sftp.symlink_metadata(to.as_str()).await.is_ok() {
-                    return Err(sftp_error("SFTP move", &to, crate::tr::tr("already exists")));
-                }
-                if !sftp.posix_rename(path.as_str(), to.as_str()).await.map_err(|e| sftp_error("SFTP move", &path, e))? {
-                    sftp.rename(path.as_str(), to.as_str()).await.map_err(|e| sftp_error("SFTP move", &path, e))?;
-                }
-                Ok(())
-            };
-            if let Err(e) = moved.await {
-                first_error.get_or_insert(e);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
-    })
 }
 
 /// Makes the folder `name` inside `dir_url`.
@@ -979,6 +1130,56 @@ mod tests {
         // asked again, the kept connection answers
         let again = list(&base).expect("list again");
         assert_eq!(again.len(), entries.len());
+        // free space, where the server lists statvfs@openssh.com (only read)
+        if let Some((free, total)) = space(&base).expect("free space") {
+            eprintln!("free {free} of {total}");
+            assert!(total > 0 && free <= total);
+        }
+        // owners by name, where the server lists users-groups-by-id@openssh.com (only read)
+        for e in again.iter().take(40) {
+            eprintln!("owner {} {}", e.owner.as_ref().map_or("-".into(), |o| format!("{}:{}", o.user, o.group)), e.name);
+        }
+    }
+
+    /// The question and the answer of users-groups-by-id@openssh.com as OpenSSH writes them: each list is one string; an unknown
+    /// id is named by its number; an answer with too few names is not taken (issue 1379).
+    #[test]
+    fn owners_are_asked_and_read_as_openssh_writes_them() {
+        assert_eq!(names_request(&[0, 1000], &[27]), [&[0, 0, 0, 8][..], &[0, 0, 0, 0], &[0, 0, 3, 232], &[0, 0, 0, 4], &[0, 0, 0, 27]].concat());
+        assert_eq!(names_request(&[], &[]), [0u8; 8]);
+        let s = |v: &[u8]| [&(v.len() as u32).to_be_bytes()[..], v].concat();
+        let reply = [s(&[s(b"root"), s(b"sm26")].concat()), s(&s(b""))].concat();
+        let (users, groups) = names_reply(&reply, 2, 1).expect("read");
+        assert_eq!(users, ["root", "sm26"]);
+        assert_eq!(groups, [""]);
+        assert_eq!(named((27, String::new())), (27, Arc::from("27")), "shown as its number, as ls -l does");
+        assert_eq!(named((0, "root".into())), (0, Arc::from("root")));
+        assert_eq!(names_reply(&reply, 3, 1), None, "fewer names than asked");
+        assert_eq!(names_reply(&reply[..reply.len() - 1], 2, 1), None, "cut short");
+        assert_eq!(names_reply(&[0u8; 8], 0, 0), Some((vec![], vec![])));
+    }
+
+    /// Free is what this user may still write, not what root may; the counts are in fragments, or in blocks where a server sends no
+    /// fragment size (issue 1379).
+    #[test]
+    fn free_space_is_what_df_shows() {
+        let s = |fragment_size, block_size| russh_sftp::extensions::Statvfs {
+            block_size,
+            fragment_size,
+            blocks: 1000,
+            blocks_free: 300,
+            blocks_avail: 250,
+            inodes: 0,
+            inodes_free: 0,
+            inodes_avail: 0,
+            fs_id: 0,
+            flags: 0,
+            name_max: 255,
+        };
+        assert_eq!(free_and_total(&s(4096, 1 << 20)), (250 * 4096, 1000 * 4096));
+        assert_eq!(free_and_total(&s(0, 512)), (250 * 512, 1000 * 512));
+        let huge = russh_sftp::extensions::Statvfs { blocks: u64::MAX, ..s(4096, 4096) };
+        assert_eq!(free_and_total(&huge).1, u64::MAX, "a count past u64 stays at the top, not wrapped round");
     }
 
     /// The whole way in, against four local servers with known_hosts and keys of a home of their own (USERPROFILE set to a test

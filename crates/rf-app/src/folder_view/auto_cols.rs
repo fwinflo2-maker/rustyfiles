@@ -80,7 +80,7 @@ pub(super) struct AutoCols {
 
 impl AutoCols {
     /// The stored widths with every automatic column at its measured width. Pure.
-    pub(super) fn apply(&self, mut stored: [f32; 12]) -> [f32; 12] {
+    pub(super) fn apply<const N: usize>(&self, mut stored: [f32; N]) -> [f32; N] {
         for ix in 0..STOCK_W.len() {
             if let (true, Some(w)) = (automatic(ix, stored[ix]), self.w[ix]) {
                 stored[ix] = w;
