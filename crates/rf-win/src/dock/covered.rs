@@ -50,40 +50,78 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
     // SAFETY: lparam is the address of the `Walk` of `window_over`, alive during EnumWindows; the calls only read.
     unsafe {
         let walk = &mut *(lparam.0 as *mut Walk<'_>);
-        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
-            return BOOL(1);
-        }
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
-            return BOOL(1);
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == walk.own_pid {
-            return BOOL(1);
-        }
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32);
-        if cloaked != 0 {
-            return BOOL(1);
-        }
-        let mut buf = [0u16; 64];
-        let n = GetClassNameW(h, &mut buf) as usize;
-        if is_desktop_class(&String::from_utf16_lossy(&buf[..n.min(buf.len())])) {
-            return BOOL(1);
-        }
-        let mut r = RECT::default();
-        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, size_of::<RECT>() as u32).is_err() {
-            return BOOL(1);
-        }
-        let frame = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        if walk.areas.iter().any(|a| meets(frame, *a)) {
+        if let Some(frame) = task_frame(h, walk.own_pid)
+            && walk.areas.iter().any(|a| meets(frame, *a))
+        {
             walk.found = true;
             // (stops the walk)
             return BOOL(0);
         }
         BOOL(1)
     }
+}
+
+/// The visible frame of `h` if it is a task window of another program (the rules at the top of this file).
+///
+/// # Safety
+/// Only reads `h`, which may be any window handle (one that went away answers nothing).
+unsafe fn task_frame(h: HWND, own_pid: u32) -> Option<Rect> {
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == own_pid {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32);
+        if cloaked != 0 {
+            return None;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetClassNameW(h, &mut buf) as usize;
+        if is_desktop_class(&String::from_utf16_lossy(&buf[..n.min(buf.len())])) {
+            return None;
+        }
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, size_of::<RECT>() as u32).is_err() {
+            return None;
+        }
+        Some(Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+    }
+}
+
+/// The visible frames of the task windows of other programs but `except` (the window a drag just left: `windowsnap`), front to back.
+pub fn task_frames(except: isize) -> Vec<Rect> {
+    struct Frames {
+        except: isize,
+        own_pid: u32,
+        found: Vec<Rect>,
+    }
+    unsafe extern "system" fn add(h: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam is the address of the `Frames` below, alive during EnumWindows; the calls only read.
+        unsafe {
+            let frames = &mut *(lparam.0 as *mut Frames);
+            if h.0 as isize != frames.except
+                && let Some(frame) = task_frame(h, frames.own_pid)
+            {
+                frames.found.push(frame);
+            }
+        }
+        BOOL(1)
+    }
+    let mut frames = Frames { except, own_pid: std::process::id(), found: Vec::new() };
+    // SAFETY: `frames` lives on this stack frame through EnumWindows, which calls back on this thread only.
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM(&mut frames as *mut Frames as isize));
+    }
+    frames.found
 }
 
 #[cfg(test)]

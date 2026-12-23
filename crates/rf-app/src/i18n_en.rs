@@ -3013,6 +3013,11 @@ pub const EN: &[(&str, &str)] = &[
         "Açıkken bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek o uygulamanın sesi yerine sistemin sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Kapalıyken uygulamanın kendi sesi değişir.",
         "When on, turning the mouse wheel over an app's Dock icon turns the overall volume up or down instead of that app's own volume; the level is shown on the icon for a moment. When off, the app's own volume changes.",
     ),
+    ("Pencereleri kenarlara yapıştır", "Snap dropped windows to edges"),
+    (
+        "Sürüklenip ekranın ya da başka bir pencerenin kenarına birkaç piksel yakın bırakılan pencere o kenara yapışır. Alt basılıyken bırakılan pencere olduğu yerde kalır. Boyutu değişen pencerelere ve Windows'un kendi yaslamasına dokunulmaz.",
+        "A window you drop a few pixels from the edge of the screen, or from the facing edge of another window beside it, moves onto that edge. Hold Alt while dropping to leave it where it is. Resizing and Windows' own Snap are left alone.",
+    ),
     ("Windows Güvenliği", "Windows Security"),
     ("Ses", "Sound"),
     ("Yukarı taşı", "Move up"),
