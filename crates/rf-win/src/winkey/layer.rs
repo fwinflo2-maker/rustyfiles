@@ -283,6 +283,7 @@ impl KeyLayer {
                 WinOutcome::Combo(c)
                     if own_panel || (shell_combos && !matches!(c, super::machine::Combo::Search | super::machine::Combo::ControlCentre | super::machine::Combo::Notifications))
                         || (c == super::machine::Combo::Explorer && self.shared.win_e_on())
+                        || (c == super::machine::Combo::Desktop && win_key && self.shared.win_d_on())
                         || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on())
                         || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
                         || (win_key && self.shared.panel_on(c)) =>
@@ -2026,6 +2027,64 @@ mod tests {
         assert!(!stale.feed.push_raw(VK_R, SCAN_R, 0, true), "probe says Win is up: R passes as typing");
         assert!(!stale.feed.push_raw(VK_R, SCAN_R, 0, false));
         assert_eq!(stale.posted(), vec![]);
+    }
+
+    #[test]
+    fn with_win_d_on_beside_explorer_only_win_d_is_taken() {
+        use crate::winkey::machine::Combo;
+        const SCAN_R: u32 = 0x13;
+        let mut r = rig_with(true, false, false);
+        r.shared.set_win_d(true);
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(KEY_D, SCAN_D, 0, true), "D press is swallowed");
+        assert!(r.feed.push_raw(KEY_D, SCAN_D, 0, true), "D auto-repeat is swallowed");
+        assert!(r.feed.push_raw(KEY_D, SCAN_D, 0, false), "D release follows its press");
+        assert!(!r.win_up(VK_LWIN), "the Windows key itself always passes");
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Desktop)]);
+        assert_eq!(r.mask.sent(), 1);
+
+        // the other chords stay Windows'
+        for (key, scan) in [(VK_R, SCAN_R), (KEY_E, SCAN_E)] {
+            r.win_down(VK_LWIN);
+            assert!(!r.feed.push_raw(key, scan, 0, true));
+            assert!(!r.feed.push_raw(key, scan, 0, false));
+            r.win_up(VK_LWIN);
+        }
+        assert_eq!(r.posted(), vec![]);
+        assert_eq!(r.mask.sent(), 1);
+    }
+
+    #[test]
+    fn win_d_passes_with_its_switch_or_the_windows_key_setting_off() {
+        // (win_e on in the second case, so the layer is looking and only the Windows key setting holds Win+D back)
+        for (win, win_d) in [(true, false), (false, true)] {
+            let mut r = rig_with(win, false, false);
+            r.shared.set_win_e(!win);
+            r.shared.set_win_d(win_d);
+            r.win_down(VK_LWIN);
+            assert!(!r.feed.push_raw(KEY_D, SCAN_D, 0, true));
+            assert!(!r.feed.push_raw(KEY_D, SCAN_D, 0, false));
+            r.win_up(VK_LWIN);
+            assert_eq!(r.posted(), vec![]);
+            assert_eq!(r.mask.sent(), 0);
+        }
+    }
+
+    #[test]
+    fn win_shift_d_and_win_ctrl_d_stay_windows_with_win_d_on() {
+        // (Win+Ctrl+D is a new virtual desktop)
+        for (modifier, scan) in [(VK_LSHIFT, 0x2A), (VK_LCONTROL, 0x1D)] {
+            let mut r = rig_with(true, false, false);
+            r.shared.set_win_d(true);
+            r.win_down(VK_LWIN);
+            assert!(!r.feed.push_raw(modifier, scan, 0, true));
+            assert!(!r.feed.push_raw(KEY_D, SCAN_D, 0, true));
+            assert!(!r.feed.push_raw(KEY_D, SCAN_D, 0, false));
+            assert!(!r.feed.push_raw(modifier, scan, 0, false));
+            r.win_up(VK_LWIN);
+            assert_eq!(r.posted(), vec![]);
+            assert_eq!(r.mask.sent(), 0);
+        }
     }
 
     #[test]

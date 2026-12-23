@@ -436,6 +436,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.dock_show_desktop, |s, v| s.dock_show_desktop = v),
         ),
         e(
+            "dock-win-d-one-screen",
+            "shell_win_d_one_screen",
+            General,
+            dock,
+            L::Monitor,
+            t!("Masaüstünü göster yalnızca imlecin olduğu ekranda çalışsın"),
+            Some(t!("Win+D yalnızca imlecin bulunduğu ekrandaki pencereleri küçültür. Aynı ekranda yeniden basılınca onları geri getirir. Diğer ekranlar olduğu gibi kalır.")),
+            Control::Switch(|s| s.shell_win_d_one_screen, |s, v| s.shell_win_d_one_screen = v),
+        ),
+        e(
             "dock-gap-menu",
             "dock_gap_menu",
             General,
@@ -1809,7 +1819,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "dock_gap_menu", "dock_edge_gap", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_leave_grave", "dock_switcher_glass", "dock_start_grow"]);
+        assert_eq!(ids(Section::General), ["dock_enabled", "dock_reserve", "dock_backdrop_always", "dock_maximized_backdrop", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_position", "dock_size", "dock_side_tall", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_fullscreen_ignored_apps", "dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance", "dock_show_desktop", "shell_win_d_one_screen", "dock_gap_menu", "dock_edge_gap", "dock_hypertask", "dock_tray_compact", "dock_pins_left", "dock_apps_left", "dock_left_centre", "dock_left_centre_space", "dock_labels", "dock_text_color", "dock_tray_two_rows", "dock_tray_all_icons", "dock_all_monitors", "dock_magnify", "dock_lively", "dock_lock_icons", "dock_corner_radius", "dock_preview_size", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_switcher_hover_selects", "dock_switcher_leave_grave", "dock_switcher_glass", "dock_start_grow"]);
         assert_eq!(ids(Section::Left), ["dock_own_start", "dock_start_icon", "dock_start_main_only", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "dock_search", "dock_search_hypersearch", "dock_win_search", "dock_weather_city"]);
         assert_eq!(ids(Section::Middle), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hover_previews", "dock_preview_middle_close", "dock_app_menu", "dock_thin_when_maximized", "dock_middle_low", "dock_keep_thin_on_hover", "dock_compact_when_thin", "dock_window_titles", "dock_window_title_size", "dock_apps_where", "dock_pins_main_only", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_running_divider", "dock_recent_apps", "dock_app_badges", "dock_attention_bounce", "dock_ignored_apps"]);
         assert_eq!(ids(Section::Right), ["dock_own_control_centre", "dock_volume_preview_sound", "dock_volume_mixer", "dock_volume_right_click_menu", "dock_own_calendar", "dock_calendar_url", "dock_own_notifications", "dock_battery_level", "dock_battery_block", "dock_clock_seconds", "dock_clock_hide_date", "dock_language_hint"]);

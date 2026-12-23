@@ -1779,6 +1779,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Yalnızca simge", "Icon only"),
     ("Sol adadaki arama: bir kutu, yalnızca simgesi ya da hiç. Logo Başlat'ı yine açar.", "The left island's search: a box, its icon only, or none. The logo still opens Start."),
     ("Arama HyperSearch'ü açar", "Search opens HyperSearch"),
+    ("Masaüstünü göster yalnızca imlecin olduğu ekranda çalışsın", "Show desktop only on the screen with my cursor"),
+    ("Win+D yalnızca imlecin bulunduğu ekrandaki pencereleri küçültür. Aynı ekranda yeniden basılınca onları geri getirir. Diğer ekranlar olduğu gibi kalır.", "Win+D minimizes only the windows on the screen the cursor is on. Pressed again on that screen, it brings them back. The other screens stay as they are."),
     ("Win+S and Win+Q open the dock's search", "Win+S and Win+Q open the dock's search"),
     ("Pano geçmişi", "Clipboard history"),
     ("Kendi pano geçmişi (deneysel)", "Own clipboard history (experimental)"),

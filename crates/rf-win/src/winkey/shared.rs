@@ -105,6 +105,8 @@ pub struct Shared {
     /// Win+E alone is ours, beside Explorer too: rustyfiles is the default file manager, and Windows' newer Win+E starts Explorer
     /// directly without asking the registry (issue 44). The Windows key itself is left to Windows.
     win_e_on: AtomicBool,
+    /// Win+D alone is ours, beside Explorer too (it needs `win_on` as well).
+    win_d_on: AtomicBool,
     emoji_on: AtomicBool,
     history_on: AtomicBool,
     panel_failures: AtomicU8,
@@ -159,6 +161,7 @@ impl Shared {
             alt_on: AtomicBool::new(false),
             combos_on: AtomicBool::new(false),
             win_e_on: AtomicBool::new(false),
+            win_d_on: AtomicBool::new(false),
             emoji_on: AtomicBool::new(false),
             history_on: AtomicBool::new(false),
             panel_failures: AtomicU8::new(0),
@@ -204,6 +207,11 @@ impl Shared {
     /// Win+E alone is to be taken ([`Shared::win_e_on`]); it needs no other switch.
     pub fn set_win_e(&self, on: bool) {
         self.win_e_on.store(on, Ordering::Relaxed);
+    }
+
+    /// Win+D alone is to be taken ([`Shared::win_d_on`]); it needs `win_on` as well.
+    pub fn set_win_d(&self, on: bool) {
+        self.win_d_on.store(on, Ordering::Relaxed);
     }
 
     pub fn set_waker(&self, t: Thread) {
@@ -295,6 +303,10 @@ impl Shared {
 
     pub fn win_e_on(&self) -> bool {
         self.win_e_on.load(Ordering::Relaxed)
+    }
+
+    pub fn win_d_on(&self) -> bool {
+        self.win_d_on.load(Ordering::Relaxed)
     }
 
     pub fn digits_on(&self) -> bool {

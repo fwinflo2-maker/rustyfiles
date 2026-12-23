@@ -6,6 +6,7 @@ dock's Settings page ("Dock", DENEYSEL), both off:
 | Setting | What it does |
 |---|---|
 | `shell_win_key` | A tap of the Windows key alone opens OUR Start panel instead of Windows' Start. |
+| `shell_win_d_one_screen` | Off by default, counts only with `shell_win_key`. Win+D minimizes only the windows on the screen the mouse is on; again on that screen brings them back. Works beside Explorer too. |
 | `shell_own_switcher` | Alt+Tab opens OUR window switcher (`shell::switcher::open`, `hooked = true`) instead of Windows'. |
 
 The honest line each switch shows (Turkish with an English pair): experimental; rustyfiles then listens to the keyboard with a

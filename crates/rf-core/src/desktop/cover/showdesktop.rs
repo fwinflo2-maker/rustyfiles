@@ -8,6 +8,7 @@
 //! brought back by hand is not touched.
 
 use super::Hwnd;
+use std::collections::BTreeMap;
 
 /// One top-level window, as the Win32 layer reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +150,55 @@ impl State {
     }
 }
 
+/// Show Desktop for one screen at a time: each screen (its device name, which outlasts its monitor handle) remembers its own windows, so that a
+/// second press brings back what the first one put away there and the other screens are not touched. The desktop windows are never
+/// raised: they are raised on every screen at once, and would cover the programs of the screens that were left alone.
+#[derive(Clone, Debug, Default)]
+pub struct Screens {
+    by_screen: BTreeMap<String, State>,
+}
+
+impl Screens {
+    /// The windows remembered for this screen, top of the z-order first.
+    pub fn remembered(&self, screen: &str) -> &[Hwnd] {
+        self.by_screen.get(screen).map_or(&[], |s| s.remembered())
+    }
+
+    /// `z`: the windows of this screen only, from the top of the z-order to the bottom. `now`: about the windows remembered for it.
+    /// A window opened on the screen since the last press is in the way of the desktop: it is put away with the others, and the
+    /// press after that brings them all back.
+    pub fn toggle(&mut self, screen: &str, z: &[Win], now: &[Now]) -> Action {
+        let state = self.by_screen.entry(screen.to_owned()).or_default();
+        let opened_since = state.showing() && z.iter().any(|w| is_candidate(w, Kind::ShowDesktop) && !state.remembered().contains(&w.hwnd));
+        let action = if opened_since { state.minimize(Kind::ShowDesktop, z) } else { state.toggle_show_desktop(z, now) };
+        if state.remembered().is_empty() {
+            self.by_screen.remove(screen);
+        }
+        match action {
+            Action::Minimize { windows, .. } if !windows.is_empty() => Action::Minimize { windows, raise_desktop: false },
+            Action::Restore { windows, .. } if !windows.is_empty() => Action::Restore { windows, lower_desktop: false },
+            _ => Action::Nothing,
+        }
+    }
+
+    /// The windows remembered for any screen.
+    pub fn all_remembered(&self) -> Vec<Hwnd> {
+        self.by_screen.values().flat_map(|s| s.remembered().iter().copied()).collect()
+    }
+
+    /// Brings back what was put away on every screen and forgets it (the setting went off). `now`: about [`Self::all_remembered`].
+    pub fn restore_all(&mut self, now: &[Now]) -> Action {
+        let windows: Vec<Hwnd> = std::mem::take(&mut self.by_screen)
+            .into_values()
+            .flat_map(|mut s| match s.undo(now) {
+                Action::Restore { windows, .. } => windows,
+                _ => Vec::new(),
+            })
+            .collect();
+        if windows.is_empty() { Action::Nothing } else { Action::Restore { windows, lower_desktop: false } }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +208,68 @@ mod tests {
     }
     fn now(list: &[(Hwnd, bool, bool)]) -> Vec<Now> {
         list.iter().map(|(hwnd, exists, minimized)| Now { hwnd: *hwnd, exists: *exists, minimized: *minimized }).collect()
+    }
+
+    #[test]
+    fn each_screen_remembers_its_own_windows_and_the_desktop_is_never_raised() {
+        let mut s = Screens::default();
+        assert_eq!(s.toggle("1", &[win(10), win(11)], &[]), Action::Minimize { windows: vec![10, 11], raise_desktop: false });
+        assert_eq!(s.toggle("2", &[win(20)], &[]), Action::Minimize { windows: vec![20], raise_desktop: false });
+        assert_eq!((s.remembered("1"), s.remembered("2")), (&[10, 11][..], &[20][..]));
+        // the first screen comes back, bottom first; the second still remembers
+        assert_eq!(s.toggle("1", &[], &now(&[(10, true, true), (11, true, true)])), Action::Restore { windows: vec![11, 10], lower_desktop: false });
+        assert!(s.remembered("1").is_empty());
+        assert_eq!(s.remembered("2"), [20]);
+        assert_eq!(s.toggle("2", &[], &now(&[(20, true, true)])), Action::Restore { windows: vec![20], lower_desktop: false });
+    }
+
+    #[test]
+    fn on_a_screen_without_windows_nothing_happens_and_nothing_is_remembered() {
+        let mut s = Screens::default();
+        assert_eq!(s.toggle("1", &[], &[]), Action::Nothing);
+        // (a press that did nothing must not turn the next one into an undo)
+        assert_eq!(s.toggle("1", &[win(1)], &[]), Action::Minimize { windows: vec![1], raise_desktop: false });
+    }
+
+    #[test]
+    fn a_window_opened_on_the_screen_since_is_put_away_too_and_then_all_come_back() {
+        let mut s = Screens::default();
+        s.toggle("1", &[win(1), win(2)], &[]);
+        let gone = now(&[(1, true, true), (2, true, true)]);
+        assert_eq!(s.toggle("1", &[win(3)], &gone), Action::Minimize { windows: vec![3], raise_desktop: false });
+        let all = now(&[(3, true, true), (1, true, true), (2, true, true)]);
+        assert_eq!(s.toggle("1", &[], &all), Action::Restore { windows: vec![2, 1, 3], lower_desktop: false });
+    }
+
+    #[test]
+    fn a_window_that_would_not_minimize_does_not_keep_the_others_away() {
+        // a program running as administrator does not take the request: it stays, and the next press still brings the others back
+        let mut s = Screens::default();
+        s.toggle("1", &[win(1), win(2)], &[]);
+        assert_eq!(s.toggle("1", &[win(1)], &now(&[(1, true, false), (2, true, true)])), Action::Restore { windows: vec![2], lower_desktop: false });
+    }
+
+    #[test]
+    fn a_screen_whose_windows_were_closed_or_brought_back_by_hand_shows_the_desktop_again() {
+        let mut s = Screens::default();
+        s.toggle("1", &[win(1), win(2)], &[]);
+        let back = now(&[(1, true, false), (2, false, false)]);
+        assert_eq!(s.toggle("1", &[win(1)], &back), Action::Minimize { windows: vec![1], raise_desktop: false });
+        // all closed, nothing left on the screen
+        assert_eq!(s.toggle("1", &[], &now(&[(1, false, false)])), Action::Nothing);
+        assert!(s.remembered("1").is_empty());
+    }
+
+    #[test]
+    fn every_screens_windows_come_back_at_once_and_are_forgotten() {
+        let mut s = Screens::default();
+        assert_eq!(s.restore_all(&[]), Action::Nothing);
+        s.toggle("1", &[win(10), win(11)], &[]);
+        s.toggle("2", &[win(20)], &[]);
+        assert_eq!(s.all_remembered(), [10, 11, 20]);
+        let n = now(&[(10, true, true), (11, true, true), (20, true, true)]);
+        assert_eq!(s.restore_all(&n), Action::Restore { windows: vec![11, 10, 20], lower_desktop: false });
+        assert!(s.all_remembered().is_empty());
     }
 
     #[test]

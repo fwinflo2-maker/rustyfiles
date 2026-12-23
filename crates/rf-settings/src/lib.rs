@@ -2296,6 +2296,9 @@ pub struct Settings {
     /// A tap of the Windows key alone opens rustyfiles' Start panel instead of Windows' (the shell host listens to the keyboard with a
     /// system-wide hook while this or `shell_own_switcher` runs; see `shell/keylayer.rs`).
     pub shell_win_key: bool,
+    /// Win+D minimizes only the windows on the screen the mouse is on, and pressed again there brings them back (off). Works beside
+    /// Explorer too; only counts while `shell_win_key` is on.
+    pub shell_win_d_one_screen: bool,
     /// Alt+Tab opens rustyfiles' window switcher instead of Windows' (same hook).
     pub shell_own_switcher: bool,
     /// The shell host owns a window of class `Shell_TrayWnd` in front of Explorer's, takes the icons programs send to the notification
@@ -2879,6 +2882,7 @@ impl Default for Settings {
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
             shell_desktop_cover: true,
             shell_win_key: true,
+            shell_win_d_one_screen: false,
             shell_own_switcher: true,
             shell_tray_host: true,
             shell_hide_taskbar: true,
