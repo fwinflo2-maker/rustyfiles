@@ -102,6 +102,8 @@ pub(crate) fn for_each_raw(dir: &Path, mut f: impl FnMut(&WIN32_FIND_DATAW)) -> 
 
 struct Shared<'a> {
     matcher: &'a Matcher,
+    /// Asked after the name matched: only what it keeps is a hit (and counts toward `max`).
+    accept: &'a (dyn Fn(&rf_core::Entry) -> bool + Sync),
     include_hidden: bool,
     max: usize,
     stop: &'a AtomicBool,
@@ -132,7 +134,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
         if entry.is_dir() && a & attrs::REPARSE_POINT == 0 {
             subdirs.push(dir.join(&*entry.name));
         }
-        if sh.matcher.is_match(&entry.name) {
+        if sh.matcher.is_match(&entry.name) && (sh.accept)(&entry) {
             if sh.reserved.fetch_add(1, Ordering::Relaxed) >= sh.max {
                 sh.stop.store(true, Ordering::Relaxed);
                 return;
@@ -168,6 +170,18 @@ pub fn search(
     cancelled: &dyn Fn() -> bool,
     on_batch: &mut dyn FnMut(Vec<SearchHit>),
 ) -> anyhow::Result<SearchStats> {
+    search_kept(q, &|_| true, cancelled, on_batch)
+}
+
+/// [`search`], keeping only the entries `accept` keeps among those the pattern finds; `max_results` counts those. The folder
+/// filter's Subfolders button walks with the filter itself: listing everything and filtering after stopped at `max_results`
+/// entries, before most of a big tree (half a million under a folder of projects) was even read.
+pub fn search_kept(
+    q: &SearchQuery,
+    accept: &(dyn Fn(&rf_core::Entry) -> bool + Sync),
+    cancelled: &dyn Fn() -> bool,
+    on_batch: &mut dyn FnMut(Vec<SearchHit>),
+) -> anyhow::Result<SearchStats> {
     anyhow::ensure!(q.root.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &q.root.display().to_string()));
     let matcher = Matcher::new(&q.pattern);
     let max = q.max_results;
@@ -191,6 +205,7 @@ pub fn search(
 
     let shared = Shared {
         matcher: &matcher,
+        accept,
         include_hidden: q.include_hidden,
         max,
         stop: &stop,
@@ -269,6 +284,20 @@ mod tests {
         let st = search(&q, &|| false, &mut |b| names.extend(b.into_iter().map(|h| h.entry.name.to_string()))).unwrap();
         names.sort();
         (names, st)
+    }
+
+    /// The folder filter's Subfolders button: only what the filter keeps is a hit, and the most results counts those, so a few
+    /// kept names deep in a big tree are still reached.
+    #[test]
+    fn kept_entries_alone_count_toward_the_most_results() {
+        let root = tree("kept");
+        let q = SearchQuery { root: root.clone(), pattern: "*".into(), include_hidden: false, max_results: 2 };
+        let mut names = Vec::new();
+        let st = search_kept(&q, &|e| e.name.to_lowercase().contains("report"), &|| false, &mut |b| names.extend(b.into_iter().map(|h| h.entry.name.to_string()))).unwrap();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.iter().all(|n| n.to_lowercase().contains("report")), "{names:?}");
+        assert!(st.truncated, "three reports, two asked for");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

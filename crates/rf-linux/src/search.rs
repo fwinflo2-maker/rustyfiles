@@ -55,6 +55,8 @@ pub struct SearchStats {
 
 struct Shared<'a> {
     matcher: &'a Matcher,
+    /// Asked after the name matched: only what it keeps is a hit (and counts toward `max`).
+    accept: &'a (dyn Fn(&rf_core::Entry) -> bool + Sync),
     include_hidden: bool,
     max: usize,
     stop: &'a AtomicBool,
@@ -102,7 +104,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
         if entry.is_dir() && !link && !NOT_WALKED.iter().any(|n| path == Path::new(n)) {
             subdirs.push(path.clone());
         }
-        if sh.matcher.is_match(&entry.name) {
+        if sh.matcher.is_match(&entry.name) && (sh.accept)(&entry) {
             if sh.reserved.fetch_add(1, Ordering::Relaxed) >= sh.max {
                 sh.stop.store(true, Ordering::Relaxed);
                 break;
@@ -131,6 +133,18 @@ pub fn search(
     cancelled: &dyn Fn() -> bool,
     on_batch: &mut dyn FnMut(Vec<SearchHit>),
 ) -> anyhow::Result<SearchStats> {
+    search_kept(q, &|_| true, cancelled, on_batch)
+}
+
+/// [`search`], keeping only the entries `accept` keeps among those the pattern finds; `max_results` counts those. The folder
+/// filter's Subfolders button walks with the filter itself: listing everything and filtering after stopped at `max_results`
+/// entries, before most of a big tree (half a million under a folder of projects) was even read.
+pub fn search_kept(
+    q: &SearchQuery,
+    accept: &(dyn Fn(&rf_core::Entry) -> bool + Sync),
+    cancelled: &dyn Fn() -> bool,
+    on_batch: &mut dyn FnMut(Vec<SearchHit>),
+) -> anyhow::Result<SearchStats> {
     anyhow::ensure!(q.root.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &q.root.display().to_string()));
     let matcher = Matcher::new(&q.pattern);
     let max = q.max_results;
@@ -156,6 +170,7 @@ pub fn search(
 
     let shared = Shared {
         matcher: &matcher,
+        accept,
         include_hidden: q.include_hidden,
         max,
         stop: &stop,

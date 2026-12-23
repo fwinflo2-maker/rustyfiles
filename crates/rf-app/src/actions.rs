@@ -148,6 +148,8 @@ gpui_kit::actions!(
         SortSizeLargestFirst,
         SortSizeSmallestFirst,
         ToggleFilter,
+        ToggleFilterClose,
+        ToggleFilterDeep,
     ]
 );
 
@@ -458,6 +460,9 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-e", FocusSearch, None),
         // the "Filter by" strip, which could only be opened with the mouse before
         KeyBinding::new("ctrl-shift-f", ToggleFilter, None),
+        // its close matches and its subfolders, while it is open
+        KeyBinding::new("alt-c", ToggleFilterClose, None),
+        KeyBinding::new("alt-r", ToggleFilterDeep, None),
         KeyBinding::new("ctrl-h", ToggleHidden, None),
         KeyBinding::new("ctrl-shift-`", OpenTerminal, None),
     ]);

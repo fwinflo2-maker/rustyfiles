@@ -915,6 +915,10 @@ pub struct Workspace {
     filter_bar: bool,
     // Enter targets the arrow-selected result rather than the first result in this filter session.
     filter_arrow_used: bool,
+    /// The strip's two buttons for this opening of it: words found roughly too, the subfolders filtered too. Each opening starts
+    /// from Settings › Typing in a folder (`filter_close_start`, `filter_subfolders_start`); a press counts until the strip closes.
+    filter_close: bool,
+    filter_deep: bool,
     filter_input: Entity<InputState>,
     parent_backspace: ParentBackspace,
     sidebar_open: bool,
@@ -2610,18 +2614,27 @@ impl Workspace {
                 this.filter_arrow_used = false;
                 let q = input.read(cx).value().to_string();
                 if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
-                    tab.update(cx, |v, cx| v.set_query(q, cx));
+                    // (the strip emptied because the tab's text is the search box's: that text stays)
+                    if !q.is_empty() || tab.read(cx).query_by_filter {
+                        tab.update(cx, |v, cx| v.set_filter_query(q, cx));
+                        // the filter's text replaces the search's: the box no longer shows it
+                        if !this.search.read(cx).value().is_empty() {
+                            this.search.update(cx, |s, cx| s.set_value("", window, cx));
+                        }
+                    }
                 }
+                this.sync_filter_deep(cx);
             }
             InputEvent::PressEnter { .. } => {
                 let arrow_used = std::mem::take(&mut this.filter_arrow_used);
                 if cx.global::<crate::settings::Settings>().filter_arrow_navigation {
                     // A selection alone keeps the input focused for further editing.
                     // Opening a file or folder ends the filter session, including the query.
-                    if this.active_tab().clone().update(cx, |v, cx| v.accept_filter_result(arrow_used, cx)) {
-                        if this.filter_bar {
-                            this.toggle_filter_bar(window, cx);
-                        }
+                    match this.active_tab().clone().update(cx, |v, cx| v.accept_filter_result(arrow_used, cx)) {
+                        Some(true) if this.filter_bar => this.toggle_filter_bar(window, cx),
+                        // The first result is now the chosen one: a second Enter opens it, as after the arrows.
+                        Some(false) => this.filter_arrow_used = true,
+                        _ => {}
                     }
                 } else {
                     this.focus_active(window, cx);
@@ -2662,7 +2675,10 @@ impl Workspace {
                 this.search_hist_sel = None;
                 let q = input.read(cx).value().to_string();
                 if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
-                    tab.update(cx, |v, cx| v.set_query(q, cx));
+                    // (the box emptied because the tab's text is the filter strip's: that text stays)
+                    if !q.is_empty() || !tab.read(cx).query_by_filter {
+                        tab.update(cx, |v, cx| v.set_query(q, cx));
+                    }
                 }
             }
             // clicking elsewhere: the Omnibar shows the path again (the query stays as a chip)
@@ -2827,6 +2843,8 @@ impl Workspace {
             search_hist_sel: None,
             filter_bar: false,
             filter_arrow_used: false,
+            filter_close: false,
+            filter_deep: false,
             filter_input,
             parent_backspace: ParentBackspace::default(),
             sidebar_open: prefs.sidebar_open,
@@ -3465,21 +3483,29 @@ impl Workspace {
             FolderEvent::QuickLook => this.toggle_quick_look(cx),
             FolderEvent::CloseDirectLook => this.close_direct_look(cx),
             // (Windows' own Open / Save dialog closes on Escape: ours too, issue 389)
-            FolderEvent::Escape => {
+            FolderEvent::Escape { had_selection } => {
                 if this.picker.is_some() {
                     crate::picker::cancel(this, window);
+                } else if this.filter_bar && !*had_selection {
+                    // Esc in the list closes the filter strip as Esc in the strip does, once nothing else took it
+                    // (a selection to clear, a rename, a cut, DirectLook)
+                    this.toggle_filter_bar(window, cx);
                 }
             }
             FolderEvent::StartFilter(text) => {
                 // the first letter opens the bar with it; the next ones are typed into the bar, which has the focus now
                 let q = format!("{}{text}", emitter.read(cx).filter.query);
+                if !this.filter_bar {
+                    this.filter_options_from_settings(cx);
+                }
                 this.filter_bar = true;
                 this.filter_arrow_used = false;
                 this.filter_input.update(cx, |s, cx| {
                     s.set_value(q.clone(), window, cx);
                     s.focus(window, cx);
                 });
-                emitter.update(cx, |v, cx| v.set_query(q, cx));
+                emitter.update(cx, |v, cx| v.set_filter_query(q, cx));
+                this.sync_filter_deep(cx);
                 cx.notify();
             }
             FolderEvent::StartSearch(text) => {
@@ -3815,8 +3841,20 @@ impl Workspace {
                 }
             }
         }
-        let q = self.active_tab().read(cx).filter.query.clone();
-        self.search.update(cx, |s, cx| s.set_value(q, window, cx));
+        // the tab's text goes back where it was typed: the filter strip (opened again if another tab closed it) or the search box
+        let (q, by_filter) = {
+            let v = self.active_tab().read(cx);
+            (v.filter.query.clone(), v.query_by_filter)
+        };
+        if by_filter && !q.is_empty() {
+            if !self.filter_bar {
+                self.filter_options_from_settings(cx);
+                self.filter_bar = true;
+            }
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        } else {
+            self.search.update(cx, |s, cx| s.set_value(q, window, cx));
+        }
         self.finish_address_edit();
         self.focus_active(window, cx);
         cx.notify();
@@ -4791,39 +4829,141 @@ impl Workspace {
         self.filter_bar = !self.filter_bar;
         self.filter_arrow_used = false;
         if self.filter_bar {
+            self.filter_options_from_settings(cx);
             self.filter_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             self.filter_input.update(cx, |s, cx| s.set_value("", window, cx));
-            self.with_tab(cx, |v, cx| v.set_query(String::new(), cx));
+            // (the search box's text is not the strip's to clear)
+            self.with_tab(cx, |v, cx| {
+                if v.query_by_filter {
+                    v.set_query(String::new(), cx)
+                }
+            });
             self.focus_active(window, cx);
         }
+        self.sync_filter_deep(cx);
         cx.notify();
     }
 
-    fn render_filter_bar(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The strip's two buttons as Settings › Typing in a folder starts them, at each opening of the strip.
+    fn filter_options_from_settings(&mut self, cx: &mut Context<Self>) {
+        let s = cx.global::<crate::settings::Settings>();
+        (self.filter_close, self.filter_deep) = (s.filter_close_start.starts_on(s.filter_close_last), s.filter_subfolders_start.starts_on(s.filter_subfolders_last));
+    }
+
+    /// One of the filter strip's two buttons (`deep`: Subfolders, else close matches): turns it over for this opening of the strip
+    /// (the next one starts from Settings again) and keeps the typing in the strip.
+    #[allow(clippy::too_many_arguments)]
+    fn filter_option_btn(&self, id: &'static str, icon: L, on: bool, tip: &'static str, deep: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(accessible_name(&crate::i18n::t_tip(tip)))
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .size(px(26.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_SM)
+            .text_color(if on { p.accent } else { p.text_secondary })
+            .when(on, |d| d.bg(p.selection))
+            .hover(|s| s.bg(p.hover))
+            .tooltip(move |w, cx| {
+                let key = if deep { "Alt+R" } else { "Alt+C" };
+                gpui_kit::component::tooltip::Tooltip::new(format!("{} ({key})", crate::i18n::t(tip))).build(w, cx)
+            })
+            .child(Icon::new(icon).size(px(15.)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_filter_option(deep, window, cx)))
+            .into_any_element()
+    }
+
+    /// One of the filter strip's two buttons turned over, by a click or its key (Alt+C, Alt+R).
+    fn toggle_filter_option(&mut self, deep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if deep {
+            self.filter_deep = !self.filter_deep;
+        } else {
+            self.filter_close = !self.filter_close;
+        }
+        // (remembered for Settings' "Last state")
+        let (close, deep_on) = (self.filter_close, self.filter_deep);
+        crate::settings::update(cx, |s| (s.filter_close_last, s.filter_subfolders_last) = (close, deep_on));
+        self.sync_filter_deep(cx);
+        self.filter_input.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// The filter strip's buttons at work in the active tab, while the strip is open: words found roughly too; with text in the
+    /// filter, everything under the folder listed and filtered (see `FolderView::set_deep`). Closed: neither.
+    fn sync_filter_deep(&mut self, cx: &mut Context<Self>) {
+        let (close, deep) = (self.filter_bar && self.filter_close, self.filter_bar && self.filter_deep);
+        self.with_tab(cx, |v, cx| {
+            v.set_close_matches(close, cx);
+            let deep = deep && !v.filter.query.is_empty();
+            v.set_deep(deep, cx)
+        });
+    }
+
+    /// Where the filter strip stands (Settings › Typing in a folder): the command bar holds it only while it shows the Filter
+    /// button (the Recycle Bin's bar has none), else it is the strip over the list.
+    fn filter_place(&self, cx: &App) -> crate::settings::FilterPlace {
+        use crate::settings::FilterPlace;
+        let s = cx.global::<crate::settings::Settings>();
+        let no_button = !s.show_toolbar
+            || s.toolbar_hidden.iter().any(|k| k == "filter")
+            || matches!(self.active_tab().read(cx).location(), Location::RecycleBin);
+        match s.filter_place {
+            FilterPlace::Toolbar if no_button => FilterPlace::Top,
+            place => place,
+        }
+    }
+
+    /// The strip over or under the list, with its words (in the command bar the field and its buttons stand alone: see
+    /// `filter_controls`).
+    fn render_filter_bar(&mut self, bottom: bool, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.filter_bar {
             return None;
         }
-        // follow the folder: entering another folder clears its filter
-        let q = self.active_tab().read(cx).filter.query.clone();
-        if self.filter_input.read(cx).value().as_ref() != q.as_str() {
-            self.filter_arrow_used = false;
-            self.filter_input.update(cx, |s, cx| s.set_value(q, window, cx));
-        }
+        let [field, close, deep] = self.filter_controls(px(200.), px(30.), p, window, cx);
         Some(
             h_flex()
                 .px_4()
                 .py_2()
                 .gap_3()
                 .items_center()
-                .border_b_1()
+                .when(bottom, |d| d.border_t_1())
+                .when(!bottom, |d| d.border_b_1())
                 .border_color(p.divider)
                 .child(Icon::new(L::Folder).size(px(16.)).text_color(crate::theme::kind_color(crate::icons::Category::Folder, true)))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Şunlara göre filtrele")))
-                .child(
+                .child(field)
+                .child(close)
+                .child(deep)
+                // the `;` between conditions is found by nobody who is not told (see `rf_core::entry::split_conditions`)
+                .child(div().text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(t!("Birleşik filtreleme için ';' kullanın")))
+                .into_any_element(),
+        )
+    }
+
+    /// The filter's field and its two buttons (close matches, subfolders), wherever the strip stands.
+    fn filter_controls(&mut self, w: Pixels, h: Pixels, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 3] {
+        let prefs = (self.filter_close, self.filter_deep);
+        // follow the folder: entering another folder clears its filter
+        // (not the search box's text: that one stays in the box)
+        let q = {
+            let v = self.active_tab().read(cx);
+            if v.query_by_filter { v.filter.query.clone() } else { String::new() }
+        };
+        if self.filter_input.read(cx).value().as_ref() != q.as_str() {
+            self.filter_arrow_used = false;
+            self.filter_input.update(cx, |s, cx| s.set_value(q, window, cx));
+        }
+        [
                     div()
-                        .w(px(200.))
-                        .h(px(30.))
+                        .w(w)
+                        .h(h)
+                        .flex_shrink_0()
                         .px_2()
                         .flex()
                         .items_center()
@@ -4847,10 +4987,12 @@ impl Workspace {
                             }
                         }))
                         // (right-to-left text: the selection is drawn where its letters are, as in the rename boxes, issue 2015)
-                        .child(crate::rtl::selection(&self.filter_input, rems(0.875), crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true))),
-                )
-                .into_any_element(),
-        )
+                        .child(crate::rtl::selection(&self.filter_input, rems(0.875), crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true)))
+                        .into_any_element(),
+            // words found roughly too, in a group of their own; the subfolders filtered too (both off until pressed, remembered)
+            self.filter_option_btn("filter-close", L::Sparkles, prefs.0, "Yakın eşleşmeleri de göster", false, p, cx),
+            self.filter_option_btn("filter-deep", L::FolderTree, prefs.1, "Alt klasörleri de filtrele", true, p, cx),
+        ]
     }
 
     fn navigate(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
@@ -7516,7 +7658,10 @@ impl Workspace {
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
         if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
             tab.update(cx, |v, cx| {
-                v.set_query(String::new(), cx);
+                // (the filter strip's text is not the search's to clear)
+                if !v.query_by_filter {
+                    v.set_query(String::new(), cx);
+                }
                 // leave a recursive search result back to its folder
                 // (a search started on Home has no folder: back to Home)
                 if let Location::Search { root, .. } = v.location().clone() {
@@ -7544,6 +7689,9 @@ impl Workspace {
             return self.render_bin_commandbar(p, window, cx);
         }
 
+        // the filter's field and buttons left of the Filter button, without the strip's words (Settings › Typing in a folder)
+        let mut bar_filter = (self.filter_bar && self.filter_place(cx) == crate::settings::FilterPlace::Toolbar)
+            .then(|| self.filter_controls(px(180.), px(theme::command_button_px() - 2.), p, window, cx));
         let tab = self.active_tab().read(cx);
         let in_folder = tab.location().path().is_some();
         // only the count is wanted here: selection_summary walks every selected entry (100,000 after Ctrl+A) on every frame
@@ -7958,7 +8106,7 @@ impl Workspace {
                 for key in order {
                     let el: Option<AnyElement> = match key.as_str() {
                         "filter" => on("filter").then(|| {
-                div()
+                h_flex().items_center().gap_1().children(bar_filter.take().into_iter().flatten()).child(div()
                     .id("cb-filter")
                     .role(Role::Button)
                     .aria_label(t!("Filtrele"))
@@ -7974,7 +8122,7 @@ impl Workspace {
                     .when(!filter_on, |d| d.hover(|s| s.bg(p.hover)))
                     .when(can_filter, |d| d.on_click(cx.listener(|this, _, window, cx| this.toggle_filter_bar(window, cx))))
                     .when(!can_filter, |d| d.text_color(p.text_tertiary))
-                    .child(div().flex().when(accent_icons, |d| d.text_color(p.accent)).child(toolbar_icon(L::ListFilter)))
+                    .child(div().flex().when(accent_icons, |d| d.text_color(p.accent)).child(toolbar_icon(L::ListFilter))))
                         .into_any_element()}),
                         "sort" => (!windows_theme && on("sort")).then(|| drop("cb-sort", L::ArrowUpDown, None, "Sırala ve gruplandır", can_organize, look("sort"), cx, |_, _| crate::ctx_menu::BarMenu::Sort).into_any_element()),
                         "view" => (!windows_theme && on("view")).then(|| {
@@ -11600,7 +11748,17 @@ impl Render for Workspace {
         // (Settings › "The command bar over the list only" keeps it over the list in the Windows look too, clear of the sidebar)
         let over_list = cx.global::<crate::settings::Settings>().commandbar_over_list;
         let (top_commandbar, content_commandbar) = if windows_theme && !over_list { (commandbar, None) } else { (None, commandbar) };
-        let filter_strip = self.render_filter_bar(&p, window, cx);
+        // the filter strip acts on the tab's list too: a page without the command bar (Settings…) does not show it; it is still open
+        // and comes back with a page that has one
+        // (Settings › Typing in a folder: over the list, under it just above the status bar, or in the command bar, drawn there)
+        let filter_place = self.filter_place(cx);
+        let filter_strip = match filter_place {
+            _ if !show_commandbar => None,
+            crate::settings::FilterPlace::Toolbar => None,
+            place => self.render_filter_bar(place == crate::settings::FilterPlace::Bottom, &p, window, cx),
+        };
+        let (filter_strip, filter_strip_bottom) =
+            if filter_place == crate::settings::FilterPlace::Bottom { (None, filter_strip) } else { (filter_strip, None) };
         // Adaptive layout (as Files does): a narrow window gives the list its room first by
         // hiding the preview, then the sidebar. The settings themselves are not changed.
         let side_w = if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
@@ -12414,6 +12572,13 @@ impl Render for Workspace {
                     this.toggle_filter_bar(window, cx);
                 }
             }))
+            // the strip's two buttons from the keyboard, while it is open (the keys of VS Code's find box: Alt and a letter)
+            .on_action(cx.listener(|this, _: &ToggleFilterClose, window, cx| {
+                if this.filter_bar { this.toggle_filter_option(false, window, cx) } else { cx.propagate() }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFilterDeep, window, cx| {
+                if this.filter_bar { this.toggle_filter_option(true, window, cx) } else { cx.propagate() }
+            }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.enter_search(window, cx);
             }))
@@ -12528,6 +12693,7 @@ impl Render for Workspace {
                             .children(tip_strip)
                             .children(star_strip)
                             .children(donate_strip)
+                            .children(filter_strip_bottom)
                             .when(show_statusbar, |d| d.child(status))
                             .children(picker_footer)
                             // Windows' own Open / Save keys in rustyfiles' dialog (issue 389): Alt+S saves, Alt+O opens (a folder dialog

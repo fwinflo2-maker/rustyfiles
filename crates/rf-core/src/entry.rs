@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Windows file attribute bits we care about (same values as FILE_ATTRIBUTE_*).
@@ -105,6 +106,9 @@ pub struct Filter {
     pub patterns: String,
     /// Open/Save dialog picking a folder: files are hidden.
     pub folders_only: bool,
+    /// The words of `query` also find a name that has them only roughly (see [`close_letters`]): the filter strip's button, off
+    /// until it is pressed.
+    pub close: bool,
 }
 
 impl Filter {
@@ -126,7 +130,7 @@ impl Filter {
         // ("ext:pdf" words ask for the extension, the words beside them for the name: see `namefilter`)
         if !self.query.is_empty() {
             let kept = with_query(&self.query, |q| {
-                let found = |name: &str| q.finds(name);
+                let found = |name: &str| q.finds(name) || (self.close && q.finds_close(name));
                 !(q.by_ext.as_ref().is_some_and(|f| !f.ext_ok(&e.name)) || (!found(&e.name) && !e.label.as_deref().is_some_and(found)))
             });
             if !kept {
@@ -134,6 +138,172 @@ impl Filter {
             }
         }
         true
+    }
+
+    /// How an entry the filter [`accepts`](Self::accepts) matches a query of plain words, for the folder list's groups while the
+    /// filter is on: every word as typed ([`MatchLevel::Full`]), only some ([`MatchLevel::Partial`]), or none as typed but one at
+    /// least roughly ([`MatchLevel::Close`], with [`close`](Self::close) on). `None` where there are no such levels: one word with
+    /// `close` off (every name kept has it), a pattern, a regex.
+    pub fn match_level(&self, e: &Entry) -> Option<MatchLevel> {
+        self.match_level_in(e, None)
+    }
+
+    /// [`match_level`](Self::match_level) for an entry listed with the folder it is in (`place`, as the list shows it: the filter's
+    /// subfolders listing gives it below the filtered folder): a word found there counts as found, so "projet;rapport" fully finds
+    /// "projet\rapport.pdf". The name still has to have one word for the entry to be kept at all ([`accepts`](Self::accepts)).
+    pub fn match_level_in(&self, e: &Entry, place: Option<&str>) -> Option<MatchLevel> {
+        if self.query.is_empty() {
+            return None;
+        }
+        with_query(&self.query, |q| {
+            if !q.words || (q.conds.len() < 2 && !self.close) {
+                return None;
+            }
+            let found = |name: &str, t: &str| contains_folded(name, t);
+            let exact = q
+                .conds
+                .iter()
+                .filter(|c| matches!(c, Cond::Text(t) if found(&e.name, t) || e.label.as_deref().is_some_and(|l| found(l, t)) || place.is_some_and(|p| found(p, t))))
+                .count();
+            Some(if exact == q.conds.len() {
+                MatchLevel::Full
+            } else if exact > 0 {
+                MatchLevel::Partial
+            } else {
+                MatchLevel::Close
+            })
+        })
+    }
+
+    /// Where `text` (a name as shown) has the query's words, as byte ranges of `text`, in order and merged where they touch: a word
+    /// where it is found as typed and, with [`close`](Self::close) on, the letters that find it roughly when it is nowhere as
+    /// typed. Matched as the filter does (without case, see [`fold_case`]), one letter at a time, so a range never splits a
+    /// letter. Empty for a query of no words (a pattern, a regex alone).
+    pub fn marks(&self, text: &str) -> Vec<Range<usize>> {
+        if self.query.is_empty() {
+            return Vec::new();
+        }
+        with_query(&self.query, |q| {
+            // what a `re:` expression finds, as it finds it in the name (already bytes of `text`; an empty match marks nothing)
+            let mut bytes: Vec<Range<usize>> = q
+                .conds
+                .iter()
+                .filter_map(|c| if let Cond::Regex(re) = c { Some(re) } else { None })
+                .flat_map(|re| re.find_iter(text).map(|m| m.range()))
+                .filter(|r| !r.is_empty())
+                .collect();
+            if q.letters.is_empty() && bytes.is_empty() {
+                return Vec::new();
+            }
+            let name = Letters::of(text);
+            let mut found: Vec<Range<usize>> = Vec::new();
+            for w in &q.letters {
+                let before = found.len();
+                found.extend(name.chars.windows(w.len()).enumerate().filter(|(_, x)| *x == &w[..]).map(|(i, _)| i..i + w.len()));
+                if found.len() == before && self.close && q.words {
+                    found.extend(close_letters(w, &name.chars).unwrap_or_default());
+                }
+            }
+            bytes.extend(found.into_iter().map(|r| name.from[r.start].start..name.from[r.end - 1].end));
+            bytes.sort_by_key(|r| r.start);
+            let mut merged: Vec<Range<usize>> = Vec::with_capacity(bytes.len());
+            for r in bytes {
+                match merged.last_mut() {
+                    Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                    _ => merged.push(r),
+                }
+            }
+            merged
+        })
+    }
+}
+
+/// How a name the filter keeps has the words typed (see [`Filter::match_level`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchLevel {
+    Full,
+    Partial,
+    Close,
+}
+
+/// A text folded letter by letter (see [`fold_case`]), each folded letter with the bytes of the text's letter it came from.
+struct Letters {
+    chars: Vec<char>,
+    from: Vec<Range<usize>>,
+}
+
+impl Letters {
+    fn of(text: &str) -> Self {
+        let (mut chars, mut from) = (Vec::with_capacity(text.len()), Vec::with_capacity(text.len()));
+        let (mut one, mut buf) = (String::new(), [0u8; 4]);
+        for (i, c) in text.char_indices() {
+            fold_case_into(c.encode_utf8(&mut buf), &mut one);
+            for f in one.chars() {
+                chars.push(f);
+                from.push(i..i + c.len_utf8());
+            }
+        }
+        Letters { chars, from }
+    }
+}
+
+/// Where `name` has `word` roughly, as ranges of `name`'s letters (both folded), or `None`. Roughly is, from the first that finds
+/// it: one letter wrong, missing, added, or two side by side swapped ("rapprot", "raport" find "rapport"; from 4 letters, as a
+/// shorter word would find nearly every name); a piece of the word of at least 3 letters and two thirds of it ("rapportage"
+/// finds "rapport"); its letters in their order with others between ("rpt" finds "RaPporT"). Words under 3 letters are only
+/// found as typed.
+fn close_letters(word: &[char], name: &[char]) -> Option<Vec<Range<usize>>> {
+    let k = word.len();
+    if k < 3 {
+        return None;
+    }
+    if k >= 4 {
+        for i in 0..name.len() {
+            for len in [k, k - 1, k + 1] {
+                if i + len <= name.len() && one_edit_apart(word, &name[i..i + len]) {
+                    return Some(vec![i..i + len]);
+                }
+            }
+        }
+    }
+    let need = 3.max((2 * k).div_ceil(3));
+    for len in (need..k).rev() {
+        for piece in word.windows(len) {
+            if let Some(i) = name.windows(len).position(|x| x == piece) {
+                return Some(vec![i..i + len]);
+            }
+        }
+    }
+    let mut at = 0;
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for &c in word {
+        let i = at + name[at..].iter().position(|&n| n == c)?;
+        match out.last_mut() {
+            Some(last) if last.end == i => last.end = i + 1,
+            _ => out.push(i..i + 1),
+        }
+        at = i + 1;
+    }
+    Some(out)
+}
+
+/// Whether `a` and `b` differ by at most one letter wrong, missing or added, or by two letters side by side swapped.
+fn one_edit_apart(a: &[char], b: &[char]) -> bool {
+    match a.len() as isize - b.len() as isize {
+        0 => {
+            let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+            match diff[..] {
+                [] | [_] => true,
+                [i, j] => j == i + 1 && a[i] == b[j] && a[j] == b[i],
+                _ => false,
+            }
+        }
+        1 | -1 => {
+            let (long, short) = if a.len() > b.len() { (a, b) } else { (b, a) };
+            let i = (0..short.len()).find(|&i| short[i] != long[i]).unwrap_or(short.len());
+            short[i..] == long[i + 1..]
+        }
+        _ => false,
     }
 }
 
@@ -143,6 +313,10 @@ struct Query {
     by_ext: Option<crate::namefilter::NameFilter>,
     /// Any of them finds a name; none finds every name.
     conds: Vec<Cond>,
+    /// `conds` are the words of a plain text (no regex, no `*` / `?`): a name has all of them or only some ([`Filter::match_level`]).
+    words: bool,
+    /// The letters of each `Cond::Text`, for marking them in a name and finding them roughly.
+    letters: Vec<Vec<char>>,
 }
 
 enum Cond {
@@ -154,26 +328,40 @@ enum Cond {
 }
 
 impl Query {
-    /// `;` separates conditions once a regular expression is among them (`re:`), so a regex can be combined with the `*` / `?`
-    /// patterns and plain words (issue 1788). Without one the text is a single condition: a `;` in a name is still found.
+    /// `;` separates conditions, a name being kept when it meets any of them: plain words, `*` / `?` patterns, a regular
+    /// expression after `re:` (issue 1788), in any mix. A space is part of a word ("rapport final" finds that text).
     fn new(query: &str) -> Self {
         let by_ext = crate::namefilter::has_ext_word(query).then(|| crate::namefilter::parse(query));
         let text = by_ext.as_ref().map_or(query, |f| f.name.as_str());
-        let has_regex = text.split(';').any(|p| p.trim_start().get(..3).is_some_and(|q| q.eq_ignore_ascii_case("re:")));
         let cond = |p: &str| match regex_query(p) {
             Some(re) => Cond::Regex(re),
-            None if p.contains(['*', '?']) => Cond::Patterns(p.split(';').map(|p| fold_case(p.trim())).filter(|p| !p.is_empty()).collect()),
+            // (one pattern: `p` is already one condition, and a `;` left in it was typed as `\;`)
+            None if p.contains(['*', '?']) => Cond::Patterns(vec![fold_case(p)]),
             // (folded once here, not once per name)
             None => Cond::Text(fold_case(p)),
         };
-        let conds = if text.is_empty() {
-            Vec::new()
-        } else if has_regex {
-            text.split(';').map(str::trim).filter(|p| !p.is_empty()).map(cond).collect()
-        } else {
-            vec![cond(text)]
-        };
-        Query { query: query.to_string(), by_ext, conds }
+        // Plain words alone are a set of words: a name with any of them is kept ("rapport;2024" finds "rapport.pdf" and "2024.xlsx"
+        // too); the list then shows those with every word first (see `match_level`). The `;` was already the separator of
+        // patterns ("*.txt;*.md") and of conditions beside a regex; words separated by spaces read differently from them.
+        let mut conds: Vec<Cond> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for p in split_conditions(text) {
+            let p = p.trim();
+            if p.is_empty() {
+                continue;
+            }
+            match cond(p) {
+                Cond::Text(t) if t.is_empty() || seen.contains(&t) => {}
+                Cond::Text(t) => {
+                    seen.push(t.clone());
+                    conds.push(Cond::Text(t));
+                }
+                c => conds.push(c),
+            }
+        }
+        let words = !conds.is_empty() && conds.iter().all(|c| matches!(c, Cond::Text(_)));
+        let letters = conds.iter().filter_map(|c| if let Cond::Text(t) = c { Some(t.chars().collect::<Vec<_>>()) } else { None }).filter(|l| !l.is_empty()).collect();
+        Query { query: query.to_string(), by_ext, conds, words, letters }
     }
 
     fn finds(&self, name: &str) -> bool {
@@ -184,6 +372,30 @@ impl Query {
                 Cond::Text(t) => contains_folded(name, t),
             })
     }
+
+    /// Whether `name` has one of the words roughly (see [`close_letters`]); only for a plain text of words.
+    fn finds_close(&self, name: &str) -> bool {
+        if !self.words {
+            return false;
+        }
+        let name: Vec<char> = fold_case(name).chars().collect();
+        self.letters.iter().any(|w| close_letters(w, &name).is_some())
+    }
+}
+
+/// The conditions of a filter text, cut at each `;`. `\;` is a `;` of the condition itself ("a\;b" finds "a;b.txt", and a regex
+/// can hold one); any other `\` stays as typed, so a regex keeps its own escapes ("re:\.txt$").
+fn split_conditions(text: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&';') => out.last_mut().unwrap().push(chars.next().unwrap()),
+            ';' => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
 }
 
 /// Runs `f` with the [`Query`] of `query`, kept per thread until the text changes.
@@ -583,6 +795,79 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_a_query_each_find_names_and_all_of_them_is_a_full_match() {
+        let both = Entry::new("Rapport 2024.pdf", EntryKind::File, 0, 0, 0, 0);
+        let one = Entry::new("rapport.docx", EntryKind::File, 0, 0, 0, 0);
+        let other = Entry::new("2024 budget.xlsx", EntryKind::File, 0, 0, 0, 0);
+        let none = Entry::new("notes.txt", EntryKind::File, 0, 0, 0, 0);
+        let f = Filter { query: "rapport;; 2024 ;RAPPORT".into(), ..Default::default() };
+        assert!(f.accepts(&both) && f.accepts(&one) && f.accepts(&other) && !f.accepts(&none));
+        assert_eq!(f.match_level(&both), Some(MatchLevel::Full));
+        assert_eq!(f.match_level(&one), Some(MatchLevel::Partial));
+        assert_eq!(f.match_level(&other), Some(MatchLevel::Partial));
+        // one word, a pattern: no levels
+        assert_eq!(Filter { query: "rapport;".into(), ..Default::default() }.match_level(&both), None);
+        assert_eq!(Filter { query: "rap*;2024".into(), ..Default::default() }.match_level(&both), None);
+        // a space is part of a word: one text, found as it is
+        let phrase = Filter { query: "rapport 2024".into(), ..Default::default() };
+        assert!(phrase.accepts(&both) && !phrase.accepts(&one) && !phrase.accepts(&other));
+        // a pattern and a word side by side, without a regex
+        let mix = Filter { query: "*.xlsx;rapport".into(), ..Default::default() };
+        assert!(mix.accepts(&other) && mix.accepts(&one) && !mix.accepts(&none));
+    }
+
+    /// The filter's subfolders listing: a word in the folder the item is in (below the filtered one) counts for a full match.
+    #[test]
+    fn a_word_in_the_place_counts_for_a_full_match() {
+        let e = Entry::new("rapport.pdf", EntryKind::File, 0, 0, 0, 0);
+        let f = Filter { query: "projet;rapport".into(), ..Default::default() };
+        assert_eq!(f.match_level(&e), Some(MatchLevel::Partial));
+        assert_eq!(f.match_level_in(&e, Some(r"clients\Projet A")), Some(MatchLevel::Full));
+        assert_eq!(f.match_level_in(&e, Some(r"clients\autre")), Some(MatchLevel::Partial));
+    }
+
+    #[test]
+    fn the_found_words_are_marked_on_whole_letters() {
+        let marks = |q: &str, name: &str| Filter { query: q.into(), ..Default::default() }.marks(name);
+        assert_eq!(marks("RAP;2024", "Rapport 2024.pdf"), vec![0..3, 8..12]);
+        // overlapping and touching words make one range
+        assert_eq!(marks("abc;bcd;def", "abcdef"), vec![0..6]);
+        // a letter that folds to another length: the range is on the name's own letters
+        let name = "İşlem raporu.txt";
+        let r = marks("işlem;rapor", name);
+        assert_eq!(r.iter().map(|r| &name[r.clone()]).collect::<Vec<_>>(), vec!["İşlem", "rapor"]);
+        assert!(marks("x", "notes").is_empty());
+        assert!(marks("*.txt", "notes.txt").is_empty(), "a pattern marks nothing");
+    }
+
+    #[test]
+    fn close_words_find_names_only_when_asked_for() {
+        let e = |n: &str| Entry::new(n, EntryKind::File, 0, 0, 0, 0);
+        let close = |q: &str| Filter { query: q.into(), close: true, ..Default::default() };
+        let exact = |q: &str| Filter { query: q.into(), ..Default::default() };
+        let rapport = e("Rapport final.pdf");
+        // two letters swapped, one missing, one added, one wrong; a piece of the word; its letters in order
+        for q in ["rapprot", "raport", "rapporrt", "rapqort", "rapportage", "rpt"] {
+            assert!(!exact(q).accepts(&rapport), "{q}");
+            assert!(close(q).accepts(&rapport), "{q}");
+            assert_eq!(close(q).match_level(&rapport), Some(MatchLevel::Close), "{q}");
+        }
+        // found as typed is still a full match; a short word is only found as typed
+        assert_eq!(close("rapport").match_level(&rapport), Some(MatchLevel::Full));
+        assert!(!close("zq").accepts(&rapport));
+        assert!(!close("xyz").accepts(&rapport));
+        // one word as typed and one roughly: a partial match
+        assert_eq!(close("final;rapprot").match_level(&rapport), Some(MatchLevel::Partial));
+        // the letters that find a word roughly are marked
+        let name = "Rapport final.pdf";
+        let shown = |q: &str| close(q).marks(name).into_iter().map(|r| &name[r]).collect::<Vec<_>>();
+        assert_eq!(shown("rapprot"), vec!["Rapport"]);
+        assert_eq!(shown("rpt"), vec!["R", "p", "t"]);
+        assert_eq!(shown("rapportage"), vec!["Rapport"]);
+        assert!(exact("rapprot").marks(name).is_empty(), "off: nothing found, nothing marked");
+    }
+
+    #[test]
     fn a_query_with_a_star_is_a_pattern() {
         let pdf = Entry::new("Rapor.PDF", EntryKind::File, 0, 0, 0, 0);
         let txt = Entry::new("pdf notes.txt", EntryKind::File, 0, 0, 0, 0);
@@ -625,12 +910,35 @@ mod regex_filter_tests {
         assert!(g.accepts(&file("a.pdf")) && !g.accepts(&file("a.txt")) && !g.accepts(&file("b.pdf")));
     }
 
+    /// What the expression finds in a name is marked, as the words of a plain filter are.
+    #[test]
+    fn what_a_regex_finds_is_marked() {
+        let marks = |q: &str, name: &str| Filter { query: q.into(), ..Default::default() }.marks(name);
+        assert_eq!(marks(r"re:\d+", "rapor-12 v3.pdf"), vec![6..8, 10..11]);
+        assert_eq!(marks("re:^RAP", "rapor.pdf"), vec![0..3], "without case, as it matches");
+        // a regex beside plain text (`;` sets them apart): both marked
+        assert_eq!(marks(r"re:\d+;pdf", "rapor-12.pdf"), vec![6..8, 9..12]);
+        assert!(marks("re:x*", "rapor.pdf").is_empty(), "an empty match marks nothing");
+    }
+
     #[test]
     fn a_regex_and_a_pattern_can_be_asked_for_together() {
         let f = Filter { query: r"re:^rapor-\d+\.pdf$;*.md".into(), ..Default::default() };
         assert!(f.accepts(&file("rapor-12.pdf")), "the regex condition");
         assert!(f.accepts(&file("notes.md")), "the pattern beside it");
         assert!(!f.accepts(&file("notes.txt")));
+    }
+
+    /// `\;` is a `;` of the name, not a separator: in a word, a pattern and a regex alike.
+    #[test]
+    fn an_escaped_semicolon_is_part_of_the_condition() {
+        let f = |q: &str| Filter { query: q.into(), ..Default::default() };
+        assert!(f(r"lib\;core").accepts(&file("lib;core.txt")));
+        assert!(!f(r"lib\;core").accepts(&file("librf_core.d")), "one word, not lib or core");
+        assert_eq!(f(r"lib\;core;zz").match_level(&file("lib;core.txt")), Some(MatchLevel::Partial), "the unescaped ; still separates");
+        assert!(f(r"a\;*.txt").accepts(&file("a;b.txt")) && !f(r"a\;*.txt").accepts(&file("a.txt")), "one pattern");
+        assert!(f(r"re:^a\;\d").accepts(&file("a;1.txt")) && !f(r"re:^a\;\d").accepts(&file("a1.txt")), "a regex keeps its own escapes");
+        assert_eq!(f(r"lib\;core").marks("lib;core.txt"), vec![0..8]);
     }
 
     #[test]
@@ -656,7 +964,9 @@ mod regex_filter_tests {
         assert_eq!(kept("r?por*"), [true, false, false, false]);
         assert_eq!(kept("İŞ*.TXT"), [false, false, true, false]);
         assert_eq!(kept("*.md;*.txt"), [false, true, true, true]);
-        assert_eq!(kept("a;b"), [false, false, false, true]);
+        // (`;` separates words too: "a" or "b", as it separates patterns; a `;` in a name is found with `re:\x3B`)
+        assert_eq!(kept("a;b"), [true, false, false, true]);
+        assert_eq!(kept(r"re:\x3B"), [false, false, false, true]);
         assert_eq!(kept("re:^n;*.pdf"), [true, true, false, false]);
         assert_eq!(kept("*.pdf"), [true, false, false, false]);
         assert_eq!(kept("ext:txt"), [false, false, true, true]);

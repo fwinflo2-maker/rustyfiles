@@ -68,7 +68,7 @@ const KEEP_PRIVATE: &[&str] = &[
 /// Newer fields whose page is not mapped above yet: until a page lists them, only the reset-all puts them back.
 const ONLY_RESET_ALL: &[&str] = &[
 
-    "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width", 
+    "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width", "filter_close_last", "filter_subfolders_last", 
     "hd_pinned_top", "own_thumbnails", "restore_session", "sidebar_bin_in_list", 
     "accent_active_tab", "accent_address_bar", "accent_commandbar", "archive_choices", "details_name_only", "dialog_placement", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "dock_hyperisland", "dock_hyperisland_lock_keys", "dock_icon_shadow", "dock_keep_thin_on_hover", "dock_middle_low", "dock_language_hint", "dock_left_centre", "dock_left_centre_space", "dock_reveal_delay", "dock_show_task_manager", "dock_start_app_overview", "dock_start_icon", "dock_tray_all_icons", "dock_volume_mixer", "dock_win_search", "dock_window_titles", "double_click_closes_tab", "folder_animations", "folder_size_on_hover", "heatmap_style", "hg_flat_maximized", "home_drives_list", "new_tabs_beside", "paste_image_format", "preview_autoplay_video", "preview_compare", "preview_narrow_mode", "quicklook_path", "shell_volume_keys", "sidebar_groups_on", "sidebar_recent", "snip_sound", "space_seer", "usb_stop_hotkey", "usb_stop_hotkey_keys", "vertical_tabs", "vertical_tabs_collapsed", "vertical_tabs_width",
 ];
@@ -209,7 +209,7 @@ const FIELD_NAMES: &[&str] = &[
     "rename_several_in_place", "rename_new_item", "select_on_hover", "tabs_fit_names", "list_columns_first", 
     "list_item_width", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "recent_arrivals", "tab_shows_path", 
     "catch_explorer_windows", "theme_folder", "tab_terminal_button", "type_to_filter", 
-    "filter_arrow_navigation", "type_to_search", "double_click_up", "ctrl_double_new_tab", "parent_row", "row_selection_box",
+    "filter_arrow_navigation", "filter_close_start", "filter_subfolders_start", "filter_close_last", "filter_subfolders_last", "filter_place", "type_to_search", "double_click_up", "ctrl_double_new_tab", "parent_row", "row_selection_box",
     "select_previous_on_up", "decimal_sizes", "binary_prefixes", "calculate_folder_sizes", 
     "preview_folder_size_on_request", "folder_sizes_on_network", "folder_sizes_everything", 
     "duplicates_min_mb", "folder_size_on_disk", "fast_file_ops", "copy_disk_kinds", "fast_recycle", 
@@ -270,7 +270,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::TwinPane, &["dual_pane_close", "dual_pane_new_tabs", "dual_pane_paths", "pane_nav_buttons", "dual_pane_split", "dual_pane_tab_card", "dual_pane_tab_titles", "dual_pane_vertical", "reveal_single_pane"]),
     (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "heatmap", "hide_shortcut_arrows", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "parent_row", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
     (Sub::FilesLayout, &["columns", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "default_grid_size", "default_group", "default_row_size", "default_sort", "default_sort_desc", "default_sort_then", "default_view", "files_first", "folders_first", "list_columns_first", "list_item_width", "sync_layout"]),
-    (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "ctrl_double_new_tab", "double_click_up", "filter_arrow_navigation", "item_hover_details", "open_folders_in_new_tab", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "tc_keys", "tc_confirm_ops", "tc_arrows_unmark", "this_pc_opens_home", "type_to_filter", "type_to_search"]),
+    (Sub::FilesBehaviour, &["address_commands", "address_real_names", "backspace_to_parent", "ctrl_double_new_tab", "double_click_up", "filter_arrow_navigation", "filter_close_start", "filter_place", "filter_subfolders_start", "item_hover_details", "open_folders_in_new_tab", "row_selection_box", "select_on_hover", "select_previous_on_up", "show_hidden", "single_click", "tc_keys", "tc_confirm_ops", "tc_arrows_unmark", "this_pc_opens_home", "type_to_filter", "type_to_search"]),
     (Sub::FilesDelete, &["confirm_delete", "delete_to_bin", "fast_recycle", "fix_name_characters", "rename_new_item", "rename_several_in_place", "warn_extension_change"]),
     (Sub::FilesCopy, &["copy_disk_kinds", "copy_queue_one", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
     (Sub::FilesArchives, &["archive_remember_passwords", "archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),

@@ -72,6 +72,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Adres çubuğuna git", "Ctrl+L", L::TextCursorInput, FocusAddress),
         cmd!("Ara", "Ctrl+F", L::Search, FocusSearch),
         cmd!("Bu klasörü filtrele", "Ctrl+Shift+F", L::ListFilter, ToggleFilter),
+        // (the strip's two buttons: they act while it is open)
+        cmd!("Filtre: yakın eşleşmeleri aç/kapat", "Alt+C", L::Sparkles, ToggleFilterClose),
+        cmd!("Filtre: alt klasörleri aç/kapat", "Alt+R", L::FolderTree, ToggleFilterDeep),
         cmd!("Gizli öğeleri göster/gizle", "Ctrl+H", L::Eye, ToggleHidden),
         cmd!("Detay görünümü", "Ctrl+Shift+1", L::List, ViewDetails),
         cmd!("Izgara görünümü", "Ctrl+Shift+2", L::LayoutGrid, ViewGrid),

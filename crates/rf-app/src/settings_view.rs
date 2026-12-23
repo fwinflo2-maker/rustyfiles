@@ -5207,6 +5207,46 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 .collect()
         }),
     ));
+    // where the filter strip stands: over the list, under it, or in the command bar beside the Filter button
+    {
+        use crate::settings::FilterPlace;
+        v.push(card(
+            p,
+            L::PanelTop,
+            t!("Filtrenin yeri"),
+            Some(t!("Komut çubuğunda: Filtrele düğmesi gösteriliyorsa alan ve iki düğmesi onun soluna yazısız gelir; gösterilmiyorsa filtre listenin üstündeki çubukta açılır.")),
+            dropdown(
+                "filter-place",
+                p,
+                s.filter_place,
+                vec![
+                    (FilterPlace::Top, t!("Ayrı çubuk, üstte").to_string()),
+                    (FilterPlace::Bottom, t!("Ayrı çubuk, altta").to_string()),
+                    (FilterPlace::Toolbar, t!("Komut çubuğunda").to_string()),
+                ],
+                |s, v| s.filter_place = v,
+            ),
+        ));
+    }
+    // how the filter strip's two buttons start at each opening of it: off, on, or as last left (a press counts until it closes)
+    let starts = || {
+        use crate::settings::FilterStart;
+        vec![(FilterStart::Off, t!("Kapalı").to_string()), (FilterStart::On, t!("Açık").to_string()), (FilterStart::Last, t!("Son durum").to_string())]
+    };
+    v.push(card(
+        p,
+        L::Sparkles,
+        t!("Filtre açılınca yakın eşleşme düğmesi"),
+        Some(t!("Filtre çubuğu açıldığında düğmenin durumu. Açıkken bir harfi yanlış ya da yer değiştirmiş, kelimenin bir parçasını ya da harflerini sırayla içeren adlar da ayrı bir grupta gösterilir.")),
+        dropdown("filter-close-start", p, s.filter_close_start, starts(), |s, v| s.filter_close_start = v),
+    ));
+    v.push(card(
+        p,
+        L::FolderTree,
+        t!("Filtre açılınca alt klasör düğmesi"),
+        Some(t!("Filtre çubuğu açıldığında düğmenin durumu. Açıkken klasörün altındaki her şey süzülür (en fazla arama sonucu sayısı kadar).")),
+        dropdown("filter-subfolders-start", p, s.filter_subfolders_start, starts(), |s, v| s.filter_subfolders_start = v),
+    ));
     v.push(card(
         p,
         L::Keyboard,

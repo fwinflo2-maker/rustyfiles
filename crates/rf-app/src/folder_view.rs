@@ -949,7 +949,8 @@ pub enum FolderEvent {
     /// Esc closes the DirectLook window even when Space belongs to QuickLook (issue 1929).
     CloseDirectLook,
     /// Escape with nothing of the list's own to undo (no rename, no DirectLook): an Open / Save dialog closes on it (issue 389).
-    Escape,
+    /// `had_selection`: this Escape cleared a selection, so it was used up and does not also close the filter strip.
+    Escape { had_selection: bool },
     /// Browsing into a protected archive: (archive, the given password was wrong).
     NeedPassword(PathBuf, bool),
     /// An SFTP server's listing waits for the user: its key to trust, or a password (issue 1379).
@@ -1264,20 +1265,21 @@ struct View {
 }
 
 fn compute_view(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra) -> View {
-    compute_view_ranked(entries, filter, sort, then, group, extra, None)
+    compute_view_ranked(entries, filter, sort, then, group, extra, None, None)
 }
 
 /// [`compute_view`] for the sort keys that sort by a rank made beforehand (tag, path: see
 /// `sort_ext`). Without the ranks the view is sorted by name and says so in its `spec` (it is
 /// then not taken for the view of the wanted sort).
-fn compute_view_ranked(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, ranks: Option<&[u32]>) -> View {
+#[allow(clippy::too_many_arguments)]
+fn compute_view_ranked(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, ranks: Option<&[u32]>, place_of: PlaceOf) -> View {
     let mut all: Vec<u32> = (0..entries.len() as u32).collect();
     let sort = if sort.key.needs_ranks() && ranks.is_none() { SortSpec { key: SortKey::Name, ..sort } } else { sort };
     match ranks {
         Some(r) => sort.sort_indices_ranked(entries, r, &mut all),
         None => sort.sort_indices_then(&then, entries, &mut all),
     }
-    view_from_sorted(entries, Arc::new(all), filter, sort, then, group, extra)
+    view_from_sorted_in(entries, Arc::new(all), filter, sort, then, group, extra, place_of)
 }
 
 /// A folder's entries after the watcher's changes (see `apply_patch`).
@@ -1377,16 +1379,40 @@ type Extra<'a> = Option<&'a dyn Fn(u32) -> (u32, String)>;
 /// [`compute_view`] from entries already in sort order: filtering only (typing in the filter
 /// box of a 100,000-file folder costs a pass over the names, not a sort per keystroke).
 fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra) -> View {
+    view_from_sorted_in(entries, sorted, filter, sort, then, group, extra, None)
+}
+
+/// The folder an entry is in as the list shows it (the filter's subfolders listing: below the filtered folder), for the filter's
+/// full and partial matches (`Filter::match_level_in`).
+type PlaceOf<'a> = Option<&'a dyn Fn(u32) -> String>;
+
+/// [`view_from_sorted`] with the place of each entry, whose words count for a full match of the filter.
+#[allow(clippy::too_many_arguments)]
+fn view_from_sorted_in(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, place_of: PlaceOf) -> View {
+    let level = |i: u32| filter.match_level_in(&entries[i as usize], place_of.map(|f| f(i)).as_deref());
     let mut v: Vec<u32> = sorted.iter().copied().filter(|&i| filter.accepts(&entries[i as usize])).collect();
     let mut rows = Vec::new();
     let mut row_of_vi = Vec::new();
-    if group != GroupBy::None {
+    // A filter of several words, or of words found roughly too: the names with every word, then those with only some, then those
+    // that have them only roughly, in groups while the filter is on (the folder's own grouping is back when it ends). A group
+    // nothing falls in is never made, so it shows no header.
+    let by_words = v.first().is_some_and(|&i| level(i).is_some());
+    if group != GroupBy::None || by_words {
         let ctx = DayCtx::new(chrono::Local::now());
         let mut table = GroupTable { groups: Vec::new(), by_rank: Default::default() };
         // the group of every visible entry, in `v`'s order
         let ids: Vec<u32> = v
             .iter()
             .map(|&i| match extra {
+                _ if by_words => {
+                    use rf_core::entry::MatchLevel;
+                    let (rank, label) = match level(i) {
+                        Some(MatchLevel::Full) | None => (0, "Tam eşleşme"),
+                        Some(MatchLevel::Partial) => (1, "Kısmi eşleşme"),
+                        Some(MatchLevel::Close) => (2, "Yakın eşleşme"),
+                    };
+                    table.id(rank, true, || std::borrow::Cow::Borrowed(label))
+                }
                 Some(f) if group.needs_extra() => {
                     let (rank, label) = f(i);
                     table.id(rank, false, || label.into())
@@ -1397,7 +1423,7 @@ fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, s
         // The groups in their order (sorting the few groups, not the entries); groups that compare equal take the same place.
         let mut order: Vec<u32> = (0..table.groups.len() as u32).collect();
         let cmp = |a: &(u32, std::borrow::Cow<'static, str>), b: &(u32, std::borrow::Cow<'static, str>)| {
-            if group == GroupBy::Name {
+            if group == GroupBy::Name && !by_words {
                 // The headers follow the language's order (issue 1372): "É" sits by "E" and "Ñ" after
                 // "N", where the key's String would put every accented initial after "Z".
                 a.0.cmp(&b.0).then_with(|| rf_win::collate::compare_strs(&a.1, &b.1))
@@ -1765,6 +1791,9 @@ pub struct FolderView {
     pub(crate) entries: Vec<Entry>,
     /// Search mode only: parent folder of each entry (aligned with `entries`).
     parents: Vec<Arc<std::path::Path>>,
+    /// The filter strip's Subfolders button is on and the filter has text: everything under this folder is listed, as a search's
+    /// hits are (each with its own folder), and the filter applies to it. The folder it was asked for: another one listed ends it.
+    deep: Option<PathBuf>,
     /// Tag view only: the paths the open tag listing was made from, so a tag change elsewhere reloads it (tail of PR #470).
     tag_paths: Vec<PathBuf>,
     /// Shell folders only: what the shell knows about each entry (aligned with `entries`).
@@ -1884,6 +1913,9 @@ pub struct FolderView {
     pending_rename: bool,
     /// Shown by the Open/Save dialog: opening a file picks it instead.
     picking: bool,
+    /// `filter.query` was typed into the filter strip, not the search box: the two share it, and a tab brought back to the front
+    /// gives it back to the one that wrote it (it went to the search box, whose closing then emptied the filter).
+    pub(crate) query_by_filter: bool,
     /// A recent item of the Home page pressed with the left button, and where: moved far enough, it is dragged out (`drag_paths_out`).
     home_press: Option<(PathBuf, Point<Pixels>)>,
     /// Where the right button went down on an item of the details or grid list: a move from there starts a drag with the right button
@@ -2053,6 +2085,8 @@ pub struct FolderView {
     git_soon: Option<Task<()>>,
     /// Re-renders once a load has been running for a while (shows the "loading" placeholder).
     _slow_task: Option<Task<()>>,
+    /// The subfolders walked again for a new filter text, once the typing pauses (`rewalk_deep_soon`).
+    _deep_task: Option<Task<()>>,
     /// Where a left-button press started on a row (for drag-out detection).
     drag_origin: Option<RowPress>,
     /// Windows' own menu (Shift and a right click) is open over this list: the items' details cards are held back, as they are
@@ -2318,6 +2352,7 @@ impl FolderView {
             grouped_at: 0,
             cloud_cache: Default::default(),
             parents: Vec::new(),
+            deep: None,
             tag_paths: Vec::new(),
             shell_items: Vec::new(),
             shell_kept: std::collections::HashSet::new(),
@@ -2381,6 +2416,7 @@ impl FolderView {
             reselect_many: None,
             pending_rename: false,
             picking: false,
+            query_by_filter: false,
             home_press: None,
             right_press: None,
             home_selected: None,
@@ -2477,6 +2513,7 @@ impl FolderView {
             git_path: prefs.git_path.clone(),
             git_soon: None,
             _slow_task: None,
+            _deep_task: None,
             pending_nav_anim: Some(crate::nav_anim::NavTransition::BottomToTop),
             nav_anim: None,
             nav_anim_serial: 0,
@@ -2974,7 +3011,7 @@ impl FolderView {
                     .whitespace_nowrap()
                     .when(dim, |d| d.opacity(0.6))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                    .child(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())))
+                    .child(marked_name(crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())).into(), &self.filter, p.accent))
                     .into_any_element(),
             };
             out.push(
@@ -3491,6 +3528,10 @@ impl FolderView {
         }
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
+        // the subfolders' listing belongs to the folder it was asked for (F5 there lists them again)
+        if self.deep.as_deref() != self.location().path() {
+            self.deep = None;
+        }
         // (the ".." row of the folder that goes does not keep the keyboard in the next one)
         self.parent_focus = false;
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
@@ -4093,6 +4134,29 @@ impl FolderView {
                         n
                     });
                     let _ = tx.unbounded_send(Msg::Done(r.map_err(|e| e.to_string())));
+                })
+                .ok();
+        } else if self.deep.is_some() {
+            // the filter strip's Subfolders button: the items under the folder the filter keeps, walked as a search walks the disk, up
+            // to Settings › the most search results (counted among those kept: listing everything first stopped at that many
+            // entries, before most of a big tree was read, and found almost nothing). A new text walks again (`rewalk_deep_soon`).
+            let filter = self.filter.clone();
+            let q = rf_win::search::SearchQuery {
+                root: path,
+                pattern: "*".into(),
+                include_hidden: self.filter.show_hidden,
+                max_results: cx.global::<crate::settings::Settings>().search_max_results.max(1),
+            };
+            std::thread::Builder::new()
+                .name("rf-deep".into())
+                .spawn(move || {
+                    let tx2 = tx.clone();
+                    let r = rf_win::search::search_kept(&q, &|e| filter.accepts(e), &|| cancel.load(Ordering::Relaxed), &mut |hits| {
+                        let (es, ps): (Vec<Entry>, Vec<Arc<std::path::Path>>) =
+                            hits.into_iter().map(|h| { let parent: Arc<std::path::Path> = h.path.parent().unwrap_or(&h.path).into(); (h.entry, parent) }).unzip();
+                        let _ = tx2.unbounded_send(Msg::Hits(es, ps));
+                    });
+                    let _ = tx.unbounded_send(Msg::Done(r.map(|s| s.hits as usize).map_err(|e| e.to_string())));
                 })
                 .ok();
         } else if let Location::Search { root, query } = self.location().clone() {
@@ -4842,15 +4906,18 @@ impl FolderView {
                 }
             };
             let extra: Extra = if group.needs_extra() { Some(&key) } else { None };
+            // (the filter's subfolders listing: a word in the folder below the filtered one counts for a full match)
+            let place = |i: u32| self.location_of(i);
+            let place_of: PlaceOf = if self.deep.is_some() { Some(&place) } else { None };
             match &self.sorted_cache {
                 // the same entries in the same order: only the filter or grouping changed
                 Some((sort, generation, sorted)) if *sort == self.sort && *generation == self.entries_gen && sorted.len() == self.entries.len() => {
-                    view_from_sorted(&self.entries, sorted.clone(), &self.filter, self.sort, self.sort_then, self.group, extra)
+                    view_from_sorted_in(&self.entries, sorted.clone(), &self.filter, self.sort, self.sort_then, self.group, extra, place_of)
                 }
                 _ => {
                     // (ranks for a sort by tag or path; None for every other key)
                     let ranks = self.sortx_ranks();
-                    compute_view_ranked(&self.entries, &self.filter, self.sort, self.sort_then, self.group, extra, ranks.as_deref().map(|r| r.as_slice()))
+                    compute_view_ranked(&self.entries, &self.filter, self.sort, self.sort_then, self.group, extra, ranks.as_deref().map(|r| r.as_slice()), place_of)
                 }
             }
         };
@@ -5555,14 +5622,40 @@ impl FolderView {
         if self.grouped() { self.row_of_vi.get(vi).copied().unwrap_or(vi) } else { vi }
     }
 
+    /// [`set_query`](Self::set_query) from the filter strip.
+    pub(crate) fn set_filter_query(&mut self, q: String, cx: &mut Context<Self>) {
+        self.set_query(q, cx);
+        self.query_by_filter = true;
+    }
+
     pub fn set_query(&mut self, q: String, cx: &mut Context<Self>) {
+        self.query_by_filter = false;
         // ("kind:video" is the list of that kind's extensions, here as in the search of the subfolders)
         let q = crate::search_kinds::expand(&q);
         if self.filter.query != q {
             self.filter.query = q;
             self.rebuild_visible();
+            self.rewalk_deep_soon(cx);
             cx.notify();
         }
+    }
+
+    /// The subfolders are walked with the filter (see `set_deep`): another text, or close matches turned over, walks them again once
+    /// the typing pauses. Meanwhile the items already found are filtered with the new text.
+    fn rewalk_deep_soon(&mut self, cx: &mut Context<Self>) {
+        if self.deep.is_none() {
+            return;
+        }
+        let asked = (self.filter.query.clone(), self.filter.close);
+        self._deep_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.deep.is_some() && (v.filter.query.clone(), v.filter.close) == asked {
+                    v.load_inner(false, cx);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
@@ -5724,15 +5817,14 @@ impl FolderView {
     }
 
     /// Enter after arrow navigation opens the chosen result; otherwise act like a single click on the first result.
-    /// Returns true only when an open was requested, so the workspace can end the filter session.
+    /// Returns None when Enter did nothing, Some(true) when an open was requested (the workspace ends the filter session),
+    /// Some(false) when it only selected the first result (the next Enter opens it).
     /// Never use a selection left over from before filtering.
-    pub(crate) fn accept_filter_result(&mut self, arrow_used: bool, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn accept_filter_result(&mut self, arrow_used: bool, cx: &mut Context<Self>) -> Option<bool> {
         if self.renaming.is_some() {
-            return false;
+            return None;
         }
-        let Some(action) = filter_enter_target(&self.visible, &self.selected, arrow_used, |ei| self.opens_on_single_click(ei, cx)) else {
-            return false;
-        };
+        let action = filter_enter_target(&self.visible, &self.selected, arrow_used, |ei| self.opens_on_single_click(ei, cx))?;
         let opens = action.opens();
         match action {
             FilterEnter::OpenSelected(ei) => self.open_entry(ei, cx),
@@ -5748,7 +5840,7 @@ impl FolderView {
                 cx.notify();
             }
         }
-        opens
+        Some(opens)
     }
 
     /// Where an extending move starts from (`Home`, `End`, or a Shift step): the item the keyboard is on, else the last one the
@@ -6544,6 +6636,8 @@ impl FolderView {
         let list_text = crate::settings::list_text_px(window);
         let renamed = &g.renamed;
         let &ei = self.visible.get(vi)?;
+        // (the filter's words, marked in the name)
+        let marks_of = self.filter.clone();
         // a folder's size on its card, as the Size column has it (issue 568): measured with Settings › "Calculate folder sizes",
         // otherwise only one measured already
         // (a folder's size for a card, and for a tile with the size line on)
@@ -6811,7 +6905,7 @@ impl FolderView {
                 .text_ellipsis()
                 .when(dim, |d| d.opacity(0.6))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                .child(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())))
+                .child(marked_name(crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref())).into(), &marks_of, p.accent))
                 .into_any_element(),
         };
         let facts = (style == GridStyle::Cards).then(|| {
@@ -6915,7 +7009,7 @@ impl FolderView {
                         .min_w_0()
                         .gap(px(CARD_LINE_GAP))
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
-                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
+                        .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(marked_name(name_text.clone().into(), &marks_of, p.accent)))
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
                 )
                 .children(mark),
@@ -6937,8 +7031,8 @@ impl FolderView {
                         .whitespace_nowrap()
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(stem)))
-                        .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
+                        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(marked_name(crate::rtl::display_text(stem).into(), &marks_of, p.accent)))
+                        .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(marked_name(ext.to_string().into(), &marks_of, p.accent))))
                 })
                 .children(mark),
         }
@@ -7651,6 +7745,11 @@ impl FolderView {
     /// takes hold of the item, as a press on its name does, and a press on the empty rest of the cell starts a selection box (see
     /// `row_press_band`). An empty text takes no room, so it holds nothing.
     pub(crate) fn held_text(text: impl Into<SharedString>, cx: &Context<Self>) -> Div {
+        Self::held(text.into(), cx)
+    }
+
+    /// [`held_text`](Self::held_text) for any text element (a name with its marked parts).
+    pub(crate) fn held(text: impl IntoElement, cx: &Context<Self>) -> Div {
         div()
             .min_w_0()
             .flex_shrink(1.)
@@ -7658,7 +7757,7 @@ impl FolderView {
             .whitespace_nowrap()
             .text_ellipsis()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.text_hit = true))
-            .child(text.into())
+            .child(text)
     }
 
     fn on_drag_motion(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -8065,7 +8164,7 @@ impl FolderView {
         };
         let in_shell = matches!(self.location(), Location::Shell { .. });
         if !ch.is_empty()
-            && let Some(search) = typing_starts_search(to_search, to_filter, self.location().path().is_some(), in_shell, self.picking)
+            && let Some(search) = typing_starts_search(to_search, to_filter, self.location().path().is_some(), in_shell)
         {
             cx.emit(if search { FolderEvent::StartSearch(ch.clone()) } else { FolderEvent::StartFilter(ch.clone()) });
             cx.stop_propagation();
@@ -8500,7 +8599,34 @@ impl FolderView {
 
     /// Results from many folders (search, tag): entries carry their own parent folder.
     pub fn is_search(&self) -> bool {
-        matches!(self.location(), Location::Search { .. } | Location::Tag(_) | Location::Library { .. })
+        self.deep.is_some() || matches!(self.location(), Location::Search { .. } | Location::Tag(_) | Location::Library { .. })
+    }
+
+    /// The filter strip's button for words found roughly too (see `Filter::close`).
+    pub fn set_close_matches(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.filter.close != on {
+            self.filter.close = on;
+            self.rebuild_visible();
+            self.rewalk_deep_soon(cx);
+            cx.notify();
+        }
+    }
+
+    /// The filter strip's Subfolders button (with text in the filter): everything under this folder is listed and filtered, or the
+    /// folder alone again. Only a folder on a disk or a share: not inside an archive, on FTP / SFTP, or a server's list of shares.
+    pub fn set_deep(&mut self, on: bool, cx: &mut Context<Self>) {
+        let dir = match self.location() {
+            Location::Path(p) if on && !rf_win::ftp::is_ftp(p) && !rf_win::sftp::is_sftp(p) && crate::archive_view::split(p).is_none() && rf_win::network::server_root(p).is_none() => Some(p.clone()),
+            _ => None,
+        };
+        if self.deep == dir {
+            return;
+        }
+        self.deep = dir;
+        self.load_inner(false, cx);
+        // (no watcher over the whole tree, as for a search's hits; the folder's own again when it ends)
+        self.start_watch(cx);
+        cx.notify();
     }
 
     /// Whether the listed items carry file-system paths (a folder, search hits, a tag's or library's page, or a shell namespace whose
@@ -9432,7 +9558,7 @@ impl FolderView {
         }
         let vis = self.visible_cols(cx);
         // the columns as they stand from the left, by their place in `cols` (the Type column's width is `kind`), then the property ones
-        let order: Vec<usize> = col_order(&self.col_prefs(cx).order)
+        let order: Vec<usize> = self.shown_col_order(cx)
             .into_iter()
             .filter_map(|k| {
                 let (on, i) = match k {
@@ -9787,7 +9913,7 @@ impl FolderView {
                         (key, cell.into_any_element())
                     })
                     .collect();
-                in_col_order(&col_order(&self.col_prefs(cx).order), cells)
+                in_col_order(&self.shown_col_order(cx), cells)
             })
             .children(self.props_header_cells(p, cx))))
             // (the room left over, once the Name column has a width of its own)
@@ -9832,6 +9958,30 @@ impl FolderView {
             None => crate::settings::update(cx, |s| f(&mut s.columns)),
         }
         cx.notify();
+    }
+
+    /// The Details columns from the left as they are drawn: the order the user gave them, except that the filter's subfolders
+    /// listing (`deep`) puts the Location column right after the name, the first thing to read there.
+    fn shown_col_order(&self, cx: &App) -> Vec<ColKey> {
+        let mut order = col_order(&self.col_prefs(cx).order);
+        if self.deep.is_some()
+            && let Some(i) = order.iter().position(|k| *k == ColKey::Kind)
+        {
+            let k = order.remove(i);
+            order.insert(0, k);
+        }
+        order
+    }
+
+    /// What the Location column says of item `ei`: the folder it is in, below the filtered folder in the filter's subfolders
+    /// listing ("target\debug", "." for the folder itself: the whole path repeated the same start on every row).
+    fn location_of(&self, ei: u32) -> String {
+        let Some(dir) = self.parent_of(ei) else { return String::new() };
+        match self.deep.as_deref().and_then(|root| dir.strip_prefix(root).ok()) {
+            Some(rel) if rel.as_os_str().is_empty() => ".".to_string(),
+            Some(rel) => rel.to_string_lossy().into_owned(),
+            None => dir.to_string_lossy().into_owned(),
+        }
     }
 
     fn move_column(&mut self, from: ColKey, to: ColKey, cx: &mut Context<Self>) {
@@ -9885,7 +10035,7 @@ impl FolderView {
         let style = window.text_style();
         let size = style.font_size.to_pixels(window.rem_size());
         // (the longest paths by their letters: measuring every one of 100 000 would hold the frame, as in `fit_name_col`)
-        let mut paths: Vec<String> = self.visible.iter().filter_map(|&i| self.parent_of(i)).map(|d| d.to_string_lossy().into_owned()).collect();
+        let mut paths: Vec<String> = self.visible.iter().map(|&i| self.location_of(i)).collect();
         // the header word itself must stay whole when every path shown is short
         paths.push(t!("Konum").to_string());
         paths.sort();
@@ -10026,6 +10176,8 @@ impl FolderView {
         let p = Palette::for_window(window);
         // the items a copy or a move is still writing here (a folder copied in shows up before its files are all in)
         let arriving = self.location().path().map(crate::status_center::arriving_names_in).unwrap_or_default();
+        // (the filter's words, marked in the names)
+        let marks_of = self.filter.clone();
         let list_text = crate::settings::list_text_px(window);
         let search_mode = self.is_search();
         let prefs = cx.global::<crate::settings::Settings>();
@@ -10316,7 +10468,7 @@ impl FolderView {
                         .text_ellipsis()
                         .when(dim, |d| d.opacity(0.6))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
-                        .child(name.clone());
+                        .child(marked_name(name.clone(), &marks_of, p.accent));
                     let plain = if names_only {
                         Self::name_target(plain, vi, ei, false, hover_select, hand, cx)
                     } else { plain.into_any_element() };
@@ -10532,10 +10684,13 @@ impl FolderView {
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .child(Self::held_text(
-                            if search_mode { self.parent_of(ei).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default() } else { icons::type_label(e) },
-                            cx,
-                        ))
+                        .child(if self.deep.is_some() {
+                            // (the words that make a full match there are marked as in the name; as typed only, a path found roughly
+                            // would light up letters everywhere)
+                            Self::held(marked_name(self.location_of(ei).into(), &Filter { close: false, ..self.filter.clone() }, p.accent), cx)
+                        } else {
+                            Self::held_text(if search_mode { self.location_of(ei) } else { icons::type_label(e) }, cx)
+                        })
                         .into_any_element(),
                     )));
                     if show_size {
@@ -10567,7 +10722,7 @@ impl FolderView {
                     };
                     cells.push((ColKey::Size, cell.into_any_element()));
                     }
-                    in_col_order(&col_order(&self.col_prefs(cx).order), cells)
+                    in_col_order(&self.shown_col_order(cx), cells)
                 })
                 .children(prop_cells)))
                 .on_hover(cx.listener(move |this, on: &bool, window, cx| {
@@ -12847,13 +13002,12 @@ mod tile_tests {
         assert_eq!(up_reselect_name(&storage, &Location::Home, Some("Internal shared storage")), None);
 
         // Both typing modes ("search box" and "filter bar") open the filter strip in shell folders
-        assert_eq!(typing_starts_search(true, false, true, false, false), Some(true));
-        assert_eq!(typing_starts_search(false, true, true, false, false), Some(false));
-        assert_eq!(typing_starts_search(true, false, false, true, false), Some(false));
-        assert_eq!(typing_starts_search(false, true, false, true, false), Some(false));
-        assert_eq!(typing_starts_search(false, false, false, true, false), None);
-        assert_eq!(typing_starts_search(true, true, false, true, true), None);
-        assert_eq!(typing_starts_search(true, true, false, false, false), None);
+        assert_eq!(typing_starts_search(true, false, true, false), Some(true));
+        assert_eq!(typing_starts_search(false, true, true, false), Some(false));
+        assert_eq!(typing_starts_search(true, false, false, true), Some(false));
+        assert_eq!(typing_starts_search(false, true, false, true), Some(false));
+        assert_eq!(typing_starts_search(false, false, false, true), None);
+        assert_eq!(typing_starts_search(true, true, false, false), None);
 
         let mtp_item = ShellChild { name: "IMG_1.jpg".into(), parsing: "::{x}\\1".into(), is_folder: false, fs_path: None, size: Some(1), modified_ms: Some(1), created_ms: None };
         assert!(!shell_items_have_paths(&[]));
@@ -12905,9 +13059,10 @@ fn up_reselect_name(cur: &Location, parent: &Location, shell_title: Option<&str>
 
 /// Where typing in the file list sends its first character (`Some(true)` = search box, `Some(false)` = filter strip, `None` =
 /// typeahead selection). A shell folder such as a connected phone has no recursive path search, so both typing modes open the
-/// filter strip there instead of falling back to typeahead (issue 1084).
-fn typing_starts_search(to_search: bool, to_filter: bool, has_path: bool, in_shell: bool, picking: bool) -> Option<bool> {
-    if picking || (!to_search && !to_filter) || (!has_path && !in_shell) {
+/// filter strip there instead of falling back to typeahead (issue 1084). An Open/Save dialog follows the setting as a window does
+/// (it selected the first match whatever the setting said).
+fn typing_starts_search(to_search: bool, to_filter: bool, has_path: bool, in_shell: bool) -> Option<bool> {
+    if (!to_search && !to_filter) || (!has_path && !in_shell) {
         return None;
     }
     Some(to_search && !in_shell)
@@ -13007,6 +13162,12 @@ fn git_style(s: rf_win::git::FileState) -> (&'static str, Hsla) {
         Ignored => ("I", c(0x636366)),
         Conflicted => ("!", c(0xFF453A)),
     }
+}
+
+/// A shown name with the parts the filter's words find in the accent colour (see `Filter::marks`); without words, the name as it is.
+fn marked_name(name: SharedString, filter: &Filter, accent: Hsla) -> StyledText {
+    let marks: Vec<_> = filter.marks(&name).into_iter().map(|r| (r, HighlightStyle { color: Some(accent), ..Default::default() })).collect();
+    StyledText::new(name).with_highlights(marks)
 }
 
 /// File name as displayed (extension hidden when the setting says so).
@@ -13832,9 +13993,10 @@ impl Render for FolderView {
                     cx.notify();
                     return;
                 }
+                let had_selection = !this.selected.is_empty();
                 this.selected.clear();
                 this.focus_walk = false;
-                cx.emit(FolderEvent::Escape);
+                cx.emit(FolderEvent::Escape { had_selection });
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
@@ -14447,6 +14609,14 @@ mod filter_enter_tests {
         // The predicate is the existing single-click policy for this entry.
         assert_eq!(filter_enter_target(&visible, &selected, false, |ei| ei == 12), Some(FilterEnter::OpenFirst(12)));
         assert_eq!(filter_enter_target(&visible, &selected, false, |ei| ei == 4), Some(FilterEnter::SelectFirst));
+    }
+
+    #[test]
+    fn second_enter_opens_the_first_result_the_first_enter_selected() {
+        let visible = [12, 4, 9];
+        assert_eq!(filter_enter_target(&visible, &HashSet::new(), false, |_| false), Some(FilterEnter::SelectFirst));
+        // the workspace then treats the first result as chosen, as after the arrows
+        assert_eq!(filter_enter_target(&visible, &HashSet::from([12]), true, |_| false), Some(FilterEnter::OpenSelected(12)));
     }
 
     #[test]
@@ -15999,6 +16169,36 @@ mod view_cost_tests {
     /// The headers of a grouped view, in order, with how many items each holds.
     fn headers(v: &super::View) -> Vec<(String, usize)> {
         v.rows.iter().filter_map(|r| if let super::Row::Header(l, n) = r { Some((l.to_string(), *n)) } else { None }).collect()
+    }
+
+    /// A filter of several words shows the names with every word, then those with some, in place of the folder's own groups; a
+    /// group with nothing in it has no header.
+    #[test]
+    fn a_filter_of_several_words_groups_full_matches_before_partial_ones() {
+        let es = vec![
+            Entry::new("b rapport.pdf", EntryKind::File, 0, 1, 0, 0),
+            Entry::new("a rapport 2024.pdf", EntryKind::File, 0, 1, 0, 0),
+            Entry::new("2024.xlsx", EntryKind::File, 0, 1, 0, 0),
+            Entry::new("notes.txt", EntryKind::File, 0, 1, 0, 0),
+        ];
+        let names = |v: &super::View| v.visible.iter().map(|&i| es[i as usize].name.to_string()).collect::<Vec<_>>();
+        let f = Filter { query: "rapport;2024".into(), ..Filter::default() };
+        let v = compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::Size, None);
+        assert_eq!(headers(&v), [("Tam eşleşme".into(), 1), ("Kısmi eşleşme".into(), 2)]);
+        assert_eq!(names(&v), ["a rapport 2024.pdf", "2024.xlsx", "b rapport.pdf"], "the sort is kept inside each group");
+        let f = Filter { query: "pdf;rapport".into(), ..Filter::default() };
+        let v = compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::None, None);
+        assert_eq!(headers(&v), [("Tam eşleşme".into(), 2)]);
+        // one word: the folder's own grouping (none here)
+        let f = Filter { query: "rapport".into(), ..Filter::default() };
+        assert!(headers(&compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::None, None)).is_empty());
+        // words found roughly too: a third group after the others, also for one word
+        let f = Filter { query: "rapprot;2024".into(), close: true, ..Filter::default() };
+        let v = compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::None, None);
+        assert_eq!(headers(&v), [("Kısmi eşleşme".into(), 2), ("Yakın eşleşme".into(), 1)]);
+        assert_eq!(names(&v), ["2024.xlsx", "a rapport 2024.pdf", "b rapport.pdf"]);
+        let f = Filter { query: "rapprot".into(), close: true, ..Filter::default() };
+        assert_eq!(headers(&compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::None, None)), [("Yakın eşleşme".into(), 2)]);
     }
 
     #[test]
