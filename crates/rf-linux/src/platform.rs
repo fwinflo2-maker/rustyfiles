@@ -4695,6 +4695,25 @@ pub mod recycle {
         empty_in(trash().as_ref())
     }
 
+    /// Empties `trash` and counts its items before and after, as `rf_win::recycle::empty_verified` does (issue 5160): an item that
+    /// could not be deleted is reported instead of the page saying nothing.
+    fn empty_verified_in(trash: Option<&Trash>) -> rf_core::recycle_bin::EmptyReport {
+        struct TrashEmpty<'a>(Option<&'a Trash>);
+        impl rf_core::recycle_bin::EmptyBackend for TrashEmpty<'_> {
+            fn count(&self) -> anyhow::Result<u64> {
+                info_in(self.0).map(|(n, _)| n)
+            }
+            fn empty(&self) -> anyhow::Result<()> {
+                empty_in(self.0)
+            }
+        }
+        rf_core::recycle_bin::empty_through(&TrashEmpty(trash))
+    }
+
+    pub fn empty_verified(_confirm: bool) -> rf_core::recycle_bin::EmptyReport {
+        empty_verified_in(trash().as_ref())
+    }
+
     fn info_in(trash: Option<&Trash>) -> anyhow::Result<(u64, u64)> {
         let items = list_in(trash)?;
         Ok((items.len() as u64, items.iter().map(|i| i.size).sum()))
@@ -4806,6 +4825,26 @@ pub mod recycle {
             empty_in(Some(&trash)).unwrap();
             assert!(list_in(Some(&trash)).unwrap().is_empty());
             assert!(!bd.exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+
+        /// The page empties the bin through `empty_verified`, which was only there on Windows: rf-app did not compile on Linux.
+        #[test]
+        fn emptying_the_bin_says_how_many_items_went() {
+            let d = scratch("bin-empty-verified");
+            let trash = Trash::new(d.join("Trash"));
+            for name in ["a.txt", "b.txt"] {
+                let f = d.join(name);
+                std::fs::write(&f, b"x").unwrap();
+                trash.trash(std::slice::from_ref(&f)).pop().unwrap().1.unwrap();
+            }
+            let r = empty_verified_in(Some(&trash));
+            assert_eq!((r.before, r.deleted, r.left), (2, 2, 0));
+            assert!(r.all_done());
+            assert!(list_in(Some(&trash)).unwrap().is_empty());
+            // an empty bin, and no trash folder at all, are nothing to report
+            assert!(empty_verified_in(Some(&trash)).all_done());
+            assert!(empty_verified_in(None).all_done());
             let _ = std::fs::remove_dir_all(&d);
         }
 
