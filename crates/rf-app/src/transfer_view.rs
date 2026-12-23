@@ -69,6 +69,11 @@ pub(crate) fn surface(mode: TransferProgress, status_bar_on: bool, picker: bool)
 /// choose button there. Work started on the desktop has no strip or card to ask on. The
 /// same holds for the Status Center setting and for work with no asking window at all.
 pub(crate) fn question_in_dialog(mode: TransferProgress, asking_window: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    if mode == TransferProgress::StatusBar {
+        // Linux's status-bar strip does not reliably surface this question, leaving the transfer waiting (issue #5325).
+        return true;
+    }
     mode == TransferProgress::StatusCenter || !asking_window
 }
 
@@ -733,6 +738,9 @@ mod tests {
     fn a_question_opens_its_dialog_at_once_only_where_nothing_else_can_ask_it() {
         use TransferProgress::{FloatingCard, StatusBar, StatusCenter};
         assert!(question_in_dialog(StatusCenter, true));
+        #[cfg(target_os = "linux")]
+        assert!(question_in_dialog(StatusBar, true), "Linux falls back to the dialog for issue #5325");
+        #[cfg(not(target_os = "linux"))]
         assert!(!question_in_dialog(StatusBar, true), "the strip asks in its own window");
         assert!(!question_in_dialog(FloatingCard, true));
         // no asking window: the dialog asks where the work started
