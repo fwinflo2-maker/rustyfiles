@@ -52,6 +52,7 @@
 //! | `grow` | an island that grows into its panel: the glass's rectangle from the island's to the panel's with one corner fixed, the radius, the fades, the search field's path, the 220 / 160 ms clock that can turn at any moment | all of it |
 //! | `grow_panels` | which panel a press on a button of the right island's row leads to (close, hand over, wait), the grown rectangle of a panel or why it must open the ordinary way, where the panel's content stands in the glass | all of it |
 //! | `thin` | the thin dock: while a maximised window is on the dock's monitor the middle island has the side islands' height, grows back near the pointer; thin or full from (setting, window, pointer, something open), the band's thickness and when it may change, "near", which windows count, the numbers between thin and full | all of it |
+//! | `windowsnap` | a window dropped a few pixels from an edge of its work area or of a window beside it moves onto that edge (only while its setting is on; issue 5202) | `snap_offset` |
 //! | `zoomwatch` | the placement events that say a window was maximised or restored (only while the thin dock's setting is on) and the walk over the windows that answers "is one maximised on this monitor" | the rules are in `thin` |
 //! | `startapps` | start an app of "All apps", as administrator (the user's click), find its program (shell thread) | - |
 //!
@@ -138,6 +139,7 @@ pub mod tray_order;
 pub mod tray_strip;
 pub mod tray_tip;
 pub mod triggers;
+pub mod windowsnap;
 pub mod winmove;
 pub mod winops;
 pub mod zoomwatch;

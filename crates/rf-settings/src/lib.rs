@@ -2238,6 +2238,9 @@ pub struct Settings {
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
     /// as the wheel over the volume symbol does (off; issue 3604).
     pub dock_scroll_volume_overall: bool,
+    /// A window dropped a few pixels from the edge of its work area, or from the facing edge of another window beside it, moves onto
+    /// that edge while the dock runs (off; issue 5202). The rule and the watch are `rf_win::dock::windowsnap`.
+    pub dock_window_snap: bool,
     /// How much the dock's icons grow under the pointer (off / subtle / full).
     pub dock_magnify: DockMagnify,
     /// Resting the pointer on a running app's icon in the dock shows a preview of its windows (on; the dock itself is opt-in). Off: nothing.
@@ -2856,6 +2859,7 @@ impl Default for Settings {
             dock_tray_all_icons: false,
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
+            dock_window_snap: false,
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
             dock_hyperisland: false,

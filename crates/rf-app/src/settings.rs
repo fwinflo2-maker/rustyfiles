@@ -1498,6 +1498,10 @@ dock_own_notifications = 3
         assert!(!Settings::default().dock_scroll_volume_overall);
         assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_scroll_volume_overall);
         assert!(Settings::parse_lenient("dock_scroll_volume_overall = true\n").unwrap().dock_scroll_volume_overall);
+        // dropped windows meet a near edge: off for a new install and for a file from before, and on when written (issue 5202)
+        assert!(!Settings::default().dock_window_snap);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_window_snap);
+        assert!(Settings::parse_lenient("dock_window_snap = true\n").unwrap().dock_window_snap);
         assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_magnify, DockMagnify::Full, "a file from before has none: the default");
         // "highlight": the icons keep their size (no magnification) and the one under the pointer gets a plate, as on Windows' taskbar
         for (m, s, name) in [(DockMagnify::Off, Strength::Off, "off"), (DockMagnify::Highlight, Strength::Off, "highlight"), (DockMagnify::Subtle, Strength::Subtle, "subtle"), (DockMagnify::Full, Strength::Full, "full")] {
