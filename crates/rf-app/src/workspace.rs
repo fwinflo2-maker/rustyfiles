@@ -720,8 +720,8 @@ struct ToolbarChrome {
     omnibar_min_w_px: f32,
 }
 
-fn toolbar_chrome(available_width: f32, explorer_look: bool, has_settings_button: bool) -> ToolbarChrome {
-    let nav_count = 4. + if has_settings_button { 1. } else { 0. };
+fn toolbar_chrome(available_width: f32, explorer_look: bool, has_settings_button: bool, has_provider_button: bool) -> ToolbarChrome {
+    let nav_count = 4. + if has_settings_button { 1. } else { 0. } + if has_provider_button { 1. } else { 0. };
     let gap_count = nav_count + 1.;
     let full_gap_px = if explorer_look { 16. } else { 4. };
     let full_required_w = 16. + nav_count * 32. + STATUS_CENTER_BUTTON_W + gap_count * full_gap_px + 8. + 160.;
@@ -7286,11 +7286,23 @@ impl Workspace {
         let popups_open = self.popups_open(cx);
         let explorer_look = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let has_settings_button = cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "settings");
-        let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button);
         let tab = self.active_tab().read(cx);
         let can_back = tab.can_back(cx);
         let can_fwd = tab.can_forward(cx);
         let loc = tab.location().clone();
+        #[cfg(windows)]
+        let provider_root = if self.picker().is_none() {
+            let path = loc.path().or_else(|| match &loc {
+                Location::Shell { parsing, .. } if Path::new(parsing).is_absolute() => Some(Path::new(parsing)),
+                _ => None,
+            });
+            path.and_then(|path| rf_win::provider_status::for_path(&self.places.read(cx).provider_status, path)).cloned()
+        } else { None };
+        #[cfg(windows)]
+        let has_provider_button = provider_root.is_some();
+        #[cfg(not(windows))]
+        let has_provider_button = false;
+        let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button, has_provider_button);
         let can_up = loc.parent().is_some();
         // The Omnibar shows the search box only while it is being typed in; afterwards the path
         // comes back and a small chip keeps the active query visible (and clearable).
@@ -7455,6 +7467,14 @@ impl Workspace {
             }));
 
         let nav_px = chrome.nav_button_px;
+        #[cfg(windows)]
+        let provider_button = provider_root.map(|root| {
+            self.nav_button("provider-status", L::Cloud, nav_px, true, p, cx, move |this, window, cx| {
+                this.open_provider_status(root.clone(), window, cx)
+            })
+        });
+        #[cfg(not(windows))]
+        let provider_button: Option<AnyElement> = None;
         h_flex()
             .w_full()
             .min_w_0()
@@ -7478,6 +7498,7 @@ impl Workspace {
             .child(self.nav_button("up", L::ArrowUp, nav_px, can_up, p, cx, |this, window, cx| this.nav_history(window, cx, |v, cx| v.up(cx))))
             .child(self.nav_button("refresh", L::RotateCw, nav_px, true, p, cx, |this, _, cx| this.with_tab(cx, |v, cx| v.refresh(cx))))
             .child(omnibar)
+            .children(provider_button)
             .child(crate::status_center::render_button(&self.ops, p, cx))
             // Settings as a button of its own (in place of the sidebar's row, when asked for): beside the Status Center, in the row
             // that every page has. On the command bar it was gone wherever the bar is not drawn (Home, the Recycle Bin, Settings
@@ -7494,6 +7515,59 @@ impl Workspace {
                         .child(self.nav_button("settings", L::Settings, nav_px, true, p, cx, |this, w, cx| this.navigate(Location::Settings, w, cx))),
                 )
             })
+    }
+
+    /// The provider owns both the labels and the actions. Load them only when the user asks,
+    /// off the interface thread; closing or replacing the menu discards a late answer.
+    #[cfg(windows)]
+    fn open_provider_status(&mut self, root: rf_win::provider_status::StatusRoot, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::fluent_menu::{Item, Menu, MenuIcon};
+        let info = |text: String| Item::action(text, MenuIcon::None, |_, _| {}).enabled(false);
+        // The button is near the right edge; open to its left and leave room for the provider's quota label.
+        let at = window.mouse_position();
+        let pos = point(px((f32::from(at.x) - 400.).max(0.)), at.y + px(18.));
+        let menu = crate::fluent_menu::show_wide(Menu { quick: Vec::new(), items: vec![info(root.name.clone()), info(t!("Loading storage status").to_string())] },
+            pos, 420., window, cx);
+        let weak = menu.downgrade();
+        let query_root = root.clone();
+        let read = cx.background_spawn(async move { rf_win::provider_status::read(&query_root) });
+        let tab = self.active_tab().downgrade();
+        cx.spawn_in(window, async move |_, cx| {
+            let result = read.await;
+            let _ = cx.update(|_, cx| {
+                let Some(menu) = weak.upgrade() else { return };
+                if !crate::fluent_menu::is_showing(&menu, cx) { return; }
+                let mut items = vec![info(root.name.clone())];
+                match result {
+                    Ok(status) => {
+                        for line in [status.state, status.quota, status.message] {
+                            if !line.trim().is_empty() { items.push(info(line)); }
+                        }
+                        if !status.commands.is_empty() { items.push(Item::Separator); }
+                        for command in status.commands {
+                            let (root, tab) = (root.clone(), tab.clone());
+                            let enabled = command.enabled;
+                            items.push(Item::action(command.label.clone(), MenuIcon::None, move |_, cx| {
+                                let (root, command, tab) = (root.clone(), command.clone(), tab.clone());
+                                cx.spawn(async move |cx| {
+                                    let result = cx.background_spawn(async move { rf_win::provider_status::invoke(&root, &command) }).await;
+                                    match result {
+                                        Ok(true) => { let _ = tab.update(cx, |v, cx| v.refresh(cx)); }
+                                        Ok(false) => log::debug!("provider status: command changed or was disabled"),
+                                        Err(e) => log::warn!("provider status: command failed: {e}"),
+                                    }
+                                }).detach();
+                            }).enabled(enabled));
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("provider status: {e}");
+                        items.push(info(t!("Storage status unavailable").to_string()));
+                    }
+                }
+                menu.update(cx, |m, cx| m.set_root(items, cx));
+            });
+        }).detach();
     }
 
     fn enter_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10560,6 +10634,7 @@ fn tooltip_text(id: &str) -> &'static str {
         "fwd" => t!("İleri  (Alt+→)"),
         "up" => t!("Üst klasör  (Alt+↑)"),
         "refresh" => t!("Yenile  (F5)"),
+        "provider-status" => t!("Storage status"),
         "settings" => t!("Ayarlar"),
         "hidden" => t!("Gizli öğeleri göster/gizle  (Ctrl+H)"),
         "terminal" => t!("Terminalde aç"),
@@ -13309,12 +13384,19 @@ mod responsive_chrome_tests {
     }
 
     #[test]
+    fn the_provider_button_switches_a_narrow_toolbar_to_compact() {
+        assert!(!toolbar_chrome(440., true, false, false).compact);
+        assert!(toolbar_chrome(440., true, false, true).compact);
+        assert!(!toolbar_chrome(700., true, false, true).compact);
+    }
+
+    #[test]
     fn toolbar_fits_at_320_with_vertical_tabs_and_explorer_theme() {
         for explorer_look in [false, true] {
             for has_settings in [false, true] {
                 for vtab_w in [0., VTAB_COLLAPSED_W] {
                     let available = 320. - vtab_w;
-                    let chrome = toolbar_chrome(available, explorer_look, has_settings);
+                    let chrome = toolbar_chrome(available, explorer_look, has_settings, false);
                     let nav_count = 4. + if has_settings { 1. } else { 0. };
                     let gap_count = nav_count + 1.;
                     let outer = 2. * chrome.pad_x_px
@@ -13326,7 +13408,7 @@ mod responsive_chrome_tests {
                     assert!(omnibar_room >= 92., "omnibar room {omnibar_room} at available={available}");
                     assert!(omnibar_room >= chrome.omnibar_min_w_px);
                 }
-                let wide = toolbar_chrome(700., explorer_look, has_settings);
+                let wide = toolbar_chrome(700., explorer_look, has_settings, false);
                 assert!(!wide.compact);
                 assert_eq!(wide.nav_button_px, 32.);
                 assert_eq!(wide.omnibar_min_w_px, 160.);

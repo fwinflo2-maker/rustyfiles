@@ -666,6 +666,8 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
 pub struct Places {
     pub drives: Vec<Drive>,
     pub cloud: Vec<Pinned>,
+    #[cfg(windows)]
+    pub provider_status: Vec<rf_win::provider_status::StatusRoot>,
     pub pinned: Vec<Pinned>,
     /// The user's folders (Desktop, Downloads...) as Windows has them now, for the sidebar's own section of them
     /// (`sidebar_user_folders`); read with the pins whether that section is shown or not, as they cost one shell call each. Each with
@@ -713,6 +715,8 @@ impl Places {
             Self {
                 drives,
                 cloud,
+                #[cfg(windows)]
+                provider_status: Vec::new(),
                 pinned,
                 user_folders,
                 recent: Vec::new(),
@@ -1049,6 +1053,8 @@ impl Places {
             log::debug!("places: recent, cloud and WSL read in {} ms", began.elapsed().as_millis());
             r
         });
+        #[cfg(windows)]
+        let provider_status = cx.background_spawn(async { rf_win::provider_status::list() });
         self._task = Some(cx.spawn(async move |this, cx| {
             let (pinned, user_folders, mut drives, libraries, network) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
@@ -1110,6 +1116,8 @@ impl Places {
                 });
             }
             let (recent, cloud) = extras.await;
+            #[cfg(windows)]
+            let provider_status = provider_status.await;
             let _ = this.update(cx, |p, cx| {
                 // (the cloud entries can take seconds: the watch may have read the recent items again meanwhile)
                 if let Some((recent, tracking)) = recent
@@ -1120,6 +1128,8 @@ impl Places {
                     p.recent_read = Some(began);
                 }
                 p.cloud = cloud;
+                #[cfg(windows)]
+                { p.provider_status = provider_status; }
                 p.cloud_done = true;
                 p.extras_loaded = p.recent_read.is_some();
                 p.remember_read();
