@@ -9,22 +9,24 @@ struct Nclx {
 }
 
 impl Nclx {
-    fn is_full_range_bt2020_pq_rgb(self) -> bool {
-        self.primaries == 9 && self.transfer == 16 && self.matrix == 0 && self.full_range
+    fn is_bt2020_pq(self) -> bool {
+        // WHY (issue 5334): HDR10 can be carried as RGB or YUV and with either range flag.
+        // Primaries and transfer are the two values that determine whether WIC's BGRA needs PQ tone mapping.
+        self.primaries == 9 && self.transfer == 16
     }
 }
 
 const MAX_BOXES: usize = 100_000;
 const MAX_DEPTH: u8 = 16;
 
-pub(super) fn is_full_range_bt2020_pq_avif(path: &std::path::Path) -> bool {
+pub(super) fn is_bt2020_pq_avif(path: &std::path::Path) -> bool {
     if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("avif")) {
         return false;
     }
 
     let Ok(mut file) = std::fs::File::open(path) else { return false };
     let Ok(length) = file.metadata().map(|metadata| metadata.len()) else { return false };
-    find_nclx(&mut file, 0, length).is_some_and(Nclx::is_full_range_bt2020_pq_rgb)
+    find_nclx(&mut file, 0, length).is_some_and(Nclx::is_bt2020_pq)
 }
 
 fn find_nclx<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> Option<Nclx> {
@@ -190,24 +192,25 @@ mod tests {
 
     #[test]
     fn reads_avif_cicp_from_the_property_container() {
-        let bytes = nclx_file(9, 16, 0, true);
-        let nclx = find_nclx(&mut Cursor::new(&bytes), 0, bytes.len() as u64).unwrap();
-        assert_eq!(
-            nclx,
-            Nclx { primaries: 9, transfer: 16, matrix: 0, full_range: true }
-        );
-        assert!(nclx.is_full_range_bt2020_pq_rgb());
+        for (matrix, full_range) in [(0, true), (0, false), (9, true), (9, false)] {
+            let bytes = nclx_file(9, 16, matrix, full_range);
+            let nclx = find_nclx(&mut Cursor::new(&bytes), 0, bytes.len() as u64).unwrap();
+            assert_eq!(
+                nclx,
+                Nclx { primaries: 9, transfer: 16, matrix, full_range }
+            );
+            assert!(nclx.is_bt2020_pq());
+        }
     }
 
     #[test]
-    fn only_full_range_bt2020_pq_rgb_is_tone_mapped() {
+    fn only_bt2020_pq_is_tone_mapped() {
         for info in [
             Nclx { primaries: 1, transfer: 16, matrix: 0, full_range: true },
             Nclx { primaries: 9, transfer: 1, matrix: 0, full_range: true },
-            Nclx { primaries: 9, transfer: 16, matrix: 1, full_range: true },
-            Nclx { primaries: 9, transfer: 16, matrix: 0, full_range: false },
+            Nclx { primaries: 1, transfer: 16, matrix: 9, full_range: false },
         ] {
-            assert!(!info.is_full_range_bt2020_pq_rgb());
+            assert!(!info.is_bt2020_pq());
         }
     }
 
