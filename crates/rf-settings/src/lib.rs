@@ -2228,6 +2228,11 @@ pub struct Settings {
     /// With auto-hide on: the dock hides only while a window lies where it stands, and comes back up when that window is minimised,
     /// closed or moved away (off: it hides whenever the pointer leaves it). A user on Discord, 2026-11-20.
     pub dock_autohide_windows: bool,
+    /// With auto-hide on: the dock hides while no other program's window covers at least 80 % of its monitor (a bare desktop, or
+    /// small windows floating on it), so that it does not stay still on an OLED screen, and comes back when such a window is there or
+    /// the pointer reaches the edge (off). With `dock_autohide_windows` on too the two add up: it also hides while a window lies
+    /// where it stands.
+    pub dock_autohide_desktop: bool,
     /// With auto-hide on: the dock comes up while HyperSearch is open, on the search's monitor (off: the pointer alone brings it up;
     /// issue 5321).
     pub dock_autohide_search: bool,
@@ -3029,6 +3034,7 @@ impl Default for Settings {
             dock_other_size: 100,
             dock_autohide: false,
             dock_autohide_windows: false,
+            dock_autohide_desktop: false,
             dock_autohide_search: false,
             dock_autohide_delay: 9,
             dock_autohide_slide: true,

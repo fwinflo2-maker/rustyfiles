@@ -413,6 +413,8 @@ struct Dock {
     slide_each: Vec<(isize, f32)>,
     /// Auto-hide: since when the pointer has been at the screen's edge without leaving it (`Settings::dock_reveal_delay`).
     edge_since: Option<Instant>,
+    /// Auto-hide: when the windows were last walked, and whether the dock counted as covered then.
+    cover_seen: Option<(Instant, bool)>,
 }
 
 impl Dock {
@@ -1866,6 +1868,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         slide_each: Vec::new(),
         inside_at: None,
         edge_since: None,
+        cover_seen: None,
         region: None,
         side_drop: 0,
         told_bands: Vec::new(),
@@ -2057,6 +2060,8 @@ const PEEK_FOR: Duration = Duration::from_millis(1500);
 const AUTOHIDE_AFTER: Duration = Duration::from_millis(900);
 /// Auto-hide: how often the pointer is looked at (only while the setting is on).
 const AUTOHIDE_EVERY: Duration = Duration::from_millis(80);
+/// Auto-hide: how often the windows are walked to see whether one covers a dock (the pointer is looked at more often than that).
+const COVER_EVERY: Duration = Duration::from_millis(250);
 
 /// Auto-hide (Settings > Dock, issue 112): the watch runs only while the setting is on. Turned on, the docks stay up until the pointer
 /// has been away from them for [`AUTOHIDE_AFTER`]; turned off, every dock comes back up.
@@ -2330,6 +2335,12 @@ fn edge_held(since: Option<Instant>, now: Instant, wait: Duration) -> bool {
     since.is_some_and(|t| now.duration_since(t) >= wait)
 }
 
+/// Something is on the monitor that makes it more than a desktop: a program's window that fills most of it (maximised or nearly). A
+/// window that floats in the middle of the screen leaves the desktop a desktop, so the dock goes away for it too (OLED).
+fn bare_is_busy(monitor: rf_win::dock::layout::Rect) -> bool {
+    rf_win::dock::covered::window_filling(monitor, 0.8)
+}
+
 /// The pointer's place on the screen in device px.
 fn cursor_px() -> Option<(i32, i32)> {
     let mut p = windows::Win32::Foundation::POINT::default();
@@ -2357,7 +2368,8 @@ fn autohide_step(cx: &mut App) -> bool {
     let search = if with_search { rf_win::dock::searchmark::open_at() } else { None };
     let after = cx.try_global::<Settings>().map_or(AUTOHIDE_AFTER, |s| Duration::from_millis(u64::from(s.dock_autohide_delay) * 100));
     let reveal_after = Duration::from_millis(cx.try_global::<Settings>().map_or(0, |s| s.dock_reveal_delay as u64 * 10));
-    let looks: Vec<(MonId, rf_win::dock::layout::Rect, i32, bool, bool)> = host
+    let on_desktop = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_desktop);
+    let looks: Vec<(MonId, rf_win::dock::layout::Rect, i32, bool, Option<Instant>, bool)> = host
         .docks
         .iter()
         .map(|d| {
@@ -2368,13 +2380,23 @@ fn autohide_step(cx: &mut App) -> bool {
             // Only the glass counts, not the whole placement window: the halo margin around the glass
             // is transparent and lets the pointer through, so a window merely touching it must not hide the dock.
             // A dock without geometry counts as not covered: it must not tuck itself, let alone all docks.)
-            let covered = !for_windows
-                || d.geo.as_ref().is_some_and(|g| {
-                    rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right])
-                });
+            let over_dock = || d.geo.as_ref().is_some_and(|g| rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right]));
+            // (the desktop mode: "covered" also says that no window fills most of this monitor, see `bare_is_busy`: the dock goes away
+            // then, so that it burns nothing into an OLED screen)
+            // (walking the windows costs: the last answer is used until it is `COVER_EVERY` old)
+            let seen = d.cover_seen.filter(|(at, _)| at.elapsed() < COVER_EVERY);
+            let covered = seen.map(|(_, c)| c).unwrap_or_else(|| match (on_desktop, for_windows) {
+                // no condition: the dock goes away whenever the pointer leaves it
+                (false, false) => true,
+                (false, true) => over_dock(),
+                (true, false) => !bare_is_busy(rect),
+                // both asked for: it goes away on a bare desktop AND under a window that reaches it
+                (true, true) => !bare_is_busy(rect) || over_dock(),
+            });
+            let walked = seen.is_none().then(Instant::now);
             // (only the dock of the monitor the search is on comes up with it)
             let searching = search.is_some_and(|(x, y)| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
-            (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered, searching)
+            (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered, walked, searching)
         })
         .collect();
     // Each dock answers for its own monitor: with hiding only for windows a window over one dock
@@ -2383,8 +2405,12 @@ fn autohide_step(cx: &mut App) -> bool {
     let now = Instant::now();
     let mut changed = Vec::new();
     let Some(h) = host_mut(cx) else { return false };
-    for (id, r, band, covered, searching) in looks {
+    for (id, r, band, covered, walked, searching) in looks {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
+        if let Some(at) = walked {
+            // (this dock's own answer is kept, not the one every dock shares)
+            d.cover_seen = Some((at, covered));
+        }
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
         let (x, y) = if edge == DockEdge::Right { (y, x) } else { (x, y) };
@@ -3148,6 +3174,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         slide_each: Vec::new(),
         inside_at: None,
         edge_since: None,
+        cover_seen: None,
         region: None,
         side_drop: 0,
         told_bands: Vec::new(),

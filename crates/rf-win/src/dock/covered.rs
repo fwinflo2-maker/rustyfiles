@@ -10,8 +10,8 @@
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 use windows::core::BOOL;
 
@@ -22,6 +22,23 @@ pub fn meets(a: Rect, b: Rect) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
+/// The part of `area` that `frame` covers is at least `fill` of it (always true for 0).
+fn covers_enough(frame: Rect, area: Rect, fill: f32) -> bool {
+    if fill <= 0.0 {
+        return true;
+    }
+    let w = (frame.right.min(area.right) - frame.left.max(area.left)).max(0) as f32;
+    let h = (frame.bottom.min(area.bottom) - frame.top.max(area.top)).max(0) as f32;
+    let whole = ((area.right - area.left).max(1) as f32) * ((area.bottom - area.top).max(1) as f32);
+    w * h >= whole * fill
+}
+
+/// Whether a window of this program, by its style, is one a person works in (it can be resized) and not a cover of the desktop or a
+/// window of the dock.
+fn own_window_fills(style: u32) -> bool {
+    style & WS_THICKFRAME.0 != 0
+}
+
 /// The classes of the desktop's own windows, which cover the whole screen and are never "a window over the dock".
 fn is_desktop_class(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
@@ -29,6 +46,8 @@ fn is_desktop_class(class: &str) -> bool {
 
 struct Walk<'a> {
     areas: &'a [Rect],
+    /// 0: any window that meets an area counts; else the window must cover at least this fraction of the area (a maximised window).
+    fill: f32,
     own_pid: u32,
     found: bool,
 }
@@ -38,7 +57,20 @@ pub fn window_over(areas: &[Rect]) -> bool {
     if areas.is_empty() {
         return false;
     }
-    let mut walk = Walk { areas, own_pid: std::process::id(), found: false };
+    walk_over(areas, 0.0)
+}
+
+/// Whether a window of another program covers at least `fill` (0 to 1) of `area`: a maximised one, or nearly. A window that floats
+/// in the middle of the screen does not count (what "the desktop is bare" means for the dock's auto-hide).
+pub fn window_filling(area: Rect, fill: f32) -> bool {
+    walk_over(&[area], fill.clamp(0.01, 1.0))
+}
+
+fn walk_over(areas: &[Rect], fill: f32) -> bool {
+    if areas.is_empty() {
+        return false;
+    }
+    let mut walk = Walk { areas, fill, own_pid: std::process::id(), found: false };
     // SAFETY: `walk` lives on this stack frame through EnumWindows, which calls back on this thread only.
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut walk as *mut Walk<'_> as isize));
@@ -60,7 +92,12 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
         if pid == walk.own_pid {
-            return BOOL(1);
+            // (our own windows are the dock's, and the desktop's covers: they never count. Asking what fills a monitor is another
+            // matter: a maximised rustyfiles window does, and the desktop's cover, a pop-up that cannot be resized, does not)
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            if walk.fill <= 0.0 || !own_window_fills(style) {
+                return BOOL(1);
+            }
         }
         let mut cloaked = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32);
@@ -77,7 +114,7 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
             return BOOL(1);
         }
         let frame = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        if walk.areas.iter().any(|a| meets(frame, *a)) {
+        if walk.areas.iter().any(|a| meets(frame, *a) && covers_enough(frame, *a, walk.fill)) {
             walk.found = true;
             // (stops the walk)
             return BOOL(0);
@@ -89,6 +126,12 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_window_that_can_be_resized_counts_among_our_own() {
+        assert!(own_window_fills(WS_THICKFRAME.0 | 0x00C0_0000), "a main window");
+        assert!(!own_window_fills(0x8000_0000), "a pop-up of the desktop's cover");
+    }
 
     #[test]
     fn rectangles_meet_only_when_they_share_area() {
