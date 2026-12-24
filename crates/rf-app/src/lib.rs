@@ -199,7 +199,7 @@ use crate::workspace::Workspace;
 fn restored_bounds(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
     let prefs = cx.global::<settings::Settings>();
     let values @ [x, y, w, h, max] = prefs.window?;
-    if !values.iter().all(|v| v.is_finite()) || w < 500. || h < 350. {
+    if !valid_saved_window(values) {
         return None;
     }
     let mut b = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
@@ -218,6 +218,18 @@ fn restored_bounds(cx: &App) -> Option<(WindowBounds, Option<DisplayId>)> {
         None
     };
     Some((if max > 0.5 { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }, display))
+}
+
+fn valid_saved_window([x, y, w, h, max]: [f32; 5]) -> bool {
+    [x, y, w, h, max].iter().all(|v| v.is_finite()) && w >= 500. && h >= 350.
+}
+
+fn saved_window_is_maximized(window: Option<[f32; 5]>) -> bool {
+    window.is_some_and(|values| valid_saved_window(values) && values[4] > 0.5)
+}
+
+fn should_defer_first_frame(window: Option<[f32; 5]>, run_in_background: bool, catch_explorer_windows: bool) -> bool {
+    saved_window_is_maximized(window) || run_in_background && catch_explorer_windows
 }
 
 /// A window of `want` size in the middle of the main display's free area, made smaller when the display is smaller.
@@ -297,6 +309,17 @@ mod placement_tests {
         let centered = fit_window_bounds(original.size, None, primary);
         assert_eq!(centered.center(), primary.center());
         assert_eq!(centered.size, original.size);
+    }
+
+    #[test]
+    fn first_frame_wait_is_limited_to_maximized_or_background_caught_windows() {
+        assert!(super::should_defer_first_frame(Some([0., 0., 1536., 864., 1.]), false, false));
+        assert!(!super::should_defer_first_frame(Some([0., 0., 1536., 864., 0.]), false, false));
+        assert!(!super::should_defer_first_frame(Some([0., 0., 400., 864., 1.]), false, false));
+        assert!(!super::should_defer_first_frame(Some([0., 0., f32::NAN, 864., 1.]), false, false));
+        assert!(super::should_defer_first_frame(None, true, true));
+        assert!(!super::should_defer_first_frame(None, true, false));
+        assert!(!super::should_defer_first_frame(None, false, true));
     }
 }
 
@@ -679,16 +702,26 @@ fn open_main_window_handle(
             placed.unwrap_or_else(|| (WindowBounds::Windowed(on_primary(size(px(1280.), px(800.)), cx)), None))
         }
     };
+    // Issue 5381: maximized and background-caught windows wait for their first frame.
+    // Pass this per window instead of changing GPUI_SHOW_AT_CREATION in the process environment.
+    let defer_first_frame = matches!(&bounds, WindowBounds::Maximized(_))
+        || cx.try_global::<settings::Settings>().is_some_and(|s| s.run_in_background && s.catch_explorer_windows);
     let options = gpui::WindowOptions {
         window_bounds: Some(bounds),
         display_id,
         window_min_size: Some(size(px(MAIN_WINDOW_MIN_SIZE.0), px(MAIN_WINDOW_MIN_SIZE.1))),
         window_background: crate::theme::window_material(WindowBackgroundAppearance::MicaBackdrop),
+        show: !defer_first_frame,
         #[cfg(target_os = "linux")]
         app_id: Some(installer::window_app_id().into()),
         ..rf_ui::title_bar::window_options()
     };
-    match rf_ui::root::open(options, cx, move |window, cx| cx.new(|cx| Workspace::new(start, ipc, window, cx))) {
+    match rf_ui::root::open(options, cx, move |window, cx| {
+        if defer_first_frame {
+            window.activate_window();
+        }
+        cx.new(|cx| Workspace::new(start, ipc, window, cx))
+    }) {
         Ok((handle, ws)) => {
             // (the first main window after an update opens the "What's new" tab; a window of a picker or a side process never comes here)
             whats_new::offer(cx);
