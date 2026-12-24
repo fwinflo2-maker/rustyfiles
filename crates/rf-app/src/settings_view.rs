@@ -5297,6 +5297,17 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Ctrl basılı değilken oklar, Home/End ve Page Up/Down imleci taşırken tüm işaretleri ve seçimi kaldırır. Ctrl ile imleç işaretlere dokunmadan gider, Shift seçimi genişletir; Insert, Boşluk ve * işaretlemeye devam eder. Total Commander tuşları açıkken çalışır.")),
         sw("tc-arrows-unmark", p, s.tc_arrows_unmark, |s, v| s.tc_arrows_unmark = v),
     ));
+    // (Vim's keys in the file list, off by default: issue 2334)
+    v.push(card(
+        p,
+        L::Keyboard,
+        t!("Vim tuşları (h j k l, gg, G, yy, dd, p, /)"),
+        Some(t!("Dosya listesinde j ve k aşağı ve yukarı gider, h üst klasöre çıkar, l klasörü açar (öğelerin yan yana durduğu görünümlerde sola ve sağa gider). gg ve G ilk ve son öğeye, Ctrl+D ve Ctrl+U yarım sayfa gider. yy kopyalar, dd keser, p yapıştırır, / arar, - üst klasöre çıkar, gt ve gT sekme değiştirir. Harf yazmak artık adı o harfle başlayan öğeyi seçmez, Ctrl+D listede silmez.")),
+        sw("vim-keys", p, s.vim_keys, |s, v| s.vim_keys = v),
+    ));
+    if s.vim_keys {
+        v.push(vim_grid(p, s, cx));
+    }
     v.push(card(p, L::ArrowUp, t!("Boş alana çift tıklayınca üst klasöre çık"), None, sw("dbl-up", p, s.double_click_up, |s, v| s.double_click_up = v)));
     v.push(card(
         p,
@@ -5628,8 +5639,15 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
 
 /// The shortcut editor's grid: every command with its keys.
 /// `capturing`: the command waiting for new keys. `user_keys`: the user's own keys of a command, in GPUI syntax.
-fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>, capturing: Option<&str>, user_keys: &dyn Fn(&str) -> Option<String>) -> Div {
-    let conflicts = crate::keymap_editor::conflicts(&entries, user_keys);
+/// `conflicts`: the commands that share keys with another one, and that one's name. `pretty`: how changed keys are written.
+fn shortcut_grid(
+    p: &Palette,
+    entries: Vec<(&'static str, &'static str, String)>,
+    conflicts: std::collections::HashMap<String, &'static str>,
+    capturing: Option<&str>,
+    user_keys: &dyn Fn(&str) -> Option<String>,
+    pretty: &dyn Fn(&str) -> String,
+) -> Div {
     let mut grid = div().px_4().py_3().flex().flex_wrap().gap_x_6().gap_y_0p5();
     for (i, (label, keys, action)) in entries.into_iter().enumerate() {
         let custom = user_keys(&action);
@@ -5639,7 +5657,7 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
         let shown: SharedString = if waiting {
             t!("Tuşlara basın…").into()
         } else if let Some(k) = &custom {
-            crate::keymap_editor::pretty(k).into()
+            pretty(k).into()
         } else if keys.is_empty() {
             "—".into()
         } else {
@@ -5648,7 +5666,7 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
         // the search finds the command by its name and by its keys (issue 2186: these rows are not made by the card
         // builders, so nothing else put them in the index)
         let named = crate::i18n::t(label);
-        let named_keys = custom.as_deref().map(crate::keymap_editor::pretty).unwrap_or_else(|| keys.to_string());
+        let named_keys = custom.as_deref().map(pretty).unwrap_or_else(|| keys.to_string());
         note_setting(named, (!named_keys.is_empty()).then_some(named_keys.as_str()));
         let act = action.clone();
         let reset_act = action.clone();
@@ -5718,10 +5736,32 @@ fn shortcut_grid(p: &Palette, entries: Vec<(&'static str, &'static str, String)>
     grid
 }
 
+/// The keys of Vim's commands, changed as the keyboard shortcuts are (issue 2334).
+fn vim_grid(p: &Palette, s: &Settings, cx: &App) -> AnyElement {
+    use crate::vim_keys::{CAPTURE, COMMANDS, clashes, shown};
+    let entries = COMMANDS.iter().map(|c| (c.label, c.shown, format!("{CAPTURE}{}", c.id))).collect();
+    let user_keys = |a: &str| a.strip_prefix(CAPTURE).and_then(|id| s.vim_map.get(id)).cloned();
+    let capturing = crate::keymap_editor::capturing(cx);
+    let grid = shortcut_grid(p, entries, clashes(&s.vim_map), capturing.as_deref(), &user_keys, &shown);
+    shell(p)
+        .child(card_body(
+            p,
+            L::Keyboard,
+            t!("Vim tuşlarını değiştir").into(),
+            Some(t!("Bir komuta tıklayıp bir tuşa, art arda iki tuşa ya da Ctrl ile bir tuşa basın (Esc: vazgeç, Delete: komutu kapatır). ↺ varsayılana döndürür.").into()),
+            None,
+        ))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(grid)
+        .into_any_element()
+}
+
 fn actions(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let capturing = crate::keymap_editor::capturing(cx);
     let entries = crate::command_palette::shortcut_entries();
-    let grid = shortcut_grid(p, entries, capturing.as_deref(), &|a| crate::keymap_editor::custom_keys(a, cx));
+    let user_keys = |a: &str| crate::keymap_editor::custom_keys(a, cx);
+    let conflicts = crate::keymap_editor::conflicts(&entries, &user_keys);
+    let grid = shortcut_grid(p, entries, conflicts, capturing.as_deref(), &user_keys, &crate::keymap_editor::pretty);
     vec![
         card(
             p,
@@ -8120,7 +8160,7 @@ mod search_tests {
         crate::i18n::set(crate::i18n::Lang::Tr);
         COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
         COLLECT_AT.with(|a| a.set((Sub::Shortcuts, None)));
-        let _ = super::shortcut_grid(&Palette::light(), crate::command_palette::shortcut_entries(), None, &|_: &str| None);
+        let _ = super::shortcut_grid(&Palette::light(), crate::command_palette::shortcut_entries(), Default::default(), None, &|_: &str| None, &crate::keymap_editor::pretty);
         let all = COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default();
         let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
         assert!(titles("kopyala").iter().any(|t| t == "Kopyala"), "a command by its name: {:?}", titles("kopyala"));

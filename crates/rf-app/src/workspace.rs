@@ -2626,6 +2626,17 @@ impl Workspace {
                 ws.update(cx, |this, cx| this.handle_tc_key(&ev.keystroke, window, cx));
             }
         }));
+        // Settings → "vim_keys": Ctrl+D and Ctrl+U move half a page, taken before the bindings (Ctrl+D is Delete), and so is Ctrl with
+        // another key given to a command. The letters are no bindings: the list takes those itself (`FolderView::vim_typed`)
+        let ws = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, window, cx| {
+            if window.window_handle().window_id() != window_id || !ev.keystroke.modifiers.control {
+                return;
+            }
+            if let Some(ws) = ws.upgrade() {
+                ws.update(cx, |this, cx| this.handle_vim_chord(&ev.keystroke, window, cx));
+            }
+        }));
         subs.push(cx.subscribe_in(&address, window, |this, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
                 let from_completion = this.addr_sel.and_then(|i| this.addr_suggest.get(i)).is_some();
@@ -4795,6 +4806,23 @@ impl Workspace {
             TcKey::NewFolder => view.update(cx, |v, cx| v.create_new(true, window, cx)),
             TcKey::Delete => view.update(cx, |v, cx| v.delete_selected(false, window, cx)),
             TcKey::Mark => view.update(cx, |v, cx| v.mark_and_step(cx)),
+        }
+    }
+
+    /// Ctrl with a key that is one of Vim's commands (Settings → "vim_keys"), only while the file list itself has the keyboard;
+    /// otherwise the key goes on to its binding.
+    fn handle_vim_chord(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.active_tab().clone();
+        let ours = {
+            let v = view.read(cx);
+            v.vim_list(cx) && v.focus.is_focused(window) && v.renaming.is_none()
+        };
+        if !ours || self.picker.is_some() || crate::keymap_editor::capturing(cx).is_some() {
+            return;
+        }
+        if let Some(key) = crate::vim_keys::chord(&cx.global::<crate::settings::Settings>().vim_map, key) {
+            cx.stop_propagation();
+            view.update(cx, |v, cx| v.vim_do(key, false, window, cx));
         }
     }
 
@@ -9988,7 +10016,21 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_statusbar(&mut self, p: &Palette, strip_bar_w: Option<f32>, window: AnyWindowHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What the status bar says of Vim's keys (Settings → "vim_keys"): NORMAL while the letters are commands, with the first key of
+    /// a pair that waits for the second one, and INSERT while they are text (a rename, the address, search and filter boxes).
+    fn vim_mode(&self, window: &Window, cx: &App) -> Option<String> {
+        let v = self.active_tab().read(cx);
+        if self.picker.is_some() || !v.vim_list(cx) {
+            return None;
+        }
+        let typing = v.renaming.is_some() || [&self.address, &self.search, &self.filter_input].iter().any(|i| i.read(cx).focus_handle(cx).is_focused(window));
+        if typing {
+            return Some("INSERT".into());
+        }
+        v.focus.is_focused(window).then(|| v.vim_waiting().map_or("NORMAL".into(), |c| format!("NORMAL  {c}")))
+    }
+
+    fn render_statusbar(&mut self, p: &Palette, strip_bar_w: Option<f32>, vim: Option<String>, window: AnyWindowHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let in_folder = {
             let loc = self.active_tab().read(cx).location();
             // (a search started on Home has no folder, and its results had no count, issue 5208)
@@ -10029,7 +10071,17 @@ impl Workspace {
                     .on_click(move |_, _, _| open_in_ide(dir.clone(), ide.clone()))
             })
         };
-        let mut left = h_flex().gap_3();
+        // (a running operation's strip has that much less room)
+        let strip_bar_w = strip_bar_w.map(|w| if vim.is_some() { w - 90. } else { w });
+        let mut left = h_flex().gap_3().children(vim.map(|mode| {
+            let insert = mode == "INSERT";
+            div()
+                .px_1p5()
+                .rounded(theme::RADIUS_SM)
+                .bg(if insert { p.accent } else { p.pressed })
+                .text_color(if insert { p.accent_text } else { p.text })
+                .child(mode)
+        }));
         let mut busy = false;
         let mut has_dur = false;
         if in_folder {
@@ -11991,7 +12043,10 @@ impl Render for Workspace {
         let cards = (surface == crate::transfer_view::Surface::Card)
             .then(|| crate::transfer_view::cards(&self.ops, &p, if show_statusbar { 44.0 } else { 12.0 }, handle, cx))
             .flatten();
-        let status = self.render_statusbar(&p, strip_bar_w, handle, cx);
+        let status = {
+            let vim = self.vim_mode(window, cx);
+            self.render_statusbar(&p, strip_bar_w, vim, handle, cx)
+        };
         let picker_footer = self.picker.clone().map(|pk| crate::picker::footer(self, &pk, &p, window, cx));
         let star_strip = (self.picker.is_none() && crate::installer::star_due(cx.global::<crate::settings::Settings>())).then(|| {
             let action = |id: &'static str, label: &'static str, star: bool| {

@@ -1480,6 +1480,11 @@ pub struct Settings {
     /// cursor, as the list does without Total Commander's keys; Ctrl with them moves the cursor alone, Shift still extends, Insert,
     /// Space and * still mark. Off: the marks stay while the cursor moves, as in Total Commander.
     pub tc_arrows_unmark: bool,
+    /// Vim's keys in the file list (issue 2334): h j k l, gg, G, Ctrl+D / Ctrl+U, yy, dd, p, /, -, gt and gT. Letters no longer
+    /// select the item they begin, and Ctrl+D no longer deletes there. Off: the keys are as before.
+    pub vim_keys: bool,
+    /// The keys of Vim's commands that were changed: the command, e.g. `cut = "x"` or `half_down = "ctrl-f"`; `""` turns it off.
+    pub vim_map: std::collections::BTreeMap<String, String>,
     /// Switch to tabs 1–9 with Ctrl+1..9 (like Firefox). On by default.
     pub ctrl_number_tabs: bool,
     /// When `ctrl_number_tabs` is on, Ctrl+9 jumps to the last tab (like Firefox); off: jumps to the 9th tab.
@@ -2575,6 +2580,8 @@ impl Default for Settings {
             this_pc_opens_home: true,
             tc_keys: false,
             tc_arrows_unmark: false,
+            vim_keys: false,
+            vim_map: Default::default(),
             tc_confirm_ops: false,
             ctrl_number_tabs: true,
             ctrl_9_last_tab: true,
