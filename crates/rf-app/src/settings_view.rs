@@ -7305,6 +7305,106 @@ fn download_update_now(cx: &mut App) {
     .detach();
 }
 
+/// A beta can step back to the stable release without reinstalling. The first click only checks the feed.
+fn stable_return_card(p: &Palette, state: &crate::installer::StableReturnState) -> AnyElement {
+    use crate::installer::{self, StableReturnState};
+    let title = t!("Kararlı sürüme dön");
+    let current = installer::version();
+    let (text, control) = match state {
+        StableReturnState::Idle | StableReturnState::Failed(_) => {
+            let text = match state {
+                StableReturnState::Failed(e) => format!("{} {e}", t!("Kararlı sürüme dönülemedi:")),
+                _ => t!("En son kararlı sürümü bulur. İndirmeden önce sürümünüzü ve kararlı sürümü gösterir.").to_string(),
+            };
+            let control = if installer::busy() {
+                div().into_any_element()
+            } else {
+                button("stable-return-check", p, title, |window, cx| {
+                    cx.spawn(async move |cx| {
+                        let run = cx.background_executor().spawn(async { installer::check_stable_return() });
+                        installer::redraw_while_busy(cx).await;
+                        run.await;
+                        cx.update(|cx| cx.refresh_windows());
+                    })
+                    .detach();
+                    window.refresh();
+                })
+            };
+            (text, control)
+        }
+        StableReturnState::Checking => (t!("Kararlı sürüm aranıyor…").to_string(), div().into_any_element()),
+        StableReturnState::Available(target) => (
+            format!("{current} → {target}. {}", t!("Bu sürümü indirmek, Kararlı kanala geçmek ve yeniden başlatmak istiyor musunuz?")),
+            h_flex()
+                .gap_2()
+                .child(button("stable-return-cancel", p, t!("İptal"), |window, cx| {
+                    installer::cancel_stable_return();
+                    cx.refresh_windows();
+                    window.refresh();
+                }))
+                .child(button("stable-return-download", p, t!("İndir ve yeniden başlat"), |window, cx| {
+                    cx.spawn(async move |cx| {
+                        let run = cx.background_executor().spawn(async { installer::download_stable_return() });
+                        installer::redraw_while_busy(cx).await;
+                        run.await;
+                        cx.update(|cx| {
+                            if matches!(installer::stable_return_state(), StableReturnState::Ready(_)) {
+                                save_stable_return_settings(cx);
+                            }
+                            cx.refresh_windows();
+                        });
+                    })
+                    .detach();
+                    window.refresh();
+                }))
+                .into_any_element(),
+        ),
+        StableReturnState::Downloading(target, pct) => (
+            format!("{} {target} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
+            div().into_any_element(),
+        ),
+        StableReturnState::Ready(target) => {
+            let text = match installer::state() {
+                installer::State::Failed(e) => format!("{current} → {target}. {} {e}", t!("Yeniden başlatılamadı:")),
+                _ => format!("{current} → {target}. {}", t!("İndirildi. Yeniden başlatınca kararlı sürüm uygulanır.")),
+            };
+            (text, button("stable-return-restart", p, t!("Yeniden başlat"), |_, cx| save_stable_return_settings(cx)))
+        }
+    };
+    card(p, L::RefreshCw, title, Some(&text), control)
+}
+
+/// A ready downgrade must not restart before the older version can read the stable preference.
+fn save_stable_return_settings(cx: &mut App) {
+    cx.update_global::<Settings, _>(|s, _| s.beta_updates = crate::settings::UpdateChannel::Stable);
+    let s = cx.global::<Settings>().clone();
+    cx.spawn(async move |cx| {
+        let saved = cx.background_executor().spawn(async move {
+            s.save();
+            let Some(path) = settings::path() else { return false };
+            match rf_settings::merge::read_state(&path) {
+                rf_settings::merge::FileState::Table(table) => ["beta_updates", "update_channel"].iter().all(|key| table.get(*key).is_none_or(|value| value.as_bool() == Some(false))),
+                _ => false,
+            }
+        }).await;
+        cx.update(|cx| {
+            if saved {
+                crate::installer::set_update_channel(crate::settings::UpdateChannel::Stable);
+                crate::installer::stable_return_settings_saved();
+                crate::installer::restart_to_update_saving(cx);
+            } else {
+                if let Some(w) = cx.active_window() {
+                    let _ = w.update(cx, |_, window, cx| {
+                        crate::prompt::notice(t!("Kararlı sürüme dön"), t!("Güncelleme kanalı kaydedilemedi. Yeniden deneyin.").to_string(), window, cx);
+                    });
+                }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 const REPO_URL: &str = "https://github.com/gelenmedya/rustyfiles";
 const SITE_URL: &str = "https://rustyfiles.com";
 pub(crate) const DISCORD_URL: &str = "https://discord.gg/rustyfiles";
@@ -7391,8 +7491,11 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let version = format!("{} {ver}", t!("Sürüm:"));
     let pp = *p;
     let s = cx.global::<Settings>().clone();
+    let can_return = crate::installer::can_return_to_stable();
+    let return_state = crate::installer::stable_return_state();
+    let returning = can_return && !matches!(return_state, crate::installer::StableReturnState::Idle | crate::installer::StableReturnState::Failed(_));
     // the Store edition is updated by the Store: the switches for our own updates have nothing to switch there
-    let own_updates: Vec<AnyElement> = if rf_win::package::is_packaged() {
+    let mut own_updates: Vec<AnyElement> = if rf_win::package::is_packaged() || returning {
         Vec::new()
     } else {
         vec![
@@ -7426,6 +7529,9 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         ),
         ]
     };
+    if can_return && !returning {
+        own_updates.insert(0, stable_return_card(p, &return_state));
+    }
     let mut v = vec![
         about_wordmark(p),
         card(
@@ -7435,7 +7541,7 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
             Some(&version),
             button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("rustyfiles {ver}")))),
         ),
-        update_card(p, &s),
+        if returning { stable_return_card(p, &return_state) } else { update_card(p, &s) },
         section(p, "GitHub"),
         link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some(t!("rustyfiles işinize yarıyorsa başkalarının da bulmasına yardım eder.")), |_, _| open_url(REPO_URL)),
         link_row(p, "coffee", L::Coffee, t!("Geliştiriciye bir kahve ısmarla"), Some(t!("rustyfiles'ı tek başıma geliştiriyorum; her destek, devam etmeme yardım eder.")), |_, _| open_url(crate::installer::DONATE)),

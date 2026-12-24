@@ -375,6 +375,16 @@ pub mod installer {
         Failed(String),
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum StableReturnState {
+        Idle,
+        Checking,
+        Available(String),
+        Downloading(String, u8),
+        Ready(String),
+        Failed(String),
+    }
+
     pub fn startup() {}
     pub fn version() -> String { env!("CARGO_PKG_VERSION").to_string() }
     pub fn version_full() -> String { format!("{}-linux", env!("CARGO_PKG_VERSION")) }
@@ -384,6 +394,12 @@ pub mod installer {
     pub fn is_important(_version: &str) -> bool { false }
     pub fn ready_since() -> Option<std::time::Instant> { None }
     pub fn busy() -> bool { false }
+    pub fn can_return_to_stable() -> bool { false }
+    pub fn stable_return_state() -> StableReturnState { StableReturnState::Idle }
+    pub fn check_stable_return() {}
+    pub fn cancel_stable_return() {}
+    pub fn download_stable_return() {}
+    pub fn stable_return_settings_saved() {}
     pub async fn redraw_while_busy(_cx: &mut AsyncApp) {}
     pub fn spawn_checks(_cx: &mut App, _on_change: impl Fn(&mut App) + 'static) {}
     pub fn check(_download: bool) {}
