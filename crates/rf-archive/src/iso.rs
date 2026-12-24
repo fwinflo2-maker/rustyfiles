@@ -103,6 +103,7 @@ fn entries(nodes: Vec<Node>) -> Vec<ArchiveEntry> {
             is_dir: n.is_dir,
             modified_ms: n.mtime.map_or(0, super::mtime_ms),
             encrypted: false,
+            is_link: false,
         })
         .collect()
 }
@@ -137,19 +138,21 @@ pub fn extract(
     path: &Path,
     dest: &Path,
     opts: &Options,
+    collision: &crate::collision::CollisionFilter,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
     if let Ok(mut udf) = open_udf(path) {
-        return extract_fs(&mut udf, dest, &crate::Only::new(opts), progress, cancelled);
+        return extract_fs(&mut udf, dest, &crate::Only::new(opts), collision, progress, cancelled);
     }
-    extract_fs(&mut open_iso(path)?, dest, &crate::Only::new(opts), progress, cancelled)
+    extract_fs(&mut open_iso(path)?, dest, &crate::Only::new(opts), collision, progress, cancelled)
 }
 
 fn extract_fs<F: FileSystem>(
     fs: &mut F,
     dest: &Path,
     only: &crate::Only,
+    collision: &crate::collision::CollisionFilter,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
@@ -159,18 +162,18 @@ fn extract_fs<F: FileSystem>(
         sanitize(&n.path)?;
         total += n.size;
     }
-    let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(only.clone());
-    for n in &nodes {
+    let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(only.clone()).collision(collision.clone());
+    for (order, n) in nodes.iter().enumerate() {
         let Some(rel) = sanitize(&n.path)? else { continue };
         if n.is_dir {
-            ex.dir(&rel, &n.path)?;
+            ex.dir(&rel, &n.path, Some(order))?;
             continue;
         }
         if !only.wants(&rel) {
             continue;
         }
         fs.open(n.id, OpenMode::Read).map_err(|e| anyhow!(crate::tr::tr("ISO dosyası açılamadı: {error}").replace("{error}", &e.to_string())))?;
-        let res = ex.file(&rel, &n.path, &mut NodeReader { fs: &mut *fs, node: n.id, off: 0, size: n.size }, n.mtime);
+        let res = ex.file(&rel, &n.path, &mut NodeReader { fs: &mut *fs, node: n.id, off: 0, size: n.size }, n.mtime, Some(order));
         let _ = fs.close(n.id);
         res?;
     }

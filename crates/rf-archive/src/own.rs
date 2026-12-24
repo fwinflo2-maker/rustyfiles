@@ -90,6 +90,12 @@ struct Shared<'a> {
     /// Folders whose name a link held in `dest`, and the free name each is made under (see `crate::unlinked`); one lock for all the
     /// writers, so two of them never pick different names for one folder.
     relinked: Mutex<std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>>,
+    /// Members left out by the collision choice made before extraction (issue 5103).
+    collision: crate::collision::CollisionFilter,
+    /// The archive's entry slice, so each sink call can recover the member's archive position.
+    /// `extract_parallel` hands `begin` references into this same slice from any worker thread.
+    entry_base: usize,
+    entry_len: usize,
     /// When the reporting thread went into the caller's progress callback, as milliseconds since `born` plus one; 0 while it is not
     /// in there. See [`Shared::hold`].
     reporting: AtomicU64,
@@ -232,7 +238,20 @@ impl rarchive::Sink for DiskSink<'_> {
             return Ok(false);
         }
         if e.is_link {
-            self.sh.stats.lock().unwrap().skipped += 1;
+            let mut st = self.sh.stats.lock().unwrap();
+            st.skipped += 1;
+            st.links_skipped += 1;
+            return Ok(false);
+        }
+        let order = {
+            let addr = e as *const rarchive::Entry as usize;
+            let stride = std::mem::size_of::<rarchive::Entry>();
+            addr.checked_sub(self.sh.entry_base)
+                .filter(|off| off % stride == 0)
+                .map(|off| off / stride)
+                .filter(|&i| i < self.sh.entry_len)
+        };
+        if !self.sh.collision.admits(&rel, e.is_dir, order) {
             return Ok(false);
         }
         let at = {
@@ -384,6 +403,9 @@ mod hold_tests {
             current: Default::default(),
             error: Default::default(),
             relinked: Default::default(),
+            collision: Default::default(),
+            entry_base: 0,
+            entry_len: 0,
             reporting: Default::default(),
             born: Instant::now() - Duration::from_secs(10),
         }
@@ -440,6 +462,7 @@ pub(crate) fn extract(
     a: rarchive::Archive,
     dest: &Path,
     only: &crate::Only,
+    collision: &crate::collision::CollisionFilter,
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
@@ -482,6 +505,9 @@ pub(crate) fn extract(
         current: Mutex::new(String::new()),
         error: Mutex::new(None),
         relinked: Mutex::new(std::collections::HashMap::new()),
+        collision: collision.clone(),
+        entry_base: a.entries().as_ptr() as usize,
+        entry_len: a.entries().len(),
         reporting: AtomicU64::new(0),
         born: std::time::Instant::now(),
     };
@@ -540,4 +566,3 @@ pub(crate) fn extract(
     report(progress, &sh);
     Ok(sh.stats.into_inner().unwrap())
 }
-
