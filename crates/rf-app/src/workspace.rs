@@ -1267,15 +1267,15 @@ pub fn on_drive(path: &std::path::Path, letter: char) -> bool {
 }
 
 /// Windows asks to eject `letter` ("Safely remove", eject from our sidebar or Explorer): every
-/// window lets go of it — panes on that drive go Home (their folder watchers, size walks and
-/// listings stop), its previews close, queued thumbnails are dropped.
+/// window lets go of it — tabs that were only there for it close, other panes on that drive go Home (their folder watchers, size
+/// walks and listings stop), its previews close, queued thumbnails are dropped.
 pub fn release_drive(letter: char, cx: &mut App) {
     // the name index too: a drive with no change journal (exFAT) is followed with a watcher on its root, which held it (issue 622)
     rf_win::indexer::release_drive(letter);
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
     for (handle, ws) in list {
         let Some(ws) = ws.upgrade() else { continue };
-        let _ = handle.update(cx, |_, _, cx| ws.update(cx, |w, cx| w.release_drive(letter, cx)));
+        let _ = handle.update(cx, |_, window, cx| ws.update(cx, |w, cx| w.release_drive(letter, window, cx)));
     }
 }
 
@@ -1615,6 +1615,17 @@ fn beside_slot<K: PartialEq>(pinned: &[bool], openers: &[Option<K>], from: usize
 /// The tabs "Close other tabs" closes with `keep` in front: all but `keep`, and pinned tabs stay.
 fn others_to_close(pinned: &[bool], keep: usize) -> Vec<usize> {
     (0..pinned.len()).filter(|i| *i != keep && !pinned[*i]).collect()
+}
+
+/// Was the tab only ever on drive `letter`, in every folder its Back and Forward know?
+fn only_on_drive(h: &rf_core::history::History, letter: char) -> bool {
+    std::iter::once(h.current()).chain(h.back_entries()).chain(h.forward_entries()).all(|l| l.path().is_some_and(|p| on_drive(p, letter)))
+}
+
+/// The tabs that close with a drive that goes, of those that were only there for it (`only`). A window keeps one tab: the one in front.
+fn gone_with_drive(only: &[bool], active: usize) -> Vec<usize> {
+    let all = only.iter().all(|o| *o);
+    (0..only.len()).filter(|i| only[*i] && !(all && *i == active)).collect()
 }
 
 /// The tabs "Close tabs to the right / left" of `ix` closes; pinned tabs stay.
@@ -4564,7 +4575,15 @@ impl Workspace {
         }
     }
 
-    fn release_drive(&mut self, letter: char, cx: &mut Context<Self>) {
+    fn release_drive(&mut self, letter: char, window: &mut Window, cx: &mut Context<Self>) {
+        // Read before the panes go Home. A tab the user pinned, named or split is theirs and stays.
+        let only: Vec<bool> = self
+            .tabs
+            .iter()
+            .map(|t| !t.pinned && t.name.is_none() && t.right.is_none() && only_on_drive(&t.left.read(cx).history, letter))
+            .collect();
+        let closing: Vec<(usize, Location)> =
+            gone_with_drive(&only, self.active).into_iter().map(|i| (i, self.tabs[i].left.read(cx).location().clone())).collect();
         let views: Vec<Entity<FolderView>> =
             self.tabs.iter().flat_map(|t| std::iter::once(t.left.clone()).chain(t.right.clone())).collect();
         let mut moved = false;
@@ -4573,6 +4592,22 @@ impl Workspace {
             if here {
                 v.update(cx, |v, cx| v.navigate(Location::Home, cx));
                 moved = true;
+            }
+        }
+        // Windows opens a tab for each volume of a drive that is plugged in: sent Home, they were left over, a few more every time
+        // (issue 5079)
+        if !closing.is_empty() {
+            let front = self.tabs[self.active].left.clone();
+            let before = closing.iter().filter(|(i, _)| *i < self.active).count();
+            for (i, location) in closing.into_iter().rev() {
+                self.tabs.remove(i);
+                self.closed.push(location);
+            }
+            self.tab_scrolled_to = None;
+            match self.tabs.iter().position(|t| t.left == front) {
+                // (the tab in front stays there, and what is being typed in it too)
+                Some(ix) => self.active = ix,
+                None => self.activate((self.active - before).min(self.tabs.len() - 1), window, cx),
             }
         }
         self.close_quick_look(cx);
@@ -13831,7 +13866,7 @@ pub(crate) fn visible_places(places: Vec<crate::places::Pinned>, hidden: &[Strin
 
 #[cfg(test)]
 mod pinned_tab_tests {
-    use super::{beside_slot, drag_destination, marks_to_restore, others_to_close, pin_destination, side_to_close, tab_marks};
+    use super::{Location, beside_slot, drag_destination, gone_with_drive, marks_to_restore, only_on_drive, others_to_close, pin_destination, side_to_close, tab_marks};
     use crate::settings::{SessionTabMark, Settings};
 
     /// Applies what `set_tab_pinned` does to a list of flags (the tab at `ix` moves to its destination with the flag flipped).
@@ -13890,6 +13925,28 @@ mod pinned_tab_tests {
         assert_eq!(side_to_close(&f, 4, false), vec![1, 2]);
         assert!(side_to_close(&[true, true, false], 2, false).is_empty(), "nothing to close when only pinned tabs are on that side");
         assert!(others_to_close(&[true, false], 1).is_empty());
+    }
+
+    #[test]
+    fn a_removed_drive_takes_the_tabs_that_were_only_there_for_it() {
+        let at = |p: &str| Location::Path(p.into());
+        let mut h = rf_core::history::History::new(at(r"E:\"));
+        assert!(only_on_drive(&h, 'E'));
+        assert!(!only_on_drive(&h, 'F'));
+        h.navigate(at(r"E:\photos"));
+        h.back();
+        assert!(only_on_drive(&h, 'E'), "folders of the same drive behind and ahead");
+        h.navigate(at(r"C:\Users"));
+        h.back();
+        assert!(!only_on_drive(&h, 'E'), "Forward still leads somewhere else");
+        let mut h = rf_core::history::History::new(Location::Home);
+        h.navigate(at(r"E:\"));
+        assert!(!only_on_drive(&h, 'E'), "a tab that was at Home goes back there");
+
+        assert_eq!(gone_with_drive(&[false, true, true], 2), [1, 2]);
+        assert_eq!(gone_with_drive(&[true, true], 1), [0], "the window keeps the tab in front");
+        assert!(gone_with_drive(&[true], 0).is_empty());
+        assert!(gone_with_drive(&[false, false], 0).is_empty());
     }
 
     #[test]
