@@ -16892,7 +16892,7 @@ fn drag_out_files(items: Vec<(PathBuf, bool)>, not_on_disk: impl Fn(&Path) -> bo
 #[cfg(all(test, target_os = "linux"))]
 mod drag_out_tests {
     use super::drag_out_files;
-    use gpui_kit::{ExternalDragPayload, FileDragPaths};
+    use gpui::{ExternalDragPayload, FileDragPaths};
     use std::path::{Path, PathBuf};
 
     #[test]
