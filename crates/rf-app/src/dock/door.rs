@@ -61,7 +61,7 @@ pub fn open(door: Door, cx: &mut App) {
     }
     match door {
         Door::Start => {
-            super::toggle_start(cx);
+            super::panel::toggle_start_reported(cx);
         }
         Door::Search => {
             super::open_search(cx);
@@ -78,6 +78,8 @@ struct Row {
     pipe: String,
     /// The dock's process: another one has heard nothing yet of what the add-on asked for (`sides`).
     pid: u32,
+    /// What else this dock can do for the add-on (`sides::start_away`, `door_tray`): an older dock says nothing here.
+    knows: &'static [&'static str],
     buttons: Vec<&'static str>,
     notifications: usize,
 }
@@ -105,6 +107,7 @@ fn change(f: impl FnOnce(&mut Row)) {
         if row.pipe.is_empty() {
             row.pipe = rf_win::single_instance::pipe_name(super::control::APP);
             row.pid = std::process::id();
+            row.knows = &["start", "tray"];
         }
         (*row != before).then(|| row.clone())
     });
@@ -156,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_row_is_told_without_any_text() {
-        let row = Row { pipe: "p".into(), pid: 7, buttons: vec!["network", "volume"], notifications: 3 };
-        assert_eq!(serde_json::to_string(&row).unwrap(), r#"{"pipe":"p","pid":7,"buttons":["network","volume"],"notifications":3}"#);
+        let row = Row { pipe: "p".into(), pid: 7, knows: &["tray"], buttons: vec!["network", "volume"], notifications: 3 };
+        assert_eq!(serde_json::to_string(&row).unwrap(), r#"{"pipe":"p","pid":7,"knows":["tray"],"buttons":["network","volume"],"notifications":3}"#);
     }
 }

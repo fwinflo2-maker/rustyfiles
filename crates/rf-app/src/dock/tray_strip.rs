@@ -757,6 +757,13 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
 
 // ---------------------------------------------------------------- what the overflow panel needs
 
+/// Every icon, in the user's order: for an add-on that shows them itself (`door_tray`). None while the host is off.
+pub(super) fn in_order(cx: &App) -> Option<Vec<TrayIcon>> {
+    let st = cx.try_global::<TrayState>()?;
+    let icons = &st.snap.as_ref()?.icons;
+    Some(st.arr.all.iter().filter_map(|&i| icons.get(i).cloned()).collect())
+}
+
 /// The overflow panel's content: how many icons, which one is being dragged, whether a dragged icon is over the panel.
 pub struct OverflowData {
     /// The cells the panel draws (all the icons in it, unless the screen is too small for the grid, see `ts::ovf_grid`).

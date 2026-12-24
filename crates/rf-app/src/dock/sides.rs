@@ -4,6 +4,7 @@
 //! * `sides away <process id> <left> <top> <right> <bottom>` hides the left and right islands of the monitor that rectangle is on. The
 //!   rectangle (device px) is the add-on's own place: what those islands open (Start, the tray icons, also from the Windows key)
 //!   opens under it, as an ordinary panel, since there is no island to grow out of. Every tray icon is in the tray panel meanwhile.
+//! * `start away <process id>`: the add-on opens its own Start for the Windows key, so ours stays shut. `start back` ends that.
 //! * `sides back` shows them again. So does the end of that process, however it ended: nobody is left without a Start button.
 
 use std::time::{Duration, Instant};
@@ -38,6 +39,15 @@ impl Word {
     }
 }
 
+/// What `start <what>` says: the process that shows Start itself, or `None` for ours again.
+pub fn parse_start(what: &str) -> Option<Option<u32>> {
+    match what.trim().split_once(' ') {
+        None => (what.trim() == "back").then_some(None),
+        Some(("away", pid)) => pid.trim().parse().ok().filter(|p| *p != 0).map(Some),
+        Some(_) => None,
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Away {
     pid: u32,
@@ -48,6 +58,8 @@ struct Away {
 #[derive(Default)]
 struct Sides {
     away: Option<Away>,
+    /// The process that opens its own Start for the Windows key.
+    start: Option<u32>,
     /// The process whose end is waited for (one wait a process, however often it speaks).
     watched: Option<u32>,
     /// The panel a click outside it has just put away, and when.
@@ -64,6 +76,21 @@ pub(super) fn under(mon: MonId, cx: &App) -> Option<Rect> {
 /// Whether an island of this kind is put away on this monitor.
 pub(super) fn is_away(mon: MonId, kind: Kind, cx: &App) -> bool {
     kind != Kind::Middle && under(mon, cx).is_some()
+}
+
+/// Whether an add-on opens its own Start for the Windows key.
+pub(super) fn start_is_away(cx: &App) -> bool {
+    cx.try_global::<Sides>().is_some_and(|s| s.start.is_some())
+}
+
+pub fn start_away(pid: Option<u32>, cx: &mut App) {
+    if std::mem::replace(&mut cx.default_global::<Sides>().start, pid) == pid {
+        return;
+    }
+    log::info!("dock: the Windows key's Start is {}", if pid.is_some() { "an add-on's" } else { "ours again" });
+    if let Some(pid) = pid {
+        watch(pid, cx);
+    }
 }
 
 pub fn say(word: Word, cx: &mut App) {
@@ -103,6 +130,7 @@ fn watch(pid: u32, cx: &mut App) {
     });
     if let Err(e) = spawned {
         log::warn!("dock: nobody waits for the add-on's end: {e}");
+        cx.default_global::<Sides>().start = None;
         return set(None, cx);
     }
     cx.spawn(async move |cx| {
@@ -111,6 +139,9 @@ fn watch(pid: u32, cx: &mut App) {
             let sides = cx.default_global::<Sides>();
             if sides.watched == Some(pid) {
                 sides.watched = None;
+            }
+            if sides.start == Some(pid) {
+                sides.start = None;
             }
             if sides.away.is_some_and(|a| a.pid == pid) {
                 set(None, cx);
@@ -135,7 +166,16 @@ pub(super) fn just_closed(id: PanelId, cx: &mut App) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rect, Word};
+    use super::{Rect, Word, parse_start};
+
+    #[test]
+    fn only_a_process_can_take_start() {
+        assert_eq!(parse_start("away 42\r"), Some(Some(42)));
+        assert_eq!(parse_start("back"), Some(None));
+        for no in ["", "away", "away 0", "away x", "back 42", "back now"] {
+            assert_eq!(parse_start(no), None, "{no}");
+        }
+    }
 
     #[test]
     fn the_words_are_understood_and_anything_else_is_nothing() {

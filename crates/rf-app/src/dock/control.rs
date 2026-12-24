@@ -9,6 +9,8 @@
 //! * `stop`    - undo everything and exit
 //! * `open <what>` - what a click on one of the side islands' symbols does (`door`, for an add-on that shows their row)
 //! * `sides away <...>`, `sides back` - the side islands go while that add-on runs, and come back (`sides`)
+//! * `start away <process id>`, `start back` - the Windows key's Start is that add-on's while it runs, and ours again (`sides`)
+//! * `tray tell`, `tray click <left|right> <key>` - the tray icons for that add-on, and a click on one of them (`door_tray`)
 //! * `restart` - stop as for `stop`, and start again at once (`rustyfiles --shell-restart`): as the Windows shell the guard starts
 //!   it again (exit code 77, which the guard does not count as a crash); beside Explorer it starts a new dock itself
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
@@ -43,6 +45,10 @@ pub enum Command {
     Open(super::door::Door),
     /// An add-on shows the side islands' row itself: they go, or come back.
     Sides(super::sides::Word),
+    /// An add-on shows Start itself (its process), or gives it back.
+    StartAway(Option<u32>),
+    /// An add-on shows the tray icons itself.
+    Tray(super::door_tray::Word),
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
@@ -56,6 +62,8 @@ pub fn parse_command(line: &str) -> Command {
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
         other => match other.split_once(' ') {
             Some(("open", what)) => super::door::Door::parse(what).map_or(Command::Nothing, Command::Open),
+            Some(("start", what)) => super::sides::parse_start(what).map_or(Command::Nothing, Command::StartAway),
+            Some(("tray", what)) => super::door_tray::Word::parse(what).map_or(Command::Nothing, Command::Tray),
             Some(("sides", what)) => super::sides::Word::parse(what).map_or(Command::Nothing, Command::Sides),
             _ => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
         },
