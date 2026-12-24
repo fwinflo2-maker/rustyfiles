@@ -814,6 +814,20 @@ pub(crate) fn score_folded(n: &str, q: &str, initials: bool) -> Option<i32> {
         return Some(0);
     }
     let short = (40 - n.chars().count() as i32).max(0);
+    // A part in double quotes is one word, spaces and all, as every search box reads it (`rf_core::entry::search_words`):
+    // `"test test"` asks for that very text, so a quoted text alone ranks only where the name holds it as typed (the rules below
+    // for a text with spaces would take its words apart again), and several parts each start a word of the name, in any order.
+    if q.contains('"') {
+        let words = rf_core::entry::search_words(q);
+        return match words.as_slice() {
+            [] => Some(0),
+            [one] => n.contains(one).then(|| score_folded(n, one, false)).flatten(),
+            _ => {
+                let is_start = |i: usize| i == 0 || !n[..i].chars().last().is_some_and(char::is_alphanumeric);
+                words.iter().all(|w| n.match_indices(w).any(|(i, _)| is_start(i))).then_some(100 + short / 2)
+            }
+        };
+    }
     if n == q {
         return Some(1000);
     }
@@ -857,6 +871,12 @@ pub(crate) fn score_folded(n: &str, q: &str, initials: bool) -> Option<i32> {
             if flat.windows(want.len()).enumerate().any(|(i, w)| word_start[i] && w == want.as_slice()) {
                 return Some(200 + short / 2);
             }
+        }
+        // Every word in any order, as Everything and Listary find it: "wint squirrel" finds "Squirrel - Winter.png". The rule
+        // above takes the words in their order only, so the name index's other hits got no score and were dropped. Each word
+        // must start a word of the name ("one note" still does not find PhoneNotes), and the match stays below every older one.
+        if q.split_whitespace().all(|w| n.match_indices(w).any(|(i, _)| is_start(i))) {
+            return Some(100 + short / 2);
         }
     }
     None
@@ -2506,6 +2526,19 @@ mod tests {
         assert!(score("Notepad", "note pad").is_some());
         // the match must start at a word of the name
         assert_eq!(score("PhoneNotes", "one note"), None);
+        // every word, in any order, each at the start of a word of the name
+        let words = score("Squirrel - Winter.png", "wint squirrel").unwrap();
+        assert!(words < score("Squirrel - Winter.png", "squirrel wint").unwrap());
+        assert_eq!(score("Squirrel - Winter.png", "squirrel summer"), None);
+        assert!(score_with("Visual Studio Code", "visual code", true).is_some());
+        // a part in double quotes is one word, spaces and all
+        assert!(score("test test.txt", r#""test test""#).is_some());
+        assert_eq!(score("test.txt", r#""test test""#), None);
+        assert_eq!(score("Squirrel - Winter.png", r#""winter squirrel""#), None);
+        assert!(score("Squirrel - Winter.png", r#""squirrel - w""#) > score("Squirrel - Winter.png", r#"png "squirrel - w""#));
+        assert!(score("Squirrel - Winter.png", r#"png "squirrel - w""#).is_some());
+        assert_eq!(score("Notepad", r#""note pad""#), None);
+        assert_eq!(score("anything", r#"" ""#), Some(0));
     }
 
     #[test]
