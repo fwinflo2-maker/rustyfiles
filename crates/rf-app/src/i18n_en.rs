@@ -3853,6 +3853,9 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    // Hide a window in the notification area by right-clicking its Minimize button (issue 3840)
+    ("Küçült düğmesine sağ tıklayınca pencereyi bildirim alanına gizle", "Hide a window in the notification area by right-clicking Minimize"),
+    ("Açıkken bir pencerenin küçült düğmesine sağ tıklamak pencereyi görev çubuğu yerine bildirim alanına koyar: simgesi pencerenin kendi resmi ve başlığıyla oraya eklenir. Simgeye bir kez tıklamak aynı pencereyi öne getirir; simgenin menüsünde Geri yükle ve Kapat vardır. Sol tıkla küçültme değişmez. Klavyeden Ctrl+Alt+Aşağı da öndeki pencereyi aynı şekilde bildirim alanına koyar. RustyFiles dışındaki programlarda da çalışır; yönetici olarak açılmış pencerelere dokunmaz.", "When on, right-clicking a window's Minimize button puts the window in the notification area instead of the taskbar: an icon with the window's own picture and title is added there. A single click on the icon brings the same window to the front; the icon's menu has Restore and Close. Left-click Minimize is unchanged. Ctrl+Alt+Down on the keyboard also puts the front window in the notification area the same way. Works with other programs too; elevated windows are left alone."),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
 ];

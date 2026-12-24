@@ -44,6 +44,7 @@ impl SettingsExt for Settings {
         crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
+        crate::trayhide::sync(self);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(
             local_data_dir().map(|d| d.join("thumbcache")),
@@ -1578,6 +1579,11 @@ dock_own_notifications = 3
         assert!(!Settings::default().dock_scroll_volume_overall);
         assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_scroll_volume_overall);
         assert!(Settings::parse_lenient("dock_scroll_volume_overall = true\n").unwrap().dock_scroll_volume_overall);
+        // hiding a window in the notification area by right-clicking its Minimize button: off for a new install and for a file
+        // from before, and on when written (issue 3840)
+        assert!(!Settings::default().minimize_to_tray);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().minimize_to_tray);
+        assert!(Settings::parse_lenient("minimize_to_tray = true\n").unwrap().minimize_to_tray);
         assert_eq!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_magnify, DockMagnify::Full, "a file from before has none: the default");
         // "highlight": the icons keep their size (no magnification) and the one under the pointer gets a plate, as on Windows' taskbar
         for (m, s, name) in [(DockMagnify::Off, Strength::Off, "off"), (DockMagnify::Highlight, Strength::Off, "highlight"), (DockMagnify::Subtle, Strength::Subtle, "subtle"), (DockMagnify::Full, Strength::Full, "full")] {
