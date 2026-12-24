@@ -51,6 +51,19 @@ pub fn size_cache() -> &'static rf_win::foldersize::FolderSizeCache {
 enum PreviewText {
     Plain(SharedString),
     Markdown(rf_ui::text::Markdown),
+    /// The Markdown `rf_win::docs` made of an Office file, drawn by `office_view`.
+    Office(SharedString),
+}
+
+impl PreviewText {
+    /// The text of an Office file read here, or of a CSV file, which is drawn as an Excel sheet: `table_or_office` draws both.
+    fn in_office_view(&self, e: &Entry) -> Option<&SharedString> {
+        match self {
+            Self::Office(t) => Some(t),
+            Self::Plain(t) if is_table(e) => Some(t),
+            _ => None,
+        }
+    }
 }
 
 pub struct Preview {
@@ -66,6 +79,16 @@ pub struct Preview {
     size_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     images: Entity<ImageCache>,
     _task: Option<Task<()>>,
+    /// A Word, Excel or PowerPoint target and whether Windows marked it as downloaded from the internet (`None` while that is read
+    /// off the UI thread). Office's preview handlers refuse such a file, so it is not handed to them and its text, read by
+    /// `rf_win::docs`, is shown in their place (see `rf_win::preview_host::from_the_internet`).
+    /// With the "Office files read by rustyfiles" setting (`preview_office_reader`) a chosen kind is read here, marked or not: then
+    /// `Some(true)` means "read here" and `downloaded` tells the two apart, for the line over the text.
+    internet: Option<(PathBuf, Option<bool>)>,
+    /// The Office file of `internet` that Windows marked as downloaded from the internet (the line over its text says why Office's
+    /// preview is not shown; a file read here because of the setting has no such line).
+    downloaded: Option<PathBuf>,
+    _internet_task: Option<Task<()>>,
     /// Extension → Windows preview-handler lookup result (`None` while looked up off the UI thread).
     handlers: std::collections::HashMap<String, Option<rf_win::preview_host::HandlerLookup>>,
     /// The pane's scrolling, for its scrollbar (issue 401: a long list of details went under the pane's edge with nothing to show
@@ -223,6 +246,28 @@ fn is_playable_entry(path: &Path, e: &Entry, ts_video: Option<&(PathBuf, bool)>)
         && rf_win::preview_host::is_playable(path)
 }
 
+/// The line over an Office file's text read by rustyfiles: why it is text and not the page Office draws.
+fn downloaded_note(p: &Palette) -> AnyElement {
+    div()
+        .w_full()
+        .text_xs()
+        .text_color(p.text_secondary)
+        .child(t!("İnternetten indirildiği için Office önizleme göstermiyor; metnini rustyfiles okudu."))
+        .into_any_element()
+}
+
+
+/// Word, Excel and PowerPoint files that `rf_win::docs` reads (the extensions its `kind_of` takes for them): the types whose
+/// Office preview handler refuses a file downloaded from the internet.
+fn is_office_doc(e: &Entry) -> bool {
+    matches!(&*e.ext, "docx" | "docm" | "dotx" | "xlsx" | "xlsm" | "xltx" | "pptx" | "pptm" | "ppsx" | "potx")
+}
+
+/// A spreadsheet among them: its cells stay on one line in rustyfiles' reading (`office_view`).
+fn is_sheet(e: &Entry) -> bool {
+    matches!(&*e.ext, "xlsx" | "xlsm" | "xltx")
+}
+
 fn is_text_like(e: &Entry) -> bool {
     // code and text by their kind, and every other type DirectLook knows as text (a `.conf`, a `.diff`, a `.csproj`): those showed
     // an icon here and their text there
@@ -234,41 +279,17 @@ fn is_table(e: &Entry) -> bool {
     matches!(&*e.ext, "csv" | "tsv" | "tab" | "psv")
 }
 
-/// The head of a CSV / TSV as a small table: the first row as the header, long cells cut, the columns as wide as their text (to a
-/// limit), the whole sideways-scrollable. DirectLook's own parser and separator guess (comma, semicolon, tab, bar).
-fn table_preview(id: &'static str, text: &str, ext: &str, p: &Palette) -> AnyElement {
-    use crate::look::viewers::csv::{detect, parse};
-    const ROWS: usize = 60;
-    const COLS: usize = 12;
-    const CELL_CHARS: usize = 24;
-    let text = text.trim_start_matches('\u{feff}');
-    let sep = if ext == "tsv" || ext == "tab" { '\t' } else { detect(text) };
-    let (rows, _) = parse(text, sep, ROWS);
-    let cut = |s: &str| -> String {
-        let s = s.trim();
-        if s.chars().count() > CELL_CHARS { format!("{}…", s.chars().take(CELL_CHARS - 1).collect::<String>()) } else { s.to_string() }
-    };
-    let cols = rows.iter().map(Vec::len).max().unwrap_or(0).min(COLS);
-    let widths: Vec<f32> = (0..cols)
-        .map(|c| {
-            let chars = rows.iter().filter_map(|r| r.get(c)).map(|f| cut(f).chars().count()).max().unwrap_or(1).max(2);
-            chars as f32 * 7.0 + 16.0
-        })
-        .collect();
-    let mut table = v_flex();
-    for (ri, row) in rows.iter().enumerate() {
-        let head = ri == 0;
-        let mut line = h_flex()
-            .when(head, |d| d.border_b_1().border_color(p.border).font_weight(FontWeight::SEMIBOLD).text_color(p.text))
-            .when(!head, |d| d.text_color(p.text_secondary))
-            .when(!head && ri % 2 == 0, |d| d.bg(p.hover));
-        for (c, w) in widths.iter().enumerate() {
-            let cell = row.get(c).map(|f| cut(f)).unwrap_or_default();
-            line = line.child(div().w(px(*w)).flex_shrink_0().px(px(8.)).py(px(3.)).whitespace_nowrap().overflow_hidden().child(cell));
-        }
-        table = table.child(line);
+/// The text of `e` drawn by `office_view`: a CSV / TSV file as one Excel sheet, else an Office file read by rustyfiles. A CSV file
+/// had a small table of its own, 60 rows of 12 columns with long cells cut, that could not be searched, selected or zoomed; and the
+/// pane read only its first 400 lines, as of any text (the user: "why put a limit on it at all?"), where now it reads as much as
+/// DirectLook does (`csv::read_text`).
+fn table_or_office(id: &'static str, text: &SharedString, e: &Entry, p: &Palette, base_px: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    if is_table(e) {
+        let cut = e.size > crate::look::viewers::csv::READ_MAX as u64;
+        crate::office_view::csv_view(id, text, &e.ext, cut, p, base_px, window, cx)
+    } else {
+        crate::office_view::office_view(id, text, is_sheet(e), p, base_px, window, cx)
     }
-    div().id(id).w_full().overflow_x_scroll().child(table).into_any_element()
 }
 
 /// Whether the preview asks the cache for `e`'s own picture: a content thumbnail, or the icon a program, a shortcut or a `.url` draws
@@ -328,6 +349,9 @@ impl Preview {
             size_cancel: Default::default(),
             images,
             _task: None,
+            internet: None,
+            downloaded: None,
+            _internet_task: None,
             handlers: Default::default(),
             scroll: ScrollHandle::new(),
             host: None,
@@ -445,19 +469,24 @@ impl Preview {
                 .into_any_element()
         } else if let Some(text) = text {
             self.hide_host();
+            let office = text.in_office_view(&e).is_some();
+            let paper = office.then(|| Self::office_palette(&p, cx)).flatten();
             div()
                 .id("ql-text")
                 .size_full()
-                .overflow_y_scroll()
+                // (an Office text read here scrolls by itself, in `office_view`)
+                .when(office, |d| d.flex().flex_col())
+                .when(!office, |d| d.overflow_y_scroll().restrict_scroll_to_axis())
                 .p_4()
                 .rounded(theme::RADIUS_SM)
                 .bg(p.content_bg)
+                .when_some(paper.as_ref(), |d, lp| d.bg(lp.content_bg).text_color(lp.text))
                 .text_sm()
                 .map(|d| match text {
                     PreviewText::Markdown(doc) => doc.in_pane(d, window),
-                    PreviewText::Plain(t) if is_table(&e) => d.child(table_preview("ql-table", &t, &e.ext, &p)),
-                    PreviewText::Plain(t) => d.font_family("Cascadia Mono")
+                    PreviewText::Plain(t) if !office => d.font_family("Cascadia Mono")
                         .child(code_text(&t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
+                    PreviewText::Plain(t) | PreviewText::Office(t) => d.child(table_or_office("ql-office", &t, &e, paper.as_ref().unwrap_or(&p), 14.0, window, cx)),
                 })
                 .into_any_element()
         } else {
@@ -973,10 +1002,36 @@ impl Preview {
             .into_any_element()
     }
 
+    /// Whether the text shown for `path` is an Office file read by rustyfiles itself (one downloaded from the internet).
+    fn read_by_us(&self, path: &Path) -> bool {
+        self.internet.as_ref().is_some_and(|(ip, marked)| ip == path && *marked == Some(true))
+    }
+
+    /// Whether the line "downloaded from the internet" goes over `path`'s text: it was read here because Office refuses it.
+    fn shows_downloaded_note(&self, path: &Path) -> bool {
+        self.read_by_us(path) && self.downloaded.as_deref() == Some(path)
+    }
+
+    /// The palette an Office file's text read here is drawn with: the app's, or a light one like a page with the
+    /// `preview_office_light` setting (the accent kept, so the table heads keep the user's colour).
+    pub(crate) fn office_palette(p: &Palette, cx: &App) -> Option<Palette> {
+        // (the light theme's own background lets the window's backdrop through, which over a dark window is grey: a page is white)
+        cx.global::<crate::settings::Settings>().preview_office_light.then(|| {
+            let mut paper = Palette::light();
+            (paper.accent, paper.content_bg) = (p.accent, gpui::white());
+            paper
+        })
+    }
+
     /// Whether `path` should go to a Windows preview handler (Office, PDF, video, fonts…):
     /// everything we don't preview ourselves, when a handler is registered.
     fn wants_handler(&mut self, path: &Path, e: &Entry, cx: &mut Context<Self>) -> bool {
         if e.is_dir() || e.is_cloud_placeholder() || matches!(icons::category(e), Category::Image) || is_text_like(e) {
+            return false;
+        }
+        // An Office file downloaded from the internet: its handler refuses it, so it gets its text instead (`internet`). While that
+        // is being read the handler waits too, so Word or Excel is not started for a file it will not show.
+        if self.internet.as_ref().is_some_and(|(ip, marked)| ip == path && *marked != Some(false)) {
             return false;
         }
         let ext = e.ext.to_string();
@@ -1137,6 +1192,58 @@ impl Preview {
         // by the path alone (no disk access on the UI thread): a parent named like an archive
         let in_archive = self.target.as_ref().is_some_and(|(path, _)| path.ancestors().skip(1).any(|a| a.as_os_str().len() > 3 && crate::archive_view::is_browsable(a)));
         self.in_archive = in_archive;
+        self.internet = None;
+        self.downloaded = None;
+        self._internet_task = None;
+        let reader = cx.global::<crate::settings::Settings>().preview_office_reader;
+        let always = self.target.as_ref().is_some_and(|(_, e)| match reader {
+            crate::settings::OfficeReader::Downloaded => false,
+            crate::settings::OfficeReader::Sheets => is_sheet(e),
+            crate::settings::OfficeReader::All => true,
+        });
+        if let Some((path, e)) = &self.target
+            && is_office_doc(e)
+            && !e.is_dir()
+            && !e.is_cloud_placeholder()
+            && !in_archive
+            && e.size > 0
+        {
+            // Downloaded from the internet? Then read it here (Office's handler would refuse it, see `internet`); with the setting,
+            // every Office file is.
+            self.internet = Some((path.clone(), None));
+            let (p, ext) = (path.clone(), e.ext.to_string());
+            let work = cx.background_spawn(async move {
+                let downloaded = rf_win::preview_host::from_the_internet(&p);
+                if !downloaded && !always {
+                    return (false, false, None);
+                }
+                let mut head = [0u8; 8];
+                let n = std::fs::File::open(&p).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).unwrap_or(0);
+                let md = rf_win::docs::kind_of(&ext, &head[..n])
+                    .and_then(|kind| rf_win::docs::read(&p, kind, &|s| crate::i18n::t(s).to_string()).ok())
+                    .map(|doc| match doc {
+                        rf_win::docs::Doc::Markdown(md) => md,
+                        rf_win::docs::Doc::Html(html) => crate::look::viewers::markdown::html_page_as_text(&html),
+                    })
+                    .map(|md| PreviewText::Office(md.into()));
+                (true, downloaded, md)
+            });
+            let p = path.clone();
+            self._internet_task = Some(cx.spawn(async move |this, cx| {
+                let (read, downloaded, md) = work.await;
+                let _ = this.update(cx, |v, cx| {
+                    if v.internet.as_ref().is_some_and(|(ip, _)| *ip == p) {
+                        // a file read only because of the setting, that could not be read, still gets Office's preview
+                        v.internet = Some((p.clone(), Some(read && (downloaded || md.is_some()))));
+                        v.downloaded = downloaded.then(|| p.clone());
+                        if let Some(md) = md {
+                            v.text = Some((p, md));
+                        }
+                        cx.notify();
+                    }
+                });
+            }));
+        }
         if let Some((path, e)) = &self.target {
             let p = path.clone();
             let work: Option<Task<Option<Extra>>> = if e.is_dir() || e.is_cloud_placeholder() {
@@ -1250,9 +1357,14 @@ impl Preview {
                 let path = path.clone();
                 let p2 = path.clone();
                 let md = is_markdown(e);
+                let table = is_table(e);
                 let read = cx.background_spawn(async move {
                     // inside an archive: the extracted copy (small members only)
                     let real = if p2.exists() { Some(p2.clone()) } else { crate::archive_view::real_copy(&p2) };
+                    // a CSV file whole, not its first 400 lines: it is drawn as a sheet, only the rows in view built (`table_or_office`)
+                    if table {
+                        return real.and_then(|r| crate::look::viewers::csv::read_text(&r).ok()).map(|(t, _)| (PreviewText::Plain(t.into()), None));
+                    }
                     // (Markdown without HTML blocks: they close the app, see `html_blocks_as_text`; GitHub's alerts as titled quotes,
                     // as DirectLook shows them, Discord 2026-12-09)
                     real.and_then(|r| read_text_head(&r)).map(|t| {
@@ -1575,7 +1687,9 @@ impl Preview {
     /// The pane as it is for one item (what `render` shows under the bar of a pair).
     fn render_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::for_window(window);
-        let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().track_scroll(&self.scroll);
+        // (restricted to its axis: a sideways wheel over a table turned into this column's own vertical scroll, so the whole pane
+        // moved while the table scrolled)
+        let mut col = v_flex().id("preview").size_full().p_3().gap_3().overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll);
         let Some((path, e)) = self.target.clone() else {
             self.hide_host();
             return col
@@ -1690,7 +1804,9 @@ impl Preview {
                 .into_any_element()
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
-        let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        // (as is an Office file's text read by rustyfiles: in the place of the page its handler would have drawn)
+        let read_by_us = self.read_by_us(&path);
+        let text_only = !playable && (!icons::has_thumbnail(&e) || read_by_us) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
         // A horizontal line under the picture starts a drag that makes the picture taller or shorter (issue 1133). Where the picture
         // fills the pane (no file details) there is no line: it already takes the pane's whole height.
         let resizable_picture = !fill && !text_only;
@@ -1723,25 +1839,47 @@ impl Preview {
 
         if let Some((tp, text)) = &self.text {
             if *tp == path {
-                col = col.child(
-                    div()
-                        .id("preview-text")
-                        .w_full()
-                        .max_h(px(if text_only { 640. } else { 360. }))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .rounded(theme::RADIUS_SM)
-                        .bg(p.tile_bg)
-                        .border_1()
-                        .border_color(p.border)
-                        .text_xs()
-                        .map(|d| match text {
-                            PreviewText::Markdown(doc) => doc.in_pane(d, window),
-                            PreviewText::Plain(t) if is_table(&e) => d.p_0().child(table_preview("pv-table", t, &e.ext, &p)),
-                            PreviewText::Plain(t) => d.font_family("Cascadia Mono").text_color(p.text_secondary)
-                                .child(code_text(t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
-                        }),
-                );
+                if let Some(text) = text.in_office_view(&e) {
+                    // an Office file read here (a workbook can be 16 sheets of 500 rows) is drawn by `office_view`, which scrolls,
+                    // finds and zooms by itself, in a box as tall as the pane has room for: the file's details stay in sight under
+                    // it and the pane does not scroll as well (the user: "no double scrolling, and always the file info under it");
+                    // its floor is for a short window, where the pane scrolls after all. A CSV file is drawn there as an Excel sheet.
+                    let paper = Self::office_palette(&p, cx);
+                    col = col.when(self.shows_downloaded_note(&path), |c| c.child(downloaded_note(&p))).child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .min_h(px(220.))
+                            .overflow_hidden()
+                            .p_2()
+                            .rounded(theme::RADIUS_SM)
+                            .bg(p.tile_bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .when_some(paper.as_ref(), |d, lp| d.bg(lp.content_bg).border_color(lp.border).text_color(lp.text))
+                            .child(table_or_office("pv-office", text, &e, paper.as_ref().unwrap_or(&p), 12.0, window, cx)),
+                    );
+                } else {
+                    col = col.child(
+                        div()
+                            .id("preview-text")
+                            .w_full()
+                            .max_h(px(if text_only { 640. } else { 360. }))
+                            .overflow_y_scroll()
+                            .restrict_scroll_to_axis()
+                            .p_2()
+                            .rounded(theme::RADIUS_SM)
+                            .bg(p.tile_bg)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .map(|d| match text {
+                                PreviewText::Markdown(doc) => doc.in_pane(d, window),
+                                PreviewText::Plain(t) | PreviewText::Office(t) => d.font_family("Cascadia Mono").text_color(p.text_secondary)
+                                    .child(code_text(t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
+                            }),
+                    );
+                }
             }
         }
         if let Some((xp, x)) = &self.extra {

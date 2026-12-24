@@ -6,6 +6,7 @@
 
 pub mod binary;
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 
@@ -94,12 +95,13 @@ fn epub(path: &Path) -> Result<String> {
 
 /// One member of a zip container as text (UTF-8, as OOXML and ODF parts are); None if absent.
 fn zip_text(zip: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Option<String> {
-    let mut f = zip.by_name(name).ok()?;
+    let f = zip.by_name(name).ok()?;
     if f.size() > 64 << 20 {
         return None;
     }
     let mut s = String::new();
-    f.read_to_string(&mut s).ok()?;
+    // (and no more than that, whatever size the file says it has)
+    f.take(64 << 20).read_to_string(&mut s).ok()?;
     Some(s)
 }
 
@@ -516,18 +518,35 @@ fn column_of(cell_ref: &str) -> usize {
     cell_ref.bytes().take_while(u8::is_ascii_alphabetic).fold(0usize, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A') as usize + 1).saturating_sub(1)
 }
 
-const SHEET_ROWS: usize = 500;
-const SHEET_COLS: usize = 40;
+/// The most text a workbook's preview carries, all its sheets together: as much as a CSV file's (16 MB). Its sheets had at most
+/// 500 rows of 40 columns, from when the preview drew every row of the text at once; it builds only the rows in view now (the
+/// user: "skip the limit on the Excel"). What still bounds a workbook is memory: each sheet's XML is read whole.
+const XLSX_OUT_MAX: usize = 16 << 20;
+/// The most sheets shown of a workbook, and the most of their XML read (packed, a few megabytes can hold gigabytes of it).
+const XLSX_SHEETS: usize = 256;
+const XLSX_XML_MAX: usize = 256 << 20;
+/// Excel's own most rows and columns of a sheet.
+const SHEET_ROWS: usize = 1_048_576;
+const SHEET_COLS: usize = 16_384;
 
-fn xlsx_sheet(xml: &str, shared: &[String]) -> Result<(Vec<Vec<String>>, bool)> {
+/// The rows of one sheet, and whether it was cut. `budget` is how much of the preview's text it may take: a row's text, and the
+/// separators of every column (`docs::table` gives each row as many as its widest), so one cell far to the right in a long sheet
+/// cannot make it gigabytes.
+fn xlsx_sheet(xml: &str, shared: &[String], budget: usize) -> Result<(Vec<Vec<String>>, bool)> {
     let doc = roxmltree::Document::parse(xml).context(crate::tr::tr("Sayfa okunamadı"))?;
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut cut = false;
+    let (mut text, mut cols) = (0usize, 0usize);
+    let fits = |text: usize, cols: usize, rows: usize| text.saturating_add(cols.saturating_mul(3).saturating_add(2).saturating_mul(rows)) <= budget;
+    let mut full = false;
     for row in doc.descendants().filter(|n| n.tag_name().name() == "row") {
-        if rows.len() >= SHEET_ROWS {
+        if full || rows.len() >= SHEET_ROWS {
             cut = true;
             break;
         }
+        // the empty rows before it are kept, so that each row's place is its number in Excel (the preview numbers the rows); none
+        // after the last one with text, where a sheet's formatting can run on for thousands of rows
+        let at = attr(row, "r").and_then(|r| r.parse::<usize>().ok()).unwrap_or(rows.len() + 1).clamp(rows.len() + 1, SHEET_ROWS);
         let mut cells: Vec<String> = Vec::new();
         for c in row.children().filter(|n| n.tag_name().name() == "c") {
             let col = attr(c, "r").map_or(cells.len(), column_of);
@@ -537,17 +556,30 @@ fn xlsx_sheet(xml: &str, shared: &[String]) -> Result<(Vec<Vec<String>>, bool)> 
             }
             let raw = child(c, "v").and_then(|v| v.text()).unwrap_or("");
             let value = match attr(c, "t") {
-                Some("s") => raw.parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default(),
-                Some("inlineStr") => c.descendants().filter(|t| t.tag_name().name() == "t").filter_map(|t| t.text()).collect(),
-                Some("b") => if raw == "1" { "TRUE" } else { "FALSE" }.to_string(),
-                _ => raw.to_string(),
+                Some("s") => raw.parse::<usize>().ok().and_then(|i| shared.get(i)).map_or(Cow::Borrowed(""), |s| Cow::Borrowed(s.as_str())),
+                Some("inlineStr") => c.descendants().filter(|t| t.tag_name().name() == "t").filter_map(|t| t.text()).collect::<String>().into(),
+                Some("b") => Cow::Borrowed(if raw == "1" { "TRUE" } else { "FALSE" }),
+                _ => Cow::Borrowed(raw),
             };
+            // (a cell with only a format has no text: it does not widen its row, nor every row with it)
+            if value.is_empty() {
+                continue;
+            }
+            // (measured before it is copied: thousands of cells can name one long shared text)
+            let (text2, cols2) = (text + value.len() + 1, cols.max(col + 1));
+            if !fits(text2, cols2, at) {
+                full = true;
+                cut = true;
+                break;
+            }
+            (text, cols) = (text2, cols2);
             if cells.len() <= col {
                 cells.resize(col + 1, String::new());
             }
-            cells[col] = value;
+            cells[col] = value.into_owned();
         }
-        if cells.iter().any(|c| !c.is_empty()) {
+        if !cells.is_empty() {
+            rows.resize(at - 1, Vec::new());
             rows.push(cells);
         }
     }
@@ -577,22 +609,32 @@ fn xlsx(path: &Path) -> Result<String> {
         })
         .unwrap_or_default();
     let mut out = String::new();
-    for i in 1..=16usize {
+    let mut read = 0;
+    // (as many sheets as the text has room for: it had at most 16)
+    for i in 1.. {
         let Some(xml) = zip_text(&mut zip, &format!("xl/worksheets/sheet{i}.xml")) else { break };
-        let (rows, cut) = xlsx_sheet(&xml, &shared)?;
+        read += xml.len();
         let name = names.get(i - 1).cloned().unwrap_or_else(|| format!("{i}"));
-        if !push_block(&mut out, &format!("## {}", esc(&name))) {
+        let head = format!("## {}\n\n", esc(&name));
+        if i > XLSX_SHEETS || read > XLSX_XML_MAX || out.len() + head.len() >= XLSX_OUT_MAX {
+            out.push_str("*…*\n\n");
             break;
         }
-        push_block(&mut out, &table(&rows));
+        out.push_str(&head);
+        let (rows, cut) = xlsx_sheet(&xml, &shared, XLSX_OUT_MAX.saturating_sub(out.len()))?;
+        let t = table(&rows);
+        if !t.is_empty() {
+            out.push_str(t.trim_end_matches('\n'));
+            out.push_str("\n\n");
+        }
         if cut {
-            push_block(&mut out, "*…*");
+            out.push_str("*…*\n\n");
         }
     }
     if out.is_empty() {
         bail!(crate::tr::tr("Çalışma kitabında sayfa bulunamadı"));
     }
-    Ok(end(out))
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- pptx
@@ -940,6 +982,68 @@ mod tests {
         zip_of(&p, &[("ppt/slides/slide1.xml", &slide("Giriş", "ilk madde")), ("ppt/slides/slide2.xml", &slide("Sonuç", "son"))]);
         let Doc::Markdown(md) = read(&p, Kind::Pptx, &|s| s.to_string()).unwrap() else { panic!() };
         assert_eq!(md, "## 1. Giriş\n\n- ilk madde\n\n## 2. Sonuç\n\n- son\n\n");
+    }
+
+    /// The empty rows between a sheet's rows with text stay, so each row keeps its place (the preview numbers the rows as Excel
+    /// does); an empty row after the last one with text does not.
+    #[test]
+    fn a_sheet_keeps_its_empty_rows_between_others() {
+        let xml = r#"<worksheet xmlns="x"><sheetData><row r="2"><c r="A2"><v>1</v></c></row><row r="3"><c r="A3" s="1"/></row><row r="5"><c r="B5"><v>2</v></c></row><row r="9"><c r="A9" s="1"/></row></sheetData></worksheet>"#;
+        let (rows, cut) = super::xlsx_sheet(xml, &[], super::XLSX_OUT_MAX).unwrap();
+        assert!(!cut);
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(rows, vec![empty.clone(), vec!["1".to_string()], empty.clone(), empty, vec![String::new(), "2".to_string()]]);
+    }
+
+    /// A sheet has all its rows (it stopped at 500), up to the text the preview carries; one cell far to the right of a long sheet
+    /// is measured as the width it gives every row.
+    #[test]
+    fn a_long_sheet_is_read_whole_up_to_the_size_of_the_preview() {
+        let rows = |n: usize, far: bool| {
+            let mut xml = String::from(r#"<worksheet xmlns="x"><sheetData>"#);
+            for r in 1..=n {
+                xml.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#));
+            }
+            if far {
+                xml.push_str(&format!(r#"<row r="{}"><c r="XFD{}"><v>x</v></c></row>"#, n + 1, n + 1));
+            }
+            xml.push_str("</sheetData></worksheet>");
+            xml
+        };
+        let (got, cut) = super::xlsx_sheet(&rows(5000, false), &[], super::XLSX_OUT_MAX).unwrap();
+        assert!(!cut);
+        assert_eq!(got.len(), 5000);
+        assert_eq!(got[4999], vec!["5000".to_string()]);
+        // 5000 rows as wide as column XFD (16,384) would be some 245 MB of text
+        let (got, cut) = super::xlsx_sheet(&rows(5000, true), &[], super::XLSX_OUT_MAX).unwrap();
+        assert!(cut);
+        assert_eq!(got.len(), 5000);
+        // and a small budget stops early
+        let (got, cut) = super::xlsx_sheet(&rows(5000, false), &[], 1000).unwrap();
+        assert!(cut);
+        assert!(!got.is_empty() && got.len() < 200);
+    }
+
+    /// Thousands of cells can name the same long text, which the file has once: what the preview has no room for is not gathered
+    /// first (a row of them was put together whole before it was measured).
+    #[test]
+    fn a_row_of_long_texts_is_cut_where_the_room_ends() {
+        let cells: String = (0..5000).map(|_| r#"<c t="s"><v>0</v></c>"#).collect();
+        let xml = format!(r#"<worksheet xmlns="x"><sheetData><row r="1">{cells}</row><row r="2"><c><v>2</v></c></row></sheetData></worksheet>"#);
+        let (got, cut) = super::xlsx_sheet(&xml, &["x".repeat(10_000)], 100_000).unwrap();
+        assert!(cut);
+        assert_eq!(got.iter().map(Vec::len).collect::<Vec<_>>(), [9]);
+    }
+
+    #[test]
+    fn a_workbook_of_countless_sheets_shows_the_first() {
+        let p = tmp("sheets.xlsx");
+        let names: Vec<String> = (1..=super::XLSX_SHEETS + 5).map(|i| format!("xl/worksheets/sheet{i}.xml")).collect();
+        let sheet = r#"<worksheet xmlns="x"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#;
+        zip_of(&p, &names.iter().map(|n| (n.as_str(), sheet)).collect::<Vec<_>>());
+        let md = super::xlsx(&p).unwrap();
+        assert_eq!(md.matches("## ").count(), super::XLSX_SHEETS);
+        assert!(md.ends_with("*…*\n\n"));
     }
 
     /// A UYAP document in the shape of the samples a law office sent: one text, and elements that point into it.

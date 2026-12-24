@@ -952,6 +952,7 @@ pub mod preview_host {
         Unregistered { ext: String, clsid: String },
     }
     pub fn handler_for(_path: &Path) -> Option<u32> { None }
+    pub fn from_the_internet(_path: &Path) -> bool { false }
     pub fn lookup_handler(_path: &Path) -> HandlerLookup { HandlerLookup::None }
     pub fn is_playable(_path: &Path) -> bool { false }
     pub fn mf_decodes(_codec: &str) -> bool { false }

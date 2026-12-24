@@ -34,6 +34,12 @@ impl Theme {
         if self.dark { window::DARK } else { window::LIGHT }
     }
 
+    /// The quieter colour beside `text` (a placeholder, an icon). A field on a surface that is not the theme's has a text colour of its
+    /// own, dark on a white page in the dark theme, and there the theme's secondary colour could not be read.
+    pub(crate) fn secondary_on(&self, text: Hsla) -> Hsla {
+        if text == self.text { self.text_secondary } else { text.opacity(0.6) }
+    }
+
     /// Text selection must remain visible even on a light address bar (issue 726).
     pub fn selection(&self) -> Hsla {
         Hsla { a: if self.dark { window::SELECTION_DARK } else { window::SELECTION_LIGHT }, ..self.accent }
@@ -88,6 +94,15 @@ mod tests {
             text_secondary: gpui::black(), border: gpui::black(), accent: gpui::rgb(0x167CAE).into(),
             font_family: ".SystemUIFont".into(), animations: || true,
         }
+    }
+
+    #[test]
+    fn a_placeholder_on_a_white_page_is_dark_in_the_dark_theme() {
+        let mut t = theme(true);
+        t.text = gpui::white();
+        assert_eq!(t.secondary_on(t.text), t.text_secondary);
+        let page = t.secondary_on(gpui::black());
+        assert!(page.l < 0.1 && page.a > 0.5 && page.a < 1.0);
     }
 
     #[test]
