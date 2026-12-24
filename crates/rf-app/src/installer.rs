@@ -76,11 +76,13 @@ pub fn startup() {
 /// with Windows, and the Open/Save dialog DLL (a per-build copy).
 fn after_install_or_update() {
     let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return };
-    if rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES) {
+    let s = crate::settings::Settings::load_readonly().unwrap_or_default();
+    // The preset uses the stable launch path and only owns the folder verbs or the Run value it created.
+    if !s.explorer_setup_changes.owns_folders() && rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES) {
         let _ = rf_win::default_fm::enable(&me.display().to_string(), rf_win::default_fm::CLASSES);
     }
     // the start at sign-in written by an older version opened a window: it starts in the background now
-    if rf_win::dialogs::starts_with_windows() {
+    if !s.explorer_setup_changes.owns_startup() && rf_win::dialogs::starts_with_windows() {
         let _ = rf_win::dialogs::set_start_with_windows(&me, true);
     }
     if rf_win::dialogs::starts_with_windows_as("DirectLook") {
@@ -88,7 +90,7 @@ fn after_install_or_update() {
     }
     let _ = crate::dialog_registration(crate::DialogReg::Follow);
     // the icon the user chose for rustyfiles' shortcuts (the update wrote them with the default)
-    if let Some(icon) = crate::settings::Settings::load().app_icon {
+    if let Some(icon) = s.app_icon {
         rf_win::shell::ensure_com();
         rf_win::app_icon::apply(Some(&icon));
     }
@@ -111,8 +113,9 @@ fn remember_dialogs_turned_off() {
 
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
 fn before_uninstall() {
+    let preset = crate::explorer_setup::undo_for_uninstall();
     let classes = rf_win::default_fm::CLASSES;
-    if rf_win::default_fm::is_enabled(classes) {
+    if !preset.owns_folders() && rf_win::default_fm::is_enabled(classes) {
         let _ = rf_win::default_fm::disable(classes);
     }
     let _ = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
@@ -123,7 +126,9 @@ fn before_uninstall() {
     }
     let none = Path::new("");
     let _ = rf_win::dialogs::set_start_with_windows_as("DirectLook", none, &[], false);
-    let _ = rf_win::dialogs::set_start_with_windows(none, false);
+    if !preset.owns_startup() {
+        let _ = rf_win::dialogs::set_start_with_windows(none, false);
+    }
     // Explorer's auto-hide, if the Dock turned it on, back to the user's own value
     if let Some(dir) = crate::settings::path().and_then(|p| p.parent().map(Path::to_path_buf)) {
         rf_win::taskbar_autohide::release(&dir);
@@ -962,6 +967,7 @@ mod tests {
         let when = chrono::DateTime::from_timestamp(1_793_000_000, 0).unwrap();
         assert_eq!(build_stamp(&when), "2026.10.26 07:33");
     }
+    use std::time::Duration;
 
     /// An install whose count of starts stood still in the background gets the coffee strip once without the 40 starts.
     #[test]
@@ -1005,7 +1011,6 @@ mod tests {
         assert!(!asks_at_first_start(false, true, false), "another file manager is kept");
         assert!(!asks_at_first_start(false, false, true), "the Store edition: Settings or Quick setup");
     }
-    use std::time::Duration;
 
     /// Manual, needs the network: the update source's TLS setup (vendor/velopack: Windows' certificate store, issue 121) reaches
     /// GitHub. `cargo test -p rf-app --lib installer::tests::github_answers_through_the_windows_store -- --ignored --nocapture`

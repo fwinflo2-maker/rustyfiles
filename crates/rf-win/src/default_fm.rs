@@ -6,15 +6,46 @@
 //! The app must hand non-folder arguments (e.g. `::{CLSID}` shell namespaces like Control Panel)
 //! back to explorer.exe — see `rf-app` main.
 
-use windows_registry::{CURRENT_USER, Key};
+use anyhow::{Context, bail, ensure};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_CREATED_NEW_KEY, REG_OPTION_NON_VOLATILE, RegCreateKeyExW, RegDeleteKeyW, RegQueryInfoKeyW,
+};
+use windows::core::{HSTRING, PCWSTR};
+use windows_registry::{CLASSES_ROOT, CURRENT_USER, Key, Value};
 
 pub use crate::default_fm_undo::*;
+
+const FOLDER_OPEN_COMMAND: &str = r"Folder\shell\open\command";
+const FOLDER_EXPLORE_COMMAND: &str = r"Folder\shell\explore\command";
+const COMMAND_NAMES: [&str; 2] = ["", "DelegateExecute"];
+
+struct FileManagerCommands {
+    folder: String,
+    win_e: String,
+    win_e_path: String,
+}
+
+impl FileManagerCommands {
+    fn new(exe: &str) -> Self {
+        Self {
+            folder: format!("\"{exe}\" \"%1\""),
+            win_e: format!("\"{exe}\""),
+            win_e_path: format!(r"{WIN_E_CLSID}\shell\opennewwindow\command"),
+        }
+    }
+
+    fn entries(&self) -> [(&str, &str); 3] {
+        [(FOLDER_OPEN_COMMAND, &self.folder), (FOLDER_EXPLORE_COMMAND, &self.folder), (&self.win_e_path, &self.win_e)]
+    }
+}
+
 
 
 fn set_command(base: &Key, sub: &str, command: &str) -> anyhow::Result<()> {
     let k = base.create(sub)?;
-    k.set_string("", command)?;
-    k.set_string("DelegateExecute", "")?;
+    k.set_string(COMMAND_NAMES[0], command)?;
+    k.set_string(COMMAND_NAMES[1], "")?;
     Ok(())
 }
 
@@ -61,17 +92,241 @@ fn add_directory_open(base: &Key, classes_root: &str, command: &str) -> anyhow::
 /// Registers `exe` under `classes_root` (normally `CLASSES`; tests pass a scratch key).
 pub fn enable(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
-    let cmd = format!("\"{exe}\" \"%1\"");
-    set_command(&base, r"Folder\shell\open\command", &cmd)?;
-    set_command(&base, r"Folder\shell\explore\command", &cmd)?;
+    let cmd = FileManagerCommands::new(exe).folder;
+    for (sub, command) in FileManagerCommands::new(exe).entries() {
+        set_command(&base, sub, command)?;
+    }
     add_directory_open(&base, classes_root, &cmd)?;
-    set_command(&base, &format!(r"{WIN_E_CLSID}\shell\opennewwindow\command"), &format!("\"{exe}\""))?;
     for (clsid, shell_name) in SHELL_CLASS_VERBS {
         set_shell_class_verb(&base, exe, clsid, shell_name)?;
     }
     remove_archive_verbs(classes_root);
     register_app(exe, classes_root)
 }
+
+// Two bits per command (default value, DelegateExecute), followed by two bits for newly
+// created roots. Even empty roots can mask the machine defaults in the merged classes view.
+const QUICK_ROOTS: [(&str, u8, u8); 2] = [(r"Folder\shell", 1 << 6, 0b001111), (WIN_E_CLSID, 1 << 7, 0b110000)];
+type QuickCommands<'a> = [(&'a str, [&'a Value; 2]); 3];
+
+/// Installs or undoes just the Quick setup folder and Win+E commands. Persist the returned
+/// ownership mask even on error, and pass it back on retry or undo with the same executable.
+pub fn quick_setup(exe: &str, classes_root: &str, mut owned: u8, undo: bool) -> (u8, anyhow::Result<()>) {
+    let spec = FileManagerCommands::new(exe);
+    let folder = Value::from(spec.folder.as_str());
+    let win_e = Value::from(spec.win_e.as_str());
+    let blank = Value::from("");
+    let commands = [
+        (FOLDER_OPEN_COMMAND, [&folder, &blank]),
+        (FOLDER_EXPLORE_COMMAND, [&folder, &blank]),
+        (spec.win_e_path.as_str(), [&win_e, &blank]),
+    ];
+    let result = if undo {
+        undo_quick_setup(classes_root, commands, &mut owned)
+    } else {
+        enable_quick_setup(classes_root, commands, &mut owned)
+    };
+    (owned, result)
+}
+
+fn absent_ok<T>(r: windows_registry::Result<T>) -> windows_registry::Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() || e.code() == ERROR_PATH_NOT_FOUND.to_hresult() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueState {
+    Missing,
+    Expected,
+    Other,
+}
+
+fn command_state(key: Option<&Key>, values: [&Value; 2]) -> anyhow::Result<[ValueState; 2]> {
+    let Some(key) = key else { return Ok([ValueState::Missing; 2]) };
+    let read = |i: usize| -> anyhow::Result<ValueState> {
+        Ok(match absent_ok(key.get_value(COMMAND_NAMES[i]))? {
+            None => ValueState::Missing,
+            Some(value) if &value == values[i] => ValueState::Expected,
+            Some(_) => ValueState::Other,
+        })
+    };
+    Ok([read(0)?, read(1)?])
+}
+
+fn command_changed([command, delegate]: [ValueState; 2], owned: u8) -> bool {
+    // Even when we own only the delegate, the command was in place when we wrote it.
+    command == ValueState::Other || delegate == ValueState::Other
+        || command == ValueState::Missing && owned != 0
+        || delegate == ValueState::Missing && owned & 2 != 0
+}
+
+// Directory takes precedence over Folder. Only check the selected per-user verb; Quick setup
+// must not take it over, and the machine defaults aren't a competing per-user registration.
+fn check_directory_handler(classes_root: &str, values: [&Value; 2]) -> anyhow::Result<()> {
+    let shell_path = format!(r"{classes_root}\Directory\shell");
+    let Some(shell) = absent_ok(CURRENT_USER.open(&shell_path))? else { return Ok(()) };
+    let verb = absent_ok(shell.get_string(""))?.unwrap_or_default();
+    let verb = if verb.trim().is_empty() { "open" } else { verb.as_str() };
+    let Some(verb) = absent_ok(shell.open(verb))? else { return Ok(()) };
+    let command = absent_ok(verb.open("command"))?;
+    let [cmd, delegate] = command_state(command.as_ref(), values)?;
+    if absent_ok(verb.get_type("ExplorerCommandHandler"))?.is_some()
+        || absent_ok(verb.open("DropTarget"))?.is_some()
+        || cmd == ValueState::Other
+        || delegate == ValueState::Other
+        || cmd == ValueState::Missing && delegate == ValueState::Expected
+    {
+        bail!("Another file manager is registered under Directory");
+    }
+    Ok(())
+}
+
+fn enable_quick_setup(classes_root: &str, commands: QuickCommands<'_>, owned: &mut u8) -> anyhow::Result<()> {
+    check_directory_handler(classes_root, commands[0].1).context("Checking the per-user Directory handler")?;
+    let mut missing = 0;
+    for (i, (sub, expected)) in commands.into_iter().enumerate() {
+        let path = format!(r"{classes_root}\{sub}");
+        let key = absent_ok(CURRENT_USER.open(&path)).with_context(|| format!("Opening {sub}"))?;
+        let states = command_state(key.as_ref(), expected).with_context(|| format!("Reading {sub}"))?;
+        ensure!(!command_changed(states, (*owned >> (i * 2)) & 3), "A different or changed file manager registration exists under {sub}");
+        for (j, state) in states.into_iter().enumerate() {
+            if state == ValueState::Missing {
+                missing |= 1 << (i * 2 + j);
+            }
+        }
+    }
+
+    for (i, (sub, expected)) in commands.into_iter().enumerate() {
+        let wanted = (missing >> (i * 2)) & 3;
+        if wanted == 0 {
+            continue;
+        }
+        let (root, root_bit, _) = QUICK_ROOTS[if i == 2 { 1 } else { 0 }];
+        if *owned & root_bit == 0 && create_quick_root(&format!(r"{classes_root}\{root}")).with_context(|| format!("Creating {root}"))? {
+            *owned |= root_bit;
+        }
+        let path = format!(r"{classes_root}\{sub}");
+        let key = CURRENT_USER.create(&path).with_context(|| format!("Opening {sub} for registration"))?;
+        let states = command_state(Some(&key), expected).with_context(|| format!("Reading {sub}"))?;
+        for (j, state) in states.into_iter().enumerate() {
+            ensure!(state != ValueState::Other && (wanted & (1 << j) != 0 || state == ValueState::Expected),
+                "The file manager registration under {sub} changed during setup");
+        }
+        for (j, state) in states.into_iter().enumerate() {
+            if state == ValueState::Missing {
+                key.set_value(COMMAND_NAMES[j], expected[j]).with_context(|| format!("Writing {sub}"))?;
+                *owned |= 1 << (i * 2 + j);
+            }
+        }
+    }
+
+    for (sub, expected) in commands {
+        let key = CURRENT_USER.open(format!(r"{classes_root}\{sub}")).with_context(|| format!("Verifying {sub}"))?;
+        ensure!(command_state(Some(&key), expected)? == [ValueState::Expected; 2], "Could not verify {sub}");
+        if classes_root.eq_ignore_ascii_case(CLASSES) {
+            let merged = CLASSES_ROOT.open(sub).with_context(|| format!("Verifying the merged {sub} handler"))?;
+            ensure!(command_state(Some(&merged), expected)? == [ValueState::Expected; 2], "Could not verify the merged {sub} handler");
+        }
+    }
+    Ok(())
+}
+
+fn undo_quick_setup(classes_root: &str, commands: QuickCommands<'_>, owned: &mut u8) -> anyhow::Result<()> {
+    let mut result = Ok(());
+    for (i, (sub, expected)) in commands.into_iter().enumerate() {
+        let shift = i * 2;
+        if *owned & (3 << shift) != 0 {
+            let path = format!(r"{classes_root}\{sub}");
+            let step = undo_quick_command(&path, expected, shift, owned).with_context(|| format!("Undoing {sub}"));
+            result = result.and(step);
+        }
+    }
+
+    for (root, root_bit, value_bits) in QUICK_ROOTS {
+        if *owned & (root_bit | value_bits) != root_bit {
+            continue;
+        }
+        let step = (|| -> anyhow::Result<()> {
+            for (sub, _) in commands {
+                if sub.strip_prefix(root).is_some_and(|suffix| suffix.starts_with('\\')) {
+                    // Visit only our known paths below a root we created, from the leaves up.
+                    let mut path = sub;
+                    while path != root {
+                        prune_empty_key(&format!(r"{classes_root}\{path}"))?;
+                        path = path.rsplit_once('\\').unwrap().0;
+                    }
+                }
+            }
+            prune_empty_key(&format!(r"{classes_root}\{root}"))?;
+            *owned &= !root_bit;
+            Ok(())
+        })().with_context(|| format!("Removing empty Quick setup keys under {root}"));
+        result = result.and(step);
+    }
+    result
+}
+
+fn undo_quick_command(path: &str, expected: [&Value; 2], shift: usize, owned: &mut u8) -> anyhow::Result<()> {
+    let mask = (*owned >> shift) & 3;
+    let key = absent_ok(CURRENT_USER.options().read().write().open(path))?;
+    let states = command_state(key.as_ref(), expected)?;
+    // A replacement command can depend on our blank DelegateExecute. Keep the whole
+    // command if someone edited it, rather than altering the way the replacement opens.
+    if command_changed(states, mask) {
+        *owned &= !(3 << shift);
+        return Ok(());
+    }
+    if let Some(key) = key {
+        for j in [1, 0] {
+            let bit = 1 << (shift + j);
+            if *owned & bit == 0 {
+                continue;
+            }
+            let name = COMMAND_NAMES[j];
+            if absent_ok(key.remove_value(name))?.is_none() {
+                *owned &= !(3 << shift);
+                return Ok(());
+            }
+            *owned &= !bit;
+            ensure!(absent_ok(key.get_type(name))?.is_none(), "Registry value was replaced during undo");
+        }
+    }
+    Ok(())
+}
+
+fn create_quick_root(path: &str) -> anyhow::Result<bool> {
+    let path = HSTRING::from(path);
+    let mut handle = HKEY::default();
+    let mut disposition = Default::default();
+    // SAFETY: the name and out-pointers live for the call; a successful handle is owned below.
+    unsafe {
+        RegCreateKeyExW(HKEY_CURRENT_USER, &path, None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_READ, None, &mut handle, Some(&mut disposition)).ok()?;
+        drop(Key::from_raw(handle.0));
+    }
+    Ok(disposition == REG_CREATED_NEW_KEY)
+}
+
+fn prune_empty_key(path: &str) -> anyhow::Result<()> {
+    let Some(key) = absent_ok(CURRENT_USER.open(path))? else { return Ok(()) };
+    let (mut keys, mut values) = (0, 0);
+    // SAFETY: the handle is live and the output counters are writable.
+    unsafe {
+        RegQueryInfoKeyW(HKEY(key.as_raw()), None, None, None, Some(&mut keys), None, None, Some(&mut values), None, None, None, None).ok()?;
+    }
+    if keys == 0 && values == 0 {
+        let path = HSTRING::from(path);
+        // SAFETY: the name is live and NUL-terminated. Non-recursive deletion never removes subkeys.
+        let status = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &path) };
+        if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
+            status.ok()?;
+        }
+    }
+    Ok(())
+}
+
 
 
 
@@ -428,6 +683,163 @@ mod tests {
     }
 
     use super::*;
+
+    const QUICK_TEST_EXE: &str = r"C:\x\rustyfiles.exe";
+
+    struct QuickTestRoot(String);
+
+    impl QuickTestRoot {
+        fn new(case: &str) -> Self {
+            Self(format!(r"Software\rustyfiles-test-quick-{case}-{}\Classes", std::process::id()))
+        }
+
+        fn key(&self, sub: &str) -> Key {
+            CURRENT_USER.open(format!(r"{}\{sub}", self.0)).unwrap()
+        }
+
+        fn create(&self, sub: &str) -> Key {
+            CURRENT_USER.create(format!(r"{}\{sub}", self.0)).unwrap()
+        }
+
+        fn setup(&self, owned: u8, undo: bool) -> (u8, anyhow::Result<()>) {
+            quick_setup(QUICK_TEST_EXE, &self.0, owned, undo)
+        }
+    }
+
+    impl Drop for QuickTestRoot {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(software_root(&self.0));
+        }
+    }
+
+    #[test]
+    fn quick_setup_conflict_leaves_all_commands_untouched() {
+        let root = QuickTestRoot::new("conflict");
+        let spec = FileManagerCommands::new(QUICK_TEST_EXE);
+        let shell = root.create(r"Directory\shell");
+        shell.set_string("", "manage").unwrap();
+        let directory = shell.create(r"manage\command").unwrap();
+        let foreign = r#""E:\apps\fpilot\FPilot.exe" "%1""#;
+        directory.set_string("", foreign).unwrap();
+        let (owned, result) = root.setup(0, false);
+        assert!(result.is_err());
+        assert_eq!(owned, 0);
+        assert_eq!(directory.get_string("").unwrap(), foreign);
+        assert!(absent_ok(CURRENT_USER.open(format!(r"{}\Folder", root.0))).unwrap().is_none());
+
+        take_over_folders(QUICK_TEST_EXE, &root.0).unwrap();
+        let win_e = root.create(&spec.win_e_path);
+        // A wrong registry type is a conflict, not a missing value.
+        win_e.set_u32("DelegateExecute", 1).unwrap();
+        let (owned, result) = root.setup(0, false);
+        assert!(result.is_err());
+        assert_eq!(owned, 0);
+        assert_eq!(win_e.get_u32("DelegateExecute").unwrap(), 1);
+        assert!(absent_ok(win_e.get_type("")).unwrap().is_none());
+        assert!(absent_ok(CURRENT_USER.open(format!(r"{}\Folder", root.0))).unwrap().is_none());
+    }
+
+    #[test]
+    fn quick_setup_keeps_prior_values_and_existing_keys() {
+        let root = QuickTestRoot::new("prior");
+        let spec = FileManagerCommands::new(QUICK_TEST_EXE);
+        let open = root.create(FOLDER_OPEN_COMMAND);
+        let explore = root.create(FOLDER_EXPLORE_COMMAND);
+        open.set_string("", &spec.folder).unwrap();
+        open.set_string("Unrelated", "keep").unwrap();
+        explore.set_string("DelegateExecute", "").unwrap();
+        let archive = root.create(ARCHIVE_VERBS[0]).create("command").unwrap();
+        archive.set_string("", &spec.folder).unwrap();
+
+        let (owned, result) = root.setup(0, false);
+        result.unwrap();
+        assert_eq!(explore.get_string("").unwrap(), spec.folder);
+        assert_eq!(open.get_string("DelegateExecute").unwrap(), "");
+        assert_eq!(root.key(&spec.win_e_path).get_string("").unwrap(), spec.win_e);
+        assert_eq!(archive.get_string("").unwrap(), spec.folder);
+        assert!(!app_registered(QUICK_TEST_EXE, &root.0));
+
+        let (owned, result) = root.setup(owned, true);
+        result.unwrap();
+        assert_eq!(owned, 0);
+        assert_eq!(open.get_string("").unwrap(), spec.folder);
+        assert_eq!(open.get_string("Unrelated").unwrap(), "keep");
+        assert_eq!(explore.get_string("DelegateExecute").unwrap(), "");
+        assert!(absent_ok(open.get_type("DelegateExecute")).unwrap().is_none());
+        assert!(absent_ok(explore.get_type("")).unwrap().is_none());
+        assert!(absent_ok(CURRENT_USER.open(format!(r"{}\{WIN_E_CLSID}", root.0))).unwrap().is_none());
+    }
+
+    #[test]
+    fn quick_setup_undo_does_not_remove_first_start_registration() {
+        let root = QuickTestRoot::new("first-start");
+        enable(QUICK_TEST_EXE, &root.0).unwrap();
+
+        let (owned, result) = root.setup(0, false);
+        result.unwrap();
+        assert_eq!(owned, 0, "Quick setup does not own the first-start registration");
+        root.setup(owned, true).1.unwrap();
+
+        for (sub, command) in FileManagerCommands::new(QUICK_TEST_EXE).entries() {
+            let key = root.key(sub);
+            assert_eq!(key.get_string("").unwrap(), command);
+            assert_eq!(key.get_string("DelegateExecute").unwrap(), "");
+        }
+    }
+
+    #[test]
+    fn quick_setup_does_not_replace_or_undo_external_edits() {
+        let root = QuickTestRoot::new("external");
+        let spec = FileManagerCommands::new(QUICK_TEST_EXE);
+        let explore = root.create(FOLDER_EXPLORE_COMMAND);
+        explore.set_string("", &spec.folder).unwrap();
+        let (owned, result) = root.setup(0, false);
+        result.unwrap();
+        let open = root.create(FOLDER_OPEN_COMMAND);
+        explore.remove_value("").unwrap();
+        let extra = root.create(&format!(r"{WIN_E_CLSID}\OtherVerb"));
+        extra.set_string("", "keep").unwrap();
+
+        let (owned, result) = root.setup(owned, false);
+        assert!(result.is_err());
+        assert!(absent_ok(explore.get_type("")).unwrap().is_none());
+        let replacement = r#""C:\other\manager.exe" "%1""#;
+        open.set_string("", replacement).unwrap();
+
+        let (owned, result) = root.setup(owned, true);
+        result.unwrap();
+        assert_eq!(owned, 0);
+        assert_eq!(open.get_string("").unwrap(), replacement);
+        assert_eq!(open.get_string("DelegateExecute").unwrap(), "");
+        assert_eq!(explore.get_string("DelegateExecute").unwrap(), "");
+        assert!(absent_ok(explore.get_type("")).unwrap().is_none());
+        assert_eq!(extra.get_string("").unwrap(), "keep");
+        assert!(absent_ok(CURRENT_USER.open(format!(r"{}\{}", root.0, spec.win_e_path))).unwrap().is_none());
+    }
+
+    #[test]
+    fn quick_setup_retries_partial_registration_and_undo() {
+        let root = QuickTestRoot::new("retry");
+        let spec = FileManagerCommands::new(QUICK_TEST_EXE);
+        // Simulate a previous setup that could write just the first value.
+        root.create(FOLDER_OPEN_COMMAND).set_string("", &spec.folder).unwrap();
+        let (owned, result) = root.setup(1 | QUICK_ROOTS[0].1, false);
+        result.unwrap();
+        assert_eq!(root.key(FOLDER_OPEN_COMMAND).get_string("DelegateExecute").unwrap(), "");
+
+        let (owned, result) = root.setup(owned, true);
+        result.unwrap();
+        assert_eq!(owned, 0);
+        for (sub, _, _) in QUICK_ROOTS {
+            assert!(absent_ok(CURRENT_USER.open(format!(r"{}\{sub}", root.0))).unwrap().is_none());
+        }
+
+        let new = root.create(FOLDER_OPEN_COMMAND);
+        new.set_string("", &spec.folder).unwrap();
+        let (_, result) = root.setup(owned, true);
+        result.unwrap();
+        assert_eq!(new.get_string("").unwrap(), spec.folder);
+    }
 
     #[test]
     fn directory_open_for_packaged_apps_is_reversible() {

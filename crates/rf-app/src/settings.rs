@@ -313,7 +313,12 @@ pub(crate) fn window_theme_changed(old: &Settings, new: &Settings) -> bool {
 /// Mutates the global settings, applies side effects, saves in the background and refreshes windows.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let old = cx.global::<Settings>().clone();
-    cx.update_global::<Settings, _>(|s, _| f(s));
+    cx.update_global::<Settings, _>(|s, _| {
+        f(s);
+        if !s.run_in_background {
+            s.explorer_setup_changes.background = false;
+        }
+    });
     #[cfg(windows)]
     if old.hyperdrive_enabled && !cx.global::<Settings>().hyperdrive_enabled
         && crate::hyperdrive::mount::defer(crate::hyperdrive::mount::End::Disable, cx) {

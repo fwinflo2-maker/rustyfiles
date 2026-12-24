@@ -186,18 +186,174 @@ pub fn set_sign_in_task(exe: &Path, on: bool) -> std::io::Result<()> {
 pub fn set_start_with_windows_as(name: &str, exe: &Path, args: &[&str], on: bool) -> windows::core::Result<()> {
     let key = windows_registry::CURRENT_USER.create(RUN_KEY)?;
     if on {
-        let mut cmd = format!("\"{}\"", exe.display());
-        for a in args {
-            cmd.push(' ');
-            cmd.push_str(a);
-        }
-        key.set_string(name, cmd)
+        key.set_string(name, run_command(exe, args))
     } else {
         match key.remove_value(name) {
             Ok(()) => Ok(()),
             // already absent
-            Err(e) if e.code() == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+            Err(e) if missing_registry_entry(&e) => Ok(()),
             Err(e) => Err(e),
         }
+    }
+}
+
+fn run_command(exe: &Path, args: &[&str]) -> String {
+    let mut cmd = format!("\"{}\"", exe.display());
+    for a in args {
+        cmd.push(' ');
+        cmd.push_str(a);
+    }
+    cmd
+}
+
+fn missing_registry_entry(e: &windows::core::Error) -> bool {
+    e.code() == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()
+}
+
+fn optional_registry_entry<T>(result: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+    match result {
+        Ok(entry) => Ok(Some(entry)),
+        Err(e) if missing_registry_entry(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Applies or undoes Quick setup's per-user Run registration, returning the remaining
+/// ownership even on error. This does not touch the sign-in task or verify whether
+/// Windows has disabled this entry in Settings > Apps > Startup.
+pub fn quick_setup_start_with_windows(exe: &Path, owned: bool, undo: bool) -> (bool, anyhow::Result<()>) {
+    quick_setup_run(RUN_KEY, exe, owned, undo)
+}
+
+fn quick_setup_run(path: &str, exe: &Path, mut owned: bool, undo: bool) -> (bool, anyhow::Result<()>) {
+    use anyhow::{Context, bail};
+    use windows_registry::{CURRENT_USER, Value};
+
+    if undo && !owned {
+        return (false, Ok(()));
+    }
+
+    let command = run_command(exe, &["--background"]);
+    let expected = Value::from(command.as_str());
+    let result = (|| {
+        let current = optional_registry_entry(CURRENT_USER.open(path).and_then(|k| k.get_value(RUN_VALUE)))
+            .context("Read the RustyFiles sign-in entry")?;
+        if undo {
+            if current.as_ref() != Some(&expected) {
+                owned = false;
+                return Ok(());
+            }
+            let Some(key) = optional_registry_entry(CURRENT_USER.options().read().write().open(path))
+                .context("Open the RustyFiles sign-in entry for removal")? else {
+                owned = false;
+                return Ok(());
+            };
+            // Recheck on the writable handle before removing the value.
+            if optional_registry_entry(key.get_value(RUN_VALUE)).context("Recheck the RustyFiles sign-in entry")?.as_ref() == Some(&expected) {
+                optional_registry_entry(key.remove_value(RUN_VALUE)).context("Remove the RustyFiles sign-in entry")?;
+                if optional_registry_entry(key.get_value(RUN_VALUE)).context("Verify removal of the RustyFiles sign-in entry")?.as_ref() == Some(&expected) {
+                    bail!("The RustyFiles sign-in entry is still present");
+                }
+            }
+            owned = false;
+            return Ok(());
+        }
+
+        if let Some(value) = current {
+            if value == expected {
+                return Ok(());
+            }
+            owned = false;
+            return check_existing_run(value, &command);
+        }
+        owned = false;
+        let key = CURRENT_USER.create(path).context("Open the RustyFiles sign-in key for writing")?;
+        if let Some(value) = optional_registry_entry(key.get_value(RUN_VALUE)).context("Recheck the RustyFiles sign-in entry")? {
+            return check_existing_run(value, &command);
+        }
+        key.set_value(RUN_VALUE, &expected).context("Set the RustyFiles sign-in entry")?;
+        owned = true;
+        if optional_registry_entry(key.get_value(RUN_VALUE)).context("Verify the RustyFiles sign-in entry")?.as_ref() != Some(&expected) {
+            owned = false;
+            bail!("The RustyFiles sign-in entry changed while applying Quick setup");
+        }
+        Ok(())
+    })();
+    (owned, result)
+}
+
+fn check_existing_run(value: windows_registry::Value, command: &str) -> anyhow::Result<()> {
+    const SUFFIX: &str = "\" --background";
+    if value.ty() == windows_registry::Type::String
+        && let Ok(existing) = String::try_from(value)
+        && let (Some(existing), Some(expected)) = (existing.strip_suffix(SUFFIX), command.strip_suffix(SUFFIX))
+        && existing.eq_ignore_ascii_case(expected)
+    {
+        return Ok(());
+    }
+    anyhow::bail!("A different RustyFiles sign-in entry already exists; Quick setup left it unchanged")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_registry::CURRENT_USER;
+
+    struct ScratchRun(String);
+
+    impl Drop for ScratchRun {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.0);
+        }
+    }
+
+    #[test]
+    fn quick_setup_run_preserves_manual_entries_and_undoes_only_its_own() {
+        let scratch = ScratchRun(format!(r"Software\rustyfiles-run-test-{}", std::process::id()));
+        let path = &scratch.0;
+        let exe = Path::new(r"C:\Program Files\rustyfiles.exe");
+        let command = r#""C:\Program Files\rustyfiles.exe" --background"#;
+
+        quick_setup_run(path, exe, true, true).1.unwrap();
+        assert!(optional_registry_entry(CURRENT_USER.open(path)).unwrap().is_none());
+        let (owned, result) = quick_setup_run(path, exe, false, false);
+        result.unwrap();
+        assert!(owned);
+        let key = CURRENT_USER.create(path).unwrap();
+        assert_eq!(key.get_string(RUN_VALUE).unwrap(), command);
+
+        let (owned, result) = quick_setup_run(path, exe, owned, true);
+        result.unwrap();
+        assert!(!owned);
+        assert!(optional_registry_entry(key.get_value(RUN_VALUE)).unwrap().is_none());
+
+        let old = r#""c:\PROGRAM FILES\RustyFiles.exe" --background"#;
+        key.set_string(RUN_VALUE, old).unwrap();
+        let (owned, result) = quick_setup_run(path, exe, false, false);
+        result.unwrap();
+        assert!(!owned);
+        quick_setup_run(path, exe, owned, true).1.unwrap();
+        assert_eq!(key.get_string(RUN_VALUE).unwrap(), old);
+
+        key.set_string(RUN_VALUE, command).unwrap();
+        let (owned, result) = quick_setup_run(path, exe, false, false);
+        result.unwrap();
+        assert!(!owned);
+
+        // A replaced entry is neither removed on undo nor overwritten on apply.
+        key.set_string(RUN_VALUE, r#""C:\Other\rustyfiles.exe" --background"#).unwrap();
+        let (owned, result) = quick_setup_run(path, exe, true, true);
+        result.unwrap();
+        assert!(!owned);
+        let (_, result) = quick_setup_run(path, exe, owned, false);
+        assert!(result.is_err());
+        assert_eq!(key.get_string(RUN_VALUE).unwrap(), r#""C:\Other\rustyfiles.exe" --background"#);
+
+        key.set_expand_string(RUN_VALUE, command).unwrap();
+        let (owned, result) = quick_setup_run(path, exe, true, true);
+        result.unwrap();
+        assert!(!owned);
+        assert_eq!(key.get_type(RUN_VALUE).unwrap(), windows_registry::Type::ExpandString);
+        assert!(quick_setup_run(path, exe, false, false).1.is_err());
     }
 }

@@ -160,6 +160,8 @@ pub mod shell {
     }
     pub mod keylayer {
         pub fn watch_main(_cx: &mut gpui::App) {}
+        // No Win+E hook on Linux, so a file-manager change has nothing to update.
+        pub fn file_manager_changed(_enabled: bool, _cx: &mut gpui::App) {}
     }
     pub mod exits {
         #[derive(Debug, Clone, Copy)]

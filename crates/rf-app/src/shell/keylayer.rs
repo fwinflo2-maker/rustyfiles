@@ -786,6 +786,15 @@ fn release_panel(cx: &mut App) {
     drop(claim);
 }
 
+pub(crate) fn file_manager_changed(enabled: bool, cx: &mut App) {
+    if matches!(ROLE.get(), Some(Role::Main)) {
+        let mut probes = cx.try_global::<Probes>().copied().unwrap_or_default();
+        probes.default_fm = enabled;
+        cx.set_global(probes);
+        apply(cx, Role::Main);
+    }
+}
+
 fn apply(cx: &mut App, role: Role) {
     let _ = ROLE.set(role);
     let Some(s) = cx.try_global::<Settings>() else { return };

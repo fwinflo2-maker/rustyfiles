@@ -485,8 +485,10 @@ on the [Releases](https://github.com/gelenmedya/rustyfiles/releases) page. Windo
 also runs on Windows 10, where it is tested less and a few Windows 11 looks (such as Mica) fall back to a plain one.
 Experimental Linux packages (.deb, .rpm and AppImage, for x86-64 and ARM) are on the same page since 1.3.2.
 
-**Folders and <kbd>Win</kbd>+<kbd>E</kbd> in rustyfiles:** turn on Settings › Advanced › Set as
-default file manager. You can turn it off any time.
+**Folders and <kbd>Win</kbd>+<kbd>E</kbd> in rustyfiles:** Home › Quick setup › Use rustyfiles instead of
+File Explorer sets the default file manager, keeps rustyfiles ready after closing its window, and starts it
+at sign-in. It is optional and does not replace the Windows desktop or taskbar. **Undo setup** reverts
+only the settings changed by Quick setup. The individual switches stay available under Settings › Advanced.
 
 **Uninstall** like any app, from Windows Settings › Apps. Everything rustyfiles changed goes back to
 File Explorer.

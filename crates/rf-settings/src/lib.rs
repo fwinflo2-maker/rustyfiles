@@ -1444,6 +1444,8 @@ pub struct Settings {
     /// be read back and were clicked (the archives' default app is Windows' own choice).
     pub quick_setup_closed: bool,
     pub quick_setup_clicked: Vec<String>,
+    #[serde(skip_serializing_if = "ExplorerSetupChanges::is_empty")]
+    pub explorer_setup_changes: ExplorerSetupChanges,
     /// The tips' strip (`suggest`): all off, the tips answered either way, the ones something on screen asked for, and when the last
     /// was answered (Unix ms; the next waits a day).
     pub tips_off: bool,
@@ -2711,6 +2713,7 @@ impl Default for Settings {
             review_next_ms: 0,
             quick_setup_closed: false,
             quick_setup_clicked: Vec::new(),
+            explorer_setup_changes: Default::default(),
             tips_off: false,
             tips_done: Vec::new(),
             tips_waiting: Vec::new(),
@@ -3869,6 +3872,38 @@ pub fn app_dir() -> Option<std::path::PathBuf> {
         return Some(d);
     }
     dirs::config_dir().map(|d| d.join("rustyfiles"))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct ExplorerSetupChanges {
+    pub folders: u8,
+    pub startup: bool,
+    pub background: bool,
+}
+
+impl ExplorerSetupChanges {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn owns_folders(&self) -> bool {
+        self.folders != 0
+    }
+
+    pub fn owns_startup(&self) -> bool {
+        self.startup
+    }
+
+    pub fn set_background(&mut self, on: bool, undo: bool) -> bool {
+        if undo {
+            let owned = std::mem::take(&mut self.background);
+            on && !owned
+        } else {
+            self.background |= !on;
+            true
+        }
+    }
 }
 
 #[cfg(test)]

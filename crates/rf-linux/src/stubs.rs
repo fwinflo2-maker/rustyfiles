@@ -352,6 +352,8 @@ pub mod default_fm {
         }
         Ok(())
     }
+    // Quick setup writes the Windows registry; on Linux it owns nothing.
+    pub fn quick_setup(_exe: &str, _classes: &str, _owned: u8, _undo: bool) -> (u8, anyhow::Result<()>) { (0, Ok(())) }
     pub fn heal(_exe: &str, _classes: &str) -> bool { false }
     pub fn add_archives(_exe: &str, _classes: &str) -> bool { false }
     pub fn forwarded_recently(_arg: &str) -> bool { false }

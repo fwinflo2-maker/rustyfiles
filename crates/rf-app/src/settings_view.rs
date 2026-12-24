@@ -6905,12 +6905,8 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             // (Linux: an autostart entry, read by the desktop at sign-in; see rf-linux `dialogs::set_start_with_windows`)
             if cfg!(target_os = "linux") { t!("Oturum açıldığında rustyfiles'ı aç") } else { t!("Windows başladığında rustyfiles'ı aç") },
             None,
-            switch("start-win", p, start_on, move |window, _| {
-                if let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
-                    if let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, !start_on) {
-                        log::warn!("start with Windows: {e}");
-                    }
-                }
+            switch("start-win", p, start_on, move |window, cx| {
+                crate::explorer_setup::set_registration(crate::explorer_setup::Registration::Startup, !start_on, cx);
                 window.refresh();
             }),
         ),
@@ -7091,22 +7087,15 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             .into_any_element(),
     ]);
     part_at(out.len(), Sub::Integration);
+    out.push(crate::explorer_setup::row(p, cx));
     out.extend(vec![
         card(
             p,
             L::AppWindow,
             t!("Varsayılan dosya yöneticisi olarak ayarla"),
             Some(t!("Klasörler, Win+E ve Dosya Gezgini'nin kendisi (aramadan ya da kısayolundan açılsa da) rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.")),
-            switch("dfm", p, dfm_on, move |window, _| {
-                let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
-                std::thread::spawn(move || {
-                    let classes = rf_win::default_fm::CLASSES;
-                    let r = if dfm_on { rf_win::default_fm::disable(classes) } else { rf_win::default_fm::enable(&exe, classes) };
-                    if let Err(e) = r {
-                        log::warn!("default file manager: {e:#}");
-                    }
-                    crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
-                });
+            switch("dfm", p, dfm_on, move |window, cx| {
+                crate::explorer_setup::set_registration(crate::explorer_setup::Registration::Folders, !dfm_on, cx);
                 window.refresh();
             }),
         ),
@@ -7179,17 +7168,8 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             text.push(' ');
             text.push_str(t!("Bu program artık bulunamıyor, bu yüzden klasörler açılmıyor olabilir (\"Uygulama bulunamadı\")."));
         }
-        let take = button("dfm-take-over", p, t!("Yine de rustyfiles kullansın"), |window, _| {
-            let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
-            std::thread::spawn(move || {
-                let classes = rf_win::default_fm::CLASSES;
-                // (its values are kept and put back when the default file manager is turned off)
-                let r = rf_win::default_fm::enable(&exe, classes).and_then(|_| rf_win::default_fm::take_over_folders(&exe, classes));
-                if let Err(e) = r {
-                    log::warn!("default file manager, taking over: {e:#}");
-                }
-                crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
-            });
+        let take = button("dfm-take-over", p, t!("Yine de rustyfiles kullansın"), |window, cx| {
+            crate::explorer_setup::set_registration(crate::explorer_setup::Registration::TakeOver, true, cx);
             window.refresh();
         });
         out.push(card(p, L::TriangleAlert, t!("Klasörleri başka bir program açıyor"), Some(&text), take));

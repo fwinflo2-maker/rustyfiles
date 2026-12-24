@@ -450,6 +450,7 @@ use rf_ui::{Icon, IconName as L, tokens::icon};
 use gpui::*;
 use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
+use crate::explorer_setup::{self, Registration};
 use crate::settings::{self, BackdropPref};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -508,7 +509,7 @@ fn slow_facts() -> (bool, bool) {
 }
 
 /// Reads them now (off the interface's thread): also right after a switch changed one, so the row shows the new state at once.
-fn read_slow_facts() {
+pub(crate) fn read_slow_facts() {
     // (only looks, as Settings does: the copy is made when the switch is turned on)
     let dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
     let start = rf_win::dialogs::starts_with_windows();
@@ -610,15 +611,7 @@ fn open_default_apps() {
 
 fn turn(item: Item, on: bool, cx: &mut App) {
     match item {
-        Item::FileManager => in_background(cx, move || {
-            let classes = rf_win::default_fm::CLASSES;
-            let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
-            let r = if on { rf_win::default_fm::enable(&exe, classes) } else { rf_win::default_fm::disable(classes) };
-            if let Err(e) = r {
-                log::warn!("default file manager: {e:#}");
-            }
-            crate::DEFAULT_FM.store(rf_win::default_fm::is_enabled(classes), Relaxed);
-        }),
+        Item::FileManager => explorer_setup::set_registration(Registration::Folders, on, cx),
         Item::CatchExplorer => settings::update(cx, |s| s.catch_explorer_windows = on),
         Item::Dock => settings::update(cx, |s| s.dock_enabled = on),
         Item::Glass => settings::update(cx, |s| {
@@ -647,13 +640,7 @@ fn turn(item: Item, on: bool, cx: &mut App) {
             crate::FILE_DIALOGS.store(rf_win::dialog_reg::is_enabled(classes), Relaxed);
         }),
         Item::Background => settings::update(cx, |s| s.run_in_background = on),
-        Item::StartWithWindows => in_background(cx, move || {
-            if let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
-                if let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, on) {
-                    log::warn!("start with Windows: {e}");
-                }
-            }
-        }),
+        Item::StartWithWindows => explorer_setup::set_registration(Registration::Startup, on, cx),
         Item::Admin => {
             if !crate::admin_helper::busy() {
                 crate::admin_helper::toggle(on, cx);
@@ -828,6 +815,7 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
         .child(div().when(crate::i18n::active().is_rtl(), |d| d.flex()).text_xs().text_color(p.text_secondary).child(t!(
             "rustyfiles'tan en iyi şekilde yararlanmak için önerilenler. Hiçbiri siz açmadan açılmaz; hepsi Ayarlar'dan geri alınır."
         )))
+        .child(explorer_setup::row(p, cx))
         .child(grid)
         .into_any_element()
 }

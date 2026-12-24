@@ -1011,6 +1011,8 @@ pub mod dialogs {
     }
     pub fn set_sign_in_task(_exe: &Path, _on: bool) -> std::io::Result<()> { Ok(()) }
     pub fn set_start_with_windows_as(_name: &str, _exe: &Path, _args: &[&str], _on: bool) -> anyhow::Result<()> { Ok(()) }
+    // Quick setup writes the Windows Run key; on Linux it owns nothing.
+    pub fn quick_setup_start_with_windows(_exe: &Path, _owned: bool, _undo: bool) -> (bool, anyhow::Result<()>) { (false, Ok(())) }
 }
 
 pub mod diskusage;
