@@ -258,7 +258,7 @@ pub fn open(path: &Path) -> anyhow::Result<()> {
 
 /// Whether the shell answered "cancelled" (`ERROR_CANCELLED`): the user said no at the consent prompt, or it had a question and was
 /// told to show no window.
-fn cancelled(e: &anyhow::Error) -> bool {
+pub fn cancelled(e: &anyhow::Error) -> bool {
     use windows::Win32::Foundation::ERROR_CANCELLED;
     e.chain().filter_map(|c| c.downcast_ref::<windows::core::Error>()).any(|w| w.code() == ERROR_CANCELLED.to_hresult())
 }
