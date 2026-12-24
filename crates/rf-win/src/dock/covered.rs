@@ -10,8 +10,8 @@
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 use windows::core::BOOL;
 
@@ -31,6 +31,12 @@ fn covers_enough(frame: Rect, area: Rect, fill: f32) -> bool {
     let h = (frame.bottom.min(area.bottom) - frame.top.max(area.top)).max(0) as f32;
     let whole = ((area.right - area.left).max(1) as f32) * ((area.bottom - area.top).max(1) as f32);
     w * h >= whole * fill
+}
+
+/// Whether a window of this program, by its style, is one a person works in (it can be resized) and not a cover of the desktop or a
+/// window of the dock.
+fn own_window_fills(style: u32) -> bool {
+    style & WS_THICKFRAME.0 != 0
 }
 
 /// The classes of the desktop's own windows, which cover the whole screen and are never "a window over the dock".
@@ -86,7 +92,12 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
         if pid == walk.own_pid {
-            return BOOL(1);
+            // (our own windows are the dock's, and the desktop's covers: they never count. Asking what fills a monitor is another
+            // matter: a maximised rustyfiles window does, and the desktop's cover, a pop-up that cannot be resized, does not)
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            if walk.fill <= 0.0 || !own_window_fills(style) {
+                return BOOL(1);
+            }
         }
         let mut cloaked = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32);
@@ -115,6 +126,12 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_window_that_can_be_resized_counts_among_our_own() {
+        assert!(own_window_fills(WS_THICKFRAME.0 | 0x00C0_0000), "a main window");
+        assert!(!own_window_fills(0x8000_0000), "a pop-up of the desktop's cover");
+    }
 
     #[test]
     fn rectangles_meet_only_when_they_share_area() {

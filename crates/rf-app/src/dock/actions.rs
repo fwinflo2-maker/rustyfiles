@@ -123,9 +123,10 @@ pub fn open_task_manager_using(hypertask: bool) {
     }
     let addon = if hypertask { crate::addons::program(HYPERTASK_ADDON) } else { None };
     let addon = addon.map(|path| addon_launch(path, crate::i18n::active().code(), crate::settings::theme_override()));
+    let front = rf_win::dock::foreground_root();
     rf_win::sta::run(move |_| {
         let started = match addon {
-            Some(launch) => rf_win::dock::launch::start(&launch).or_else(|e| {
+            Some(launch) => rf_win::dock::launch::start_and_activate(&launch, front).or_else(|e| {
                 log::warn!("dock: cannot start HyperTask, starting Windows' Task Manager: {e:#}");
                 rf_win::dock::launch::start(&rf_win::dock::taskmgr::launch())
             }),
@@ -167,6 +168,15 @@ pub fn click_app_reporting(app: &DockApp, foreground: isize, done: impl FnOnce(O
 /// A middle click on an app: another instance.
 pub fn middle_click_app(app: &DockApp) {
     perform(rf_win::dock::model::middle_click_action(), app.launch.clone(), |_| {});
+}
+
+/// A middle click on a running app's icon when Settings › Dock › "middle click closes" is on: asks the window used last to close,
+/// as the app menu's "Close window" does. `app.windows` is last used first, and a handle that went to another program meanwhile is
+/// not closed (`rf_win::dock::winops::WinRef`).
+pub fn close_last_window(app: &DockApp) {
+    if let Some(w) = rf_win::dock::winops::refs(&app.windows).first().copied() {
+        rf_win::dock::winops::close_window(w);
+    }
 }
 
 fn perform(action: ClickAction, launch: Option<Launch>, done: impl FnOnce(Option<String>) + Send + 'static) {

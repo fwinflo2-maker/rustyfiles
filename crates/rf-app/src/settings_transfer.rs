@@ -22,6 +22,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
     "terminal_path",
     "terminal_arguments",
     "text_editor_path",
+    "docx_template",
     "quicklook_path",
     "open_rules",
     "toolbar_commands",
@@ -38,6 +39,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
 /// the weather city, and Ferry's name and inbox. Left out of an export (a private security report: an exported file shared with others
 /// carried them), and kept as they are at an import.
 pub const PRIVATE_KEYS: &[&str] = &[
+    "before_bundle",
     "search_history",
     "session_tabs",
     "session_panes",
@@ -133,7 +135,7 @@ pub fn profile() -> String {
 /// [`PROGRAM_KEYS`]: crate::settings_transfer::PROGRAM_KEYS
 /// False when the text could not be read as settings at all so the caller can say so instead of leaving the old settings in
 /// place without a word (issue 2635).
-pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx: &mut gpui_kit::App) -> bool {
+pub fn apply_import(text: String, dialogs: Option<bool>, take_programs: bool, cx: &mut gpui::App) -> bool {
     let classes = rf_win::dialog_reg::CLASSES;
     // the file's Open / Save dialog choice, when it has one (issue 432); switching them on only when the programs were taken
     if let Some(want) = dialogs
@@ -180,11 +182,13 @@ s.recent_hidden = old.recent_hidden.clone();
                     s.terminal_profile = old.terminal_profile.clone();
                     s.terminal_arguments = old.terminal_arguments.clone();
                     s.text_editor_path = old.text_editor_path.clone();
+                    s.docx_template = old.docx_template.clone();
                     s.quicklook_path = old.quicklook_path.clone();
                     s.open_rules = old.open_rules.clone();
                     s.toolbar_commands = old.toolbar_commands.clone();
                     s.app_icon = old.app_icon.clone();
                     s.theme_folder = old.theme_folder.clone();
+                    s.before_bundle = old.before_bundle.clone();
                     s.background_image = old.background_image.clone();
                     s.dock_start_icon = old.dock_start_icon.clone();
                     s.ferry_enabled = old.ferry_enabled;
