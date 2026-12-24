@@ -167,6 +167,8 @@ struct Basis {
     /// The left island's glass at rest (device px), as a panel is placed by it.
     glass: Rect,
     edge: DockEdge,
+    /// The dock is mirrored: Start's island is at the right, and the menu lines up with its right edge.
+    mirrored: bool,
 }
 
 struct Made {
@@ -232,7 +234,7 @@ pub fn open(mon: MonId, glass: Rc<RefCell<IslandGlass>>, cx: &mut App) {
 fn basis_of(mon: MonId, cx: &App) -> Option<Basis> {
     let (scale, work) = host::monitor_work(cx)?;
     let glass = host::visible_glass_rect_on(mon, Kind::Left, cx)?;
-    Some(Basis { scale, work, glass, edge: host::dock_edge(cx) })
+    Some(Basis { scale, work, glass, edge: host::dock_edge(cx), mirrored: host::mirrored(cx) })
 }
 
 /// The height the menu may have (logical px): the room above the island, or beside a vertical dock the work area's height (what
@@ -248,7 +250,7 @@ fn room_of(basis: Basis) -> f32 {
 /// left edge (beside a vertical dock, with its top edge). Centred on the logo, it was pushed against the monitor's edge: the logo is
 /// nearer to that edge than half the menu's width.
 fn place_rect(basis: Basis, size: (f32, f32)) -> Rect {
-    geo::place_on_edge(basis.glass, size, basis.scale, geo::Side::Left, basis.work, basis.edge)
+    geo::place_on_edge(basis.glass, size, basis.scale, geo::Side::Left.mirrored(basis.mirrored), basis.work, basis.edge)
 }
 
 fn on_window_close(cx: &mut App) {

@@ -45,10 +45,21 @@ const CLASS: PCWSTR = w!("rustyfiles.DockCorner");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Corner {
-    /// Bottom left.
+    /// Bottom left (bottom right on a mirrored dock, `mirrored`).
     Start,
-    /// Bottom right.
+    /// Bottom right (bottom left on a mirrored dock).
     Desktop,
+}
+
+impl Corner {
+    /// The corner whose place this one takes when the dock is mirrored: Start is at the right end then (`layout::Islands::mirrored`).
+    fn mirrored(self, on: bool) -> Corner {
+        match self {
+            Corner::Start if on => Corner::Desktop,
+            Corner::Desktop if on => Corner::Start,
+            corner => corner,
+        }
+    }
 }
 
 /// Corners are ours only while the Dock has hidden Windows' taskbar (else the taskbar has its own) and no full-screen program is on
@@ -106,11 +117,11 @@ pub fn hit(mon: u32, corner: Corner, x: i32, y: i32) -> bool {
 }
 
 /// The corner windows become exactly both corners of each `(monitor id, monitor rect, DPI scale)`. Cheap when nothing changed: a
-/// window that stays is not touched.
-pub fn sync(want: &[(u32, Rect, f32)]) {
+/// window that stays is not touched. `mirrored`: Start's corner is the right one.
+pub fn sync(want: &[(u32, Rect, f32)], mirrored: bool) {
     let target: Vec<(u32, Corner, Rect)> = want
         .iter()
-        .flat_map(|&(mon, rect, scale)| [Corner::Start, Corner::Desktop].map(|c| (mon, c, zone(rect, scale, c))))
+        .flat_map(|&(mon, rect, scale)| [Corner::Start, Corner::Desktop].map(|c| (mon, c, zone(rect, scale, c.mirrored(mirrored)))))
         .collect();
     let have: Vec<Win> = list().clone();
     let gone: Vec<Win> = have.iter().filter(|w| !target.contains(&(w.mon, w.corner, w.rect))).copied().collect();
@@ -152,7 +163,7 @@ pub fn stay_above(band: isize) {
 
 /// All corner windows go.
 pub fn clear() {
-    sync(&[]);
+    sync(&[], false);
 }
 
 fn create(r: Rect) -> Option<isize> {

@@ -109,6 +109,8 @@ pub struct Prefs {
     pub apps_left: bool,
     /// The bottom dock's left island right before the apps, the two centred together, with the space between them (issue 971).
     pub left_centre: Option<u8>,
+    /// Start at the right end ([`mirrored`]): the interface language may have changed to or from a right-to-left one.
+    pub mirrored: bool,
     /// The side islands are as tall as the middle one.
     pub side_tall: bool,
     /// When true, side islands follow `size`; when false, they use `side_size`.
@@ -170,6 +172,7 @@ impl Prefs {
             pins_main_only: s.dock_pins_main_only,
             apps_left: s.dock_apps_left,
             left_centre: s.dock_left_centre.then_some(s.dock_left_centre_space),
+            mirrored: mirrored_on(s.dock_position.edge()),
             side_tall: s.dock_side_tall,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
@@ -242,7 +245,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         monitors: old.all_monitors != new.all_monitors,
         apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.pins_main_only != new.pins_main_only || old.window_titles != new.window_titles,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
-        side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
+        side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre || old.mirrored != new.mirrored,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
@@ -547,6 +550,7 @@ fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: 
     let unit = rf_win::dock::size::unit(scale, size);
     let side_unit = rf_win::dock::size::unit(scale, side_size);
     let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge == DockEdge::Right, edge, apps_left, left_centre.map(f32::from));
+    let islands = if mirrored_on(edge) { islands.mirrored(&area) } else { islands };
     Geo {
         scale,
         unit,
@@ -587,6 +591,22 @@ pub(crate) fn secondary_dock_monitors(cx: &App) -> Vec<String> {
 /// Start and search stand in the middle with the apps ("Start and search in the middle"): on a bottom dock, apps not on the left.
 pub fn start_in_middle(cx: &App) -> bool {
     cx.try_global::<Host>().is_some_and(|h| h.prefs.left_centre.is_some() && !h.prefs.apps_left && h.prefs.position == DockEdge::Bottom)
+}
+
+/// Start stands at the right end and the clock at the left one, each island's row running from the right: the interface language is
+/// written right to left, as Windows' own taskbar does for it. A dock at the side runs from top to bottom in every language.
+pub fn mirrored(cx: &App) -> bool {
+    mirrored_on(dock_edge(cx))
+}
+
+fn mirrored_on(edge: DockEdge) -> bool {
+    edge == DockEdge::Bottom && gpui::layout_rtl()
+}
+
+/// Places an absolutely positioned part `x` in from where a side island's row starts: its left edge, or its right one when the dock is
+/// [`mirrored`]. An element with a `left` or `right` of its own is not mirrored with the rest (rf-gpui's `rtl.rs`).
+pub(super) fn along_row<E: Styled>(el: E, x: Pixels, mirrored: bool) -> E {
+    if mirrored { el.right(x) } else { el.left(x) }
 }
 
 pub fn vertical(cx: &App) -> bool {
@@ -663,7 +683,8 @@ pub fn full_glass_span_on(mon: MonId, cx: &App) -> Option<Rect> {
 }
 
 fn full_glass_span(islands: &Islands, side_tall: bool) -> Rect {
-    if side_tall { Rect { left: islands.left.left, right: islands.right.right, ..islands.middle } } else { islands.middle }
+    let (a, b) = (islands.left, islands.right);
+    if side_tall { Rect { left: a.left.min(b.left), right: a.right.max(b.right), ..islands.middle } } else { islands.middle }
 }
 
 /// How high the side islands' glass is on this monitor's dock at this moment, in side-island dock units: the usual height, the middle
@@ -1298,6 +1319,9 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
             let left_win = d.geo.map(|g| g.placement(Kind::Left).window);
             let middle_win = d.geo.map(|g| g.placement(Kind::Middle).window);
             let right_win = d.geo.map(|g| g.placement(Kind::Right).window);
+            // (the bar takes them by where they stand on the screen: a mirrored dock has Start's island at the right)
+            let (left_glass, right_glass) = if mirrored_on(edge) { (right_glass, left_glass) } else { (left_glass, right_glass) };
+            let (left_win, right_win) = if mirrored_on(edge) { (right_win, left_win) } else { (left_win, right_win) };
             let radius_px = super::backdrop::radius_px(unit);
             let effective_dark = if app_pal.is_none() && use_glass && style == rf_win::dock::band_backdrop::Style::MergeBar {
                 d.placed_of(Kind::Middle).map_or(dark, |p| p.glass.borrow().dark())
@@ -1333,7 +1357,7 @@ pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonI
 }
 
 /// Applies per-island HyperGlass shader effects (progressive pixel-by-pixel clip rects during `MergeBar`)
-/// and per-island backdrop tone locks (`[Left, Middle, Right]`).
+/// and per-island backdrop tone locks (`[Left, Middle, Right]`), by where the islands stand on the screen.
 pub(super) fn sync_island_effects(
     states: &[(
         MonId,
@@ -1347,6 +1371,7 @@ pub(super) fn sync_island_effects(
     let mut tone_changed = false;
     if let Some(host) = cx.try_global::<Host>() {
         let now = backdrop::now_ms();
+        let flip = mirrored_on(host.prefs.position);
         for d in &host.docks {
             let (l_fx, m_fx, r_fx, tone_locks) = states
                 .iter()
@@ -1357,9 +1382,9 @@ pub(super) fn sync_island_effects(
                 );
             for p in &d.placed {
                 let (fx, lock) = match p.kind {
-                    Kind::Left => (l_fx, tone_locks[0]),
                     Kind::Middle => (m_fx, tone_locks[1]),
-                    Kind::Right => (r_fx, tone_locks[2]),
+                    kind if (kind == Kind::Left) != flip => (l_fx, tone_locks[0]),
+                    _ => (r_fx, tone_locks[2]),
                 };
                 let mut g = p.glass.borrow_mut();
                 g.set_effects(fx);
@@ -1399,7 +1424,7 @@ pub(super) fn open_backdrop_menu(mon: MonId, screen_x: i32, screen_y: i32, cx: &
 }
 
 /// Applies per-island merged hand-off states (`(mon, left, middle, right)`) from `band_backdrop.rs` (used for solid-mode fallback).
-/// Any monitor not listed is released.
+/// Any monitor not listed is released. Left and right are where the islands stand on the screen.
 pub(super) fn sync_merged_islands(states: &[(MonId, bool, bool, bool)], cx: &mut App) {
     let mut changed = false;
     if let Some(host) = cx.try_global::<Host>() {
@@ -1407,9 +1432,9 @@ pub(super) fn sync_merged_islands(states: &[(MonId, bool, bool, bool)], cx: &mut
             let (hl, hm, hr) = states.iter().find(|(id, ..)| *id == d.id).map_or((false, false, false), |&(_, l, m, r)| (l, m, r));
             for p in &d.placed {
                 let want = match p.kind {
-                    Kind::Left => hl,
                     Kind::Middle => hm,
-                    Kind::Right => hr,
+                    kind if (kind == Kind::Left) != mirrored_on(host.prefs.position) => hl,
+                    _ => hr,
                 };
                 changed |= p.glass.borrow_mut().set_merged(want);
             }
@@ -3439,7 +3464,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, mirrored: false, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

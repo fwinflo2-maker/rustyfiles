@@ -334,6 +334,7 @@ impl RightIsland {
     fn status_target(&self, cursor: (i32, i32), cx: &App) -> Option<usize> {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let (first, step, button, glass) = self.status_geo(cx)?;
+        let cursor = if super::host::mirrored(cx) { (glass.mirrored_x(cursor.0), cursor.1) } else { cursor };
         let near = cursor.1 >= glass.top - glass.height() && cursor.1 < glass.bottom + glass.height() && cursor.0 >= glass.left - step && cursor.0 < glass.right + step;
         near.then(|| status_order::drop_index(self.status_buttons(cx).len(), first, step, button, cursor.0))
     }
@@ -342,6 +343,7 @@ impl RightIsland {
     fn status_hit(&self, which: Status, cursor: (i32, i32), cx: &App) -> bool {
         let cursor = if super::host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
         let Some((first, step, button, glass)) = self.status_geo(cx) else { return false };
+        let cursor = if super::host::mirrored(cx) { (glass.mirrored_x(cursor.0), cursor.1) } else { cursor };
         let Some(i) = self.status_buttons(cx).iter().position(|s| *s == which) else { return false };
         // (a wider battery block moves the buttons after it and is wider itself: `status_widths`)
         let Some(unit) = super::host::side_unit_on(self.mon, cx) else { return false };
@@ -592,6 +594,8 @@ impl RightIsland {
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let point = if super::host::vertical(cx) { (point.1, point.0) } else { point };
         let (width, height) = (self.wanted_width(cx), super::host::side_height_on(self.mon, cx));
+        // (the controls' boxes are the unmirrored row's: the pointer is looked at in the mirror instead)
+        let point = if super::host::mirrored(cx) { (width - point.0, point.1) } else { point };
         let controls = self.controls(cx);
         if super::empty::side_is_empty(width, height, &controls, point) {
             return Some(Spot::Glass);
@@ -695,6 +699,7 @@ impl RightIsland {
         let logical = rf_win::dock::layout::edge_axes(glass, edge);
         let down = (super::host::side_height_on(self.mon, cx) - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
         let rect = rf_win::dock::layout::edge_axes(rf_win::dock::layout::Rect::from_xywh(logical.left + d(b[0]), logical.top + d(b[1] + if super::host::vertical(cx) { down } else { 0.0 }), d(b[2]), d(b[3])), edge);
+        let rect = if super::host::mirrored(cx) { rect.mirrored_in(&glass) } else { rect };
         Some(super::tray_tip::Anchor { key: which.key(), text, rect, clear_top: glass.top.min(rect.top) })
     }
 
@@ -1055,7 +1060,7 @@ fn show_desktop_on(cx: &App) -> bool {
 
 /// The "Show desktop" strip: a thin bar with a hairline on its left, as at the end of Windows' taskbar. A click minimizes every window
 /// and shows the desktop, the next one brings them back (Win+D's own toggle, `shell::keylayer`).
-fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement {
+fn show_desktop_strip(pal: Palette, k: f32, vertical: bool, mirrored: bool) -> impl IntoElement {
     div()
         .id("dock-show-desktop")
         .when(!vertical, |d| d.ml(px(plan::RIGHT_GAP * k)).w(px((plan::SHOW_DESKTOP_W + plan::SIDE_PAD) * k)).mr(px(-plan::SIDE_PAD * k)).h(px(plan::BUTTON * k)))
@@ -1064,7 +1069,8 @@ fn show_desktop_strip(pal: Palette, k: f32, vertical: bool) -> impl IntoElement 
         .rounded(px(3. * k))
         // the hairline stands between the strip and the clock: on its left on a horizontal dock, on its top on a vertical one (a
         // Discord report, 2026-12-19: on a right-side Dock the line ran down the strip's side)
-        .when(!vertical, |d| d.border_l_1())
+        // (on its right on a mirrored one: a border is not mirrored with the row)
+        .when(!vertical, |d| if mirrored { d.border_r_1() } else { d.border_l_1() })
         .when(vertical, |d| d.border_t_1())
         .border_color(pal.separator().hsla())
         .hover(move |s| s.bg(pal.hover_fill().hsla()))
@@ -1258,9 +1264,10 @@ fn open_output_devices(cx: &mut App) {
 
 impl Render for RightIsland {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // (an island places its clicks, its magnification and its region from its left edge: it is not mirrored for a right-to-left
-        // language, as a dock reads the same both ways; `i18n::set`)
-        window.keep_left_to_right(true);
+        // (a right-to-left language has this island at the screen's left end and its row running from the right, `host::mirrored`;
+        // what is worked out from the island's left edge is turned round where the pointer or a rectangle comes in)
+        let mirrored = super::host::mirrored(cx);
+        window.keep_left_to_right(!mirrored);
         let (pal, fallback) = super::host::frame_palette(&self.glass, window);
         // While a panel's glass has grown out of this island (grow_host.rs) the island's own glass is put away and the whole row stays on
         // the panel's glass: the island paints no fill of its own over it (nothing of the row fades, so no frames are asked for).
@@ -1388,7 +1395,7 @@ impl Render for RightIsland {
             {
                 let x = insert as f32 * (plan::BUTTON + plan::RIGHT_GAP) - plan::RIGHT_GAP / 2.0;
                 let accent: Hsla = gpui::rgb(cx.try_global::<super::look::Env>().map_or(0x0078D4, |e| e.accent)).into();
-                row = row.child(div().absolute().when(!vertical, |d| d.left(px(x * k - 1.0)).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
+                row = row.child(div().absolute().when(!vertical, |d| super::host::along_row(d, px(x * k - 1.0), mirrored).top(px(4. * k)).w(px(2.)).h(px((plan::BUTTON - 8.) * k))).when(vertical, |d| d.top(px(x * k - 1.0)).left(px(4. * k)).h(px(2.)).w(px((plan::BUTTON - 8.) * k))).rounded_full().bg(accent));
             }
             row
         });
@@ -1447,7 +1454,7 @@ impl Render for RightIsland {
                                 super::tray_tip::press(cx);
                                 cx.stop_propagation();
                             })
-                            .child(show_desktop_strip(pal, k, vertical)),
+                            .child(show_desktop_strip(pal, k, vertical, mirrored)),
                     )
                 }),
         )
