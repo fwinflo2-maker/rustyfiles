@@ -55,6 +55,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 /// What the middle island tells about the icon the pointer is on.
 #[derive(Clone)]
 pub struct IconInfo {
+    /// What the preview is known by: the app's key, or a further button's own when each window has one (the key with its window),
+    /// so that going from one button of an app to the next shows the other window.
+    pub id: String,
     pub app: DockApp,
     /// The app's picture for the big icon of a window with no live picture (48 px), if the island has it by now.
     pub icon: Option<Arc<RenderImage>>,
@@ -129,15 +132,18 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
     }
     let input = match info {
         Some(i) => {
-            let key = i.app.key.clone();
+            let key = i.id.clone();
             let mut refs = winops::refs(&i.app.windows);
             let host = host_g(cx);
-            // (the app's list follows which of its windows was in front last; the cards do not)
-            let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
-            let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
-            refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
-            if refs.is_empty() {
-                host.orders.remove(&key);
+            // (the app's list follows which of its windows was in front last; the cards do not. A button of one window among its
+            // app's has one card: no order is kept for it, or one would stay for every window that was ever opened)
+            if i.id == i.app.key {
+                let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
+                let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
+                refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
+                if refs.is_empty() {
+                    host.orders.remove(&key);
+                }
             }
             host.refs = refs;
             host.info = Some(i);
@@ -303,7 +309,7 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         // closed or swapped meanwhile
         return;
     }
-    let Some(info) = h.info.clone().filter(|i| i.app.key == key) else { return };
+    let Some(info) = h.info.clone().filter(|i| i.id == key) else { return };
     if host::is_fullscreen(cx) {
         dismiss(cx);
         return;

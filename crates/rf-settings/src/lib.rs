@@ -484,6 +484,21 @@ impl DockAppsWhere {
     }
 }
 
+/// Settings -> Dock: whether the windows of one app share a button in the middle island (issue 3428), as Windows' taskbar asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockCombine {
+    /// One button for an app, however many windows it has: the dock as it always was.
+    #[default]
+    Always,
+    /// A button for each window while they fit; when they do not, the app with the most windows goes back to one button, then the
+    /// next, and they come apart again when there is room.
+    Full,
+    /// A button for each window, never combined. (With this and with `Full`, what still does not fit stands behind a button at the
+    /// end of the row.)
+    Never,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BackdropPref {
@@ -2281,6 +2296,8 @@ pub struct Settings {
     /// The text size of those task buttons' titles, in the dock's own units (12, the size they always had). A user wanted them a
     /// size larger to read them at a glance on a 1440p screen; the button keeps its width, so a larger title shows fewer letters.
     pub dock_window_title_size: u8,
+    /// Whether the windows of one app share a button in the middle island, or each has its own (issue 3428).
+    pub dock_combine: DockCombine,
     /// The Start panel shows "Önerilenler" (the documents opened most recently) under the pinned apps (on). Off: the section is not
     /// drawn and the pinned grid takes its room.
     pub dock_start_recommended: bool,
@@ -2892,6 +2909,7 @@ impl Default for Settings {
             dock_compact_when_thin: false,
             dock_window_titles: false,
             dock_window_title_size: DOCK_WINDOW_TITLE_SIZE,
+            dock_combine: DockCombine::Always,
             dock_start_recommended: true,
             dock_power_skip_confirmation: false,
             dock_start_app_overview: false,

@@ -318,6 +318,33 @@ pub fn follow_x(pointer_x: f32, grab: f32, lo: f32, hi: f32) -> f32 {
     (pointer_x - grab).clamp(lo, hi)
 }
 
+/// One slot for each run of items that move together (`model::runs`: the buttons of one app's windows, issue 3428), reaching from its
+/// first item to its last. A drag is told in these, so picking up one button carries its app.
+pub fn run_slots(slots: &[(f32, f32)], runs: &[(usize, usize)]) -> Vec<(f32, f32)> {
+    runs.iter()
+        .filter_map(|&(first, len)| {
+            let (x, _) = *slots.get(first)?;
+            let (last_x, last_w) = *slots.get(first + len.max(1) - 1)?;
+            Some((x, last_x + last_w - x))
+        })
+        .collect()
+}
+
+/// Where each item starts when item `i` stands in slot `places[i]` and every item keeps its own width. The gap after a slot stays the
+/// one it had. Slots of one width give the slots' own places; a slot's place alone would lay a wide run over its neighbours.
+pub fn laid_out(slots: &[(f32, f32)], places: &[usize]) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by_key(|&i| places.get(i).copied().unwrap_or(i));
+    let mut out = vec![0.0; slots.len()];
+    let mut x = slots.first().map_or(0.0, |s| s.0);
+    for (slot, &item) in order.iter().enumerate() {
+        out[item] = x;
+        let gap = slots.get(slot + 1).map_or(0.0, |next| next.0 - slots[slot].0 - slots[slot].1);
+        x += slots[item].1 + gap;
+    }
+    out
+}
+
 /// A drag in progress.
 #[derive(Clone, Debug)]
 pub struct Drag {
@@ -342,6 +369,26 @@ pub struct Drag {
     dur: u32,
     /// The slides' bounce (see `Slide::bounce`).
     bounce: f32,
+    /// The slots are apps of several buttons beside apps of one (issue 3428): places change by [`slot_by_widths`].
+    by_widths: bool,
+}
+
+/// The slot an item takes among slots of very different widths (an app of eight buttons beside an app of one, issue 3428), held
+/// with its left edge at `held_x`. It passes a neighbour when it has gone half the narrower of the two (and the gap) from the side
+/// it started on. With slots of one width this is the nearest slot; by the centres an app of one button could not pass a long one.
+pub fn slot_by_widths(slots: &[(f32, f32)], ix: usize, range: (usize, usize), held_x: f32) -> usize {
+    let (mut x, mut slot) = (slots[range.0].0, range.0);
+    for other in (range.0..=range.1).filter(|other| *other != ix) {
+        let gap = slots.get(slot + 1).map_or(0.0, |next| next.0 - slots[slot].0 - slots[slot].1);
+        let (step, half) = (slots[other].1 + gap, (slots[ix].1.min(slots[other].1) + gap) / 2.0);
+        // (one that stood before the held item is passed from behind: counted from where the held item stands after it)
+        if held_x <= if other < ix { x + step - half } else { x + half } {
+            break;
+        }
+        x += step;
+        slot += 1;
+    }
+    slot
 }
 
 /// How a drag ended.
@@ -363,7 +410,13 @@ impl Drag {
         let range = range(&kinds, ix)?;
         let slot_x = slots.get(ix)?.0;
         let n = kinds.len();
-        Some(Drag { ix, kinds, range, grab: pointer_x - slot_x, order: (0..n).collect(), slides: vec![Slide::default(); n], lift: Slide::default(), outside: false, pointer_x, pointer_y: None, dur, bounce })
+        Some(Drag { ix, kinds, range, grab: pointer_x - slot_x, order: (0..n).collect(), slides: vec![Slide::default(); n], lift: Slide::default(), outside: false, pointer_x, pointer_y: None, dur, bounce, by_widths: false })
+    }
+
+    /// The same drag among slots of very different widths (see [`slot_by_widths`]).
+    pub fn by_widths(mut self) -> Self {
+        self.by_widths = true;
+        self
     }
 
     /// How many items the drag was made for.
@@ -374,6 +427,11 @@ impl Drag {
     /// The slot item `item` is in now.
     pub fn slot_of(&self, item: usize) -> usize {
         self.order.iter().position(|&i| i == item).unwrap_or(item)
+    }
+
+    /// The slot of every item now.
+    pub fn places(&self) -> Vec<usize> {
+        (0..self.order.len()).map(|item| self.slot_of(item)).collect()
     }
 
     /// The slot the item in the hand would take if it were let go now.
@@ -398,12 +456,23 @@ impl Drag {
     }
 
     fn pointer_base(&self, slots: &[(f32, f32)]) -> f32 {
-        follow_x(self.pointer_x, self.grab, slots[self.range.0].0, slots[self.range.1].0)
+        let last = slots[self.range.1];
+        // (among slots of different widths the last place ends where the last slot ends)
+        let end = if self.by_widths { last.0 + last.1 - slots[self.ix].1 } else { last.0 };
+        follow_x(self.pointer_x, self.grab, slots[self.range.0].0, end)
     }
 
-    /// Where item `item` is drawn: its slot, and the rest of its slide into it. (Not for the item in the hand: `held_x`.)
+    /// Where item `item` is drawn: its slot, and the rest of its slide into it. (Not for the item in the hand: `held_x`. Not for a
+    /// drag by widths: [`Drag::xs`].)
     pub fn item_x(&self, item: usize, slots: &[(f32, f32)], now: u64) -> f32 {
         slots[self.slot_of(item)].0 + self.slides[item].offset(now, self.dur)
+    }
+
+    /// Where every item is drawn among slots of different widths ([`Drag::by_widths`]): the one in the hand at the pointer, the
+    /// others where the order lays them out, each as wide as it is ([`laid_out`]), with the rest of its slide.
+    pub fn xs(&self, slots: &[(f32, f32)], now: u64) -> Vec<f32> {
+        let laid = laid_out(slots, &self.places());
+        (0..laid.len()).map(|item| if item == self.ix { self.held_x(slots, now) } else { laid[item] + self.slides[item].offset(now, self.dur) }).collect()
     }
 
     /// Whether anything is still sliding at `now`.
@@ -423,6 +492,8 @@ impl Drag {
         self.outside = is_outside(y, glass[1], glass[1] + glass[3]);
         let target = if self.outside {
             self.ix
+        } else if self.by_widths {
+            slot_by_widths(slots, self.ix, self.range, self.pointer_base(slots))
         } else {
             // (the width of the icon's own slot, which does not change while the icon is carried: the width of the slot it is over now
             // would move the centre by the difference of two slots' widths at every change of target, and where that carries it back
@@ -434,14 +505,25 @@ impl Drag {
         let mut changed = false;
         if target != self.target() {
             let next = order_after(self.order.len(), self.ix, target);
-            for (slot, &item) in next.iter().enumerate() {
-                let before = self.slot_of(item);
-                if before != slot && item != self.ix {
+            if self.by_widths {
+                // (among slots of different widths an item slides between the places the two orders lay out, not between slots)
+                let (ix, before) = (self.ix, laid_out(slots, &self.places()));
+                self.order = next;
+                let after = laid_out(slots, &self.places());
+                for item in (0..after.len()).filter(|item| *item != ix && before[*item] != after[*item]) {
                     let off = self.slides[item].offset(now, self.dur);
-                    self.slides[item] = Slide { from: slide_from(slots[before].0, off, slots[slot].0), t0: now, bounce: self.bounce };
+                    self.slides[item] = Slide { from: slide_from(before[item], off, after[item]), t0: now, bounce: self.bounce };
                 }
+            } else {
+                for (slot, &item) in next.iter().enumerate() {
+                    let before = self.slot_of(item);
+                    if before != slot && item != self.ix {
+                        let off = self.slides[item].offset(now, self.dur);
+                        self.slides[item] = Slide { from: slide_from(slots[before].0, off, slots[slot].0), t0: now, bounce: self.bounce };
+                    }
+                }
+                self.order = next;
             }
-            self.order = next;
             changed = true;
         }
         if was_outside != self.outside {
@@ -456,12 +538,27 @@ impl Drag {
     /// at this moment becomes the start of the slides that carry them to their final slots.
     pub fn finish(self, commit: bool, slots: &[(f32, f32)], now: u64) -> Finished {
         let n = self.order.len();
+        // (the row is another than the one the drag was made for: there is nothing to measure it against, and it is put back)
+        if slots.len() != n {
+            return Finished { drop: Landing::Nothing, order: (0..n).collect(), slides: vec![Slide::default(); n], dur: self.dur };
+        }
         let held = self.held_x(slots, now);
         let drop = if commit { drop_result(&self.kinds, self.ix, self.target(), self.outside) } else { Landing::Nothing };
         let order: Vec<usize> = if drop == Landing::Nothing { (0..n).collect() } else { self.order.clone() };
+        // (among slots of different widths: from where each item is drawn to where the final order lays it out)
+        let (drawn, ends) = if self.by_widths {
+            let mut places = vec![0; n];
+            order.iter().enumerate().for_each(|(slot, &item)| places[item] = slot);
+            (self.xs(slots, now), laid_out(slots, &places))
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let slides = (0..n)
             .map(|slot| {
                 let item = order[slot];
+                if self.by_widths {
+                    return Slide { from: drawn[item] - ends[item], t0: now, bounce: self.bounce };
+                }
                 let at = if item == self.ix { held } else { self.item_x(item, slots, now) };
                 Slide { from: slide_from(at, 0.0, slots[slot].0), t0: now, bounce: self.bounce }
             })
@@ -1031,5 +1128,223 @@ mod tests {
         let mut d = Drag::begin(row(true), 1, 80.0, &s, SLIDE_MS, 0.0).unwrap();
         d.moved(84.0, 50.0, glass(), &s, NOW);
         assert_eq!(d.finish(true, &s, NOW).drop, Landing::Nothing);
+    }
+
+    #[test]
+    fn items_of_several_widths_keep_them_when_they_change_places() {
+        // slots of one width: the items stand in the slots, as a drag has always drawn them
+        let s = slots();
+        let xs = |s: &[(f32, f32)]| s.iter().map(|&(x, _)| x).collect::<Vec<_>>();
+        assert_eq!(laid_out(&s, &[0, 1, 2, 3, 4, 5, 6]), xs(&s));
+        let swapped = laid_out(&s, &[1, 0, 2, 3, 4, 5, 6]);
+        assert_eq!((swapped[0], swapped[1]), (s[1].0, s[0].0));
+        // a wide item carried behind two narrow ones: they close up by its width and it takes what is left, the next one stays
+        let wide = [(12.0, 98.0), (120.0, 44.0), (174.0, 44.0), (228.0, 44.0)];
+        assert_eq!(laid_out(&wide, &[2, 0, 1, 3]), [120.0, 12.0, 66.0, 228.0]);
+        // the runs' slots reach over all their items; a run for each item gives the items' own
+        assert_eq!(run_slots(&s, &[(0, 2), (2, 1), (3, 1)]), [(12.0, 98.0), (120.0, 44.0), (174.0, 44.0)]);
+        let each: Vec<(usize, usize)> = (0..s.len()).map(|ix| (ix, 1)).collect();
+        assert_eq!(run_slots(&s, &each), s);
+    }
+
+    /// Issue 3428: with a button for each window a pin has several buttons. The drag is told in apps, and so are the pin list and the
+    /// remembered order, so any of an app's buttons carries all of them and the right pin moves.
+    #[test]
+    fn a_drag_of_one_of_an_apps_buttons_moves_the_app_and_the_right_pin() {
+        use rf_win::dock::model;
+        use rf_win::dock::pinorder::Placed;
+        let two = |name: &str, first: isize, second: isize| {
+            let (key, mut tasks) = running(name, first);
+            tasks.extend(running(name, second).1);
+            (key, tasks)
+        };
+        // pinned a (two windows), b (not running) and c; not pinned: x (two windows) and y
+        let pins = vec![pin_of("a"), pin_of("b"), pin_of("c")];
+        let groups = || vec![two("a", 1, 4), running("c", 5), two("x", 2, 6), running("y", 3)];
+        let whole = |pins: &[rf_win::dock::PinnedApp], seen: &mut Vec<String>| model::merge(pins, model::keep_order(seen, groups()), 0);
+        let buttons = |apps: Vec<DockItem>| model::split_windows(apps, &mut Vec::new(), 0, &[], &[]);
+        let mut seen: Vec<String> = Vec::new();
+        let apps = whole(&pins, &mut seen);
+        let items = buttons(apps.clone());
+        assert_eq!(names(&items), ["a*", "a*", "b*", "c*", "x", "x", "y"]);
+        // by the buttons a second "a" stands where the list expects "b": the pins behind it are not found (the apps name all three)
+        assert_eq!(pin_places(&items, &pins), [0]);
+        assert_eq!(pin_places(&apps, &pins), [0, 1, 2]);
+        let runs = model::runs(&items);
+        assert_eq!(runs.len(), apps.len());
+        let item_slots: Vec<(f32, f32)> = (0..items.len()).map(|ix| (12.0 + 54.0 * ix as f32, 44.0)).collect();
+        let s = run_slots(&item_slots, &runs);
+        let k = kinds(&apps);
+
+        // a's second button is pressed and carried behind c: the app goes, with both its buttons
+        let mut d = Drag::begin(k.clone(), 0, 70.0, &s, SLIDE_MS, 0.0).unwrap().by_widths();
+        d.moved(205.0, 50.0, glass(), &s, NOW);
+        assert_eq!(d.places()[..3], [2, 0, 1]);
+        assert_eq!(laid_out(&s, &d.places())[..4], [120.0, 12.0, 66.0, 228.0], "b and c close up, x stays");
+        // each is drawn as wide as it is: a at its last place, b and c sliding from where they stood into theirs
+        assert_eq!(d.xs(&s, NOW)[..4], [120.0, 120.0, 174.0, 228.0]);
+        assert_eq!(d.xs(&s, NOW + u64::from(SLIDE_MS))[..4], [120.0, 12.0, 66.0, 228.0]);
+        // (a row that is another by the time the button is let go: nothing is measured against it, the drag is put back)
+        assert_eq!(d.clone().finish(true, &s[..2], NOW).drop, Landing::Nothing);
+        let end = d.finish(true, &s, NOW);
+        assert_eq!(end.slides[..3].iter().map(|slide| slide.from).collect::<Vec<_>>(), [108.0, 108.0, 0.0], "from where each is drawn to where it ends");
+        assert_eq!(end.drop, Landing::MovePinned { from: 0, to: 2 });
+        let told = placed(end.drop, &apps, &pins).expect("the pin list changes");
+        assert!(matches!(told[..], [Placed::Existing(1), Placed::Existing(2), Placed::Existing(0)]), "b and c, then a");
+        let (mut p2, mut seen2) = (pins.clone(), seen.clone());
+        assert!(apply_landing(end.drop, &apps, &mut p2, &mut seen2));
+        assert_eq!(names(&buttons(whole(&p2, &mut seen2))), ["b*", "c*", "a*", "a*", "x", "x", "y"]);
+
+        // y is carried in front of x's two buttons: only the remembered order changes
+        let mut d = Drag::begin(k.clone(), 4, 340.0, &s, SLIDE_MS, 0.0).unwrap().by_widths();
+        d.moved(240.0, 50.0, glass(), &s, NOW);
+        let end = d.finish(true, &s, NOW);
+        assert_eq!(end.drop, Landing::MoveRunning { from: 4, to: 3 });
+        let (mut p2, mut seen2) = (pins.clone(), seen.clone());
+        assert!(apply_landing(end.drop, &apps, &mut p2, &mut seen2));
+        assert_eq!(p2, pins);
+        assert_eq!(names(&buttons(whole(&p2, &mut seen2))), ["a*", "a*", "b*", "c*", "y", "x", "x"]);
+
+        // x is carried between b and c by its second button: one pin is made, and both its windows stand there
+        let mut d = Drag::begin(k.clone(), 3, 290.0, &s, SLIDE_MS, 0.0).unwrap().by_widths();
+        d.moved(211.0, 50.0, glass(), &s, NOW);
+        let end = d.finish(true, &s, NOW);
+        assert_eq!(end.drop, Landing::Pin { from: 3, at: 2 });
+        let (mut p2, mut seen2) = (pins.clone(), seen.clone());
+        assert!(apply_landing(end.drop, &apps, &mut p2, &mut seen2));
+        assert_eq!(p2.len(), 4);
+        assert_eq!(names(&buttons(whole(&p2, &mut seen2))), ["a*", "a*", "b*", "x*", "x*", "c*", "y"]);
+    }
+
+    /// Issue 3428: an app of many buttons beside an app of one. Either changes places with the other as easily as one button does
+    /// with another: half the narrower one into it, to the right and to the left, wherever it was picked up, at the row's very
+    /// end too.
+    #[test]
+    fn an_app_of_many_buttons_and_an_app_of_one_change_places_as_easily_as_two_buttons_do() {
+        let k = vec![Kind::Running { can_pin: false }, Kind::Running { can_pin: false }];
+        // eight buttons of 88, 2 apart, then one; and the one first
+        let long_first = [(12.0, 718.0), (732.0, 88.0)];
+        let long_last = [(12.0, 88.0), (102.0, 718.0)];
+        let after = |s: &[(f32, f32)], ix: usize, grab: f32, by: f32| {
+            let mut d = Drag::begin(k.clone(), ix, s[ix].0 + grab, s, SLIDE_MS, 0.0).unwrap().by_widths();
+            d.moved(s[ix].0 + grab + by, 50.0, [0.0, 12.0, 900.0, 72.0], s, NOW);
+            (d.target(), d.held_x(s, NOW))
+        };
+        // picked up at its first, a middle and its last button
+        for grab in [44.0, 359.0, 674.0] {
+            assert_eq!(after(&long_first, 0, grab, 45.0).0, 0, "half the narrow one and the gap: not yet");
+            assert_eq!(after(&long_first, 0, grab, 46.0).0, 1, "to the right, at the row's end");
+            assert_eq!(after(&long_last, 1, grab, -44.0).0, 1);
+            assert_eq!(after(&long_last, 1, grab, -46.0).0, 0, "to the left, the same");
+        }
+        // it is drawn as far as its place at the end, and no further
+        assert_eq!(after(&long_first, 0, 44.0, 500.0), (1, 102.0));
+        // the app of one button passes the long one as easily, and goes back as easily
+        assert_eq!(after(&long_last, 0, 44.0, 46.0).0, 1);
+        assert_eq!(after(&long_first, 1, 44.0, -46.0).0, 0);
+        assert_eq!(after(&long_last, 0, 44.0, 44.0).0, 0);
+        assert_eq!(after(&long_first, 1, 44.0, -44.0).0, 1);
+        // one button (an app combined, "When the Dock is full") before a run of three, the last of the row: it passes, and is
+        // drawn where it will stand, past the start of the last slot
+        let three = [(12.0, 88.0), (102.0, 268.0)];
+        assert_eq!(after(&three, 0, 44.0, 46.0).0, 1);
+        assert_eq!(after(&three, 0, 44.0, 5000.0), (1, 282.0));
+        // buttons of one width: the nearest slot, ties to the left
+        let s = slots();
+        for x in (0..=400).map(|x| x as f32) {
+            let centers: Vec<f32> = s.iter().map(|&(sx, w)| sx + w / 2.0).collect();
+            assert_eq!(slot_by_widths(&s, 2, (0, 3), x), nearest(&centers, 0, 3, x + 22.0), "x {x}");
+        }
+        // a pin, the line between the pinned and the running apps, an app of three buttons and two of one (10 apart)
+        let mixed = [(12.0, 44.0), (66.0, 1.0), (77.0, 140.0), (227.0, 44.0), (281.0, 44.0)];
+        // the second app of one button, among the running ones (a range that does not start at the row's first slot)
+        assert_eq!([200.0, 201.0, 227.0, 254.0, 255.0].map(|x| slot_by_widths(&mixed, 3, (2, 4), x)), [2, 3, 3, 3, 4]);
+        // the app of three buttons, which may also go among the pins: the line's own slot is one of its places
+        assert_eq!([39.0, 40.0, 71.0, 72.0, 77.0, 104.0, 105.0, 158.0, 159.0].map(|x| slot_by_widths(&mixed, 2, (0, 4), x)), [0, 1, 1, 2, 2, 2, 3, 3, 4]);
+    }
+
+    /// Issue 3428: an app combined into one button ("When the Dock is full") beside apps that have a button for each window is
+    /// picked up and dropped like any app: within the row, and whole (all its windows) to the left island.
+    #[test]
+    fn a_combined_app_is_dragged_past_the_buttons_of_another_and_goes_whole_to_the_left_island() {
+        use crate::dock::plan;
+        use crate::settings::DockCombine;
+        use rf_win::dock::model;
+        let many = |name: &str, hwnds: std::ops::Range<isize>| (running(name, 0).0, hwnds.flat_map(|h| running(name, h).1).collect::<Vec<_>>());
+        // a with five windows, b with three: only a is combined in this room
+        let whole = model::merge(&[], model::keep_order(&mut Vec::new(), vec![many("a", 1..6), many("b", 6..9)]), 0);
+        let (items, hidden) = plan::row_for(DockCombine::Full, whole.clone(), &mut Vec::new(), 0, Some(500.0), true, &[]);
+        let apps = plan::apps_in_row(whole.clone(), &hidden);
+        assert_eq!((names(&items), hidden.len()), (vec!["a".to_string(), "b".into(), "b".into(), "b".into()], 0));
+        let runs = model::runs(&items);
+        let item_slots: Vec<(f32, f32)> = (0..items.len()).map(|ix| (12.0 + 90.0 * ix as f32, 88.0)).collect();
+        let s = run_slots(&item_slots, &runs);
+        assert_eq!(s[..2], [(12.0, 88.0), (102.0, 268.0)]);
+        // half a button further it has passed b's three
+        let mut d = Drag::begin(kinds(&apps), 0, 56.0, &s, SLIDE_MS, 0.0).unwrap().by_widths();
+        d.moved(56.0 + 46.0, 50.0, [0.0, 12.0, 900.0, 72.0], &s, NOW);
+        let end = d.finish(true, &s, NOW);
+        assert_eq!(end.drop, Landing::MoveRunning { from: 0, to: 1 });
+        let key = |i: &DockItem| if let DockItem::App(a) = i { a.key.clone() } else { String::new() };
+        let mut seen = vec![key(&apps[0]), key(&apps[1])];
+        assert!(apply_landing(end.drop, &apps, &mut Vec::new(), &mut seen));
+        assert_eq!(seen, [key(&apps[1]), key(&apps[0])]);
+        // what the left island is given when it is let go there is the item of the list of apps: the app with all its windows
+        assert!(matches!(&apps[0], DockItem::App(a) if a.windows.len() == 5));
+    }
+
+    /// Issue 3428: a full row. The windows without room stand behind the overflow button; the drag goes by the apps that still have
+    /// a button (`plan::apps_in_row`), and the pin list keeps the place of a pin that has none.
+    #[test]
+    fn a_drag_and_a_pin_with_the_overflow_button_in_the_row() {
+        use crate::dock::plan;
+        use crate::settings::DockCombine;
+        use rf_win::dock::model;
+        use rf_win::dock::pinorder::Placed;
+        let two = |name: &str, first: isize, second: isize| {
+            let (key, mut tasks) = running(name, first);
+            tasks.extend(running(name, second).1);
+            (key, tasks)
+        };
+        // pinned a (two windows), b (not running) and c; not pinned: x (two windows) and y
+        let pins = vec![pin_of("a"), pin_of("b"), pin_of("c")];
+        let whole = model::merge(&pins, model::keep_order(&mut Vec::new(), vec![two("a", 1, 4), running("c", 5), two("x", 2, 6), running("y", 3)]), 0);
+        let row = |room: f32| {
+            let (items, hidden) = plan::row_for(DockCombine::Never, whole.clone(), &mut Vec::new(), 0, Some(room), false, &[]);
+            let apps = plan::apps_in_row(whole.clone(), &hidden);
+            let runs = model::runs(&items);
+            assert_eq!(runs.len(), apps.len(), "an item for each run");
+            let item_slots: Vec<(f32, f32)> = (0..items.len()).map(|ix| (12.0 + 54.0 * ix as f32, 44.0)).collect();
+            (names(&items), hidden.iter().flat_map(|a| a.windows.clone()).collect::<Vec<_>>(), kinds(&apps), run_slots(&item_slots, &runs), apps)
+        };
+
+        // room for a's two buttons and the idle pin: c, a pin, is wholly behind the button, with x and y
+        let (shown, hidden, k, s, apps) = row(320.0);
+        assert_eq!((shown, hidden), (vec!["a*".to_string(), "a*".into(), "b*".into()], vec![5, 2, 6, 3]));
+        assert_eq!(pin_places(&apps, &pins), [0, 1], "the pins that have a button");
+        // a is carried behind b: b and a change places in the pin list, c keeps its own
+        let mut d = Drag::begin(k, 0, 61.0, &s, SLIDE_MS, 0.0).unwrap().by_widths();
+        d.moved(200.0, 50.0, glass(), &s, NOW);
+        let end = d.finish(true, &s, NOW);
+        assert_eq!(end.drop, Landing::MovePinned { from: 0, to: 1 });
+        let told = placed(end.drop, &apps, &pins).expect("the pin list changes");
+        assert!(matches!(told[..], [Placed::Existing(1), Placed::Existing(0), Placed::Existing(2)]), "b, a, and c where it was");
+        let mut p2 = pins.clone();
+        assert!(apply_landing(end.drop, &apps, &mut p2, &mut Vec::new()));
+        assert_eq!(p2.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
+
+        // more room: x has one button in the row and one window behind the overflow button, y is wholly behind it
+        let (shown, hidden, k, s, apps) = row(410.0);
+        assert_eq!((shown, hidden), (vec!["a*".to_string(), "a*".into(), "b*".into(), "c*".into(), "x".into()], vec![6, 3]));
+        // x is carried between b and c: the app is pinned there, with the window that has no button too
+        let mut d = Drag::begin(k, 3, 250.0, &s, SLIDE_MS, 0.0).unwrap().by_widths();
+        d.moved(187.0, 50.0, glass(), &s, NOW);
+        let end = d.finish(true, &s, NOW);
+        assert_eq!(end.drop, Landing::Pin { from: 3, at: 2 });
+        let told = placed(end.drop, &apps, &pins).expect("a pin is made");
+        assert!(matches!(&told[2], Placed::New(app) if app.windows == [2, 6]), "the whole app");
+        let mut p2 = pins.clone();
+        assert!(apply_landing(end.drop, &apps, &mut p2, &mut Vec::new()));
+        assert_eq!(p2.iter().map(|p| p.name.to_lowercase()).collect::<Vec<_>>(), ["a", "b", "x", "c"]);
     }
 }

@@ -159,6 +159,8 @@ pub enum DockItem {
     /// The thin line between the apps and the places.
     Separator,
     Place(Place),
+    /// With a button for each window (issue 3428): the button after the last app that the windows without room stand behind.
+    Overflow,
 }
 
 /// What a click does.
@@ -538,7 +540,7 @@ pub fn shape(items: Vec<DockItem>, hidden_places: HiddenPlaces, ignored: &str, d
         .filter(|i| match i {
             DockItem::Place(p) => !hidden_places.hides(*p),
             DockItem::App(a) => !is_ignored(a),
-            DockItem::Separator => true,
+            DockItem::Separator | DockItem::Overflow => true,
         })
         .collect();
     if !out.iter().any(|i| matches!(i, DockItem::Place(_))) {
@@ -592,6 +594,56 @@ pub fn keep_order(seen: &mut Vec<String>, groups: Vec<(String, Vec<Task>)>) -> V
     groups
 }
 
+/// A button for each window (issue 3428): every running app of `items` becomes an item for each of its windows, side by side where
+/// the app stood. The windows stand in the order they were FIRST SEEN in (`seen`, kept as [`keep_order`] keeps the apps'): the
+/// app's own list follows the clicks, and a button must not. A window keeps its place while it is `open` anywhere (on another
+/// monitor, its app on the left island); a new one joins at the right. `whole`: the keys of the apps that stay one button.
+pub fn split_windows(items: Vec<DockItem>, seen: &mut Vec<isize>, foreground: isize, open: &[isize], whole: &[String]) -> Vec<DockItem> {
+    let now: Vec<isize> = items.iter().flat_map(|i| if let DockItem::App(a) = i { a.windows.as_slice() } else { &[] }).copied().collect();
+    seen.retain(|w| open.contains(w) || now.contains(w));
+    for w in &now {
+        if !seen.contains(w) {
+            seen.push(*w);
+        }
+    }
+    let place = |w: &isize| seen.iter().position(|s| s == w).unwrap_or(usize::MAX);
+    let mut out = Vec::with_capacity(items.len().max(now.len()));
+    for item in items {
+        match item {
+            DockItem::App(a) if a.windows.len() > 1 && !whole.contains(&a.key) => {
+                let mut windows = a.windows.clone();
+                windows.sort_by_key(place);
+                out.extend(windows.into_iter().map(|w| DockItem::App(DockApp { windows: vec![w], active: a.active && w == foreground, ..a.clone() })));
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The items that belong together, left to right, as (first item, how many): the buttons of one app's windows (see
+/// [`split_windows`]: neighbours that run, with one key and one pin state) are one run, every other item is a run of its own. Two
+/// running apps never share a key, so without a button for each window every run is one item.
+pub fn runs(items: &[DockItem]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(items.len());
+    for ix in 0..items.len() {
+        match out.last_mut() {
+            Some(run) if follows(items, ix) => run.1 += 1,
+            _ => out.push((ix, 1)),
+        }
+    }
+    out
+}
+
+/// Whether item `ix` is a further button of the app whose button stands right before it (see [`runs`]). What an app has once (its
+/// badge, its sound level, its feedback's own identity) is its first button's, the one this is false for.
+pub fn follows(items: &[DockItem], ix: usize) -> bool {
+    match (items.get(ix), ix.checked_sub(1).and_then(|p| items.get(p))) {
+        (Some(DockItem::App(a)), Some(DockItem::App(b))) => a.running() && b.running() && a.key == b.key && a.pinned == b.pinned,
+        _ => false,
+    }
+}
+
 /// The `hover` slots of an item list: one per item, icons for apps and places, a separator for the line.
 pub fn slots(items: &[DockItem]) -> Vec<super::hover::Slot> {
     items.iter().map(|i| if matches!(i, DockItem::Separator) { super::hover::Slot::Separator } else { super::hover::Slot::Icon }).collect()
@@ -620,6 +672,7 @@ mod shape_tests {
                 DockItem::App(a) => a.name.clone(),
                 DockItem::Separator => "|".into(),
                 DockItem::Place(p) => format!("{p:?}"),
+                DockItem::Overflow => "more".into(),
             })
             .collect()
     }
@@ -1179,5 +1232,112 @@ mod tests {
         assert_eq!(Place::TaskManager.open_argument(), "taskmgr");
         assert!(matches!(Place::RecycleBin.icon_source(), IconSource::Shell(_)));
         assert!(matches!(Place::TaskManager.icon_source(), IconSource::File(_)));
+    }
+
+    /// A button for each window of a row that is all there is: nothing open elsewhere, no app kept whole.
+    fn split(items: Vec<DockItem>, seen: &mut Vec<isize>, foreground: isize) -> Vec<DockItem> {
+        split_windows(items, seen, foreground, &[], &[])
+    }
+
+    /// The buttons as (name, windows, in front), left to right.
+    fn buttons(items: &[DockItem]) -> Vec<(&str, Vec<isize>, bool)> {
+        apps(items).into_iter().map(|a| (a.name.as_str(), a.windows.clone(), a.active)).collect()
+    }
+
+    /// Issue 3428: a button for each window. `word` gives Word's windows in Z order, as the task list does.
+    #[test]
+    fn each_window_gets_a_button_beside_its_apps_others_in_the_order_first_seen() {
+        let word = |hwnds: &[isize]| group(hwnds.iter().map(|h| task(*h, r"C:\o\word.exe", None)).collect());
+        let notepad = || group(vec![task(9, r"C:\n\notepad.exe", None)]);
+        let pins = vec![pin("Word", Some(r"C:\o\word.exe"), None), pin("Idle", Some(r"C:\i\idle.exe"), None)];
+        let list = |groups: Vec<(String, Vec<Task>)>, foreground: isize| merge_with(&pins, groups, foreground, |_| true, &|_| true);
+        let mut seen = Vec::new();
+        // the pin's place holds its windows side by side; a pin that does not run and an app with one window stay as they are
+        let whole = list(vec![word(&[2, 1]), notepad()], 2);
+        let items = split(whole.clone(), &mut seen, 2);
+        assert_eq!(buttons(&items), [("Word", vec![2], true), ("Word", vec![1], false), ("Idle", vec![], false), ("Notepad", vec![9], false)]);
+        assert_eq!(items.len(), whole.len() + 1, "the line and the places are left alone");
+        let (first, second) = (apps(&items)[0], apps(&items)[1]);
+        assert_eq!((&first.key, first.pinned, &first.launch, &first.icon), (&second.key, second.pinned, &second.launch, &second.icon), "both are the app's");
+        // window 1 is used: the app's list turns round, the buttons do not, and the mark goes to the other one
+        let items = split(list(vec![word(&[1, 2]), notepad()], 1), &mut seen, 1);
+        assert_eq!(buttons(&items)[..2], [("Word", vec![2], false), ("Word", vec![1], true)]);
+        // a third window opens in front: at the right of the app's buttons, before the next app
+        let items = split(list(vec![word(&[3, 1, 2]), notepad()], 3), &mut seen, 3);
+        assert_eq!(buttons(&items)[..3], [("Word", vec![2], false), ("Word", vec![1], false), ("Word", vec![3], true)]);
+        // another app in front: no button of Word's is the active one
+        let items = split(list(vec![notepad(), word(&[3, 1, 2])], 9), &mut seen, 9);
+        assert!(buttons(&items)[..3].iter().all(|b| !b.2));
+        // the oldest closes: the others close the gap; it takes the right end when it comes back
+        let items = split(list(vec![word(&[3, 1]), notepad()], 3), &mut seen, 3);
+        assert_eq!(buttons(&items)[..2], [("Word", vec![1], false), ("Word", vec![3], true)]);
+        let items = split(list(vec![word(&[2, 3, 1]), notepad()], 2), &mut seen, 2);
+        assert_eq!(buttons(&items)[..3], [("Word", vec![1], false), ("Word", vec![3], false), ("Word", vec![2], true)]);
+        // a second window of an app that had one stands after the first
+        let two = group(vec![task(8, r"C:\n\notepad.exe", None), task(9, r"C:\n\notepad.exe", None)]);
+        let items = split(list(vec![two], 8), &mut seen, 8);
+        assert_eq!(buttons(&items)[2..], [("Notepad", vec![9], false), ("Notepad", vec![8], true)]);
+        assert_eq!(seen, [9, 8], "the windows that are gone are forgotten");
+    }
+
+    /// When an app's first button goes, the next one takes its place and what only the first one has (the app's badge and its
+    /// sound level are drawn on the button that follows no other, `follows`). "First" is the oldest window open now. A pinned app
+    /// stays at its pin, one that is not pinned at its place in the row; after the last window the pin is as it was before the app ran.
+    #[test]
+    fn the_next_button_takes_over_when_the_first_ones_window_closes() {
+        let of = |exe: &str, hwnds: &[isize]| (!hwnds.is_empty()).then(|| group(hwnds.iter().map(|h| task(*h, exe, None)).collect()));
+        let pins = vec![pin("Word", Some(r"C:\o\word.exe"), None)];
+        let (mut order, mut seen) = (Vec::new(), Vec::new());
+        let mut row = |word: &[isize], notepad: &[isize]| {
+            let groups = [of(r"C:\o\word.exe", word), of(r"C:\n\notepad.exe", notepad), of(r"C:\c\calc.exe", &[20])].into_iter().flatten().collect();
+            let items = split(merge_with(&pins, keep_order(&mut order, groups), 0, |_| true, &|_| true), &mut seen, 0);
+            let firsts: Vec<String> = apps(&items).iter().enumerate().filter(|(ix, _)| !follows(&items, *ix)).map(|(_, a)| a.key.clone()).collect();
+            (buttons(&items).into_iter().map(|(name, windows, _)| (name.to_string(), windows)).collect::<Vec<_>>(), firsts)
+        };
+        let named = |rows: &[(&str, &[isize])]| rows.iter().map(|(name, windows)| (name.to_string(), windows.to_vec())).collect::<Vec<_>>();
+        let (word, notepad, calc) = (r"c:\o\word.exe".to_string(), r"c:\n\notepad.exe".to_string(), r"c:\c\calc.exe".to_string());
+        let (all, firsts) = row(&[1, 2, 3], &[7, 8, 9]);
+        assert_eq!(all, named(&[("Word", &[1]), ("Word", &[2]), ("Word", &[3]), ("Notepad", &[7]), ("Notepad", &[8]), ("Notepad", &[9]), ("Calc", &[20])]));
+        assert_eq!(firsts, [word.clone(), notepad.clone(), calc.clone()], "each app has one first button");
+        // the first of three closes, of the pinned app and of the other: the next stands where it stood, and is the first now
+        let (all, firsts) = row(&[2, 3], &[8, 9]);
+        assert_eq!(all, named(&[("Word", &[2]), ("Word", &[3]), ("Notepad", &[8]), ("Notepad", &[9]), ("Calc", &[20])]));
+        assert_eq!(firsts, [word.clone(), notepad.clone(), calc.clone()]);
+        // then the next
+        let (all, firsts) = row(&[3], &[9]);
+        assert_eq!(all, named(&[("Word", &[3]), ("Notepad", &[9]), ("Calc", &[20])]));
+        assert_eq!(firsts, [word.clone(), notepad.clone(), calc.clone()]);
+        // then the last: the pin is there without a window, the app that is not pinned is gone, nothing is left over
+        let (all, firsts) = row(&[], &[]);
+        assert_eq!(all, named(&[("Word", &[]), ("Calc", &[20])]));
+        assert_eq!(firsts, [word.clone(), calc.clone()]);
+        // A window closed by mistake and opened again is a new window: it joins its app's right end, the first stays the first,
+        // and no button is doubled or left empty (issue 3428).
+        let (all, _) = row(&[4, 5], &[]);
+        assert_eq!(all[..2], named(&[("Word", &[4]), ("Word", &[5])]));
+        let (all, _) = row(&[5], &[]);
+        assert_eq!(all, named(&[("Word", &[5]), ("Calc", &[20])]));
+        let (all, firsts) = row(&[6, 5], &[]);
+        assert_eq!(all, named(&[("Word", &[5]), ("Word", &[6]), ("Calc", &[20])]));
+        assert_eq!(firsts, [word, calc]);
+    }
+
+    /// The buttons of one app are one run and every other item its own, so a list with an app an item has a run for each item.
+    #[test]
+    fn the_buttons_of_an_app_are_one_run_and_only_the_further_ones_follow() {
+        let word = group(vec![task(1, r"C:\o\word.exe", None), task(2, r"C:\o\word.exe", None), task(3, r"C:\o\word.exe", None)]);
+        let pins = vec![pin("Idle", Some(r"C:\i\idle.exe"), None), pin("Word", Some(r"C:\o\word.exe"), None)];
+        let whole = merge_with(&pins, vec![word, group(vec![task(9, r"C:\n\notepad.exe", None)])], 0, |_| true, &|_| true);
+        let one_each: Vec<(usize, usize)> = (0..whole.len()).map(|ix| (ix, 1)).collect();
+        assert_eq!(runs(&whole), one_each);
+        assert!((0..whole.len()).all(|ix| !follows(&whole, ix)), "an app an item: none follows another");
+        let items = split(whole.clone(), &mut Vec::new(), 0);
+        // Idle, Word x 3, Notepad, the line, the two places
+        assert_eq!(runs(&items), [(0, 1), (1, 3), (4, 1), (5, 1), (6, 1), (7, 1)]);
+        assert_eq!(runs(&items).len(), whole.len(), "a run for each app, in the apps' order");
+        assert_eq!((0..items.len()).filter(|ix| follows(&items, *ix)).collect::<Vec<_>>(), [2, 3], "Word's second and third");
+        // two pins of one program that do not run are not one app
+        let twice = vec![pin("A", Some(r"C:\c\chrome.exe"), None), pin("B", Some(r"C:\c\chrome.exe"), None)];
+        assert_eq!(runs(&merge_with(&twice, Vec::new(), 0, |_| true, &|_| true))[..2], [(0, 1), (1, 1)]);
     }
 }

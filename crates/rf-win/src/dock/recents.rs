@@ -229,6 +229,7 @@ mod tests {
                 DockItem::App(a) => a.name.clone(),
                 DockItem::Separator => "|".into(),
                 DockItem::Place(_) => "place".into(),
+                DockItem::Overflow => "more".into(),
             })
             .collect()
     }

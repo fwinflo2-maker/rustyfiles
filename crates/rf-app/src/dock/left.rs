@@ -181,6 +181,7 @@ impl LeftIsland {
         let along = if super::host::vertical(cx) { f32::from(origin.y) + f32::from(pointer.y) } else { f32::from(origin.x) + f32::from(pointer.x) };
         super::hover_preview::icon_hover(
             Some(super::hover_preview::IconInfo {
+                id: app.key.clone(),
                 app: app.clone(),
                 icon: picture.clone(),
                 icon_small: picture.clone(),

@@ -22,6 +22,9 @@ pub const REACH: f32 = REACH_SLOTS * (ICON_REST + ICON_GAP);
 pub const FADE_MS: u32 = 160;
 /// The least gap two items are squeezed to when the dock has no more room to widen.
 pub const MIN_GAP: f32 = 2.0;
+/// The gap between two buttons of one app's windows (a button for each window, issue 3428): smaller than [`ICON_GAP`], so they read
+/// as one app's.
+pub const SAME_APP_GAP: f32 = 2.0;
 
 /// How much the icon under the pointer grows (Settings: off / subtle / full).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -71,24 +74,39 @@ pub fn natural_width(slots: &[Slot], icon_sizes: &[f32]) -> f32 {
 /// (down to `MIN_GAP`), and only when even that is not enough all icons shrink together to fit. At rest (44 px, 10 px gaps) this is
 /// exactly `hover::slot_spans`.
 pub fn fit(slots: &[Slot], icon_sizes: &[f32], width: f32) -> Vec<(f32, f32)> {
+    fit_linked(slots, icon_sizes, width, &[])
+}
+
+/// [`fit`] for a row in which some items stand right behind another button of their own app (`linked[i]`, issue 3428): the gap
+/// before such an item is [`SAME_APP_GAP`] while the other gaps are no smaller. With nothing linked this is [`fit`] to the last bit.
+pub fn fit_linked(slots: &[Slot], icon_sizes: &[f32], width: f32, linked: &[bool]) -> Vec<(f32, f32)> {
     if slots.is_empty() {
         return Vec::new();
     }
+    let is_linked = |i: usize| i > 0 && linked.get(i).copied().unwrap_or(false);
     let inner = (width - 2.0 * DOCK_PADDING).max(0.0);
     let separators = slots.iter().filter(|s| **s == Slot::Separator).count();
     let icon_total: f32 = icon_sizes.iter().sum();
     let gaps = slots.len() - 1;
+    // (nothing linked, the usual row: nothing is counted)
+    let links = if linked.is_empty() { 0 } else { (1..slots.len()).filter(|i| is_linked(*i)).count() };
     let fixed = icon_total + separators as f32 * SEPARATOR_WIDTH;
-    let (gap, k) = if gaps == 0 {
-        (0.0, if icon_total > inner && icon_total > 0.0 { inner / icon_total } else { 1.0 })
+    let (gap, link, k) = if gaps == 0 {
+        (0.0, 0.0, if icon_total > inner && icon_total > 0.0 { inner / icon_total } else { 1.0 })
     } else {
+        // (the gaps between apps when the linked ones take their own, if that leaves them at least as much)
+        let apart = (links > 0 && links < gaps).then(|| ((inner - fixed - links as f32 * SAME_APP_GAP) / (gaps - links) as f32).min(ICON_GAP));
         let gap = ((inner - fixed) / gaps as f32).min(ICON_GAP);
-        if gap >= MIN_GAP {
-            (gap, 1.0)
+        if let Some(apart) = apart.filter(|apart| *apart >= SAME_APP_GAP) {
+            (apart, SAME_APP_GAP, 1.0)
+        } else if links > 0 && links == gaps && gap >= SAME_APP_GAP {
+            (SAME_APP_GAP, SAME_APP_GAP, 1.0)
+        } else if gap >= MIN_GAP {
+            (gap, gap, 1.0)
         } else {
             // not even the least gaps fit: all icons give a little
             let room = inner - separators as f32 * SEPARATOR_WIDTH - gaps as f32 * MIN_GAP;
-            (MIN_GAP, if icon_total > 0.0 { (room / icon_total).clamp(0.0, 1.0) } else { 1.0 })
+            (MIN_GAP, MIN_GAP, if icon_total > 0.0 { (room / icon_total).clamp(0.0, 1.0) } else { 1.0 })
         }
     };
     let mut x = DOCK_PADDING;
@@ -96,7 +114,7 @@ pub fn fit(slots: &[Slot], icon_sizes: &[f32], width: f32) -> Vec<(f32, f32)> {
     let mut out = Vec::with_capacity(slots.len());
     for (i, s) in slots.iter().enumerate() {
         if i > 0 {
-            x += gap;
+            x += if is_linked(i) { link } else { gap };
         }
         let w = match s {
             Slot::Icon => {
@@ -138,6 +156,12 @@ impl Frame {
 /// The icons' sizes are their rest sizes times [`factor`] of their rest centre's distance from the pointer. The glass is the rest width
 /// plus what the icons grew (or `max_width`, below which the gaps and then the icons give way), centred on the rest island's centre.
 pub fn frame(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, pointer_x: f32, presence: f32, strength: Strength, max_width: f32) -> Frame {
+    frame_linked(slots, rest, rest_width, pointer_x, presence, strength, max_width, &[])
+}
+
+/// [`frame`] for a row laid out by [`fit_linked`]: the buttons of one app keep their gap while the icons grow.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_linked(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, pointer_x: f32, presence: f32, strength: Strength, max_width: f32, linked: &[bool]) -> Frame {
     if slots.is_empty() || rest.len() != slots.len() {
         return Frame::at_rest(rest, rest_width);
     }
@@ -147,11 +171,11 @@ pub fn frame(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, pointer_x: f3
         .filter(|(s, _)| **s == Slot::Icon)
         .map(|(_, &(x, w))| w * factor(pointer_x - (x + w / 2.0), strength, presence))
         .collect();
-    frame_with_sizes(slots, rest, rest_width, &sizes, max_width)
+    frame_with_sizes(slots, rest, rest_width, &sizes, max_width, linked)
 }
 
 /// The glass and the items for these icon sizes (one per icon): the rest width plus what the icons grew, within `max_width`, centred.
-fn frame_with_sizes(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, sizes: &[f32], max_width: f32) -> Frame {
+fn frame_with_sizes(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, sizes: &[f32], max_width: f32, linked: &[bool]) -> Frame {
     let max_width = max_width.max(rest_width);
     // The glass widens by what the icons grew, on top of the rest width: the rest layout may already have tighter gaps or smaller icons
     // than the usual (a narrow screen), and the widening must start from that, not from the width the usual gaps would give, or the
@@ -159,7 +183,7 @@ fn frame_with_sizes(slots: &[Slot], rest: &[(f32, f32)], rest_width: f32, sizes:
     let grown: f32 = slots.iter().zip(rest).filter(|(s, _)| **s == Slot::Icon).map(|(_, &(_, w))| w).zip(sizes).map(|(rest_w, &now)| now - rest_w).sum();
     let width = (rest_width + grown.max(0.0)).clamp(rest_width, max_width);
     let left = (rest_width - width) / 2.0;
-    let spans = fit(slots, sizes, width).into_iter().map(|(x, w)| (x + left, w)).collect();
+    let spans = fit_linked(slots, sizes, width, linked).into_iter().map(|(x, w)| (x + left, w)).collect();
     Frame { spans, left, width }
 }
 
@@ -290,6 +314,44 @@ pub fn widening_room(reserve: f32, gap_left: f32, gap_right: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::dock::hover::slot_spans;
+
+    /// Issue 3428: the buttons of one app stand [`SAME_APP_GAP`] apart, at rest and while the icons grow, the others share the rest
+    /// as always; with nothing linked the row is the usual one to the last bit.
+    #[test]
+    fn the_buttons_of_one_app_keep_their_own_gap_and_the_usual_row_is_untouched() {
+        let (slots, rest, width) = row(5, 2);
+        let sizes = [ICON_REST; 7];
+        let gaps = |spans: &[(f32, f32)]| spans.windows(2).map(|p| p[1].0 - p[0].0 - p[0].1).collect::<Vec<_>>();
+        // items 1, 2 and 3 are one app's: 2 and 3 follow a button of their own app
+        let mut linked = vec![false; slots.len()];
+        (linked[2], linked[3]) = (true, true);
+        let saved = 2.0 * (ICON_GAP - SAME_APP_GAP);
+        let spans = fit_linked(&slots, &sizes, width - saved, &linked);
+        for (i, g) in gaps(&spans).into_iter().enumerate() {
+            assert!((g - if i == 1 || i == 2 { SAME_APP_GAP } else { ICON_GAP }).abs() < 1e-3, "gap {i}: {g}");
+        }
+        let end = spans.last().map_or(0.0, |s| s.0 + s.1);
+        assert!((end - (width - saved - DOCK_PADDING)).abs() < 1e-3, "the row fills its width");
+        // more room does not open the gaps further; less room closes the others first, never below the linked ones
+        assert_eq!(gaps(&fit_linked(&slots, &sizes, width + 200.0, &linked)), gaps(&spans));
+        for narrower in 1..120 {
+            let g = gaps(&fit_linked(&slots, &sizes, width - saved - narrower as f32, &linked));
+            assert!(g[1] <= g[0] + 1e-3 && g[2] <= g[3] + 1e-3 && g.iter().all(|x| *x >= MIN_GAP - 1e-3), "{narrower}: {g:?}");
+        }
+        // while the icons grow the linked gap stays
+        let rest_linked = fit_linked(&slots, &sizes, width - saved, &linked);
+        let grown = frame_linked(&slots, &rest_linked, width - saved, rest_linked[2].0, 1.0, Strength::Full, width + 400.0, &linked);
+        assert!((gaps(&grown.spans)[1] - SAME_APP_GAP).abs() < 1e-3 && (gaps(&grown.spans)[0] - ICON_GAP).abs() < 1e-3);
+        // nothing linked: `fit` and `frame`, bit for bit, with no list and with a list of nothing
+        for w in [width, width - 60.0, 90.0, 0.0] {
+            assert_eq!(fit_linked(&slots, &sizes, w, &[]), fit_linked(&slots, &sizes, w, &vec![false; slots.len()]));
+            assert_eq!(fit(&slots, &sizes, w), fit_linked(&slots, &sizes, w, &vec![false; slots.len()]));
+        }
+        assert_eq!(frame(&slots, &rest, width, rest[2].0, 1.0, Strength::Full, width + 80.0), frame_linked(&slots, &rest, width, rest[2].0, 1.0, Strength::Full, width + 80.0, &vec![false; slots.len()]));
+        assert!(fit_linked(&[], &[], 100.0, &[true]).is_empty());
+        // (the first item has nothing before it: a flag on it changes nothing)
+        assert_eq!(fit_linked(&slots, &sizes, width, &[true]), fit(&slots, &sizes, width));
+    }
 
     fn row(icons_before: usize, icons_after: usize) -> (Vec<Slot>, Vec<(f32, f32)>, f32) {
         let mut slots = vec![Slot::Icon; icons_before];

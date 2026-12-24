@@ -629,6 +629,32 @@ pub fn popup_glass_rect_on(mon: MonId, cx: &App) -> Option<Rect> {
     Some(layout::edge_axes(rf_win::dock::thin::popup_glass(layout::edge_axes(glass, edge), stays_low, &sq, unit), edge))
 }
 
+/// The most room the middle island can have on this monitor's dock (dock units), by which it tells which of its buttons fit
+/// (issue 3428): what the side islands, the margins and the least gaps leave. On another monitor's dock the side islands give way
+/// to the middle one (`Host::content_of`), so the room is counted with the search field a button and the bell gone.
+pub fn middle_room_on(mon: MonId, cx: &App) -> Option<f32> {
+    let host = cx.try_global::<Host>()?;
+    let dock = host.dock(mon)?;
+    let (geo, edge) = (dock.geo?, host.prefs.position);
+    let (left, right) = if mon.is_home() {
+        (layout::edge_axes(geo.islands.left, edge).width(), layout::edge_axes(geo.islands.right, edge).width())
+    } else {
+        let (left, right) = plan::secondary_lengths(edge == DockEdge::Right, Search::Button, host.clock_width, false);
+        (layout::px(left + super::left::pins_extra(dock.left_pins), geo.side_unit), layout::px(right, geo.side_unit))
+    };
+    Some(middle_room(geo.area_width, left, right, geo.unit))
+}
+
+/// How many of the middle island's units a unit of the side islands is on this monitor's dock (1 when they are one size).
+pub fn side_per_middle_on(mon: MonId, cx: &App) -> f32 {
+    cx.try_global::<Host>().and_then(|h| h.dock(mon)).and_then(|d| d.geo).map_or(1.0, |g| if g.unit > 0.0 { g.side_unit / g.unit } else { 1.0 })
+}
+
+fn middle_room(area: i32, left: i32, right: i32, unit: f32) -> f32 {
+    let taken = left + right + 2 * layout::px(layout::MARGIN_SIDE, unit) + 2 * layout::px(layout::MIN_GAP, unit);
+    if unit > 0.0 { (area - taken).max(0) as f32 / unit } else { 0.0 }
+}
+
 /// Whether this monitor's dock is away from the screen (auto-hide tucked, or hidden for a full-screen program): no icon of it is on
 /// screen to fly a minimized window to (issue 2759). `false` while the host or the dock is unknown, which tells nothing about away.
 pub fn dock_away_on(mon: MonId, cx: &App) -> bool {
@@ -3644,6 +3670,15 @@ mod tests {
         let main_pins = Prefs { pins_main_only: true, ..base.clone() };
         assert_eq!(changes(&base, &main_pins), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
         assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false });
+    }
+
+    /// Issue 3428: the room the middle island fits its buttons to is what the side islands, the two margins and the two gaps leave.
+    #[test]
+    fn the_middle_islands_room_is_what_the_side_islands_leave() {
+        use super::middle_room;
+        assert_eq!(middle_room(1920, 300, 400, 1.0), 1920.0 - 700.0 - 2.0 * 12.0 - 2.0 * 8.0);
+        assert_eq!(middle_room(2880, 450, 600, 1.5), (2880.0 - 1050.0 - 2.0 * 18.0 - 2.0 * 12.0) / 1.5, "in dock units at 150 %");
+        assert_eq!(middle_room(600, 400, 400, 1.0), 0.0, "never less than nothing");
     }
 
     #[test]
