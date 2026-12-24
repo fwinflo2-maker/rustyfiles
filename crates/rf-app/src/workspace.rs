@@ -964,6 +964,9 @@ pub struct Workspace {
     bulk: Option<Entity<crate::bulk_rename::BulkRename>>,
     /// Last window title / session snapshot we pushed (avoid redundant work every frame).
     last_title: String,
+    /// Stable owner id and last published stamp for the registered `IFolderView` (issue #5660).
+    shell_view_owner: isize,
+    last_shell_view: (Option<PathBuf>, u64, u64, Option<usize>),
     /// Tab strip scrolling (many tabs): keeps the active tab in view.
     tab_scroll: ScrollHandle,
     sidebar_scroll_hovered: bool,
@@ -2922,6 +2925,8 @@ impl Workspace {
             quick_jump_return_to_name: false,
             bulk: None,
             last_title: String::new(),
+            shell_view_owner: cx.entity_id().as_u64() as isize,
+            last_shell_view: (None, 0, 0, None),
             tab_scroll: ScrollHandle::new(),
             sidebar_scroll_hovered: false,
             sidebar_edge: 0,
@@ -11644,6 +11649,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
+        rf_win::shell_window::clear_active_folder(self.shell_view_owner);
         // the window closed
         if self.glass_hwnd != 0 {
             rf_win::glass::set_opening(self.glass_hwnd, false);
@@ -12094,6 +12100,24 @@ impl Render for Workspace {
         if title != self.last_title {
             window.set_window_title(&title);
             self.last_title = title;
+        }
+        // Keep the shell's window list showing this active tab's displayed order for classic photo viewers (issue #5660).
+        if self.picker.is_none()
+            && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none()
+            && std::env::var_os("RUSTYFILES_INSTANCE").is_none()
+            && (window.is_window_active() || self.last_shell_view.0.is_none())
+        {
+            let active_view = self.active_view();
+            let stamp = active_view.read(cx).shell_view_stamp();
+            if stamp != self.last_shell_view {
+                self.last_shell_view = stamp;
+                let owner = self.shell_view_owner;
+                if let Some((dir, names, focused)) = active_view.read(cx).shell_view_snapshot() {
+                    rf_win::shell_window::set_active_folder(owner, &dir, names, focused);
+                } else {
+                    rf_win::shell_window::clear_active_folder(owner);
+                }
+            }
         }
         // Keep the saved session current (so it survives a crash or forced shutdown).
         let (session, panes, marks) = self.session_now(cx);
