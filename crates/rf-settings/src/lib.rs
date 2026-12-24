@@ -2144,6 +2144,10 @@ pub struct Settings {
     pub usb_stop_hotkey: bool,
     /// Its shortcut, in GPUI's syntax ("ctrl-alt-u"). Empty while the shortcut was never chosen.
     pub usb_stop_hotkey_keys: String,
+    /// One stop/reconnect shortcut per USB drive, by drive letter (#3065 follow-up). Empty by default: nothing is
+    /// registered until the user assigns a shortcut to a drive in Settings › HyperSearch (`usb_hotkey.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usb_drive_hotkeys: Vec<UsbDriveHotkey>,
 
     // ---- Dock (dock/: `rustyfiles --dock`, a separate process; experimental)
     /// The dock runs: started with rustyfiles and when this is switched on, stopped when it is switched off.
@@ -2998,6 +3002,7 @@ impl Default for Settings {
             emoji_panel: false,
             usb_stop_hotkey: false,
             usb_stop_hotkey_keys: String::new(),
+            usb_drive_hotkeys: Vec::new(),
             dock_enabled: false,
             dock_reserve: true,
             dock_maximized_backdrop: DockMaximizedBackdrop::Off,
@@ -3675,6 +3680,7 @@ impl Settings {
             self.dock_one_switch = true;
         }
         self.parts_unnamed_in_old_file.clear();
+        self.usb_drive_hotkeys = clean_usb_drive_hotkeys(&self.usb_drive_hotkeys);
         // The New Year's decorations are off for everyone (2026-12-14): whoever had turned them on, from the strip that offered them or
         // from Settings, finds them off once; turned on again in Settings, they stay on.
         if !self.seasonal_reset_done {
@@ -3869,6 +3875,59 @@ pub fn app_dir() -> Option<std::path::PathBuf> {
         return Some(d);
     }
     dirs::config_dir().map(|d| d.join("rustyfiles"))
+}
+
+/// One USB drive's own stop/reconnect shortcut (#3065 follow-up: with several USB SSDs connected the single shortcut
+/// only reached the first drive). The drive is known by its letter, chosen from the drives connected now; a saved
+/// shortcut stays in the file while the drive is unplugged so it can be cleared or used again when replugged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsbDriveHotkey {
+    /// The drive letter, uppercase ("E"); the file may say "e" or "E:" and [`Self::letter`] normalizes it.
+    pub letter: String,
+    /// Its shortcut, in GPUI's syntax ("ctrl-alt-1"). Empty: no shortcut.
+    pub keys: String,
+}
+
+impl UsbDriveHotkey {
+    /// The drive letter in uppercase ("E"), or `None` when this is not one drive letter.
+    pub fn letter(&self) -> Option<char> {
+        normalize_drive_letter(&self.letter)
+    }
+}
+
+/// "e", "E:" or " E " → 'E'; anything else (empty, two letters, a digit) → `None`.
+pub fn normalize_drive_letter(raw: &str) -> Option<char> {
+    let trimmed = raw.trim();
+    let letter = trimmed.strip_suffix(':').unwrap_or(trimmed).trim();
+    let mut chars = letter.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() || !c.is_ascii_alphabetic() {
+        return None;
+    }
+    Some(c.to_ascii_uppercase())
+}
+
+/// The per-drive shortcuts as they are applied and saved: letters uppercase, entries without a valid drive letter
+/// or without shortcut keys dropped, one per drive letter (a later entry replaces an earlier one for that drive).
+/// The same shortcut on two drives is kept, so the hotkey layer registers the first and Settings shows the other
+/// as taken instead of quietly dropping what the user wrote.
+pub fn clean_usb_drive_hotkeys(bindings: &[UsbDriveHotkey]) -> Vec<UsbDriveHotkey> {
+    let mut out: Vec<UsbDriveHotkey> = Vec::new();
+    for binding in bindings {
+        let Some(letter) = binding.letter() else { continue };
+        let keys = binding.keys.trim();
+        if keys.is_empty() {
+            continue;
+        }
+        let clean = UsbDriveHotkey { letter: letter.to_string(), keys: keys.to_string() };
+        if let Some(existing) = out.iter_mut().find(|b| b.letter == clean.letter) {
+            *existing = clean;
+        } else {
+            out.push(clean);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

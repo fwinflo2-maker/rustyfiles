@@ -1973,8 +1973,143 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("usb-stop-hotkey", p, s.usb_stop_hotkey, |s, v| s.usb_stop_hotkey = v),
         ),
         card(p, L::Keyboard, t!("USB sürücüsünü durdurma kısayolu"), Some(usb_keys_desc), usb_pill),
+        usb_drive_hotkeys_card(p, s, cx),
     ]);
     cards
+}
+
+/// The removable drives as the per-drive hotkey card lists them (letter, label), read off the UI thread (the read
+/// blocks briefly) and kept for a few seconds so a drive plugged in meanwhile shows up. It reads the drives itself
+/// (through the same read the removal panel uses, fake hook included) because the Dock's `Removables` cache is
+/// empty while the Dock is off.
+fn usb_drive_list(cx: &mut App) -> Vec<(char, String)> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    static DRIVES: parking_lot::Mutex<Option<(Instant, Vec<(char, String)>)>> = parking_lot::Mutex::new(None);
+    static LOOKING: AtomicBool = AtomicBool::new(false);
+    let fresh = DRIVES.lock().as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(3));
+    if !fresh && !collecting() && !LOOKING.swap(true, Ordering::Relaxed) {
+        cx.spawn(async move |cx| {
+            let drives = cx.background_executor().spawn(async { crate::dock::eject_view::read_drives() }).await;
+            let changed = {
+                let mut slot = DRIVES.lock();
+                let changed = slot.as_ref().is_none_or(|(_, old)| *old != drives);
+                *slot = Some((Instant::now(), drives));
+                changed
+            };
+            LOOKING.store(false, Ordering::Relaxed);
+            if changed {
+                let _ = cx.update(|cx| cx.refresh_windows());
+            }
+        })
+        .detach();
+    }
+    DRIVES.lock().as_ref().map(|(_, drives)| drives.clone()).unwrap_or_default()
+}
+
+/// One shortcut pill per removable USB drive: a press stops or reconnects that exact drive and leaves the others alone.
+/// Connected drives show their label and letter; a saved shortcut whose drive is not connected now stays listed (with
+/// "Not connected") so a stopped drive can still be reconnected by hotkey and an old binding can be cleared.
+fn usb_drive_hotkeys_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    let connected = usb_drive_list(cx);
+    let saved = crate::settings::clean_usb_drive_hotkeys(&s.usb_drive_hotkeys);
+    let mut rows_for: Vec<(char, SharedString, bool)> = Vec::new();
+    for (letter, label) in connected {
+        let letter = letter.to_ascii_uppercase();
+        if letter.is_ascii_uppercase() && !rows_for.iter().any(|(l, _, _)| *l == letter) {
+            rows_for.push((letter, crate::dock::eject_view::row_title(letter, &label).into(), true));
+        }
+    }
+    for binding in &saved {
+        if let Some(letter) = binding.letter() {
+            if !rows_for.iter().any(|(l, _, _)| *l == letter) {
+                rows_for.push((letter, format!("{letter}:").into(), false));
+            }
+        }
+    }
+    let capturing = crate::keymap_editor::capturing(cx);
+    let mut rows = v_flex().py_1();
+    if rows_for.is_empty() {
+        rows = rows.child(
+            div()
+                .min_h(px(40.))
+                .pl(px(56.))
+                .pr_4()
+                .flex()
+                .items_center()
+                .text_xs()
+                .text_color(p.text_secondary)
+                .child(t!("Bağlı çıkarılabilir USB sürücüsü yok. Bir sürücü taktığınızda burada görünür.")),
+        );
+    }
+    for (letter, title, connected) in rows_for {
+        let action = crate::usb_hotkey::drive_capture_action(letter);
+        let waiting = capturing.as_deref() == Some(action.as_str());
+        let keys = saved.iter().find(|b| b.letter() == Some(letter)).map(|b| b.keys.as_str()).unwrap_or("");
+        let shown: SharedString = if waiting {
+            t!("Tuşlara basın…").into()
+        } else if keys.trim().is_empty() {
+            t!("Kısayol seçin").into()
+        } else {
+            crate::keymap_editor::pretty(keys).into()
+        };
+        let problem = crate::usb_hotkey::drive_problem(letter);
+        let warn = problem.is_some();
+        let problem_text: Option<&'static str> = match problem {
+            Some(rf_win::hotkey::HotkeyError::Taken) => Some(t!("Bu kısayolu başka bir uygulama ya da başka bir rustyfiles kısayolu kullanıyor: başka bir kısayol seçin")),
+            Some(rf_win::hotkey::HotkeyError::Invalid) => Some(t!("Bu kısayol kullanılamıyor: Ctrl, Alt, Shift ya da Win ile bir tuş seçin")),
+            None => None,
+        };
+        let under: Option<(SharedString, bool)> = if let Some(text) = problem_text {
+            Some((text.into(), true))
+        } else if connected {
+            None
+        } else {
+            Some((t!("Bağlı değil").into(), false))
+        };
+        let pill = div()
+            .id(("usb-drive-keys", letter as usize))
+            .px_3()
+            .py_1()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if warn { p.danger } else { p.border })
+            .text_sm()
+            .cursor_pointer()
+            .text_color(if waiting { p.accent } else { p.text })
+            .hover(|d| d.bg(p.pressed))
+            .when(waiting, |d| d.bg(p.selection))
+            .child(shown)
+            .on_click(move |_, window, cx| {
+                crate::keymap_editor::start(crate::usb_hotkey::drive_capture_action(letter), cx);
+                window.refresh();
+            });
+        let mut words = v_flex().flex_1().min_w_0().child(div().text_sm().text_ellipsis().overflow_hidden().whitespace_nowrap().child(title));
+        if let Some((text, danger)) = under {
+            words = words.child(div().text_xs().text_color(if danger { p.danger } else { p.text_secondary }).child(text));
+        }
+        rows = rows.child(
+            h_flex()
+                .min_h(px(40.))
+                .pl(px(56.))
+                .pr_4()
+                .gap_3()
+                .items_center()
+                .child(Icon::new(L::Usb).size(px(14.)).text_color(p.text_secondary))
+                .child(words)
+                .child(pill),
+        );
+    }
+    shell(p)
+        .child(card_body(
+            p,
+            L::Usb,
+            t!("USB sürücüsü kısayolları").into(),
+            Some(t!("Bağlı her çıkarılabilir USB sürücüsüne kendi kısayolunu verin: kısayol yalnızca o sürücüyü zorla durdurur, o sürücü durdurulmuşsa yeniden bağlar. Kaydederken Delete ya da Backspace kısayolu kaldırır. Zorla durdurma yönetici yardımcısını ister").into()),
+            None,
+        ))
+        .child(rows)
+        .into_any_element()
 }
 
 /// The shell switch off: Explorer is the shell again from the next sign-in.

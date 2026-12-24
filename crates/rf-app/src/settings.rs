@@ -408,6 +408,78 @@ pub fn starts_rename_after_create(s: &Settings) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// The per-drive USB shortcuts: off (empty) by default, and saved and loaded as a TOML list of letter + keys.
+    #[test]
+    fn usb_drive_hotkeys_are_empty_by_default_and_survive_save_and_load() {
+        let mut settings = super::Settings::parse_lenient("").unwrap();
+        assert!(settings.usb_drive_hotkeys.is_empty());
+        assert!(!toml::to_string_pretty(&settings).unwrap().contains("usb_drive_hotkeys"));
+
+        settings.usb_drive_hotkeys = vec![
+            super::UsbDriveHotkey { letter: "e".into(), keys: "ctrl-alt-1".into() },
+            super::UsbDriveHotkey { letter: "F".into(), keys: "ctrl-alt-2".into() },
+            super::UsbDriveHotkey { letter: "G".into(), keys: "ctrl-alt-3".into() },
+        ];
+        let text = toml::to_string_pretty(&settings).unwrap();
+        assert!(text.contains("usb_drive_hotkeys"), "{text}");
+        let restored = super::Settings::parse_migrated(&text).unwrap();
+        assert_eq!(
+            restored.usb_drive_hotkeys,
+            vec![
+                super::UsbDriveHotkey { letter: "E".into(), keys: "ctrl-alt-1".into() },
+                super::UsbDriveHotkey { letter: "F".into(), keys: "ctrl-alt-2".into() },
+                super::UsbDriveHotkey { letter: "G".into(), keys: "ctrl-alt-3".into() },
+            ]
+        );
+    }
+
+    /// A hand-edited list: letters are uppercased ("e:" → "E"), entries with no drive letter or no keys are dropped,
+    /// a second entry for the same drive replaces the first, and two drives may name the same shortcut (the hotkey
+    /// layer then reports one of them taken) so nothing the user wrote disappears without a warning.
+    #[test]
+    fn usb_drive_hotkeys_drop_invalid_entries_and_keep_one_per_drive() {
+        let raw = r#"
+[[usb_drive_hotkeys]]
+letter = "e"
+keys = "ctrl-alt-1"
+
+[[usb_drive_hotkeys]]
+letter = "?"
+keys = "ctrl-alt-9"
+
+[[usb_drive_hotkeys]]
+letter = "f"
+keys = "   "
+
+[[usb_drive_hotkeys]]
+letter = "e:"
+keys = "  ctrl-alt-2  "
+
+[[usb_drive_hotkeys]]
+keys = "ctrl-alt-3"
+
+[[usb_drive_hotkeys]]
+letter = "EE"
+keys = "ctrl-alt-4"
+
+[[usb_drive_hotkeys]]
+letter = "G"
+keys = "ctrl-alt-2"
+"#;
+        let restored = super::Settings::parse_migrated(raw).unwrap();
+        assert_eq!(
+            restored.usb_drive_hotkeys,
+            vec![
+                super::UsbDriveHotkey { letter: "E".into(), keys: "ctrl-alt-2".into() },
+                super::UsbDriveHotkey { letter: "G".into(), keys: "ctrl-alt-2".into() },
+            ]
+        );
+        assert_eq!(super::normalize_drive_letter(" h "), Some('H'));
+        assert_eq!(super::normalize_drive_letter(":"), None);
+        assert_eq!(super::normalize_drive_letter("7"), None);
+        assert_eq!(super::normalize_drive_letter("AB"), None);
+    }
+
     #[test]
     fn duration_column_defaults_off_and_roundtrips_in_settings() {
         let def = Settings::default();

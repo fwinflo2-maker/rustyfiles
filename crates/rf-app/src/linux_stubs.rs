@@ -49,6 +49,14 @@ pub mod gpui_platform_windows {
 pub mod dock {
     pub use rf_win::dock::{layout, magnify, monitors, panel, preview, spring, startrecent, startuser, status_order};
 
+    pub mod eject_view {
+        pub fn read_drives() -> Vec<(char, String)> { Vec::new() }
+        pub fn row_title(letter: char, label: &str) -> String {
+            let label = label.trim();
+            if label.is_empty() { format!("{letter}:") } else { format!("{label} ({letter}:)") }
+        }
+    }
+
     pub mod cc_model {
         pub const PARTS: &[&str] = &[];
     }
@@ -445,6 +453,7 @@ pub mod admin_helper {
     }
     pub fn toggle(_on: bool, _cx: &mut App) {}
     pub(crate) fn eject_fake() -> bool { false }
+    pub(crate) fn fake_usb_drives() -> Vec<(char, String)> { Vec::new() }
     pub fn usb_stop(_letter: char) -> Result<String, String> { Err("not supported on Linux".into()) }
     pub fn usb_resume(_device_id: &str) -> Result<(), String> { Err("not supported on Linux".into()) }
 }

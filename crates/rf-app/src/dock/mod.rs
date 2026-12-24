@@ -53,7 +53,7 @@ mod control_centre;
 mod corners;
 // the middle island's highlight while an app from the Start panel is dragged over it
 mod drop_hint;
-mod eject_view;
+pub(crate) mod eject_view;
 mod empty;
 mod feedback;
 // the room between the islands opens the Dock's menu on a right click (a setting, off by default)

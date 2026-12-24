@@ -257,10 +257,36 @@ pub fn delete_shared(paths: &[std::path::PathBuf]) -> SharedDelete {
     }
 }
 
-/// Whether the demo hook is on (`RUSTYFILES_EJECT_FAKE=1`): a made-up removable `Z:` drive stands in for a USB drive, so the
+/// Made-up drives for the demo hook (`RUSTYFILES_EJECT_FAKE`): `1` gives the original `Z:` (`DENEME`),
+/// comma-separated letters give one drive each (for trying several drive shortcuts without hardware).
+pub(crate) fn fake_usb_drives() -> Vec<(char, String)> {
+    let Some(raw) = std::env::var_os("RUSTYFILES_EJECT_FAKE") else {
+        return Vec::new();
+    };
+    if raw == "1" {
+        return vec![('Z', "DENEME".to_string())];
+    }
+    let mut drives: Vec<(char, String)> = Vec::new();
+    for part in raw.to_string_lossy().split(',') {
+        let cleaned = part.trim().trim_end_matches(':');
+        let mut chars = cleaned.chars();
+        let Some(letter) = chars.next().filter(|_| chars.next().is_none()).filter(|c| c.is_ascii_alphabetic()) else {
+            continue;
+        };
+        let letter = letter.to_ascii_uppercase();
+        if drives.iter().any(|(held, _)| *held == letter) {
+            continue;
+        }
+        drives.push((letter, format!("DENEME {letter}")));
+    }
+    drives.sort_by_key(|(letter, _)| *letter);
+    drives
+}
+
+/// Whether the demo hook is on (`RUSTYFILES_EJECT_FAKE`): made-up removable drives stand in for USB drives, so the
 /// force-stop and reconnect paths can be tried without real hardware. One place for the switch, so every caller agrees.
 pub(crate) fn eject_fake() -> bool {
-    std::env::var_os("RUSTYFILES_EJECT_FAKE").is_some()
+    !fake_usb_drives().is_empty()
 }
 
 /// Force-stops the USB device behind drive `letter` through the administrator helper (#3065): the helper asks the user, then disables the disk's

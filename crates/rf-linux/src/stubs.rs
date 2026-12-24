@@ -724,6 +724,10 @@ pub mod hotkey {
     pub fn set(_keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
     pub fn set_second_handler(_f: impl Fn() + Send + 'static) {}
     pub fn set_second(_keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
+    pub const USB_DRIVE_SLOTS: usize = 26;
+    pub fn set_usb_drive_handler(_slot: usize, _f: impl Fn() + Send + 'static) {}
+    pub fn set_usb_drive_slot(_slot: usize, _keys: Option<&str>) -> Result<(), HotkeyError> { Ok(()) }
+    pub fn set_paused(_paused: bool) {}
 }
 
 pub mod indexer {

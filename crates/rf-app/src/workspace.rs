@@ -8886,11 +8886,11 @@ impl Workspace {
                     .map(|d| d.label.trim().to_string())
                     .filter(|l| !l.is_empty())
                     .unwrap_or_else(|| {
-                        if std::env::var_os("RUSTYFILES_EJECT_FAKE").is_some() {
-                            "DENEME".to_string()
-                        } else {
-                            crate::i18n::t("USB Sürücü").to_string()
-                        }
+                        crate::admin_helper::fake_usb_drives()
+                            .into_iter()
+                            .find(|(l, _)| *l == letter)
+                            .map(|(_, label)| label)
+                            .unwrap_or_else(|| crate::i18n::t("USB Sürücü").to_string())
                     });
                 places.update(cx, |pl, cx| pl.refresh(cx));
                 let (r, still) = done;
