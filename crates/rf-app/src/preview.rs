@@ -462,7 +462,8 @@ impl Preview {
                 .into_any_element()
         } else {
             self.hide_host();
-            let thumb = self.thumb_or_hold(&dir, &e, 1280, cx);
+            let chosen = crate::folder_icons::for_entry(&e, Some(&path));
+            let thumb = if chosen.is_some() { None } else { self.thumb_or_hold(&dir, &e, 1280, cx) };
             match thumb {
                 Some(im) => {
                     // fit by hand: GPUI sizes images by their aspect ratio from the width, which
@@ -504,7 +505,10 @@ impl Preview {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(icons::icon_for(cat)).size(px(160.)).text_color(theme::kind_color(cat, p.dark)))
+                    .child(match chosen {
+                        Some(choice) => choice.render(px(160.), p.accent),
+                        None => Icon::new(icons::icon_for(cat)).size(px(160.)).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
+                    })
                     .into_any_element(),
             }
         };
@@ -1659,13 +1663,14 @@ impl Preview {
                 };
                 pane_picture_px(logical * window.scale_factor())
             };
-            let thumb = self.thumb_or_hold(&dir, &e, want, cx);
+            let chosen = crate::folder_icons::for_entry(&e, Some(&path));
+            let thumb = if chosen.is_some() { None } else { self.thumb_or_hold(&dir, &e, want, cx) };
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
             let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
             // (a program's, a shortcut's or a `.url`'s own icon is the file's own picture, not a placeholder for one still loading: it comes
             //  from `thumb_or_hold` whatever this setting says, so it is not asked for twice — issue 3290)
-            let windows_icon = if thumb.is_none() && preview_win_icons && !icons::has_own_icon(&e) {
+            let windows_icon = if chosen.is_none() && thumb.is_none() && preview_win_icons && !icons::has_own_icon(&e) {
                 self.images.update(cx, |c, cx| c.windows_icon(&dir, &e, 256, cx))
             } else {
                 None
@@ -1673,6 +1678,7 @@ impl Preview {
             // The picture keeps a 12 px breathing room inside its box, as it did before the box could be dragged taller.
             let image_h = (picture_h - 12.).max(0.);
             let visual: AnyElement = match (thumb, windows_icon) {
+                _ if let Some(choice) = chosen => choice.render(px(96.), p.accent),
                 (Some(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(image_h)) }).object_fit(ObjectFit::Contain).into_any_element(),
                 (None, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
                 (None, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),

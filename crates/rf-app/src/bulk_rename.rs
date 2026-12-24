@@ -283,6 +283,7 @@ pub(crate) fn rename_all(dir: &std::path::Path, pairs: &[(String, String)]) -> (
             done.push((from, s.to));
         }
     }
+    crate::folder_icons::renamed(done.iter().map(|(from, to)| (dir.join(from), dir.join(to))));
     (done, errors)
 }
 

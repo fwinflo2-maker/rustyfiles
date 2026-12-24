@@ -904,6 +904,9 @@ impl FolderView {
                 this.refresh(cx);
             })));
         }
+        if single_dir && !in_archive {
+            v.extend(crate::folder_icon_picker::menu_item(&target_dir));
+        }
         if mp.tags && !in_archive {
             v.push(Item::sub(t!("Etiketler"), icon(L::Tag), tag_items(me, items, cx)));
         }

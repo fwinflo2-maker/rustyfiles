@@ -2985,11 +2985,13 @@ impl FolderView {
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
             let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
-            let picture = row_icons.render(&self.images, self.parent_of(ei), e, None, cx);
+            let path = self.listed_path(ei);
+            let picture = crate::folder_icons::row(e, path.as_deref(), p.accent)
+                .unwrap_or_else(|| row_icons.render(&self.images, self.parent_of(ei), e, None, cx));
             let overlay = self.overlay_of(ei, icon::MD, cx);
             let e = &self.entries[ei as usize];
             let is_dir = e.is_dir();
-            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && path.as_deref().is_some_and(crate::cut_marks::is_cut));
             // the rename box, as in the Details rows (issue 319: the columns drew none, so F2 seemed to do nothing while the keys
             // went to a box that was not on the screen)
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
@@ -3056,7 +3058,7 @@ impl FolderView {
                         icon::MD,
                         e.link,
                         overlay,
-                    ), self.part_frac(ei))).when_some(self.path_of(ei).and_then(|p| crate::tags::first_color(&p, cx)), |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
+                    ), self.part_frac(ei))).when_some(path.as_deref().and_then(|p| crate::tags::first_color(p, cx)), |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
                     .child(name_el)
                     .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                     .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(icon::XS).text_color(p.text_tertiary)))
@@ -3070,7 +3072,7 @@ impl FolderView {
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| this.on_row_right_down(vi, None, window, cx)),
                     )
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
-                    .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, is_dir, &p, Some(cx.entity().downgrade())))
+                    .when_some(path, |d, path| file_drop_target(d, path, is_dir, &p, Some(cx.entity().downgrade())))
                     .on_hover(cx.listener(move |this, on: &bool, window, cx| {
                         this.item_hover(vi, *on, window, cx);
                         if hover_select {
@@ -6708,25 +6710,24 @@ impl FolderView {
         let list_text = crate::settings::list_text_px(window);
         let renamed = &g.renamed;
         let &ei = self.visible.get(vi)?;
+        let path = self.listed_path(ei);
         // a folder's size on its card, as the Size column has it (issue 568): measured with Settings › "Calculate folder sizes",
         // otherwise only one measured already
         // (a folder's size for a card, and for a tile with the size line on)
-        let card_dir_size: Option<String> = ((style == GridStyle::Cards || (style == GridStyle::Tiles && crate::settings::tile_size_line()))
+        let card_dir_size: Option<String> = path.as_ref().filter(|_| (style == GridStyle::Cards || (style == GridStyle::Tiles && crate::settings::tile_size_line()))
             && self.entries[ei as usize].is_dir()
             && !self.location().path().is_some_and(crate::archive_view::is_browsable_path))
-        .then(|| self.path_of(ei))
-        .flatten()
         .and_then(|path| {
             let calc = self.folder_sizes_here(cx) || cx.global::<crate::settings::Settings>().folder_sizes_everything;
             let on_disk = cx.global::<crate::settings::Settings>().folder_size_on_disk;
-            if calc { self.folder_size(path, cx).shown(on_disk) } else { self.folder_sizes.get(&path).and_then(|z| z.shown(on_disk)) }
+            if calc { self.folder_size(path.clone(), cx).shown(on_disk) } else { self.folder_sizes.get(path).and_then(|z| z.shown(on_disk)) }
         });
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let parent = self.parent_of(ei);
         let cat = parent.map_or_else(|| icons::category(e), |d| self.images.update(cx, |c, cx| c.entry_category(d, e, cx)));
         // (hidden, a cloud file not on this PC, or cut: issue 201)
-        let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+        let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && path.as_deref().is_some_and(crate::cut_marks::is_cut));
         // Settings → "Show thumbnails" off (or, for the List layout alone, its "in the List layout too"): the file type's icon
         // instead of a preview
         let thumbs_on = {
@@ -6735,7 +6736,8 @@ impl FolderView {
         };
         // the pixels the picture's box has on this screen: a picture that comes bigger is made to fit them (issue 253)
         let box_px = (f32::from(visual_px) * window.scale_factor()).ceil() as u32;
-        let thumb = parent.and_then(|d| {
+        let chosen = crate::folder_icons::for_entry(e, path.as_deref());
+        let thumb = parent.filter(|_| chosen.is_none()).and_then(|d| {
             self.images.update(cx, |c, cx| {
                 if thumbs_on {
                     c.thumbnail_fit(d, e, thumb_px, box_px, cx)
@@ -6758,7 +6760,7 @@ impl FolderView {
         });
         // Settings › "Windows' icons while pictures load": until the tile's own picture comes, Windows' icon for the type (one for
         // every plain folder, one per file type) instead of ours
-        let placeholder = thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons.applies(e.is_dir());
+        let placeholder = chosen.is_none() && thumb.is_none() && cx.global::<crate::settings::Settings>().windows_placeholder_icons.applies(e.is_dir());
         let thumb = if placeholder {
             parent.and_then(|d| self.images.update(cx, |c, cx| c.windows_icon(d, e, thumb_px, cx)))
         } else {
@@ -6766,15 +6768,16 @@ impl FolderView {
         };
         // The Photos layout draws a picture at its row's own size, not in a square box (`photo_cell`).
         if style == GridStyle::Photos && !e.is_dir() && matches!(cat, Category::Image | Category::Video) {
-            return Some(self.photo_cell(vi, ei, part, thumb, placeholder, cat, dim, g, cx));
+            return Some(self.photo_cell(vi, ei, path, part, thumb, placeholder, cat, dim, g, cx));
         }
         let is_thumb = !placeholder && icons::has_thumbnail(e);
         // a tagged item keeps the color of its first tag as a dot on its icon's corner (the sidebar tree and the Details list have
         // it too: issue 1011)
-        let tag_dot = self.path_of(ei).and_then(|p| crate::tags::first_color(&p, cx));
+        let tag_dot = path.as_deref().and_then(|p| crate::tags::first_color(p, cx));
         // (and the picture's own drawn size inside the square box: the corner play mark sits on the picture, not on the box)
-        let (visual, drawn_px, pic): (AnyElement, Pixels, (Pixels, Pixels)) = match thumb {
-            Some(im) => {
+        let (visual, drawn_px, pic): (AnyElement, Pixels, (Pixels, Pixels)) = match (chosen, thumb) {
+            (Some(choice), _) => (choice.render(visual_px, p.accent), visual_px, (visual_px, visual_px)),
+            (_, Some(im)) => {
                 // The picture's own proportions, fitted to the square box by hand: a portrait picture (a phone's video) kept the box's
                 // width and took its height from its proportions, out of the tile, whatever `ObjectFit::Contain` was asked for.
                 let size = im.size(0);
@@ -6786,7 +6789,7 @@ impl FolderView {
                 let pic = if animated { pic.id(("anim-icon", ei as usize)).into_any_element() } else { pic.into_any_element() };
                 (pic, visual_px, (fw, fh))
             }
-            None => {
+            (_, None) => {
                 let side = visual_px * icon::TILE_FALLBACK;
                 (icons::loading_icon(side, p.dark, (!placeholder).then_some(cat)), side, (visual_px, visual_px))
             }
@@ -7105,14 +7108,14 @@ impl FolderView {
         }
         };
         let a11y = (name_text.to_string(), g.a11y.then(|| a11y_item_description(e, card_dir_size.as_deref())));
-        Some(self.finish_cell(base, vi, ei, part, g, corner_check, false, renaming_here, a11y, cx))
+        Some(self.finish_cell(base, vi, ei, path, part, g, corner_check, false, renaming_here, a11y, cx))
     }
 
     /// One picture of the Photos layout: its thumbnail over the whole cell (`g.tile_w` by `g.row_h - 4`, which the layout made the
     /// picture's own shape, so nothing is cropped but a pixel or two), a play mark on a video, the checkbox and the selection ring.
     /// Only the picture's own thumbnail tells us its shape. A Windows placeholder stays centered.
     #[allow(clippy::too_many_arguments)]
-    fn photo_cell(&mut self, vi: usize, ei: u32, part: Option<usize>, thumb: Option<Arc<RenderImage>>, placeholder: bool, cat: Category, dim: bool, g: &GridCellCtx, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn photo_cell(&mut self, vi: usize, ei: u32, path: Option<PathBuf>, part: Option<usize>, thumb: Option<Arc<RenderImage>>, placeholder: bool, cat: Category, dim: bool, g: &GridCellCtx, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = g.p;
         let (w, h) = (g.tile_w, g.row_h - px(4.));
         let selected = self.selected.contains(&ei);
@@ -7176,12 +7179,12 @@ impl FolderView {
             let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
             (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), g.a11y.then(|| a11y_item_description(e, None)))
         };
-        self.finish_cell(base, vi, ei, part, g, corner_check, true, renaming_here, a11y, cx).flex_shrink_0()
+        self.finish_cell(base, vi, ei, path, part, g, corner_check, true, renaming_here, a11y, cx).flex_shrink_0()
     }
 
     /// What every tile of the grid shares once its inside is made (`base`): its box, selection look, mouse and drag handling.
     #[allow(clippy::too_many_arguments)]
-    fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, mark_in_corner: bool, renaming_here: bool, a11y: (String, Option<String>), cx: &mut Context<Self>) -> Stateful<Div> {
+    fn finish_cell(&self, base: Div, vi: usize, ei: u32, path: Option<PathBuf>, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, mark_in_corner: bool, renaming_here: bool, a11y: (String, Option<String>), cx: &mut Context<Self>) -> Stateful<Div> {
         let GridCellCtx { hover_select, p, tile_w, row_h, hover, .. } = *g;
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
@@ -7228,7 +7231,7 @@ impl FolderView {
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.on_row_right_down(vi, Some(ev.position), window, cx)),
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
-            .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
+            .when_some(path, |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
             // Settings → "Select files and folders on hover"; in a sliced row the tile's fill follows the whole tile.
             .on_hover(cx.listener(move |this, on: &bool, window, cx| {
                 let sliced = part.is_some();
@@ -8701,24 +8704,28 @@ impl FolderView {
         }
     }
 
-    pub(crate) fn path_of(&self, ei: u32) -> Option<PathBuf> {
+    // Painting icons and tags must not probe the disk while a rename is pending.
+    fn listed_path(&self, ei: u32) -> Option<PathBuf> {
         if matches!(self.location(), Location::Shell { .. }) {
             // only items that are real files have a path; a phone's items have none
             return self.shell_items.get(ei as usize)?.fs_path.clone();
         }
-        let name = &*self.entries.get(ei as usize)?.name;
-        let dir = self.parent_of(ei)?;
+        Some(self.parent_of(ei)?.join(&*self.entries.get(ei as usize)?.name))
+    }
+
+    pub(crate) fn path_of(&self, ei: u32) -> Option<PathBuf> {
         // a rename that has landed on the disk but not yet in the listing: the item is already under its new name (issues 580 and
         // 581: Enter pressed again at once opened the old name, "the folder does not exist")
         if let Some((old, new)) = &self.renamed
-            && **old == *name
+            && !matches!(self.location(), Location::Shell { .. })
+            && **old == *self.entries.get(ei as usize)?.name
         {
-            let renamed = dir.join(&**new);
+            let renamed = self.parent_of(ei)?.join(&**new);
             if renamed.exists() {
                 return Some(renamed);
             }
         }
-        Some(dir.join(name))
+        self.listed_path(ei)
     }
 
     pub(crate) fn places_pinned_paths(&self, cx: &App) -> Vec<PathBuf> {
@@ -8771,7 +8778,9 @@ impl FolderView {
         if matches!(self.location(), Location::Home) {
             let path = self.home_selected.clone()?;
             let name = path.file_name()?.to_string_lossy().into_owned();
-            return Some((path, Entry::new(&name, rf_core::EntryKind::File, 0, 0, 0, 0)));
+            let is_dir = self.home_groups.iter().any(|g| g.items.iter().any(|(p, dir)| *dir && *p == path));
+            let kind = if is_dir { rf_core::EntryKind::Dir } else { rf_core::EntryKind::File };
+            return Some((path, Entry::new(&name, kind, 0, 0, 0, 0)));
         }
         let ei = self.cursor_entry().or_else(|| {
             let row = selected_picture_row(&self.visible, &self.selected, &self.entries)?;
@@ -10366,15 +10375,16 @@ impl FolderView {
             };
             // Folder sizes: every visible one with Settings → "Calculate folder sizes", otherwise
             // only those clicked ("Boyutu hesapla"); measured in the background.
-            let dir_path = (show_size && measurable && self.entries[ei as usize].is_dir()).then(|| self.path_of(ei)).flatten();
-            let dir_size: Option<String> = dir_path.clone().and_then(|p| {
+            let path = self.listed_path(ei);
+            let dir_path = path.as_ref().filter(|_| show_size && measurable && self.entries[ei as usize].is_dir());
+            let dir_size: Option<String> = dir_path.and_then(|p| {
                 if folder_sizes {
-                    self.folder_size(p, cx).shown(on_disk)
+                    self.folder_size(p.clone(), cx).shown(on_disk)
                 } else {
-                    self.folder_sizes.get(&p).and_then(|s| s.shown(on_disk))
+                    self.folder_sizes.get(p).and_then(|s| s.shown(on_disk))
                 }
             });
-            let calc_link = dir_path.filter(|_| dir_size.is_none());
+            let calc_link = dir_path.filter(|_| dir_size.is_none()).cloned();
             let e = &self.entries[ei as usize];
             let selected = self.selected.contains(&ei);
             let heat = heat_now.and_then(|now| entry_heat(e, now, p.dark));
@@ -10383,9 +10393,10 @@ impl FolderView {
             let sel_below = selected && self.visible.get(vi + 1).is_some_and(|e| self.selected.contains(e));
             let is_cursor = self.cursor == Some(vi);
             // (hidden, a cloud file not on this PC, or cut: issue 201)
-            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
+            let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && path.as_deref().is_some_and(crate::cut_marks::is_cut));
             let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref())).into();
-            let picture = row_icons.render(&self.images, self.parent_of(ei), e, Some(ei as usize), cx);
+            let picture = crate::folder_icons::row(e, path.as_deref(), p.accent)
+                .unwrap_or_else(|| row_icons.render(&self.images, self.parent_of(ei), e, Some(ei as usize), cx));
             let overlay = self.overlay_of(ei, icon::MD, cx);
             let e = &self.entries[ei as usize];
             let git_state = self.git.as_ref().and_then(|g| rf_win::git::state_for_child(g, self.parent_of(ei)?, &e.name));
@@ -10446,7 +10457,7 @@ impl FolderView {
                 .collect();
             let tag_cell = col_tags.then(|| {
                 let store = &cx.global::<crate::tags::Tags>().0;
-                let ids: Vec<u32> = self.path_of(ei).map(|path| store.tags_of(&path).to_vec()).unwrap_or_default();
+                let ids: Vec<u32> = path.as_deref().map(|path| store.tags_of(path).to_vec()).unwrap_or_default();
                 let mut cell = h_flex().w(px(cw[4])).flex_shrink_0().px_2().gap_1().items_center().overflow_hidden().text_color(p.text_secondary);
                 // every tag with its name: only the first one's was written and the others were bare dots (issue 5034); what does not
                 // fit the column is cut by the cell
@@ -10458,9 +10469,9 @@ impl FolderView {
                 }
                 cell
             });
-            let tag_dots = (!col_tags).then_some(()).and(self.path_of(ei)).and_then(|path| {
+            let tag_dots = path.as_deref().filter(|_| !col_tags).and_then(|path| {
                 let store = &cx.global::<crate::tags::Tags>().0;
-                let ids = store.tags_of(&path);
+                let ids = store.tags_of(path);
                 (!ids.is_empty()).then(|| {
                     let mut row = h_flex().gap_0p5().flex_shrink_0();
                     for id in ids {
@@ -10641,7 +10652,7 @@ impl FolderView {
                         }
                     }),
                 )
-                .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
+                .when_some(path, |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     if !names_only || this.hits_name(ei, ev.position) {
                         this.middle_open(vi, ev.modifiers.shift, ev.position, cx);
@@ -11623,7 +11634,10 @@ impl FolderView {
             let menu_path = f.path.clone();
             // the sidebar asks the shell for every pinned folder when its "Windows icons" switch is on, so a folder given a Windows
             // icon (imageres.dll, shell32.dll) showed it there and a drawn glyph here (Discord, 2026-12-16: "Different icons in sidebar and quick access")
-            let shell_icon = if windows_file_explorer_theme || sidebar_windows_icons {
+            let chosen = crate::folder_icons::get(&path);
+            let shell_icon = if chosen.is_some() {
+                None
+            } else if windows_file_explorer_theme || sidebar_windows_icons {
                 self.images.update(cx, |images, cx| {
                     images.shell_icon_ui(&path.to_string_lossy(), 28, cx)
                 })
@@ -11632,12 +11646,17 @@ impl FolderView {
                     images.custom_folder_icon_ui(&path, 28, cx)
                 })
             };
-            let mut names = crate::icon_theme::special_folder_names(&f.path).to_vec();
-            names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
-            let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
+            let visual = if let Some(choice) = chosen {
+                choice.render(px(28.), p.accent)
+            } else {
+                let mut names = crate::icon_theme::special_folder_names(&f.path).to_vec();
+                names.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
+                let picture = item_icon(cx, &f.path, &names, Category::Folder, "", true, 28.);
+                home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent))
+            };
             pinned_grid = pinned_grid.child(
                 card(("pin", i).into())
-                    .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
+                    .child(visual)
                     .child(div().text_sm().child(labels[i].clone()))
                     .when(picked(0, i, &path), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(path.clone(), ev, cx)))
@@ -11992,7 +12011,10 @@ impl FolderView {
             let target = r.target.clone();
             let is_dir = r.is_dir;
             let ext = r.target.extension().and_then(|e| e.to_str()).unwrap_or_default();
-            let names: Vec<&'static str> = if is_dir {
+            let chosen = crate::folder_icons::row(&e, Some(&target), p.accent);
+            let names: Vec<&'static str> = if chosen.is_some() {
+                Vec::new()
+            } else if is_dir {
                 let mut n = crate::icon_theme::special_folder_names(&r.target).to_vec();
                 n.extend_from_slice(crate::icon_theme::FOLDER_NAMES);
                 n
@@ -12001,12 +12023,12 @@ impl FolderView {
             } else {
                 crate::icon_theme::image_names(cat, ext)
             };
-            let picture = item_icon(cx, &r.target, &names, cat, ext, is_dir, 16.);
+            let picture = if chosen.is_some() { None } else { item_icon(cx, &r.target, &names, cat, ext, is_dir, 16.) };
             let use_win = windows_icons.applies(is_dir);
             // With the Windows icon theme the row asks for the same icon a folder row asks for (issue 3025). Home asked only for a
             // pack picture here. The outline icons stayed for good while folders showed the Windows icons.
             // Settings › "Windows' icons while pictures load": Windows' own icon for the item's type, as the lists show, instead of ours
-            let picture = match (picture, r.target.parent()) {
+            let picture = match (picture, r.target.parent().filter(|_| chosen.is_none())) {
                 (None, Some(dir)) if !freedesktop || pack.is_empty() => self.images.update(cx, |c, cx| c.icon(dir, &e, cx)),
                 (None, Some(dir)) if use_win => self.images.update(cx, |c, cx| c.windows_icon(dir, &e, crate::image_cache::row_icon_px(), cx)),
                 (picture, _) => picture,
@@ -12062,10 +12084,10 @@ impl FolderView {
                             }),
                     )
                     // (with Windows' icons, nothing of ours stands in for one still on its way)
-                    .child(match picture {
+                    .child(chosen.unwrap_or_else(|| match picture {
                         None if use_win => div().size(px(16.)).flex_shrink_0().into_any_element(),
                         picture => home_icon(picture, icons::icon_for(cat), 16., Some(theme::kind_color(cat, p.dark))),
-                    })
+                    }))
                     .child(div().w(px(260.)).flex_shrink_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown))
                     .child(
                         div()
@@ -12140,10 +12162,14 @@ impl FolderView {
                             // Below Windows' own rows, "Remove from recent items" (issue 2360): it takes the item off Home's
                             // list only; the file and Windows' own recent items are left alone.
                             // and "Open file location": the folder a recent file is in, which Windows' menu doesn't offer (Discord, 2026-12-14)
-                            let extra = vec![
+                            let mut extra = vec![
                                 rf_win::ctxmenu::ExtraItem { id: 2, label: t!("Dosya konumunu aç").to_string(), enabled: true },
                                 rf_win::ctxmenu::ExtraItem { id: 1, label: t!("Son kullanılanlardan kaldır").to_string(), enabled: true },
                             ];
+                            if is_dir {
+                                extra.extend(crate::folder_icon_picker::classic_item(&path));
+                            }
+                            let handle = window.window_handle();
                             let remove_path = path.clone();
                             let (tx, rx) = futures::channel::oneshot::channel::<rf_win::ctxmenu::MenuOutcome>();
                             rf_win::sta::run(move |owner| {
@@ -12165,7 +12191,9 @@ impl FolderView {
                             });
                             cx.spawn(async move |this, cx| {
                                 let outcome = rx.await.unwrap_or(rf_win::ctxmenu::MenuOutcome::Dismissed);
-                                if outcome == rf_win::ctxmenu::MenuOutcome::Custom(2) {
+                                if outcome == rf_win::ctxmenu::MenuOutcome::Custom(crate::folder_icon_picker::CLASSIC_ID) {
+                                    let _ = handle.update(cx, |_, w, cx| crate::folder_icon_picker::open(remove_path, w, cx));
+                                } else if outcome == rf_win::ctxmenu::MenuOutcome::Custom(2) {
                                     let _ = this.update(cx, |v, cx| v.show_location(&remove_path, cx));
                                 } else if outcome == rf_win::ctxmenu::MenuOutcome::Custom(1) {
                                     let at = crate::places::now_ms_pub();
@@ -13545,7 +13573,8 @@ fn static_column(
                             .when(on && !crate::settings::explorer_metrics(), |d| d.font_weight(FontWeight::MEDIUM))
                             .when(!on && alternating && i % 2 == 1, |d| d.bg(pal.stripe()))
                             .when(!on, |d| d.hover(|s| s.bg(hover)).text_color(pal.text_secondary))
-                            .child(row_icons.render(&images, Some(&dir), e, None, cx))
+                            .child(crate::folder_icons::row(e, Some(&target), pal.accent)
+                                .unwrap_or_else(|| row_icons.render(&images, Some(&dir), e, None, cx)))
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::rtl::display_text(&shown_name(e, ext))))
                             .when(is_dir, |d| d.child(Icon::new(L::ChevronRight).size(icon::XS).text_color(pal.text_tertiary)))
                             // the press is the row's: the list's background under the columns took it as a click on nothing and

@@ -5653,18 +5653,7 @@ impl Workspace {
             let named_pin = pinned && custom.is_some();
             let title = custom.clone().unwrap_or(title);
             let tab_dir = location.path().map(Path::to_path_buf);
-            let pack_tab_icon = self.tab_pack_icon(tab_dir.as_deref(), cx);
-            let shell_tab_icon = if pack_tab_icon.is_some() {
-                pack_tab_icon
-            } else if windows_icons && matches!(&location, Location::Path(_)) {
-                tab_dir.as_ref().and_then(|path| {
-                    self.images.update(cx, |images, cx| {
-                        images.tab_icon(path.clone(), 16, cx)
-                    })
-                })
-            } else {
-                None
-            };
+            let tab_picture = self.tab_picture(&location, windows_icons, p, cx);
             let windows_home_tab = windows_icons && matches!(&location, Location::Home);
             let term_dir = tab_terminal.then(|| tab_terminal_dir(&location)).flatten().filter(|_| !pinned);
             // A path on a tab is shortened from the front by hand (issue 3323): the text layout only cuts at the end, which hid
@@ -5778,10 +5767,8 @@ impl Workspace {
                     // a narrow tab gives its icon's room to its name (issue 279: at the narrowest a tab showed only its icon and "…";
                     // the path is in its tip)
                     .when(roomy, |d| {
-                        d.child(match shell_tab_icon {
-                            // an animated pack icon plays only with an element id (scoped to this tab's id)
-                            Some(image) if image.frame_count() > 1 => img(image).size(icon::SM).flex_shrink_0().id("anim-icon").into_any_element(),
-                            Some(image) => img(image).size(icon::SM).flex_shrink_0().into_any_element(),
+                        d.child(match tab_picture {
+                            Some(picture) => picture,
                             None if windows_home_tab => crate::icons::windows_home_icon(icon::SM),
                             None => Icon::new(icon).size(icon::SM).text_color(if active { p.accent } else { p.text_secondary }).into_any_element(),
                         })
@@ -6307,16 +6294,7 @@ impl Workspace {
         let title = custom.clone().unwrap_or(title);
         let tab_dir = location.path().map(Path::to_path_buf);
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-        let pack_tab_icon = self.tab_pack_icon(tab_dir.as_deref(), cx);
-        let shell_tab_icon = if pack_tab_icon.is_some() {
-            pack_tab_icon
-        } else if windows_theme && matches!(&location, Location::Path(_)) {
-            tab_dir.as_ref().and_then(|path| {
-                self.images.update(cx, |images, cx| images.tab_icon(path.clone(), 16, cx))
-            })
-        } else {
-            None
-        };
+        let tab_picture = self.tab_picture(&location, windows_theme, p, cx);
         let windows_home_tab = windows_theme && matches!(&location, Location::Home);
         let tab_terminal = cx.global::<crate::settings::Settings>().tab_terminal_button;
         let tab_path = cx.global::<crate::settings::Settings>().tab_shows_path;
@@ -6374,10 +6352,8 @@ impl Workspace {
             .when(!collapsed, |d| d.px_2().gap_2())
             .when(active, |d| d.bg(p.tab_active))
             .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
-            .child(match shell_tab_icon {
-                // an animated pack icon plays only with an element id (scoped to this tab's id)
-                Some(image) if image.frame_count() > 1 => img(image).size(icon::SM).flex_shrink_0().id("anim-icon").into_any_element(),
-                Some(image) => img(image).size(icon::SM).flex_shrink_0().into_any_element(),
+            .child(match tab_picture {
+                Some(picture) => picture,
                 None if windows_home_tab => crate::icons::windows_home_icon(icon::SM),
                 None => Icon::new(icon).size(icon::SM).text_color(if active { p.accent } else { p.text_secondary }).into_any_element(),
             })
@@ -6775,12 +6751,15 @@ impl Workspace {
             const TERMINAL: u32 = 1;
             const TERMINAL_ADMIN: u32 = 2;
             let row = |id: u32, label: &str| rf_win::ctxmenu::ExtraItem { id, label: label.to_string(), enabled: true };
-            let extra = if crate::ctx_menu::can_open_terminal(&path) {
+            let mut extra = if crate::ctx_menu::can_open_terminal(&path) {
                 let (open, admin) = crate::ctx_menu::terminal_labels();
                 vec![row(TERMINAL, open), row(TERMINAL_ADMIN, admin)]
             } else {
                 Vec::new()
             };
+            extra.extend(crate::folder_icon_picker::classic_item(&path));
+            let handle = window.window_handle();
+            let (tx, rx) = futures::channel::oneshot::channel();
             let p2 = path.clone();
             rf_win::sta::run(move |owner| {
                 #[cfg(windows)]
@@ -6796,10 +6775,16 @@ impl Workspace {
                 match rf_win::ctxmenu::show_for_one(owner, &p2, pos, true, &extra) {
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL)) => crate::ctx_menu::open_terminal(p2.clone()),
                     Ok(rf_win::ctxmenu::MenuOutcome::Custom(TERMINAL_ADMIN)) => crate::ctx_menu::open_terminal_admin(p2.clone()),
+                    Ok(rf_win::ctxmenu::MenuOutcome::Custom(crate::folder_icon_picker::CLASSIC_ID)) => { let _ = tx.send(()); }
                     Ok(_) => {}
                     Err(e) => log::warn!("sidebar menu: {e:#}"),
                 }
             });
+            cx.spawn(async move |_, cx| {
+                if rx.await.is_ok() {
+                    let _ = handle.update(cx, |_, w, cx| crate::folder_icon_picker::open(path, w, cx));
+                }
+            }).detach();
             return;
         }
         let me = cx.entity().downgrade();
@@ -6858,6 +6843,7 @@ impl Workspace {
         // the sidebar's folder groups, while they are on: Add to group, Remove from group
         if !root {
             items.extend(crate::sidebar_groups::menu_items(&path, cx));
+            items.extend(crate::folder_icon_picker::menu_item(&path));
         }
         if !root && cx.global::<crate::settings::Settings>().menu.tags && !cx.global::<crate::tags::Tags>().0.defs.is_empty() {
             items.push(Item::sub(t!("Etiketler"), MenuIcon::Lucide(L::Tag), crate::tags::menu_items(std::slice::from_ref(&path), cx)));
@@ -8581,6 +8567,22 @@ impl Workspace {
         self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
     }
 
+    fn tab_picture(&self, location: &Location, windows: bool, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = location.path()?;
+        let folder = matches!(location, Location::Path(_));
+        if folder && let Some(choice) = crate::folder_icons::get(path) {
+            return Some(choice.render(icon::SM, p.accent));
+        }
+        let image = self.tab_pack_icon(Some(path), cx).or_else(|| {
+            if !windows || !folder { return None }
+            self.images.update(cx, |images, cx| images.tab_icon(path.to_path_buf(), 16, cx))
+        })?;
+        // An animated pack icon plays only with an element id scoped to the tab.
+        let animated = image.frame_count() > 1;
+        let picture = img(image).size(icon::SM).flex_shrink_0();
+        Some(if animated { picture.id("anim-icon").into_any_element() } else { picture.into_any_element() })
+    }
+
     /// A tab's folder in the chosen freedesktop pack, looked up as a sidebar row's is; `None` keeps the tab's usual picture
     /// (no pack, no picture in it, or a drive's root, which would otherwise get the plain folder).
     fn tab_pack_icon(&self, dir: Option<&Path>, cx: &mut Context<Self>) -> Option<std::sync::Arc<gpui::RenderImage>> {
@@ -8636,7 +8638,8 @@ impl Workspace {
         let metrics = crate::settings::explorer_metrics();
         let icon_px = if rail { 18. } else { 16. };
         let req_px = crate::image_cache::ICON_PX;
-        let themed = if !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
+        let chosen = target.path().and_then(crate::folder_icons::get);
+        let themed = if chosen.is_some() || !matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop) {
             None
         } else if let Some(path) = target.path().filter(|p| should_probe_sidebar_path(p)) {
             let dir = path.parent().unwrap_or_else(|| std::path::Path::new(""));
@@ -8723,7 +8726,9 @@ impl Workspace {
         let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().sidebar_windows_icons;
         let windows_home = windows_icons && matches!(&target, Location::Home);
         let recycle_icon_watch = windows_icons && matches!(&target, Location::RecycleBin);
-        let shell_icon = if windows_icons {
+        let shell_icon = if chosen.is_some() {
+            None
+        } else if windows_icons {
             let icon_px = if rail { 18 } else { 16 };
             match &target {
                 Location::Home => None,
@@ -8805,6 +8810,7 @@ impl Workspace {
                         Some(picture) if picture.frame_count() > 1 => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().id("anim-icon").into_any_element(),
                         Some(picture) => img(picture).size(px(icon_px)).object_fit(ObjectFit::Contain).flex_shrink_0().into_any_element(),
                         None => match shell_icon {
+                            None if let Some(choice) = chosen => choice.render(px(icon_px), p.accent),
                             Some(image) => img(image).size(px(icon_px)).into_any_element(),
                             None if windows_home => crate::icons::windows_home_icon(px(icon_px)),
                             None => Icon::new(icon).size(px(icon_px)).text_color(icon_color).into_any_element(),

@@ -17,8 +17,17 @@ macro_rules! icons {
             $((concat!("icons/", $stem, ".svg"), include_bytes!(concat!("../assets/icons/", $stem, ".svg"))),)+
         ];
 
-        #[cfg(test)]
         const NAMES: &[IconName] = &[$(IconName::$name,)+];
+        const STEMS: &[&str] = &[$($stem,)+];
+
+        impl IconName {
+            pub fn from_stem(stem: &str) -> Option<Self> {
+                match stem {
+                    $($stem => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+        }
     };
 }
 
@@ -310,6 +319,15 @@ icons! {
 }
 
 impl IconName {
+    pub fn all() -> &'static [Self] {
+        NAMES
+    }
+
+    /// The stable Lucide name, independent of the order of the embedded assets.
+    pub fn stem(self) -> &'static str {
+        STEMS[self as usize]
+    }
+
     #[inline]
     pub fn path(self) -> &'static str {
         ICONS[self as usize].0
@@ -482,6 +500,7 @@ mod tests {
         assert!(ICONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert_eq!(IconAssets.list("icons/").unwrap().len(), NAMES.len());
         for &name in NAMES {
+            assert_eq!(IconName::from_stem(name.stem()), Some(name));
             let path = name.path();
             assert_eq!(name.shared_path().as_ptr(), path.as_ptr(), "{path}");
             let Some(Cow::Borrowed(bytes)) = IconAssets.load(path).unwrap() else {

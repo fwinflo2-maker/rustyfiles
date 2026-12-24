@@ -5815,7 +5815,7 @@ fn tags(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     ]
 }
 
-const TAG_COLORS: [(&str, u32); 8] = [
+pub(crate) const TAG_COLORS: [(&str, u32); 8] = [
     ("Kırmızı", 0xFF453A),
     ("Turuncu", 0xFF9F0A),
     ("Sarı", 0xFFD60A),
