@@ -87,6 +87,7 @@ pub fn init(cx: &mut App) {
             // left Settings without pressing anything: give the keyboard back
             cx.global_mut::<KeyCapture>().0 = None;
             if quick_search {
+                quick_search_capture_changed(false, cx);
                 crate::quick_search::resync(cx);
             }
             if usb_stop {
@@ -98,6 +99,7 @@ pub fn init(cx: &mut App) {
         if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
             cx.global_mut::<KeyCapture>().0 = None;
             if quick_search {
+                quick_search_capture_changed(false, cx);
                 crate::quick_search::resync(cx);
             }
             if usb_stop {
@@ -112,6 +114,7 @@ pub fn init(cx: &mut App) {
         cx.global_mut::<KeyCapture>().0 = None;
         if quick_search {
             // the quick search's global shortcut: a setting, not an action binding
+            quick_search_capture_changed(false, cx);
             crate::settings::update(cx, |s| s.quick_search_keys = keys.clone());
             crate::quick_search::resync(cx);
             window.refresh();
@@ -140,6 +143,7 @@ pub fn start(action: String, cx: &mut App) {
     let usb_stop = action == crate::usb_hotkey::CAPTURE_ACTION;
     // recording a global shortcut was given up for another command: it comes back
     if !quick_search && capturing(cx).as_deref() == Some(crate::quick_search::CAPTURE_ACTION) {
+        quick_search_capture_changed(false, cx);
         crate::quick_search::resync(cx);
     }
     if !usb_stop && capturing(cx).as_deref() == Some(crate::usb_hotkey::CAPTURE_ACTION) {
@@ -150,6 +154,7 @@ pub fn start(action: String, cx: &mut App) {
         // the current global shortcut would swallow the keys being recorded
         if quick_search {
             crate::quick_search::release_for_capture();
+            quick_search_capture_changed(true, cx);
         } else {
             crate::usb_hotkey::release_for_capture();
         }
@@ -163,6 +168,7 @@ pub fn start(action: String, cx: &mut App) {
                 if still {
                     cx.global_mut::<KeyCapture>().0 = None;
                     if quick_search {
+                        quick_search_capture_changed(false, cx);
                         crate::quick_search::resync(cx);
                     } else {
                         crate::usb_hotkey::resync(cx);
@@ -178,6 +184,13 @@ pub fn start(action: String, cx: &mut App) {
 
 pub fn capturing(cx: &App) -> Option<String> {
     cx.try_global::<KeyCapture>().and_then(|c| c.0.as_ref().map(|(a, _)| a.clone()))
+}
+
+fn quick_search_capture_changed(active: bool, cx: &mut App) {
+    #[cfg(windows)]
+    crate::shell::keylayer::quick_search_capture_changed(active, cx);
+    #[cfg(not(windows))]
+    let _ = (active, cx);
 }
 
 /// User override for a command, if any (keys in GPUI syntax).
@@ -367,5 +380,12 @@ mod tests {
         assert_eq!(pretty("alt-f4"), "Alt+F4");
         assert_eq!(pretty("ctrl-pageup"), "Ctrl+Pageup");
         assert_eq!(pretty("ctrl--"), "Ctrl+-");
+    }
+
+    #[test]
+    fn win_space_is_recorded_as_a_quick_search_shortcut() {
+        let keys = Keystroke::parse_with_os("win-space", OperatingSystem::Windows).unwrap();
+        assert_eq!(keys_of(&keys).as_deref(), Some("win-space"));
+        assert_eq!(pretty("win-space"), "Win+Space");
     }
 }

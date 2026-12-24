@@ -115,6 +115,8 @@ pub struct Shared {
     search_on: AtomicBool,
     /// Win+Space opens HyperSearch when it is the configured global shortcut (issue 5415).
     quick_search_on: AtomicBool,
+    /// Win+Space is temporarily passed through while Settings records that shortcut (#5415).
+    quick_search_capture_on: AtomicBool,
     /// Win+A (bit 0) and Win+N (bit 1) are ours: they open the dock's control centre and notifications instead of Windows' Quick
     /// Settings and notification panel, which Explorer answers beside the dock.
     panels_on: AtomicU8,
@@ -168,6 +170,7 @@ impl Shared {
             digits_on: AtomicBool::new(false),
             search_on: AtomicBool::new(false),
             quick_search_on: AtomicBool::new(false),
+            quick_search_capture_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
             grave_left: AtomicBool::new(false),
@@ -325,6 +328,14 @@ impl Shared {
     /// Win+Space is taken only while it is the configured HyperSearch shortcut (issue 5415).
     pub fn set_quick_search(&self, on: bool) {
         self.quick_search_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn quick_search_capture_on(&self) -> bool {
+        self.quick_search_capture_on.load(Ordering::Relaxed)
+    }
+
+    pub fn set_quick_search_capture(&self, on: bool) {
+        self.quick_search_capture_on.store(on, Ordering::Relaxed);
     }
 
     /// Whether the chord `c` of the dock's panels (Win+A, Win+N) is to be taken.

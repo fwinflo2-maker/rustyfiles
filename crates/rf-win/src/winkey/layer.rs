@@ -200,9 +200,10 @@ impl KeyLayer {
                         || k.mods.shift() || k.mods.ctrl() || k.flags & LLKHF_ALTDOWN != 0 {
                         return false;
                     }
-                    let owns_combo = (self.shared.win_on() && self.shared.combos_on())
+                    let capture_quick_search = k.vk == VK_SPACE && self.shared.quick_search_capture_on();
+                    let owns_combo = !capture_quick_search && ((self.shared.win_on() && self.shared.combos_on())
                         || (k.vk == VK_E && self.shared.win_e_on())
-                        || (k.vk == VK_SPACE && self.shared.quick_search_on());
+                        || (k.vk == VK_SPACE && self.shared.quick_search_on()));
                     if !owns_combo {
                         return false;
                     }
@@ -214,7 +215,7 @@ impl KeyLayer {
                     if self.remote_win.contains(&true) {
                         self.remote_keys[slot] = Some(!log_only);
                         self.send_mask(log_only);
-                        self.shared.post(if k.vk == VK_SPACE && self.shared.quick_search_on() { Posted::QuickSearch } else { Posted::WinCombo(combo) });
+                        self.shared.post(if k.vk == VK_SPACE && self.shared.quick_search_on() && !capture_quick_search { Posted::QuickSearch } else { Posted::WinCombo(combo) });
                         return !log_only;
                     }
                 }
@@ -254,9 +255,10 @@ impl KeyLayer {
             }
         } else if (win_key || self.shared.win_e_on() || self.shared.emoji_on() || self.shared.history_on() || self.shared.quick_search_on())
             && !stale && !self.shared.remote_in_front() {
-            let shell_combos = win_key && self.shared.combos_on();
+            let quick_search_capture_key = self.shared.quick_search_capture_on() && k.vk == VK_SPACE;
+            let shell_combos = win_key && self.shared.combos_on() && !quick_search_capture_key;
             // Issue 5415: allow only Space through the panel-key gate when the user bound Win+Space to HyperSearch.
-            let quick_search_key = self.shared.quick_search_on() && k.vk == VK_SPACE;
+            let quick_search_key = self.shared.quick_search_on() && !quick_search_capture_key && k.vk == VK_SPACE;
             // A permission for one key must never enable the other, Win+Tab or Win+Space.
             use crate::shellhost::input_panel::View;
             let own_panel = match k.vk {
@@ -2069,6 +2071,20 @@ mod tests {
         assert!(!r.win_up(VK_LWIN));
         assert_eq!(r.posted(), vec![Posted::QuickSearch]);
         assert_eq!(r.mask.sent(), 1);
+    }
+
+    #[test]
+    fn win_space_passes_through_while_settings_records_the_quick_search_shortcut() {
+        let mut r = rig_with(true, false, false);
+        r.shared.set_combos(true);
+        r.shared.set_quick_search(true);
+        r.shared.set_quick_search_capture(true);
+        assert!(!r.win_down(VK_LWIN));
+        assert!(!r.feed.push_raw(VK_SPACE, 0x39, 0, true));
+        assert!(!r.feed.push_raw(VK_SPACE, 0x39, 0, false));
+        assert!(!r.win_up(VK_LWIN));
+        assert!(r.posted().is_empty());
+        assert_eq!(r.mask.sent(), 0);
     }
 
     #[test]

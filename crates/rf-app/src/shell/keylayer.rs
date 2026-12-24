@@ -108,7 +108,7 @@ pub trait Actions {
     fn show_desktop(&mut self);
     /// Win+R: Windows' native Run dialog (issue 1075). False when it could not be opened.
     fn open_run_dialog(&mut self) -> bool;
-    /// Fallback when Windows' native Run dialog cannot open without Explorer (issue 1075).
+    /// Win+R's fallback or the configured Win+Space (#5415): open HyperSearch through the main process.
     fn open_quick_search(&mut self);
     /// Win+I: Windows Settings, which only Explorer opens for that key (issue 2279).
     fn open_windows_settings(&mut self);
@@ -130,8 +130,6 @@ pub trait Actions {
     fn dock_app(&mut self, n: u8);
     /// Win+S or Win+Q: the dock's search, as a click on it. False when it could not be opened.
     fn open_search(&mut self) -> bool;
-    /// Win+Space when it is the configured global shortcut: toggle HyperSearch.
-    fn toggle_quick_search(&mut self);
     /// Win+A: the dock's control centre, as a click on its network or volume symbol. False when it could not be opened.
     fn toggle_control_centre(&mut self) -> bool;
     /// Win+N: the dock's notification panel, as a click on the bell. False when it could not be opened.
@@ -300,10 +298,10 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
         }
         Posted::QuickSearch => {
             if log_only {
-                a.log("win+space: would toggle HyperSearch (log only)");
+                a.log("win+space: would open HyperSearch in the main process (log only)");
             } else {
-                a.toggle_quick_search();
-                a.log("win+space: HyperSearch toggled");
+                a.open_quick_search();
+                a.log("win+space: opened HyperSearch in the main process");
             }
         }
         Posted::EmojiKey { key, session } => {
@@ -470,10 +468,6 @@ impl Actions for GpuiActions<'_> {
         crate::dock::open_search(self.cx)
     }
 
-    fn toggle_quick_search(&mut self) {
-        crate::quick_search::toggle(self.cx);
-    }
-
     fn toggle_control_centre(&mut self) -> bool {
         crate::dock::toggle_control_centre(self.cx)
     }
@@ -568,6 +562,8 @@ pub enum Role {
 }
 
 static ROLE: std::sync::OnceLock<Role> = std::sync::OnceLock::new();
+static QUICK_SEARCH_CAPTURE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUICK_SEARCH_CAPTURE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether this process takes Win+E alone: rustyfiles is the default file manager, and (in the file manager's process) no dock runs.
 ///
@@ -617,6 +613,34 @@ pub fn watch_main(cx: &mut App) {
         stop(cx);
         std::future::ready(())
     }).detach();
+}
+
+/// Temporarily gives Win+Space back to Settings while it records the HyperSearch shortcut (#5415).
+pub(crate) fn quick_search_capture_changed(active: bool, cx: &mut App) {
+    QUICK_SEARCH_CAPTURE_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
+    let generation = QUICK_SEARCH_CAPTURE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if let Some(role) = ROLE.get() {
+        apply(cx, *role);
+    }
+    if ROLE.get() != Some(&Role::Dock) {
+        let command = if active { "quick-search-capture-on" } else { "quick-search-capture-off" };
+        std::thread::spawn(move || {
+            if !rf_win::single_instance::send_to(crate::dock::control::APP, command) {
+                log::debug!("keys: the Dock did not receive the HyperSearch shortcut capture state");
+            }
+        });
+    }
+    if active {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(16)).await;
+            cx.update(|cx| {
+                if QUICK_SEARCH_CAPTURE_GENERATION.load(std::sync::atomic::Ordering::Relaxed) == generation {
+                    quick_search_capture_changed(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 pub fn watch(cx: &mut App, role: Role) {
@@ -698,7 +722,8 @@ fn apply(cx: &mut App, role: Role) {
     let dock_enabled = dock_in_charge(role, s.dock_enabled, probes.dock_answers);
     let win_e = win_e_wanted(role, probes.default_fm, dock_enabled);
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
-    let quick_search = eligible(role, dock_enabled, mode) && crate::quick_search::hotkey_owner() && crate::quick_search::uses_win_space_hotkey(s);
+    let capture_active = QUICK_SEARCH_CAPTURE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+    let quick_search = quick_search_wanted(role, dock_enabled, mode, s, capture_active);
     let combos = role == Role::Dock && combos_wanted(win, mode);
     let emoji = s.emoji_panel;
     let history = clip_panel_takes(View::Clipboard, s.shell_clip_panel, win, mode);
@@ -737,6 +762,7 @@ fn apply(cx: &mut App, role: Role) {
     if !history || !host.installed { shared.set_history(false); }
     shared.set_task_manager(task_manager && host.installed);
     shared.set_quick_search(quick_search && host.installed);
+    shared.set_quick_search_capture(capture_active);
     shared.set_grave_left(grave_left);
     let dock_keys = role == Role::Dock && win && dock_enabled;
     shared.set_digits(dock_keys);
@@ -782,6 +808,10 @@ fn apply(cx: &mut App, role: Role) {
     crate::emoji_panel::settings_changed(cx);
     crate::clip_panel::sync(cx);
     history_changed(cx);
+}
+
+fn quick_search_wanted(role: Role, dock_enabled: bool, mode: Option<ShellMode>, settings: &Settings, capture_active: bool) -> bool {
+    eligible(role, dock_enabled, mode) && crate::quick_search::uses_win_space_hotkey(settings) && !capture_active
 }
 
 /// Tells the Dock page whether the hook of the parts that want it could be had (one hook serves both).
@@ -932,7 +962,7 @@ mod win_e_tests {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring in the toolkit's own `test` attribute, which replaces the standard one)
-    use super::{Actions, Settings, clip_panel_takes, combos_wanted, handle, is_windows_start, log_only_from, ready_line, wanted, windows_switcher_takes_full_screen};
+    use super::{Actions, Role, Settings, clip_panel_takes, combos_wanted, handle, is_windows_start, log_only_from, quick_search_wanted, ready_line, wanted, windows_switcher_takes_full_screen};
     use rf_win::shellhost::input_panel::View;
     use rf_win::switcher::chord::{Effect, Scope};
     use rf_win::winkey::fakes::FakeCanary;
@@ -1030,9 +1060,6 @@ mod tests {
         fn open_search(&mut self) -> bool {
             self.searches += 1;
             true
-        }
-        fn toggle_quick_search(&mut self) {
-            self.quick_searches += 1;
         }
         fn toggle_control_centre(&mut self) -> bool {
             true
@@ -1348,7 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_win_space_toggles_hypersearch_and_log_only_does_not() {
+    fn configured_win_space_opens_hypersearch_in_main_and_log_only_does_not() {
         let mut shared = shared();
         shared.set_quick_search(true);
         let mut f = Fake::default();
@@ -1357,7 +1384,17 @@ mod tests {
         handle(Posted::QuickSearch, false, &shared, &mut f);
         assert_eq!(f.quick_searches, 1);
         assert_eq!(f.layouts, 0);
-        assert_eq!(f.lines, vec!["win+space: would toggle HyperSearch (log only)", "win+space: HyperSearch toggled"]);
+        assert_eq!(f.lines, vec!["win+space: would open HyperSearch in the main process (log only)", "win+space: opened HyperSearch in the main process"]);
+    }
+
+    #[test]
+    fn the_dock_can_own_win_space_without_owning_the_global_hotkey() {
+        let mut settings = Settings::default();
+        settings.quick_search_keys = "win-space".into();
+        use rf_win::shellhost::ShellMode::Shell;
+        assert!(quick_search_wanted(Role::Dock, true, Some(Shell), &settings, false));
+        assert!(!quick_search_wanted(Role::Dock, true, Some(Shell), &settings, true));
+        assert!(!quick_search_wanted(Role::Main, true, Some(Shell), &settings, false));
     }
 
     #[test]
