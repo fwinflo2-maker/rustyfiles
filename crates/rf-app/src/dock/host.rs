@@ -875,6 +875,40 @@ pub fn monitor_at_pointer(cx: &App) -> MonId {
     monitors::panel_target(None, pointer, &rects, &MonId::HOME)
 }
 
+/// The dock's monitor this rectangle's middle is on.
+pub(super) fn monitor_with(r: Rect, cx: &App) -> Option<MonId> {
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    dock_monitors(cx).into_iter().find(|(_, m)| m.rect.left <= x && x < m.rect.right && m.rect.top <= y && y < m.rect.bottom).map(|(id, _)| id)
+}
+
+/// The side islands were put away for an add-on, or are back (`sides.rs`): their windows follow. A dock that is away itself (hidden,
+/// or sliding) shows them, or not, when it comes up.
+pub(super) fn sides_changed(cx: &mut App) {
+    let app: &App = cx;
+    let Some(host) = app.try_global::<Host>() else { return };
+    let jobs: Vec<(isize, bool, bool)> = host
+        .docks
+        .iter()
+        .flat_map(|d| {
+            let up = !d.fullscreen && !d.tucked && !d.sliding;
+            d.placed.iter().filter(|p| p.kind != Kind::Middle).map(move |p| (p.hwnd, super::sides::is_away(d.id, p.kind, app), up))
+        })
+        .collect();
+    on_message_loop(cx, move || {
+        for (h, held, up) in jobs {
+            island::hold(h, held);
+            if held {
+                island::set_visible(h, false);
+            } else if up {
+                island::set_visible(h, true);
+            }
+        }
+    });
+    super::corners::refresh(cx);
+    super::gaps::refresh(cx);
+    super::band_backdrop::refresh(cx);
+}
+
 /// The monitor the panels, the app menu and the previews work on now.
 pub fn active(cx: &App) -> MonId {
     cx.try_global::<Host>().map_or(MonId::HOME, |h| h.active_dock().id)
@@ -2006,6 +2040,16 @@ fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::cl
     if let Some((handle, hwnd, entity)) = right {
         dock.placed.push(Placed { kind: Kind::Right, handle, hwnd, glass: right_glass });
         dock.right = Some(entity);
+    }
+    // (a dock made again while the side islands are put away for an add-on)
+    if super::sides::under(mon, cx).is_some() {
+        let sides: Vec<isize> = dock.placed.iter().filter(|p| p.kind != Kind::Middle).map(|p| p.hwnd).collect();
+        on_message_loop(cx, move || {
+            for h in sides {
+                island::hold(h, true);
+                island::set_visible(h, false);
+            }
+        });
     }
     !dock.placed.is_empty()
 }
@@ -3349,6 +3393,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     Command::ToggleCalendar => cx.update(|cx| super::panel::toggle_calendar_on(MonId::HOME, cx)),
                     Command::Size(m) => cx.update(|cx| on_size_message(m, cx)),
                     Command::Open(door) => cx.update(|cx| super::door::open(door, cx)),
+                    Command::Sides(word) => cx.update(|cx| super::sides::say(word, cx)),
                     Command::Nothing => {}
                 }
             }

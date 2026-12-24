@@ -3,13 +3,14 @@
 //!
 //! * ASKING: the dock's pipe takes `open <what>` ([`Door`]): the very click of the island's own symbol, with the user's settings about
 //!   it, so nothing can be asked for that a click could not do.
-//! * READING: `dock.json` in the settings folder: the pipe's name, the buttons of the right island in the user's order, and the number
+//! * READING: `dock.json` in the settings folder: the pipe's name, the dock's process, the buttons of the right island in the user's order, and the number
 //!   on the bell. A count, never a notification's text. Written (off the interface thread) only when it changed.
 
 use std::cell::RefCell;
 use std::sync::{LazyLock, Mutex};
 
 use gpui::App;
+use rf_win::dock::panel::PanelId;
 use rf_win::dock::status_order::Status;
 
 /// What `open <what>` opens.
@@ -38,8 +39,26 @@ impl Door {
     }
 }
 
+impl Door {
+    /// The dock's own panel behind it, where it is always the same one.
+    fn panel(self) -> Option<PanelId> {
+        match self {
+            Door::Start | Door::Search => Some(PanelId::START),
+            Door::Tray => Some(super::panel::OVERFLOW),
+            Door::Calendar => Some(super::panel::CALENDAR),
+            Door::Notifications => Some(super::panel::NOTIFICATIONS),
+            Door::Status(Status::Eject) => Some(super::panel::EJECT),
+            Door::Status(Status::Network | Status::Volume | Status::Battery) => Some(PanelId::CONTROL_CENTRE),
+            Door::Status(_) => None,
+        }
+    }
+}
+
 /// Opens it, or closes it when it is the open one.
 pub fn open(door: Door, cx: &mut App) {
+    if door.panel().is_some_and(|id| super::sides::just_closed(id, cx)) {
+        return;
+    }
     match door {
         Door::Start => {
             super::toggle_start(cx);
@@ -57,6 +76,8 @@ pub fn open(door: Door, cx: &mut App) {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 struct Row {
     pipe: String,
+    /// The dock's process: another one has heard nothing yet of what the add-on asked for (`sides`).
+    pid: u32,
     buttons: Vec<&'static str>,
     notifications: usize,
 }
@@ -83,6 +104,7 @@ fn change(f: impl FnOnce(&mut Row)) {
         f(&mut row);
         if row.pipe.is_empty() {
             row.pipe = rf_win::single_instance::pipe_name(super::control::APP);
+            row.pid = std::process::id();
         }
         (*row != before).then(|| row.clone())
     });
@@ -134,7 +156,7 @@ mod tests {
 
     #[test]
     fn the_row_is_told_without_any_text() {
-        let row = Row { pipe: "p".into(), buttons: vec!["network", "volume"], notifications: 3 };
-        assert_eq!(serde_json::to_string(&row).unwrap(), r#"{"pipe":"p","buttons":["network","volume"],"notifications":3}"#);
+        let row = Row { pipe: "p".into(), pid: 7, buttons: vec!["network", "volume"], notifications: 3 };
+        assert_eq!(serde_json::to_string(&row).unwrap(), r#"{"pipe":"p","pid":7,"buttons":["network","volume"],"notifications":3}"#);
     }
 }

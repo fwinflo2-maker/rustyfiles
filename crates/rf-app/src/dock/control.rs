@@ -8,6 +8,7 @@
 //! * `reload`  - the settings file changed: read it again
 //! * `stop`    - undo everything and exit
 //! * `open <what>` - what a click on one of the side islands' symbols does (`door`, for an add-on that shows their row)
+//! * `sides away <...>`, `sides back` - the side islands go while that add-on runs, and come back (`sides`)
 //! * `restart` - stop as for `stop`, and start again at once (`rustyfiles --shell-restart`): as the Windows shell the guard starts
 //!   it again (exit code 77, which the guard does not count as a crash); beside Explorer it starts a new dock itself
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
@@ -40,6 +41,8 @@ pub enum Command {
     ToggleCalendar,
     /// An add-on asks for one of the side islands' panels.
     Open(super::door::Door),
+    /// An add-on shows the side islands' row itself: they go, or come back.
+    Sides(super::sides::Word),
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
@@ -51,9 +54,10 @@ pub fn parse_command(line: &str) -> Command {
         "reload" => Command::Reload,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
-        other => match other.strip_prefix("open ") {
-            Some(what) => super::door::Door::parse(what).map_or(Command::Nothing, Command::Open),
-            None => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        other => match other.split_once(' ') {
+            Some(("open", what)) => super::door::Door::parse(what).map_or(Command::Nothing, Command::Open),
+            Some(("sides", what)) => super::sides::Word::parse(what).map_or(Command::Nothing, Command::Sides),
+            _ => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
         },
     }
 }
@@ -681,6 +685,8 @@ mod tests {
         assert_eq!(parse_command("STOP now"), Command::Nothing);
         assert_eq!(parse_command("open start"), Command::Open(super::super::door::Door::Start));
         assert_eq!(parse_command("open sesame"), Command::Nothing);
+        assert_eq!(parse_command("sides back"), Command::Sides(super::super::sides::Word::Back));
+        assert_eq!(parse_command("sides"), Command::Nothing);
     }
 
     #[test]
