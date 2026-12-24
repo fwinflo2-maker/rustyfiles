@@ -12116,7 +12116,10 @@ impl FolderView {
                             let shown = this.home_groups.iter().find(|g| g.kind == 5).map(|g| g.items.as_slice()).unwrap_or(&[]);
                             let paths = recent_drag_paths(&path, &this.recent_selected, shown);
                             #[cfg(target_os = "linux")]
-                            crate::ops::start_file_drag_in_window(paths, _window, _cx);
+                            {
+                                let is_dir = shown.iter().any(|(p, is_dir)| *is_dir && *p == path);
+                                crate::ops::start_file_drag_in_window(paths, is_dir, _window, _cx);
+                            }
                             #[cfg(not(target_os = "linux"))]
                             crate::ops::drag_paths_out(paths);
                         }
@@ -13617,7 +13620,11 @@ fn static_column(
         .drag_over::<ExternalPaths>(move |s, paths, _, _| {
             if valid_item_drop(paths.paths(), &over_dir, true) { s.bg(drop_color).border_1().border_color(drop_border) } else { s }
         })
-        .on_drag_move::<ExternalPaths>(drop_effect_over(hint_dir))
+        .on_drag_move::<ExternalPaths>(move |ev, _, cx| {
+            if ev.bounds.contains(&ev.event.position) {
+                show_item_drop_effect(ev.drag(cx).paths(), &hint_dir);
+            }
+        })
         .on_drop(move |paths: &ExternalPaths, _, cx| {
             if valid_item_drop(paths.paths(), &drop_dir, true) {
                 crate::workspace::drop_files(paths, drop_dir.clone(), cx);
@@ -15683,7 +15690,7 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
                 return;
             }
             if is_dir {
-                show_drop_effect(ev.drag(cx).paths(), &target);
+                show_item_drop_effect(ev.drag(cx).paths(), &target);
             } else {
                 gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
             }
@@ -15795,16 +15802,34 @@ pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
         return;
     }
     // (Linux: the picture of a drag inside the window shows the effect, `drag_ghost`; over the items' own folder a drop does
-    // nothing, so it shows none)
-    if cfg!(target_os = "linux") && rf_win::dnd::is_invalid_drop(paths, dir) {
+    // nothing, so it shows none, unless Ctrl is held: then it duplicates them)
+    #[cfg(target_os = "linux")]
+    if rf_win::dnd::is_invalid_drop(paths, dir) {
+        if !rf_win::dnd::is_invalid_drop_as(paths, dir, rf_win::fileops::Transfer::Copy) {
+            gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::OWN_FOLDER);
+        }
         return;
     }
     let t = rf_win::dnd::default_transfer(paths, dir, false, false);
     log::debug!("drag over {}: {t:?} ({} item(s), the first {:?})", dir.display(), paths.len(), paths.first());
-    gpui_platform_windows::dnd_hint::set(match t {
+    let hint = match t {
         rf_win::fileops::Transfer::Move => gpui_platform_windows::dnd_hint::MOVE,
         rf_win::fileops::Transfer::Copy => gpui_platform_windows::dnd_hint::COPY,
-    });
+    };
+    #[cfg(target_os = "linux")]
+    gpui_platform_windows::dnd_hint::set_by_keys(hint);
+    #[cfg(not(target_os = "linux"))]
+    gpui_platform_windows::dnd_hint::set(hint);
+}
+
+/// [`show_drop_effect`] for a folder's row or column, whose drop takes nothing that `valid_item_drop` refuses, Ctrl or not.
+fn show_item_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    if !crate::convert_ring::is_open() && !valid_item_drop(paths, dir, true) {
+        gpui_platform_windows::dnd_hint::clear();
+        return;
+    }
+    show_drop_effect(paths, dir);
 }
 
 /// [`show_drop_effect`] as a drag-move listener of a drop target, for the moves over it.

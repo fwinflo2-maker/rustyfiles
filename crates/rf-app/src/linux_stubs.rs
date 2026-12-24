@@ -9,17 +9,8 @@ pub mod gpui_platform_windows {
     pub fn set_frame_dark(_dark: Option<bool>) {}
 
     pub mod dnd_hint {
-        pub const NONE: u32 = 0;
-        pub const COPY: u32 = 1;
-        pub const MOVE: u32 = 2;
-        pub const LINK: u32 = 4;
+        pub use rf_win::drag_hint::*;
         pub fn allowed() -> u32 { COPY | MOVE }
-        // What the drop target under the pointer would do, for the picture of a drag inside the window (`drag_ghost`): on
-        // Windows the system's drag image shows it, here nothing would.
-        static HINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(NONE);
-        pub fn set(hint: u32) { HINT.store(hint, std::sync::atomic::Ordering::Relaxed) }
-        pub fn clear() { HINT.store(NONE, std::sync::atomic::Ordering::Relaxed) }
-        pub fn current() -> u32 { HINT.load(std::sync::atomic::Ordering::Relaxed) }
         pub fn set_virtual_reader(_f: fn(*mut std::ffi::c_void, bool) -> Option<Vec<std::path::PathBuf>>) {}
         pub fn set_drop_keeper(_f: fn(Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf>) {}
     }

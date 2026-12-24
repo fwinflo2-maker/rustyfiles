@@ -2109,7 +2109,10 @@ impl FolderView {
             }
         }
         #[cfg(target_os = "linux")]
-        start_file_drag_in_window(items, _window, _cx);
+        {
+            let is_dir = self.entries.get(grabbed as usize).is_some_and(|e| e.is_dir());
+            start_file_drag_in_window(items, is_dir, _window, _cx);
+        }
         #[cfg(not(target_os = "linux"))]
         drag_paths_out(items);
     }
@@ -2269,11 +2272,11 @@ pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
     });
 }
 
-/// Linux: the drag of files that `rf_win::dnd::drag_out` (OLE, a stub there) starts on Windows: inside the window and, past its
-/// edge, into other programs (`drag_ghost`).
+/// Linux: the drag of files that `rf_win::dnd::drag_out` (OLE, a stub there) starts on Windows: inside the window and into other
+/// programs (`drag_ghost`). `is_dir`: whether the first item is a folder.
 #[cfg(target_os = "linux")]
-pub(crate) fn start_file_drag_in_window(items: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    crate::drag_ghost::start(items, window, cx);
+pub(crate) fn start_file_drag_in_window(items: Vec<PathBuf>, is_dir: bool, window: &mut Window, cx: &mut App) {
+    crate::drag_ghost::start(items, is_dir, window, cx);
 }
 
 /// An OLE drag of `items` out of the window (the selection, or a recent item of the Home page).
