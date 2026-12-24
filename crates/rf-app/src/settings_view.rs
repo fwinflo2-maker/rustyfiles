@@ -2028,19 +2028,22 @@ fn ask_shell_on(guard: std::path::PathBuf, window: &mut Window, cx: &mut App, th
     .detach();
 }
 
-/// Where a folder opened from outside goes (`launch_in_new_window`), under "How rustyfiles runs" at the top of General. It was a switch
-/// in the Tabs part ("Open folders from other programs in a new window") that people asking on Discord and GitHub could not find.
+/// Where a folder opened from outside goes (`launch_in_new_window`), under "How rustyfiles runs" at the top of General.
 fn launch_window_card(p: &Palette, s: &Settings) -> AnyElement {
     card(
         p,
         L::AppWindow,
         t!("Başka yerden açılan klasörler"),
-        Some(t!("Win+E, masaüstü, Explorer'ın yerine açılan klasörler ve diğer programlar: açık pencerede yeni bir sekmede ya da kendi penceresinde açılır.")),
+        Some(t!("Win+E, masaüstü ve diğer programlar bir klasör açtığında kullanılacak sekmeyi veya pencereyi seçin.")),
         dropdown(
             "launch-newwin",
             p,
             s.launch_in_new_window,
-            vec![(false, t!("Yeni sekmede").to_string()), (true, t!("Yeni pencerede").to_string())],
+            vec![
+                (crate::settings::LaunchOpenMode::Tab, t!("Yeni sekmede").to_string()),
+                (crate::settings::LaunchOpenMode::Replace, t!("Etkin sekmede").to_string()),
+                (crate::settings::LaunchOpenMode::Window, t!("Yeni pencerede").to_string()),
+            ],
             |s, v| s.launch_in_new_window = v,
         ),
     )

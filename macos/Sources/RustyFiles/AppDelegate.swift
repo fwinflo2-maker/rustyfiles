@@ -266,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // several folders at once (a selection opened from Finder, `open -a rustyfiles a b`)
         // open as tabs of one window, as the Windows app does with its command line (125);
         // ones that are gone are passed over
+        let mode = AppSettings.externalOpenMode
         var target: BrowserWindowController?
         for url in urls {
             if SmartFolder.isSmartFolder(url) {
@@ -281,9 +282,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let selecting: String? = asFolder ? nil : url.lastPathComponent
             if let t = target {
                 t.openTab(shown, activate: true, selecting: selecting)
-            } else if !AppSettings.externalInNewWindow, let front = frontController {
-                // General › Folders opened from other apps open in a new window; off: a tab
-                front.openTab(shown, activate: true, selecting: selecting)
+            } else if let front = frontController, mode != .window {
+                if mode == .replace {
+                    front.replaceCurrentTab(shown, selecting: selecting)
+                } else {
+                    front.openTab(shown, activate: true, selecting: selecting)
+                }
+                if front.window?.isMiniaturized == true { front.window?.deminiaturize(nil) }
                 front.window?.makeKeyAndOrderFront(nil)
                 target = front
             } else {

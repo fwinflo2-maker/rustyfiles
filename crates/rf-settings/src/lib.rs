@@ -23,6 +23,55 @@ use serde::{Deserialize, Serialize};
 
 pub use rf_i18n::Lang;
 
+/// 外部打开文件夹时使用的窗口模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchOpenMode {
+    #[default]
+    Tab,
+    Replace,
+    Window,
+}
+
+impl Serialize for LaunchOpenMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // 保留旧配置的布尔值，便于旧版本继续读取原有的两种模式。
+        match self {
+            Self::Tab => serializer.serialize_bool(false),
+            Self::Replace => serializer.serialize_str("replace"),
+            Self::Window => serializer.serialize_bool(true),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LaunchOpenMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = LaunchOpenMode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a boolean or one of \"tab\", \"replace\", \"window\"")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(if value { LaunchOpenMode::Window } else { LaunchOpenMode::Tab })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value.trim().to_ascii_lowercase().as_str() {
+                    "tab" => Ok(LaunchOpenMode::Tab),
+                    "replace" => Ok(LaunchOpenMode::Replace),
+                    "window" => Ok(LaunchOpenMode::Window),
+                    _ => Err(E::invalid_value(serde::de::Unexpected::Str(value), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePref {
@@ -1488,9 +1537,8 @@ pub struct Settings {
     pub pages_in_new_tab: bool,
     /// The details shown when the pointer rests on an item (size, dates, a picture's size). Issue 264: some find them in the way.
     pub item_hover_details: bool,
-    /// A folder opened from outside (Win+E, the desktop, another program) gets a window of its own instead of a tab in the newest
-    /// window (issue 77). Off by default.
-    pub launch_in_new_window: bool,
+    /// How a folder opened from outside (Win+E, the desktop, another program) is shown (issue 77).
+    pub launch_in_new_window: LaunchOpenMode,
     /// Starting rustyfiles again with no folder to open (the Start menu, a shortcut, rustyfiles.exe) only brings the window that is
     /// already open to the front, restored if it was minimised, instead of adding a Home tab to it. A new window is made by New
     /// window (Ctrl+N, the menu, the tray). Off by default.
@@ -2580,7 +2628,7 @@ impl Default for Settings {
             ctrl_9_last_tab: true,
             pages_in_new_tab: false,
             item_hover_details: true,
-            launch_in_new_window: false,
+            launch_in_new_window: LaunchOpenMode::Tab,
             reuse_window_on_launch: false,
             sessions_in_this_window: false,
             dual_pane_new_tabs: false,

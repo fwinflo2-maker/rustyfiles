@@ -2152,8 +2152,11 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     if let Location::Path(p) = &loc {
         crate::launch_prefetch::start(p);
     }
-    // (with "open folders from other programs in a new window" on, no window takes it as a tab: issue 77)
-    let list = if cx.global::<crate::settings::Settings>().launch_in_new_window && !ours {
+    // 应用内部明确请求打开标签页时，沿用原有行为。
+    let mode = cx.global::<crate::settings::Settings>().launch_in_new_window;
+    // 未指定位置的启动不覆盖用户正在浏览的目录。
+    let replace = matches!(mode, crate::settings::LaunchOpenMode::Replace) && !ours && !msg.trim().is_empty();
+    let list = if matches!(mode, crate::settings::LaunchOpenMode::Window) && !ours {
         Vec::new()
     } else {
         cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default()
@@ -2178,7 +2181,13 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         let (target, sel) = (loc.clone(), select.clone());
         let ok = handle
             .update(cx, |_, window, cx| {
-                ws.update(cx, |w, cx| w.open_tab_selecting(target, sel, window, cx));
+                ws.update(cx, |w, cx| {
+                    if replace {
+                        w.replace_tab_selecting(target, sel, cx);
+                    } else {
+                        w.open_tab_selecting(target, sel, window, cx);
+                    }
+                });
                 // In front, as Explorer's window comes: the request comes from another program (Win+E caught by the dock, the
                 // desktop, a download manager), so this program is not the one in front and a plain request to come forward was
                 // refused (issue 379). The switcher's way to the front tries harder and flashes the button at worst.
@@ -2190,7 +2199,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
             })
             .is_ok();
         if ok {
-            crate::shell::desktop::open::mark("main: the place is open in a new tab and the window asked to come forward");
+            crate::shell::desktop::open::mark("main: the place is open in an existing window and the window asked to come forward");
             return true;
         }
     }
@@ -3642,6 +3651,18 @@ impl Workspace {
                 self.active_tab().update(cx, |v, cx| v.select_now(name, cx));
             }
         }
+    }
+
+    /// 通过导航复用当前标签，保留返回原目录的历史。
+    fn replace_tab_selecting(&mut self, loc: Location, select: Option<String>, cx: &mut Context<Self>) {
+        self.active_tab().update(cx, |v, cx| {
+            if v.location() != &loc {
+                v.navigate(loc, cx);
+            }
+            if let Some(name) = select {
+                v.select_now(name, cx);
+            }
+        });
     }
 
     /// A tab for `loc` at the end of the strip, left in the background (no animation, the active tab stays).
