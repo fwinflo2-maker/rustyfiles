@@ -489,8 +489,14 @@ pub fn show_output_devices_on(mon: MonId, cx: &mut App) {
 /// panel that opens comes with its mixer open. An open one is closed, as by the symbol's ordinary click (the wish is not made then,
 /// so that it does not wait for the next opening).
 pub fn toggle_mixer_on(mon: MonId, cx: &mut App) {
+    toggle_control_centre_with(super::cc_model::Detail::Mixer, mon, cx);
+}
+
+/// As `toggle_control_centre_on`, and the panel that opens comes with `detail` open (the volume symbol's mixer, the network and
+/// battery symbols' lists with `dock_status_opens_detail`). An open one is closed, as by the symbol's ordinary click.
+pub fn toggle_control_centre_with(detail: super::cc_model::Detail, mon: MonId, cx: &mut App) {
     if !panel(cx).is_some_and(|p| p.open == Some(PanelId::CONTROL_CENTRE)) {
-        super::control_centre::ask_detail(super::cc_model::Detail::Mixer, cx);
+        super::control_centre::ask_detail(detail, cx);
     }
     more::toggle_made(PanelId::CONTROL_CENTRE, mon, cx);
 }
