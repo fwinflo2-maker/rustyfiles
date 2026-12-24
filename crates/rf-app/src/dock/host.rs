@@ -3348,6 +3348,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     Command::ToggleNotifications => cx.update(|cx| super::panel::toggle_notifications_on(MonId::HOME, cx)),
                     Command::ToggleCalendar => cx.update(|cx| super::panel::toggle_calendar_on(MonId::HOME, cx)),
                     Command::Size(m) => cx.update(|cx| on_size_message(m, cx)),
+                    Command::Open(door) => cx.update(|cx| super::door::open(door, cx)),
                     Command::Nothing => {}
                 }
             }

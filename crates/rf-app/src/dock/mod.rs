@@ -51,6 +51,7 @@ mod cc_model;
 pub mod control;
 mod control_centre;
 mod corners;
+mod door;
 // the middle island's highlight while an app from the Start panel is dragged over it
 mod drop_hint;
 mod eject_view;

@@ -712,7 +712,7 @@ impl RightIsland {
 /// What a click on one of the island's own buttons does: safe removal opens our own panel with the drives, Windows Security opens
 /// that app, the network and the volume symbol open the control centre. (The input language is the island's own:
 /// `RightIsland::open_methods_menu`; the island does not take the focus, so the window the user types in is still in front.)
-fn run_status(which: Status, cx: &mut App) {
+pub(super) fn run_status(which: Status, cx: &mut App) {
     match which {
         Status::Eject => super::panel::toggle_eject(cx),
         Status::Security => super::panel_parts::open_uri("windowsdefender:"),
@@ -1014,7 +1014,7 @@ fn own_notifications(cx: &App) -> bool {
 }
 
 /// What a click on the clock does: our calendar, or Windows' notification centre and calendar (Win+N) as before.
-fn open_calendar(mon: MonId, cx: &mut App) {
+pub(super) fn open_calendar(mon: MonId, cx: &mut App) {
     if own_calendar(cx) {
         super::panel::toggle_calendar_on(mon, cx);
     } else {
@@ -1023,7 +1023,7 @@ fn open_calendar(mon: MonId, cx: &mut App) {
 }
 
 /// What a click on the bell does: our notification panel, or Windows' notification centre (Win+N) as before.
-fn open_notifications(mon: MonId, cx: &mut App) {
+pub(super) fn open_notifications(mon: MonId, cx: &mut App) {
     if own_notifications(cx) {
         super::panel::toggle_notifications_on(mon, cx);
     } else {
@@ -1307,6 +1307,9 @@ impl Render for RightIsland {
 
         // the island's own buttons, in the user's order (none on a secondary monitor's island, and none when the user hid them all)
         let buttons = self.status_buttons(cx);
+        if home {
+            super::door::tell_buttons(&buttons);
+        }
         // (issue 1932: on the right edge the island is a narrow column, so the clock breaks at its separators into as many centred
         // lines as the column holds — `plan::vertical_lines` — shrunk only when one piece alone is wider than the column; the
         // block takes their height, `vertical_clock_h`)

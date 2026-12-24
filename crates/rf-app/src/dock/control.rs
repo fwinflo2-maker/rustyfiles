@@ -7,6 +7,7 @@
 //! * `ping`    - "are you there?" (the answer is only that the pipe could be written to)
 //! * `reload`  - the settings file changed: read it again
 //! * `stop`    - undo everything and exit
+//! * `open <what>` - what a click on one of the side islands' symbols does (`door`, for an add-on that shows their row)
 //! * `restart` - stop as for `stop`, and start again at once (`rustyfiles --shell-restart`): as the Windows shell the guard starts
 //!   it again (exit code 77, which the guard does not count as a crash); beside Explorer it starts a new dock itself
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
@@ -37,6 +38,8 @@ pub enum Command {
     ToggleNotifications,
     /// A test run only (as `ToggleNotifications`): open or close the clock's panel, which follows the real pointer too.
     ToggleCalendar,
+    /// An add-on asks for one of the side islands' panels.
+    Open(super::door::Door),
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
@@ -48,7 +51,10 @@ pub fn parse_command(line: &str) -> Command {
         "reload" => Command::Reload,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
-        other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        other => match other.strip_prefix("open ") {
+            Some(what) => super::door::Door::parse(what).map_or(Command::Nothing, Command::Open),
+            None => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
+        },
     }
 }
 
@@ -673,6 +679,8 @@ mod tests {
         assert_eq!(parse_command("hello"), Command::Nothing);
         assert_eq!(parse_command(""), Command::Nothing);
         assert_eq!(parse_command("STOP now"), Command::Nothing);
+        assert_eq!(parse_command("open start"), Command::Open(super::super::door::Door::Start));
+        assert_eq!(parse_command("open sesame"), Command::Nothing);
     }
 
     #[test]
