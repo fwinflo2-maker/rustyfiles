@@ -537,7 +537,7 @@ pub mod apps {
             let argv = exec_argv(&entry.exec, &entry.icon, &entry.name, "").unwrap();
             spawn(&argv).unwrap();
             for _ in 0..100 {
-                if mark.exists() {
+                if std::fs::read_to_string(&mark).is_ok_and(|contents| contents == "hi\n") {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -548,6 +548,13 @@ pub mod apps {
     }
 }
 
+
+/// The emoji panel asks which emojis Windows' emoji font draws; Linux has no such check yet, so every emoji is kept.
+pub mod emoji {
+    pub fn mapped(_characters: impl Iterator<Item = char>) -> Option<std::collections::HashSet<char>> {
+        None
+    }
+}
 
 pub mod clipboard {
     use std::path::PathBuf;
@@ -1320,6 +1327,8 @@ pub mod fileactions {
         p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("iso"))
     }
     pub fn has_verb(_p: &Path, _verb: &str) -> bool { false }
+    pub fn can_print(_p: &Path) -> bool { false }
+    pub fn print(_owner: isize, _files: Vec<PathBuf>, _screen: (i32, i32)) -> anyhow::Result<()> { Ok(()) }
     pub fn has_drop_handler(_p: &Path) -> bool { false }
 
     /// One program that puts a picture on the background, with its arguments.
@@ -1452,18 +1461,22 @@ pub mod fileactions {
     }
 
     /// Installs a font for this user, as Windows' "Install" does without administrator rights: a copy in the user's font folder
-    /// (`$XDG_DATA_HOME/fonts`, else `~/.local/share/fonts`), where fontconfig looks, and the font cache built again so programs
-    /// started from now on see it. A font of that name already there is kept. The menu entry used to end in "not implemented".
+    /// (`$XDG_DATA_HOME/fonts`, else `~/.local/share/fonts`), where fontconfig looks. [`fonts_changed`] builds the font cache
+    /// again, once after the last font. A font of that name already there is kept. The menu entry used to end in "not implemented".
     pub fn install_font_for_user(path: &Path) -> anyhow::Result<PathBuf> {
         let dir = dirs::font_dir().ok_or_else(|| anyhow::anyhow!("no font folder for this user"))?;
-        let dest = install_font_into(path, &dir)?;
+        install_font_into(path, &dir)
+    }
+
+    /// Builds the font cache again so programs started from now on see the new fonts.
+    pub fn fonts_changed() {
+        let Some(dir) = dirs::font_dir() else { return };
         // (without fc-cache the font is found at the next cache refresh; nothing is lost when the program is missing)
         match std::process::Command::new("fc-cache").arg(&dir).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
             Ok(s) if !s.success() => log::warn!("fc-cache {}: {s}", dir.display()),
             Err(e) => log::warn!("fc-cache: {e}"),
             Ok(_) => {}
         }
-        Ok(dest)
     }
 
     /// Copies the font file into `dir` under its own name, unless a file of that name is there; the path it has there.
@@ -4688,6 +4701,21 @@ pub mod recycle {
         empty_in(trash().as_ref())
     }
 
+    /// Empties the trash and says what was left, as the Windows side does (issue 5160's checked emptying): the count before and
+    /// after comes from the same listing the Recycle Bin view shows.
+    pub fn empty_verified(_confirm: bool) -> rf_core::recycle_bin::EmptyReport {
+        struct LinuxTrash;
+        impl rf_core::recycle_bin::EmptyBackend for LinuxTrash {
+            fn count(&self) -> anyhow::Result<u64> {
+                Ok(info_in(trash().as_ref())?.0)
+            }
+            fn empty(&self) -> anyhow::Result<()> {
+                empty_in(trash().as_ref())
+            }
+        }
+        rf_core::recycle_bin::empty_through(&LinuxTrash)
+    }
+
     fn info_in(trash: Option<&Trash>) -> anyhow::Result<(u64, u64)> {
         let items = list_in(trash)?;
         Ok((items.len() as u64, items.iter().map(|i| i.size).sum()))
@@ -5191,6 +5219,8 @@ pub mod shell {
 
     pub fn ensure_com() {}
     pub fn mark_ui_thread() {}
+    pub fn own_foreground_window() -> isize { 0 }
+    pub fn set_open_owner(_hwnd: isize) {}
     pub fn suppress_critical_error_dialogs() {}
     pub fn notify_updated(_dir: &Path) {}
     pub fn note_recent(_path: &Path) {}
@@ -5565,13 +5595,53 @@ pub mod thumbs {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Kind { Icon, Thumbnail, ThumbnailOnly }
+    // (Cloud: rf-win's picture of a cloud placeholder, issue 1745. There are no placeholders on Linux: `get_image` makes it as a Thumbnail)
+    pub enum Kind { Icon, Thumbnail, ThumbnailOnly, Cloud }
 
     pub fn has_provider(ext: &str) -> bool { crate::thumbnails::has_provider(ext) }
     pub fn stand_in(_is_dir: bool, _ext: &str) -> PathBuf { PathBuf::new() }
     pub fn keep_gdiplus_alive() {}
-    // (Windows keeps a program's old icon after it is replaced; nothing of the kind is kept here)
-    pub fn refresh_pictures_of(_dir: &Path) {}
+    static REFRESHED: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, u32>>> = std::sync::Mutex::new(None);
+    static REFRESH_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    thread_local! {
+        static REFRESH_GEN_CACHE: std::cell::RefCell<(u64, PathBuf, u32)> = const { std::cell::RefCell::new((0, PathBuf::new(), 0)) };
+    }
+
+    /// F5 in `dir`: bumps the per-folder refresh generation so cached thumbnails and previews reload from disk (issue #4192).
+    pub fn refresh_pictures_of(dir: &Path) {
+        let mut map = REFRESHED.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map.get_or_insert_with(std::collections::HashMap::new).entry(dir.to_path_buf()).or_insert(0);
+        *entry = entry.wrapping_add(1).max(1);
+        REFRESH_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Manual-refresh (F5) generation for `dir` (`0` until [`refresh_pictures_of`] is called on `dir`).
+    pub fn refresh_generation(dir: &Path) -> u32 {
+        let epoch = REFRESH_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        if epoch == 0 {
+            return 0;
+        }
+        if let Ok(Some(cached)) = REFRESH_GEN_CACHE.try_with(|cell| {
+            let c = cell.borrow();
+            (c.0 == epoch && c.1.as_path() == dir).then_some(c.2)
+        }) {
+            return cached;
+        }
+        let (generation, snap_epoch) = {
+            let map = REFRESHED.lock().unwrap_or_else(|e| e.into_inner());
+            let snap = REFRESH_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+            let generation = map.as_ref().and_then(|m| m.get(dir).copied()).unwrap_or(0);
+            (generation, snap)
+        };
+        let _ = REFRESH_GEN_CACHE.try_with(|cell| {
+            let mut c = cell.borrow_mut();
+            c.0 = snap_epoch;
+            c.1.clear();
+            c.1.push(dir);
+            c.2 = generation;
+        });
+        generation
+    }
     pub fn has_own_picture(_name: &str) -> bool { false }
     pub fn folder_has_own_icon(_attrs: u32) -> bool { false }
     pub fn has_unique_icon(_ext: &str) -> bool { false }
@@ -5593,11 +5663,13 @@ pub mod thumbs {
         pub urgent: bool,
         pub fit: Option<u32>,
         pub keep_icon: bool,
+        /// (a folder has no picture of its own here: nothing to leave out)
+        pub plain_folder: bool,
     }
 
     impl Request {
         pub fn new(key: u64, path: PathBuf, size: u32, kind: Kind) -> Self {
-            Self { key, path, size, kind, urgent: false, fit: None, keep_icon: false }
+            Self { key, path, size, kind, urgent: false, fit: None, keep_icon: false, plain_folder: false }
         }
     }
 
@@ -5864,6 +5936,10 @@ pub mod wide {
     pub fn wide<S: AsRef<OsStr>>(s: S) -> Vec<u16> {
         s.as_ref().to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect()
     }
+    /// Only Windows has short names.
+    pub fn long_names(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+        paths.to_vec()
+    }
     pub fn from_wide(buf: &[u16]) -> String {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..end])
@@ -5889,6 +5965,7 @@ pub mod window {
     pub fn set_min_size(_hwnd: isize, _size: Option<(u16, u16)>) {}
     pub fn set_app_id(_id: &str) {}
     pub fn set_rounded_no_border(_hwnd: isize) {}
+    pub fn set_no_transitions(_hwnd: isize) {}
     pub fn set_border_color(_hwnd: isize, _colorref: u32) {}
     pub fn set_dark_mode(_hwnd: isize, _dark: bool) {}
     // Linux stub for the Windows-only no-activate click handling; there is no activation to suppress here.

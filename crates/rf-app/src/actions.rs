@@ -82,6 +82,10 @@ gpui::actions!(
         SwitchPane,
         /// The two panes' folders compared: what one lacks, what is newer, what differs (Shift+F2, as in Total Commander).
         ComparePanes,
+        /// The list of drives for the left pane (Alt+F1, as in Total Commander; with one pane, for it).
+        DrivePickerLeft,
+        /// The list of drives for the right pane (Alt+F2, as in Total Commander; with one pane, for it).
+        DrivePickerRight,
         /// The files of the same name, size and time in the two compared panes read and compared byte by byte.
         CompareContents,
         /// The subfolders of the two compared panes compared too, or no longer: a folder with something different inside is marked,
@@ -133,6 +137,8 @@ gpui::actions!(
         SplitPaneStacked,
         CloseActivePane,
         OpenInNewWindow,
+        /// The selected folder (or browsable archive) in a new tab, as the context menu's row does (issue 5113).
+        OpenSelectedInNewTab,
         OpenTerminalAdmin,
         OrganizeFolder,
         ToggleAllGroups,
@@ -420,6 +426,8 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-alt-t", ToggleTheme, None),
         KeyBinding::new("ctrl-shift-d", ToggleDualPane, None),
         KeyBinding::new("shift-f2", ComparePanes, None),
+        KeyBinding::new("alt-f1", DrivePickerLeft, None),
+        KeyBinding::new("alt-f2", DrivePickerRight, None),
         KeyBinding::new("f6", SwitchPane, None),
         KeyBinding::new("ctrl-shift-p", ToggleCommandPalette, None),
         KeyBinding::new("ctrl-alt-shift-r", RestartApp, None),
@@ -441,6 +449,8 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-shift-w", CloseActivePane, None),
         KeyBinding::new("ctrl-alt-enter", OpenInNewWindow, f),
+        // Shift+Enter: the selected folder in a new tab, the keyboard way to the context menu row (issue 5113)
+        KeyBinding::new("shift-enter", OpenSelectedInNewTab, f),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         // as in browsers (discussion 916: "CTRL+PAGE_UP ... CTRL+PAGE_DOWN ... exactly like the behavior we can see on browser tabs")
@@ -466,6 +476,7 @@ fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-`", OpenTerminal, None),
     ]);
     bind_layout_shifted(cx);
+    bind_layout_digits(cx);
 }
 
 thread_local! {
@@ -517,12 +528,64 @@ fn bind_layout_shifted(cx: &mut App) {
     bind_defaults(cx, bindings);
 }
 
+/// Whether `key` (the name GPUI gives a top-row digit key pressed with Ctrl on this layout) should get its own Ctrl+1..9 binding: not
+/// when it is a digit (`ctrl-1` is bound already), an ASCII letter (it would take a Ctrl+letter command) or a key the zoom uses.
+fn digit_form_wanted(key: &str) -> bool {
+    let mut chars = key.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+    !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '=')
+}
+
+/// Ctrl+1..9 (switch to tab N) in the layout's own form of the top-row keys.
+///
+/// WHY (Discord thread 1583926719524642978, French AZERTY, since 1.3.x): GPUI names a top-row key pressed without Shift by the
+/// layout's unshifted character, so Ctrl+2 there arrives as `ctrl-é` and `ctrl-2` matched only the numpad (and Ctrl+Shift+2, whose
+/// shifted character is the digit).
+fn bind_layout_digits(cx: &mut App) {
+    let actions: [Box<dyn Fn() -> Box<dyn Action>>; 9] = [
+        Box::new(|| Box::new(SelectTab1)),
+        Box::new(|| Box::new(SelectTab2)),
+        Box::new(|| Box::new(SelectTab3)),
+        Box::new(|| Box::new(SelectTab4)),
+        Box::new(|| Box::new(SelectTab5)),
+        Box::new(|| Box::new(SelectTab6)),
+        Box::new(|| Box::new(SelectTab7)),
+        Box::new(|| Box::new(SelectTab8)),
+        Box::new(|| Box::new(SelectTab9)),
+    ];
+    let mut bindings = Vec::new();
+    for (i, action) in actions.iter().enumerate() {
+        let Some(ch) = rf_win::keys::unshifted_char(0x31 + i as u16) else { continue };
+        if !digit_form_wanted(&ch) {
+            continue;
+        }
+        let keys = format!("ctrl-{ch}");
+        match KeyBinding::load(&keys, action(), None, false, None, cx) {
+            Ok(b) => bindings.push(b),
+            Err(e) => log::debug!("layout binding {keys:?}: {e}"),
+        }
+    }
+    bind_defaults(cx, bindings);
+}
+
 #[cfg(test)]
 mod tests {
     // (not `super::*`: gpui's `test` macro would take the place of `#[test]`)
     use super::{BackspaceDecision, DuplicateItems, FOLDER_CTX, NewTab, ParentBackspace, ZoomIn, nav_bindings, parent_backspace_target, short_name, types_text, without_customized};
     use rf_core::Location;
     use gpui::{Action, KeyBinding, Keymap, Keystroke, OperatingSystem};
+
+    #[test]
+    fn only_layout_digit_forms_that_take_nothing_else_are_bound() {
+        // French AZERTY's top row: & é " ' ( - è _ ç
+        for k in ["&", "é", "\"", "'", "(", "è", "_", "ç"] {
+            assert!(super::digit_form_wanted(k), "{k}");
+        }
+        // a digit is bound already, a letter is a Ctrl+letter command, the minus is Zoom out; "ab" is no one key
+        for k in ["2", "a", "-", "+", "=", "ab", ""] {
+            assert!(!super::digit_form_wanted(k), "{k}");
+        }
+    }
 
     #[test]
     fn rebinding_keeps_control_keys_and_later_window_bindings_once() {

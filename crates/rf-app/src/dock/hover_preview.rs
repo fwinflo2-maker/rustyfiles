@@ -38,7 +38,7 @@ use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
 use rf_win::dock::preview::{self, Input, Layout, Machine, Output};
 use rf_win::dock::winops::{self, WinRef};
-use rf_win::dock::DockApp;
+use rf_win::dock::{DockApp, DockItem};
 use rf_win::switcher::thumbs::{Dwm, Picture, ThumbSet, probe_size};
 
 use super::backdrop::IslandGlass;
@@ -146,6 +146,48 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
         None => Input::Icon(None),
     };
     feed(input, cx);
+}
+
+/// DeleteTab can leave the window alive and visible while its card is open (#5642). Follow the same
+/// island's task list, keeping the surviving cards in place even when the foreground window changes.
+pub fn windows_changed(glass: &Rc<RefCell<IslandGlass>>, items: &[DockItem], cx: &mut App) {
+    if !cx.has_global::<PreviewHost>() {
+        return;
+    }
+    let h = host_g(cx);
+    let Some(info) = h.info.as_mut().filter(|i| Rc::ptr_eq(glass, &i.glass)) else { return };
+    if h.machine.shown().is_none() && h.machine.deadline().is_none() {
+        return;
+    }
+    let Some(app) = items.iter().find_map(|item| match item {
+        DockItem::App(a) if a.key == info.app.key && a.running() => Some(a),
+        _ => None,
+    }) else {
+        dismiss(cx);
+        return;
+    };
+    let before = &mut info.app.windows;
+    if *before == app.windows {
+        return;
+    }
+    let key = &info.app.key;
+    let order = preview::keep_order(h.orders.entry(key.clone()).or_default(), &app.windows);
+    let refs = updated_cards(&h.refs, before, &order, WinRef::of);
+    before.clone_from(&app.windows);
+    if refs != h.refs {
+        h.refs = refs;
+        if h.machine.shown() == Some(key) {
+            act(Output::Swap(key.clone()), cx);
+        }
+    }
+}
+
+// Keep the original process check. Only a newly listed window gets a new reference: a card closed
+// with the X may still have a live window while the app is shutting it down (#5175).
+fn updated_cards(cards: &[WinRef], before: &[isize], order: &[isize], lookup: impl Fn(isize) -> Option<WinRef>) -> Vec<WinRef> {
+    order.iter().filter_map(|&hwnd| {
+        if before.contains(&hwnd) { cards.iter().find(|w| w.hwnd == hwnd).copied() } else { lookup(hwnd) }
+    }).collect()
 }
 
 /// A button was pressed on an icon.
@@ -415,7 +457,16 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     // the preview, or from an icon up out of the dock's window, is never reported by the toolkit's hover events. Read it here; the
     // machine ignores a repeat of what it already knows.
     if let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
-        && { let edge = host::dock_edge(cx); let axes = |r| rf_win::dock::layout::edge_axes(r, edge); let pointer = if host::vertical(cx) { (cursor.1, cursor.0) } else { cursor }; preview::pointer_away(pointer, axes(rect), axes(glass), scale, host::size_on(host::active(cx), cx)) }
+        && {
+            let edge = host::dock_edge(cx);
+            let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
+            let pointer = if host::vertical(cx) { (cursor.1, cursor.0) } else { cursor };
+            // Every island glass counts as the dock here. A running app on the left island opens this same preview and
+            // counting only the middle glass closed it while the pointer still rested on that icon (issue 5443).
+            let mut glasses = vec![axes(glass)];
+            glasses.extend([host::Kind::Left, host::Kind::Right].into_iter().filter_map(|kind| host::current_glass_rect(kind, cx)).map(|r| axes(r)));
+            preview::pointer_away(pointer, axes(rect), &glasses, scale, host::size_on(host::active(cx), cx))
+        }
     {
         feed(Input::Icon(None), cx);
         feed(Input::Preview(false), cx);
@@ -748,6 +799,17 @@ impl Render for PreviewView {
 #[cfg(test)]
 mod tests {
     use super::with_alpha;
+
+    #[test]
+    fn an_open_preview_tracks_taskbar_changes_without_reopening_a_closed_card() {
+        use super::{WinRef, updated_cards};
+        let main = WinRef { hwnd: 1, pid: 10 };
+        let pet = WinRef { hwnd: 2, pid: 10 };
+        let hidden = updated_cards(&[main, pet], &[1, 2, 3], &[1, 3], |_| panic!("no new window"));
+        assert_eq!(hidden, [main]);
+        let restored = updated_cards(&hidden, &[1, 3], &[1, 3, 2], |h| (h == 2).then_some(pet));
+        assert_eq!(restored, [main, pet]);
+    }
 
     #[test]
     fn the_previews_are_on_by_default_and_a_file_from_before_them_reads_as_on() {
