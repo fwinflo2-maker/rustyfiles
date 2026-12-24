@@ -84,6 +84,35 @@ mod pin_label_tests {
         assert_eq!(super::pin_title(&pin), "Test");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_drive_names_use_labels_and_mount_paths() {
+        let mut drive = super::Drive {
+            root: Path::new("/").into(),
+            letter: 'C',
+            label: String::new(),
+            kind: super::DriveKind::Fixed,
+            total: 0,
+            free: 0,
+            fs: String::new(),
+            external: false,
+            no_media: false,
+        };
+        assert_eq!(super::drive_name(&drive), crate::t!("Dosya sistemi"));
+
+        drive.label = "System".to_string();
+        assert_eq!(super::drive_name(&drive), "System");
+
+        drive.label.clear();
+
+        drive.root = Path::new("/mnt/data").into();
+        drive.letter = 'D';
+        assert_eq!(super::drive_name(&drive), "/mnt/data");
+
+        drive.label = "Data".to_string();
+        assert_eq!(super::drive_name(&drive), "Data");
+    }
+
     /// The sidebar's user folders section lists them in the alphabetical order of their names, as "This PC" did (accents aside).
     #[test]
     fn user_folders_are_in_the_order_of_their_names() {
@@ -96,13 +125,18 @@ mod pin_label_tests {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn drive_name(d: &Drive) -> String {
-    // Linux has no drive letters: the root file system ("/") has no label, and "Local Disk (C:)" named a drive that is not
-    // there. It is called what the desktop's own file managers call it.
-    #[cfg(target_os = "linux")]
+    // The Linux backend assigns drive letters for internal bookkeeping.
     if d.label.is_empty() && d.root == std::path::Path::new("/") {
-        return crate::t!("Dosya sistemi").to_string();
+        crate::t!("Dosya sistemi").to_string()
+    } else {
+        d.display_name()
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn drive_name(d: &Drive) -> String {
     if d.label.is_empty() {
         let kind = match d.kind {
             DriveKind::Removable => crate::t!("USB Sürücü"),

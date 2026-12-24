@@ -1675,10 +1675,13 @@ pub(crate) mod tests {
             // two fields of one row: one line, by the label alone
             let s = Settings { decimal_sizes: !d.decimal_sizes, binary_prefixes: !d.binary_prefixes, ..Default::default() };
             assert_eq!(reset_lines(&s, &changed_on(&s, Sub::GeneralLanguage), "Dil"), ["Boyut biçimi"]);
-            // the Dock's rows by their entries' titles and words
-            let s = Settings { dock_autohide: !d.dock_autohide, ..Default::default() };
-            let title = crate::dock_page::entries().into_iter().find(|e| e.field == "dock_autohide").unwrap().title;
-            assert_eq!(reset_lines(&s, &changed_on(&s, Sub::DockGeneral), "Dock"), [format!("{title}: {} → {}", word(s.dock_autohide), word(d.dock_autohide))]);
+            #[cfg(windows)]
+            {
+                // the Dock's rows by their entries' titles and words
+                let s = Settings { dock_autohide: !d.dock_autohide, ..Default::default() };
+                let title = crate::dock_page::entries().into_iter().find(|e| e.field == "dock_autohide").unwrap().title;
+                assert_eq!(reset_lines(&s, &changed_on(&s, Sub::DockGeneral), "Dock"), [format!("{title}: {} → {}", word(s.dock_autohide), word(d.dock_autohide))]);
+            }
             // nothing changed, nothing listed
             assert!(reset_lines(&d, &changed_on(&d, Sub::FilesView), "Görünüm").is_empty());
         });

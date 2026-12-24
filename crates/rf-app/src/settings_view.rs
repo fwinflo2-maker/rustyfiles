@@ -20,8 +20,10 @@ use crate::gpui_platform_windows::hybrid;
 use crate::fluent_menu::{self, Item, Menu, MenuIcon};
 use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
+#[cfg(windows)]
+use crate::settings::DialogPlacement;
 use crate::settings::{
-    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, PlaceholderIconsPref,
+    self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, FolderAnimPref, IconThemePref, IdePref, PlaceholderIconsPref,
     LayoutDirection, ProgramCommands, RendererPref, Settings, StartupPref, ThemePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
@@ -837,9 +839,11 @@ pub(crate) fn row_of_id(id: &str) -> Option<(Sub, Option<String>)> {
     if id == "action:speed_test" {
         return Some((Sub::Diagnostics, None));
     }
+    #[cfg(windows)]
     if let Some(e) = crate::dock_page::entries().into_iter().find(|e| e.field == id) {
         return Some((e.section.sub(), Some(e.title.to_string())));
     }
+    #[cfg(windows)]
     if let Some(e) = crate::desktop_page::entries().into_iter().find(|e| e.field == id) {
         return Some((Sub::Desktop, Some(e.title.to_string())));
     }
@@ -1327,6 +1331,7 @@ pub(crate) fn card(p: &Palette, icon: L, title: &str, desc: Option<&str>, contro
 }
 
 /// A disk kind's name, as Settings shows it.
+#[cfg(windows)]
 fn disk_kind_name(kind: rf_win::drives::DiskKind) -> &'static str {
     use rf_win::drives::DiskKind::*;
     match kind {
@@ -1341,6 +1346,7 @@ fn disk_kind_name(kind: rf_win::drives::DiskKind) -> &'static str {
 }
 
 /// What to say when the kind chosen by hand is not the one Windows reports: what the choice costs.
+#[cfg(windows)]
 fn disk_kind_warning(detected: rf_win::drives::DiskKind, chosen: rf_win::drives::DiskKind) -> Option<&'static str> {
     use rf_win::drives::DiskKind::*;
     if detected == chosen || detected == Unknown {
@@ -1356,6 +1362,7 @@ fn disk_kind_warning(detected: rf_win::drives::DiskKind, chosen: rf_win::drives:
 
 /// The drives the copy engine sizes its work for, each with what Windows reports (read once a minute at most: a query per drive is
 /// a few device calls, not something to do on every frame).
+#[cfg(windows)]
 fn detected_disks() -> Vec<(String, String, rf_win::drives::DiskKind)> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -1381,6 +1388,7 @@ fn detected_disks() -> Vec<(String, String, rf_win::drives::DiskKind)> {
 
 /// Settings › Advanced › Disk kinds for copying: each drive, what Windows reports, and the kind the copy engine uses (Automatic, or
 /// one chosen by hand, with a warning when it is not what Windows reports).
+#[cfg(windows)]
 fn disk_kinds(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
     let chosen = s.copy_disk_kinds.clone();
     let pp = *p;
@@ -3330,6 +3338,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.menu.program_commands = v,
         ),
     ));
+    #[cfg(windows)]
     v.push(card(
         p,
         L::ListFilter,
@@ -3590,12 +3599,15 @@ pub(crate) fn set_drive_hidden(s: &mut Settings, letter: char, hide: bool) {
 
 /// Which drives are listed: a button per drive letter that is there now (and per letter the setting names, there or not), pressed
 /// in while the drive is hidden.
-fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
+fn hidden_drives_card(p: &Palette, s: &Settings, _cx: &mut App) -> AnyElement {
     let hidden = rf_win::drives::mask_of_letters(&s.hidden_drives);
     let by_explorer = rf_win::drives::policy_hidden();
-    let present = rf_win::drives::drive_mask();
+    #[cfg(windows)]
+    let drives = rf_win::drives::letters_of_mask(rf_win::drives::drive_mask() | hidden).into_iter().map(|letter| (letter, format!("{letter}:")));
+    #[cfg(target_os = "linux")]
+    let drives = drive_pick(_cx).0.into_iter().map(|d| (d.letter, crate::places::drive_name(&d)));
     let mut row = h_flex().flex_wrap().gap_2().items_center().justify_end();
-    for (i, letter) in rf_win::drives::letters_of_mask(present | hidden).into_iter().enumerate() {
+    for (i, (letter, name)) in drives.enumerate() {
         let bit = rf_win::drives::letter_bit(letter).unwrap_or(0);
         let (off, forced) = (hidden & bit != 0, by_explorer & bit != 0);
         row = row.child(
@@ -3614,15 +3626,19 @@ fn hidden_drives_card(p: &Palette, s: &Settings) -> AnyElement {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.pressed))
                 .child(Icon::new(if off || forced { L::EyeOff } else { L::Eye }).size(icon::SM))
-                .child(format!("{letter}:"))
+                .child(name)
                 .on_click(move |_, _, cx| settings::update(cx, move |s| set_drive_hidden(s, letter, !off))),
         );
     }
+    #[cfg(windows)]
+    let description = t!("Gizlediğiniz sürücü kenar çubuğunda, Ana Sayfa'da ve adres çubuğunun sürücü listesinde görünmez; adresini yazarak yine açabilirsiniz. Explorer'ın gizlediği sürücüler burada da gizlidir.");
+    #[cfg(target_os = "linux")]
+    let description = t!("Gizlediğiniz sürücü kenar çubuğunda, Ana Sayfa'da ve adres çubuğunun sürücü listesinde görünmez; adresini yazarak yine açabilirsiniz.");
     card(
         p,
         L::HardDrive,
         t!("Gizlenen sürücüler"),
-        Some(t!("Gizlediğiniz sürücü kenar çubuğunda, Ana Sayfa'da ve adres çubuğunun sürücü listesinde görünmez; adresini yazarak yine açabilirsiniz. Explorer'ın gizlediği sürücüler burada da gizlidir.")),
+        Some(description),
         row.into_any_element(),
     )
 }
@@ -5176,9 +5192,12 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // Window › Windows' own icons (design 1.2.4, M22): the three switches for Windows' own pictures meet here; they were on the
     // Sidebar, Toolbar and right-click menu pages. The File Explorer look has them anyway: there they are dimmed and say so (they
     // were left out, and people did not find them again)
+    #[cfg(windows)]
     let explorer_look = s.windows_file_explorer_theme;
+    #[cfg(windows)]
     let in_explorer_look = |row: AnyElement| if explorer_look { inert_with_line(p, 50., t!("Dosya Gezgini görünümünde zaten açık."), row) } else { row };
     // the sidebar's rows and the tabs with Windows' own pictures, as the Explorer look has them (issue 1211)
+    #[cfg(windows)]
     v.push((ag(AppearanceGroup::WinIcons), in_explorer_look(card(
         p,
         L::Image,
@@ -5187,6 +5206,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         sw("sidebar-win-icons", p, s.sidebar_windows_icons, |s, v| s.sidebar_windows_icons = v),
     ))));
     // the toolbar's (issue 382): they do something only while the toolbar is shown
+    #[cfg(windows)]
     let toolbar_icons = card(
         p,
         L::Image,
@@ -5194,9 +5214,12 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Araç çubuğunda Windows Dosya Gezgini'nin simgeleri")),
         sw("tb-win-icons", p, s.toolbar_windows_icons, |s, v| s.toolbar_windows_icons = v),
     );
+    #[cfg(windows)]
     let toolbar_icons = needs_on(p, "tb-win-icons-toolbar", s.show_toolbar || explorer_look, t!("Araç çubuğunu göster (Ctrl+Shift+B)"), toolbar_icons, |_, cx| settings::update(cx, |s| s.show_toolbar = true));
+    #[cfg(windows)]
     v.push((ag(AppearanceGroup::WinIcons), in_explorer_look(toolbar_icons)));
     // the right-click menus' without the rest of the Explorer look (issue 407)
+    #[cfg(windows)]
     v.push((ag(AppearanceGroup::WinIcons), in_explorer_look(card(
         p,
         L::Image,
@@ -6700,7 +6723,7 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // Files' folder aliases: "@name" in the address box
     part_at(v.len(), Sub::AppearanceSidebar);
     v.push(section(p, t!("Sürücüler")));
-    v.push(hidden_drives_card(p, s));
+    v.push(hidden_drives_card(p, s, cx));
     if !s.hidden_places.is_empty() {
         v.push(hidden_places_card(p, s));
     }
@@ -8052,13 +8075,17 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         t!("geçiş")
     );
     let dfm_on = crate::DEFAULT_FM.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(windows)]
     let dialogs_on = crate::FILE_DIALOGS.load(std::sync::atomic::Ordering::Relaxed);
     // (only looks: the copy is made when the switch is turned on)
+    #[cfg(windows)]
     let has_dll = std::env::current_exe().is_ok_and(|e| e.with_file_name(rf_win::dialog_reg::DLL_NAME).exists());
     // while rustyfiles is the default file manager: archives can be given to it too (only the
     // user can pick the default app, in Windows' own page). Otherwise the row is dimmed and says what it needs: it used to vanish,
     // and the Archives page did not say why it was not there (design 1.4.6).
+    #[cfg(windows)]
     note_as(Sub::FilesArchives);
+    #[cfg(windows)]
     let archives = {
         let row = card(
             p,
@@ -8139,6 +8166,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Kopyalama, başka sürücüye taşıma ve kalıcı silme kendi paralel motorumuzla. Kapalıyken her şey Windows'un motoruyla yapılır.")),
             sw("fast-ops", p, s.fast_file_ops, |s, v| s.fast_file_ops = v),
         ),
+        #[cfg(windows)]
         disk_kinds(p, s, cx),
     ]);
     part_at(out.len(), Sub::FilesDelete);
@@ -8289,6 +8317,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     part_at(out.len(), Sub::WindowsExplorer);
     // Explorer's windows are caught by the file manager's own process, so with background mode off only while a window is open: the
     // row still works then, so it stays live and says so (design 1.0, "works only while rustyfiles runs")
+    #[cfg(windows)]
     let catch_explorer = card(
         p,
         L::ExternalLink,
@@ -8296,6 +8325,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Bir program bir klasörü Explorer'da açınca pencere kapanır ve klasör burada açılır. Bu Bilgisayar ve Denetim Masası Explorer'da kalır.")),
         sw("catch-explorer", p, s.catch_explorer_windows, |s, v| s.catch_explorer_windows = v),
     );
+    #[cfg(windows)]
     let catch_explorer = if s.run_in_background {
         catch_explorer
     } else {
@@ -8310,26 +8340,38 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         card(
             p,
             L::AppWindow,
-            t!("Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın"),
-            Some(t!("Klasörler, Win+E ve Dosya Gezgini'nin kendisi rustyfiles'ta açılır, yalnızca bu Windows kullanıcısı için. Dosya Gezgini'ni geri almak için kapatın.")),
+            if cfg!(target_os = "linux") {
+                t!("Varsayılan dosya yöneticisi olarak ayarla")
+            } else {
+                t!("Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın")
+            },
+            Some(if cfg!(target_os = "linux") {
+                t!("Klasör bağlantılarını rustyfiles ile açar.")
+            } else {
+                t!("Klasörler, Win+E ve Dosya Gezgini'nin kendisi rustyfiles'ta açılır, yalnızca bu Windows kullanıcısı için. Dosya Gezgini'ni geri almak için kapatın.")
+            }),
             switch("dfm", p, dfm_on, move |window, cx| {
                 // (on the one worker of these writes, so an Undo runs after the turning on it undoes)
                 let done = crate::settings_risky::default_fm(if dfm_on { crate::settings_risky::Fm::Off } else { crate::settings_risky::Fm::On });
                 crate::settings_risky::refresh_after(done, cx);
                 // (turned on, folders and Win+E open here only: if rustyfiles then fails, nothing opens them, so the change is
                 // undone by itself unless kept, design 4.9, M30. Turning it off gives Explorer back and asks nothing)
+                #[cfg(windows)]
                 if !dfm_on {
                     crate::settings_risky::ask_default_fm(false, window, cx);
                 }
                 window.refresh();
             }),
         ),
+        #[cfg(windows)]
         catch_explorer,
     ]);
     // The one switch for the jobs that need administrator rights (off by default; crate::admin_helper): Windows asks once when it is
     // turned on, and again when it is turned off (the helper and its task are removed then). Shown once a feature uses it
     // (`admin_helper::OFFERED`), or in a debug build, or when it is on already.
+    #[cfg(windows)]
     part_at(out.len(), Sub::Admin);
+    #[cfg(windows)]
     if crate::admin_helper::OFFERED || cfg!(debug_assertions) || crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed) {
         let on = crate::admin_helper::ON.load(std::sync::atomic::Ordering::Relaxed);
         let busy = crate::admin_helper::busy();
@@ -8357,9 +8399,11 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     }
     // rustyfiles as the Windows shell from the next sign-in (experimental): the per-user Winlogon Shell value names the guard, which
     // gives Explorer back on its own when the shell cannot run (rf_win::shell_switch). Only an installed copy has the guard.
+    #[cfg(windows)]
     part_at(out.len(), Sub::WindowsExplorer);
     // (not in the Store edition: Winlogon would have to start the guard from the package's folder, which changes with every Store
     // update, and a sign-in whose shell is gone falls back to Explorer only through that same guard)
+    #[cfg(windows)]
     if let Some(guard) = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)).filter(|_| !rf_win::package::is_packaged()) {
         let on = rf_win::shell_switch::is_on(&guard);
         out.push(card(
@@ -8380,6 +8424,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     }
     // another program is the folder handler for this user (Discord, 2026-11-29: File Pilot's leftover entry, its program gone, made
     // every folder answer "Application not found", and it also wins over the switch above): said, with a way to take its place
+    #[cfg(windows)]
     if let Some(other) = rf_win::default_fm::other_folder_handler(rf_win::default_fm::CLASSES) {
         let who = other.program.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| other.command.clone());
         let mut text = t!("{program} klasörleri açan program olarak kayıtlı: Windows klasörleri onunla açar, rustyfiles'ın varsayılan dosya yöneticisi ayarı geçerli olmaz.").replace("{program}", &who);
@@ -8397,13 +8442,17 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         });
         out.push(card(p, L::TriangleAlert, t!("Klasörleri başka bir program açıyor"), Some(&text), take));
     }
+    #[cfg(windows)]
     part_at(out.len(), Sub::FilesArchives);
+    #[cfg(windows)]
     out.push(archives);
     // rustyfiles and Windows › Open and Save windows (design 1.1.3, M14): the switch heads an expander with what belongs to it, so
     // its rows show whatever the switch says (dimmed while it is off) and the page no longer reads as six unrelated cards
+    #[cfg(windows)]
     part_at(out.len(), Sub::WindowsDialogs);
     // other apps' Open / Save / folder dialogs show rustyfiles (needs rustyfiles_dialog.dll)
     // (issue 4165: Smart App Control blocks the unsigned dialog DLL inside browsers, so the card says so while it is on)
+    #[cfg(windows)]
     let dialogs_desc: String = {
         let base = if has_dll {
             t!("Uygulamaların dosya açma, kaydetme ve klasör seçme pencereleri rustyfiles ile açılır. Pencereye kendi seçeneklerini ekleyen uygulamalarda Windows'un penceresi açılır. Açık uygulamalarda, yeniden başlatınca geçerli olur.")
@@ -8413,6 +8462,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         if rf_win::smart_app_control::is_on() { format!("{base} {}", t!("Akıllı Uygulama Denetimi açık: rustyfiles imzalanana kadar tarayıcılarda indirmeler engellenebilir.")) } else { base.to_string() }
     };
     // (the switch and the "Turn on" of the lines below do the same; without the DLL neither does anything)
+    #[cfg(windows)]
     let set_dialogs = move |on: bool| {
         if !has_dll && on {
             return;
@@ -8426,7 +8476,9 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             crate::FILE_DIALOGS.store(rf_win::dialog_reg::is_enabled(classes), std::sync::atomic::Ordering::Relaxed);
         });
     };
+    #[cfg(windows)]
     let dialogs_title = t!("Aç / Kaydet pencerelerinde rustyfiles");
+    #[cfg(windows)]
     let dialogs_switch = switch("dlg", p, dialogs_on, move |window, cx| {
         // (without the DLL the switch does nothing, so it does not open the card either)
         if !dialogs_on && has_dll {
@@ -8435,14 +8487,19 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         set_dialogs(!dialogs_on);
         window.refresh();
     });
+    #[cfg(windows)]
     let (pp, see_through, rail, placement) = (*p, s.picker_see_through, s.picker_sidebar_rail, s.dialog_placement);
     // (the Open / Save window is matte unless it shows the window's own material, and Mica is never matte: the switch does something
     // only while the window is HyperGlass or Acrylic, `workspace::picker_matte`)
+    #[cfg(windows)]
     let glass_window = matches!(s.backdrop_in_use(), BackdropPref::Glass | BackdropPref::Acrylic);
+    #[cfg(windows)]
     let folders: Vec<(String, String)> = s.dialog_folders.iter().map(|(a, d)| (a.clone(), d.clone())).collect();
     // Without the DLL no "Turn on" can do anything (`set_dialogs` returns): the rows say why, with no button, instead of a line whose
     // button does nothing (review of M14).
+    #[cfg(windows)]
     let no_dll = t!("rustyfiles_dialog.dll bulunamadı: rustyfiles'ı kurulum betiğiyle kurun.");
+    #[cfg(windows)]
     out.push(need_expander(
         "dialogs",
         p,
@@ -8518,6 +8575,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // that opens: one card per program made the page long (the reporter: "a sub-section ... to keep the menu clean"). A program can
     // be added here too: one whose dialog fails to come up can't be added from the dialog (issue 371: FreeCAD). A list, so not a
     // child of the switch's expander (one level only, design 1.0): a card of its own that waits for the switch (D1980, I2809).
+    #[cfg(windows)]
     {
         let apps = s.dialog_windows_apps.clone();
         let pp = *p;
@@ -10211,7 +10269,9 @@ mod placement_tests {
     #[test]
     fn every_id_opens_its_rows_page_with_its_title() {
         use crate::settings_nav::{Place, Sub};
+        #[cfg(windows)]
         let dock = crate::dock_page::entries();
+        #[cfg(windows)]
         let desktop = crate::desktop_page::entries();
         let mut resolved = 0;
         for place in crate::settings_spec::PLACEMENT {
@@ -10224,12 +10284,16 @@ mod placement_tests {
                 assert!(mark.is_some() && mark == title, "{addr}#{}: no title to mark", place.field);
             }
             // (the sub-page is the one that draws the row: its table's, or one whose reset lists the field)
-            let drawn = dock.iter().any(|e| e.field == place.field && e.section.sub() == sub)
-                || desktop.iter().any(|e| e.field == place.field && sub == Sub::Desktop)
-                || crate::settings_reset::fields_on(sub).contains(&place.field);
+            let drawn = crate::settings_reset::fields_on(sub).contains(&place.field);
+            #[cfg(windows)]
+            let drawn = drawn || dock.iter().any(|e| e.field == place.field && e.section.sub() == sub)
+                || desktop.iter().any(|e| e.field == place.field && sub == Sub::Desktop);
             assert!(drawn, "{} resolves to {sub:?}, which does not draw it", place.field);
         }
-        for f in crate::settings_spec::LABELS.iter().map(|l| l.0).chain(dock.iter().map(|e| e.field)).chain(desktop.iter().map(|e| e.field)) {
+        let fields = crate::settings_spec::LABELS.iter().map(|l| l.0);
+        #[cfg(windows)]
+        let fields = fields.chain(dock.iter().map(|e| e.field)).chain(desktop.iter().map(|e| e.field));
+        for f in fields {
             assert!(super::row_of_id(f).is_some(), "{f} has a row but its id does not resolve");
         }
         assert!(resolved > 250, "only {resolved} ids resolve");

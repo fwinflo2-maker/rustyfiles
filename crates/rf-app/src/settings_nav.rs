@@ -105,6 +105,9 @@ pub const CATS: [(Cat, L, &str); 13] = [
     (Cat::Overview, L::Grid2x2, "Genel bakış"),
     // (design 1.1, M14: what was "Windows ile bütünleşme" under the Dock, and the start and background switches of General: asked
     // first and most, R1, and the old page was named after the Dock and shell, not after Explorer, I1537)
+    #[cfg(target_os = "linux")]
+    (Cat::Windows, L::AppWindow, "Dosya yöneticisi"),
+    #[cfg(not(target_os = "linux"))]
     (Cat::Windows, L::AppWindow, "rustyfiles ve Windows"),
     (Cat::Appearance, L::Palette, "Görünüm"),
     // (design 2.2: FAQ #13, people asked for "new window" and "separate windows", and looked for them under General)
@@ -152,7 +155,13 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 /// Every sub-page, in the order its category lists them.
 pub static SUBS: [SubInfo; 60] = [
     s(Sub::Overview, Cat::Overview, L::Grid2x2, "Genel bakış", "En çok sorulan ayarlar, son değişiklikler ve özellikler", true),
+    #[cfg(target_os = "linux")]
+    s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Varsayılan dosya yöneticisi olarak ayarla", "Klasör bağlantılarını rustyfiles ile açar.", true),
+    #[cfg(not(target_os = "linux"))]
     s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Dosya Gezgini'nin yerine", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın ya da Explorer kalsın", true),
+    #[cfg(target_os = "linux")]
+    s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Oturum açıldığında rustyfiles'ı aç", true),
+    #[cfg(not(target_os = "linux"))]
     s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Windows ile başlatma, pencere kapanınca arka planda çalışma", true),
     s(Sub::WindowsDialogs, Cat::Windows, L::AppWindow, "Aç ve Kaydet pencereleri", "Diğer programların Aç, Kaydet ve klasör seçme pencereleri", true),
     s(Sub::AppearanceTheme, Cat::Appearance, L::Palette, "Tema ve renkler", "Açık ve koyu tema, vurgu rengi, arka plan, simge teması", true),
@@ -249,7 +258,7 @@ pub fn on_this_system(sub: Sub) -> bool {
     if crate::addons_page::id_of_page(sub).is_some() {
         return crate::addons_page::has_page(sub);
     }
-    !(cfg!(target_os = "linux") && matches!(sub, Sub::DockGeneral | Sub::DockLook | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight | Sub::DockAltTab | Sub::Desktop))
+    !(cfg!(target_os = "linux") && matches!(sub, Sub::DockGeneral | Sub::DockLook | Sub::DockLeft | Sub::DockMiddle | Sub::DockRight | Sub::DockAltTab | Sub::Desktop | Sub::Admin | Sub::WindowsDialogs))
 }
 
 /// A category's sub-pages that are ready, in order.
@@ -585,7 +594,9 @@ mod tests {
         }
         // (the Windows pages are a category of their own on every system: setting the default file manager works on Linux too)
         let windows: Vec<Sub> = subs(Cat::Windows).iter().map(|i| i.sub).collect();
-        assert_eq!(windows, [Sub::WindowsExplorer, Sub::WindowsStartup, Sub::WindowsDialogs]);
+        assert!(windows.starts_with(&[Sub::WindowsExplorer, Sub::WindowsStartup]));
+        assert_eq!(windows.contains(&Sub::WindowsDialogs), !cfg!(target_os = "linux"));
+        assert_eq!(on_this_system(Sub::Admin), !cfg!(target_os = "linux"));
     }
 
     /// Previews (design 1.7, M19): the preview pane from Files and DirectLook's pages, its two last ones as one; DirectLook's own

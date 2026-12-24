@@ -657,6 +657,7 @@ impl Known {
                 switches.insert(t(title).to_string());
             }
         }
+        #[cfg(windows)]
         for e in crate::dock_page::entries() {
             fields.entry(e.title.to_string()).or_default().push(e.field);
             // (a switch, and the magnification, whose first choice is Off)
@@ -664,6 +665,7 @@ impl Known {
                 switches.insert(e.title.to_string());
             }
         }
+        #[cfg(windows)]
         for e in crate::desktop_page::entries() {
             fields.entry(e.title.to_string()).or_default().push(e.field);
             if matches!(e.control, crate::desktop_page::Control::Switch(..)) {
@@ -987,6 +989,7 @@ mod tests {
     /// Every key the search's tables use names a setting the pages draw today (design 5.2 #7: "every key is an existing setting"):
     /// a `LABELS` title, a Dock or desktop entry's title, or one of [`DRAWN_WITH_CX`]; and every sentence shown under a result has
     /// its English.
+    #[cfg(windows)]
     #[test]
     fn the_words_point_at_real_settings() {
         let has = |s: &str| crate::i18n_en::EN.iter().any(|(tr, _)| *tr == s);
@@ -1031,9 +1034,11 @@ mod tests {
                 out.push(Doc { title: title.into(), desc: desc.into(), page: crate::settings_view::page_words(sub) });
             }
         };
+        #[cfg(windows)]
         for e in crate::dock_page::entries() {
             add(e.title, e.desc.unwrap_or(""), e.section.sub());
         }
+        #[cfg(windows)]
         for e in crate::desktop_page::entries() {
             add(e.title, e.desc, Sub::Desktop);
         }
