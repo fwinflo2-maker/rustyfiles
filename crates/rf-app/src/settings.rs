@@ -319,7 +319,10 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     let s = cx.global::<Settings>().clone();
     let window_changed = window_theme_changed(&old, &s);
+    // (the white page of an Office file too: DirectLook stays running and reads it from the file, so without the message it kept the
+    // page colour it had started with)
     let directlook_reload = window_changed
+        || s.preview_office_light != old.preview_office_light
         || s.run_in_background != old.run_in_background
         || s.hide_tray_icon != old.hide_tray_icon;
     // the dialog DLL reads its per-app list from a file of its own (issue 371)
