@@ -103,8 +103,9 @@ impl RenderOnce for Input {
             && let Some((name, label)) = button.presentation(s.value.text.is_empty(), s.masked) {
             let clear = matches!(button, Button::Clear(_));
             let input = state.clone();
-            let hover = theme.text.opacity(input::HOVER);
-            let pressed = theme.text.opacity(input::PRESS);
+            let text = self.style.text.color.unwrap_or(theme.text);
+            let hover = text.opacity(input::HOVER);
+            let pressed = text.opacity(input::PRESS);
             frame = frame.child(h_flex().id("field-button").role(gpui::Role::Button).aria_label(label)
                 .size(input::BUTTON).flex_shrink_0().justify_center().rounded(radius::SMALL).cursor_pointer()
                 .hover(move |d| d.bg(hover)).active(move |d| d.bg(pressed))
@@ -124,7 +125,7 @@ impl RenderOnce for Input {
                     });
                     cx.stop_propagation();
                 })
-                .child(Icon::new(name).size(icon::SM).text_color(theme.text_secondary)));
+                .child(Icon::new(name).size(icon::SM).text_color(theme.secondary_on(text))));
         }
         frame.children(self.suffix)
     }

@@ -283,6 +283,24 @@ pub fn lookup_handler(path: &Path) -> HandlerLookup {
     lookup_handler_with(&ext, &WinReg)
 }
 
+/// Whether Windows marked `path` as downloaded from the internet (its `Zone.Identifier` stream names the Internet or the Restricted
+/// zone): the files Office opens in Protected View. Reads a small stream beside the file: not on the interface's thread.
+///
+/// WHY: Word's, Excel's and PowerPoint's preview handlers refuse such a file (Word answers the file with E_NOTIMPL and its
+/// DoPreview with E_FAIL; Excel and PowerPoint load nothing either), after starting Word or Excel for it (Excel takes ~9 s). The
+/// pane then stayed empty without a word, and an e-mail attachment or a download never showed (Word 16.0.20625, Windows 11 26300).
+pub fn from_the_internet(path: &Path) -> bool {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    std::fs::read(&stream).ok().and_then(|b| zone_of(&String::from_utf8_lossy(&b))).is_some_and(|zone| zone >= 3)
+}
+
+/// The zone a `Zone.Identifier` stream names (`ZoneId=3` under `[ZoneTransfer]`: 3 the Internet, 4 Restricted sites; 0–2 this
+/// computer, the intranet and trusted sites).
+pub fn zone_of(text: &str) -> Option<u32> {
+    text.lines().find_map(|l| l.trim().trim_start_matches('\u{feff}').strip_prefix("ZoneId=")?.trim().parse().ok())
+}
+
 /// CLSID of the preview handler registered for `path`'s type, if any.
 pub fn handler_for(path: &Path) -> Option<GUID> {
     match lookup_handler(path) {
@@ -1402,6 +1420,34 @@ mod mf_tests {
 
     /// Serializes tests that touch the process-global preview host state (`GEN`, `SHOWN`, `SHOWN_OWNER`).
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn the_zone_is_read_from_the_stream_a_download_carries() {
+        // as Edge and Chrome write it, and as Outlook writes it for an attachment
+        assert_eq!(zone_of("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\nHostUrl=https://example.com/a.docx\r\n"), Some(3));
+        assert_eq!(zone_of("[ZoneTransfer]\nZoneId=4"), Some(4));
+        assert_eq!(zone_of("\u{feff}[ZoneTransfer]\r\n  ZoneId=1  \r\n"), Some(1));
+        for odd in ["", "[ZoneTransfer]", "ZoneId=", "ZoneId=three", "HostUrl=https://x/ZoneId=3"] {
+            assert_eq!(zone_of(odd), None, "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_from_the_internet_only_with_the_internet_or_restricted_zone() {
+        let dir = std::env::temp_dir().join(format!("rf-zone-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.docx");
+        std::fs::write(&file, b"PK\x03\x04").unwrap();
+        assert!(!from_the_internet(&file));
+        for (zone, expected) in [(0, false), (1, false), (2, false), (3, true), (4, true)] {
+            let mut stream = file.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            std::fs::write(&stream, format!("[ZoneTransfer]\r\nZoneId={zone}\r\n")).unwrap();
+            assert_eq!(from_the_internet(&file), expected, "zone {zone}");
+        }
+        assert!(!from_the_internet(&dir.join("missing.docx")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn h264_has_a_decoder_and_unknown_codecs_dont() {
