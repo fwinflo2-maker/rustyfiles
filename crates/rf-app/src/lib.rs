@@ -158,6 +158,7 @@ mod usb_hotkey;
 mod transfer_view;
 mod tags;
 mod undo;
+mod office_view;
 mod preview;
 mod preview_trace;
 mod program_launch;

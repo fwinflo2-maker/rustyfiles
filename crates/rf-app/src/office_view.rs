@@ -1,0 +1,1002 @@
+//! The text rustyfiles reads from a Word, Excel or PowerPoint file (`rf_win::docs`), drawn for the preview pane and Quick Look.
+//!
+//! Its prose is laid out paragraph by paragraph and each table as a grid of its own. A workbook shows one sheet at a time, under
+//! tabs. Every paragraph and every cell takes part in the window's text selection, so text can be selected and copied across them.
+//! A find box at the top right marks every match and goes from one to the next, switching sheets on the way. The text can be zoomed
+//! with the buttons beside it, with Ctrl and the wheel (a touchpad's pinch arrives as that), or with Ctrl and + / - / 0.
+//!
+//! The view keeps its own scrolling: a workbook's sheet scrolls both ways at once (a touchpad can move it diagonally), and a Word
+//! text scrolls down, each of its tables sideways under a bar of its own. The caller gives it a box of a fixed height.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use gpui::*;
+use rf_ui::input::{InputEvent, InputState};
+use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::selection::SelectableText;
+use rf_ui::{FluentBuilder as _, Icon, IconName as L, h_flex, v_flex};
+
+use crate::t;
+use crate::theme::{self, Palette};
+
+/// The zoom steps, as a browser has them.
+const ZOOMS: [f32; 13] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+const ZOOM_100: usize = 5;
+/// How far Ctrl and the wheel must turn for one zoom step: a mouse's notch is about this much.
+const ZOOM_TURN_PX: f32 = 40.0;
+/// How far two fingers must spread (12 %) for one zoom step, as the file list's pinch (`folder_view`).
+const PINCH_STEP: f32 = 0.12;
+/// More matches than this are not marked (a single letter in a big sheet): the count says so.
+const MAX_HITS: usize = 2000;
+
+/// The text of one Office file, drawn by an `OfficeView` kept under `id` (one per place it is shown), at `base_px` for 100 %.
+pub fn office_view(id: &'static str, text: &str, sheet: bool, p: &Palette, base_px: f32, window: &mut Window, cx: &mut App) -> AnyElement {
+    office_view_entity(id, text, sheet, p, base_px, window, cx).into_any_element()
+}
+
+/// [`office_view`] as the view itself, for a window that has to know whether its find box has the keyboard
+/// ([`OfficeView::has_keys`]).
+pub(crate) fn office_view_entity(id: &'static str, text: &str, sheet: bool, p: &Palette, base_px: f32, window: &mut Window, cx: &mut App) -> Entity<OfficeView> {
+    let view = window.use_keyed_state(id, cx, |window, cx| OfficeView::new(id, window, cx));
+    view.update(cx, |v, cx| v.set(text, sheet, *p, base_px, cx));
+    view
+}
+
+/// One sheet of a workbook read by rustyfiles: its name (from the `## name` heading `rf_win::docs` writes over it), its rows, and
+/// whether the reader stopped before its end (the `*…*` line after it).
+#[derive(Debug, PartialEq)]
+pub(crate) struct OfficeSheet {
+    pub name: String,
+    pub rows: Vec<Vec<String>>,
+    pub cut: bool,
+}
+
+/// Bold, italic and struck-through stretches of a paragraph (the `**`, `*` and `~~` of `rf_win::docs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Emph {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum ParaKind {
+    Heading(usize),
+    Bullet,
+    Body,
+}
+
+/// A paragraph of prose, its Markdown taken off: the plain text (what is found and copied) and where it is emphasized.
+#[derive(Debug, PartialEq)]
+struct Para {
+    kind: ParaKind,
+    text: String,
+    emph: Vec<(Range<usize>, Emph)>,
+}
+
+enum Piece {
+    Para(Para),
+    Table(Vec<Vec<String>>),
+}
+
+/// Where a match is: the sheet (0 for a Word text), the piece of the text, the row and column of a table cell (0 and 0 for a
+/// paragraph), and the bytes in that text.
+#[derive(Clone, Debug, PartialEq)]
+struct Hit {
+    sheet: usize,
+    piece: usize,
+    row: usize,
+    col: usize,
+    range: Range<usize>,
+}
+
+pub struct OfficeView {
+    id: &'static str,
+    text: String,
+    sheet: bool,
+    p: Palette,
+    base: f32,
+    sheets: Vec<OfficeSheet>,
+    /// For each sheet, the characters in the longest cell of each column (counted once, not at every frame)
+    sheet_cols: Vec<Vec<usize>>,
+    pieces: Vec<Piece>,
+    chosen: usize,
+    zoom: usize,
+    zoom_turn: f32,
+    /// A pinch's spread not yet turned into a zoom step.
+    pinch_turn: f32,
+    query: Entity<InputState>,
+    needle: String,
+    hits: Vec<Hit>,
+    at: usize,
+    /// Counts the moves to a match: the text holding the current match gets a new element each time, so it scrolls into view again
+    /// (a text reveals a range once).
+    moves: u64,
+    scroll: ScrollHandle,
+    table_scrolls: Vec<ScrollHandle>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl OfficeView {
+    /// The find box has the keyboard: a key typed is the search's, not a shortcut of the window around it (Space closed the
+    /// Space window while a search was typed).
+    pub(crate) fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.query.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    fn new(id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Metinde ara")));
+        let sub = cx.subscribe_in(&query, window, |this: &mut Self, q, ev: &InputEvent, _window, cx| match ev {
+            InputEvent::Change => {
+                this.needle = q.read(cx).value().trim().to_string();
+                this.search();
+                this.at = this.hits.iter().position(|h| h.sheet == this.chosen).unwrap_or(0);
+                this.go(cx);
+            }
+            InputEvent::PressEnter { shift, .. } => this.step(if *shift { -1 } else { 1 }, cx),
+            // the box shows whether it has the keys
+            InputEvent::Focus | InputEvent::Blur => cx.notify(),
+        });
+        OfficeView {
+            id,
+            text: String::new(),
+            sheet: false,
+            p: Palette::dark(),
+            base: 12.0,
+            sheets: Vec::new(),
+            sheet_cols: Vec::new(),
+            pieces: Vec::new(),
+            chosen: 0,
+            zoom: ZOOM_100,
+            zoom_turn: 0.0,
+            pinch_turn: 0.0,
+            query,
+            needle: String::new(),
+            hits: Vec::new(),
+            at: 0,
+            moves: 0,
+            scroll: ScrollHandle::default(),
+            table_scrolls: Vec::new(),
+            focus: cx.focus_handle(),
+            _subs: vec![sub],
+        }
+    }
+
+    /// The text and look to draw; a new text opens on its first sheet, at the top, its matches found again. The zoom stays, as one
+    /// goes from file to file.
+    fn set(&mut self, text: &str, sheet: bool, p: Palette, base: f32, cx: &mut Context<Self>) {
+        let look = self.sheet != sheet || self.base != base || self.p.content_bg != p.content_bg || self.p.text != p.text || self.p.accent != p.accent;
+        self.p = p;
+        self.base = base;
+        if self.text == text && !look {
+            return;
+        }
+        if self.text != text || self.sheet != sheet {
+            self.text = text.to_string();
+            self.sheet = sheet;
+            self.sheets = if sheet { office_sheets(text) } else { Vec::new() };
+            self.sheet_cols = self.sheets.iter().map(|s| col_chars(&s.rows)).collect();
+            self.pieces = if sheet { Vec::new() } else { office_pieces(text) };
+            self.table_scrolls = self.pieces.iter().map(|_| ScrollHandle::default()).collect();
+            self.chosen = 0;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            self.search();
+            self.at = 0;
+        }
+        cx.notify();
+    }
+
+    fn search(&mut self) {
+        self.hits.clear();
+        if self.needle.is_empty() {
+            return;
+        }
+        let needle = self.needle.clone();
+        let add = |hits: &mut Vec<Hit>, sheet, piece, row, col, text: &str| {
+            for range in find(text, &needle) {
+                if hits.len() < MAX_HITS {
+                    hits.push(Hit { sheet, piece, row, col, range });
+                }
+            }
+        };
+        let mut hits = Vec::new();
+        for (s, sheet) in self.sheets.iter().enumerate() {
+            for (r, row) in sheet.rows.iter().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    add(&mut hits, s, 0, r, c, cell);
+                }
+            }
+        }
+        for (i, piece) in self.pieces.iter().enumerate() {
+            match piece {
+                Piece::Para(para) => add(&mut hits, 0, i, 0, 0, &para.text),
+                Piece::Table(rows) => {
+                    for (r, row) in rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            add(&mut hits, 0, i, r, c, cell);
+                        }
+                    }
+                }
+            }
+        }
+        self.hits = hits;
+    }
+
+    /// To the next (`1`) or the previous (`-1`) match, round the end.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let n = self.hits.len() as isize;
+        self.at = ((self.at as isize + by).rem_euclid(n)) as usize;
+        self.go(cx);
+    }
+
+    /// Show the current match: its sheet, and (by `moves`) scrolled into view.
+    fn go(&mut self, cx: &mut Context<Self>) {
+        if let Some(hit) = self.hits.get(self.at) {
+            if self.sheet && hit.sheet != self.chosen {
+                self.chosen = hit.sheet;
+                self.scroll.set_offset(point(px(0.), px(0.)));
+            }
+            // a sheet draws only the rows in view: the match's row is scrolled in first, so its cell is there to show the match
+            if self.sheet {
+                let (h, top) = (self.sheet_row_h(), hit.row as f32 * self.sheet_row_h());
+                let view = f32::from(self.scroll.bounds().size.height).max(h);
+                let mut off = self.scroll.offset();
+                let y = -f32::from(off.y);
+                if top < y || top + h > y + view {
+                    off.y = px(-(top - (view - h) / 2.0).max(0.0));
+                    self.scroll.set_offset(off);
+                }
+            }
+        }
+        self.moves += 1;
+        cx.notify();
+    }
+
+    fn zoom_by(&mut self, steps: isize, cx: &mut Context<Self>) {
+        let z = (self.zoom as isize + steps).clamp(0, ZOOMS.len() as isize - 1) as usize;
+        if z != self.zoom {
+            self.zoom = z;
+            cx.notify();
+        }
+    }
+
+    fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        if self.zoom != ZOOM_100 {
+            self.zoom = ZOOM_100;
+            cx.notify();
+        }
+    }
+
+    /// The height of a sheet row at the current zoom: one line of text, the cell's padding and the line under it. Every row has it
+    /// (a sheet's cells do not wrap), so the rows in view follow from the scroll offset.
+    fn sheet_row_h(&self) -> f32 {
+        let z = ZOOMS[self.zoom];
+        (self.base * z * 1.618 + 8.0 * z).ceil() + 1.0
+    }
+
+    /// The marks of the matches, by where they are: (range, is the current one).
+    fn marks(&self) -> HashMap<(usize, usize, usize, usize), Vec<(Range<usize>, bool)>> {
+        let mut marks: HashMap<_, Vec<_>> = HashMap::new();
+        for (i, h) in self.hits.iter().enumerate() {
+            marks.entry((h.sheet, h.piece, h.row, h.col)).or_default().push((h.range.clone(), i == self.at));
+        }
+        marks
+    }
+
+    /// One paragraph or cell: selectable, its emphasis and its matches marked, scrolled into view when it holds the current match.
+    fn text_el(&self, n: usize, text: &str, emph: &[(Range<usize>, Emph)], marks: Option<&Vec<(Range<usize>, bool)>>, inner: Option<&ScrollHandle>, after: &'static str) -> AnyElement {
+        let current = marks.and_then(|m| m.iter().find(|(_, cur)| *cur)).map(|(r, _)| r.clone());
+        let runs = style_runs(text.len(), emph, marks.map(|m| m.as_slice()).unwrap_or(&[]), &self.p);
+        let id: ElementId = match current {
+            // a new element for each move, so the current match scrolls into view again
+            Some(_) => ElementId::NamedInteger(format!("{}-hit-{}", self.id, self.moves).into(), n as u64),
+            None => (self.id, n).into(),
+        };
+        // (numbered, as a sheet's fixed parts are not laid out in reading order; the cells of a row paste as columns)
+        let mut el = SelectableText::new(id, text.to_string()).reading_order(n as u64).after(after).highlights(runs);
+        if let Some(range) = current {
+            let (outer, inner) = (self.scroll.clone(), inner.cloned());
+            el = el.reveal(range, move |line, window, _| {
+                bring_into_view(&outer, line, true, inner.is_none());
+                if let Some(inner) = &inner {
+                    bring_into_view(inner, line, false, true);
+                }
+                window.refresh();
+            });
+        }
+        el.into_any_element()
+    }
+
+    /// A table: a head row on the accent's tint, the rows striped, lines between the columns as in a sheet. Each column is as wide
+    /// as its longest cell (a Word column at most `WORD_COL` wide, its text wrapping inside). `n` numbers its cells in reading order.
+    /// `shown` (a sheet) draws only those rows, with empty room for the others above and below.
+    #[allow(clippy::too_many_arguments)]
+    fn grid(&self, rows: &[Vec<String>], chars: Option<&[usize]>, shown: Option<Range<usize>>, sheet_ix: usize, piece: usize, n: &mut usize, marks: &HashMap<(usize, usize, usize, usize), Vec<(Range<usize>, bool)>>, inner: Option<&ScrollHandle>) -> Div {
+        const CHAR_PX: f32 = 8.0;
+        const PAD_PX: f32 = 20.0;
+        const SHEET_COL: f32 = 320.0;
+        const WORD_COL: f32 = 260.0;
+        let (p, z, sheet) = (&self.p, ZOOMS[self.zoom], self.sheet);
+        let counted;
+        let chars = match chars {
+            Some(c) => c,
+            None => {
+                counted = col_chars(rows);
+                &counted
+            }
+        };
+        let cols = chars.len();
+        let widths: Vec<f32> =
+            chars.iter().map(|c| ((*c).max(4) as f32 * CHAR_PX + PAD_PX).min(if sheet { SHEET_COL } else { WORD_COL }) * z).collect();
+        let head_bg = p.accent.opacity(if p.dark { 0.22 } else { 0.14 });
+        // as wide as its columns (and the frame's two border pixels): a grid that took the pane's width let its rows run over the
+        // edge unseen by the scroll area around it, which then had nothing to scroll and showed no bar
+        let total = widths.iter().sum::<f32>() + 2.0;
+        let mut grid = v_flex().flex_none().w(px(total)).border_1().border_color(p.border).rounded(theme::RADIUS_SM).overflow_hidden();
+        let shown = shown.unwrap_or(0..rows.len());
+        let row_h = self.sheet_row_h();
+        if shown.start > 0 {
+            grid = grid.child(div().flex_none().h(px(shown.start as f32 * row_h)));
+        }
+        // numbered in reading order whichever rows are drawn, so a cell keeps its element (and its selection) as rows come and go
+        *n += shown.start * cols;
+        for (ri, row) in rows.iter().enumerate().take(shown.end).skip(shown.start) {
+            let head = ri == 0;
+            let mut line = h_flex()
+                .items_stretch()
+                .when(sheet, |d| d.flex_none().h(px(row_h)).overflow_hidden())
+                .when(head, |d| d.bg(head_bg).font_weight(FontWeight::SEMIBOLD))
+                .when(!head && ri % 2 == 0, |d| d.bg(p.hover))
+                .when(ri > 0, |d| d.border_t_1().border_color(p.divider));
+            for (c, w) in widths.iter().enumerate() {
+                let text = row.get(c).map(String::as_str).unwrap_or("");
+                *n += 1;
+                line = line.child(
+                    div()
+                        .w(px(*w))
+                        .flex_none()
+                        .px(px(PAD_PX / 2.0 * z))
+                        .py(px(4. * z))
+                        .text_color(p.text)
+                        .when(c > 0, |d| d.border_l_1().border_color(p.divider))
+                        .when(sheet, |d| d.whitespace_nowrap().overflow_hidden())
+                        .child(self.text_el(*n, text, &[], marks.get(&(sheet_ix, piece, ri, c)), inner, if c > 0 { "\t" } else { "\n" })),
+                );
+            }
+            grid = grid.child(line);
+        }
+        if shown.end < rows.len() {
+            grid = grid.child(div().flex_none().h(px((rows.len() - shown.end) as f32 * row_h)));
+        }
+        grid
+    }
+
+    fn tool(&self, id: &'static str, icon: L, on: bool, cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
+        let p = &self.p;
+        div()
+            .id(id)
+            .size(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS_SM)
+            .text_color(if on { p.text } else { p.text_secondary.opacity(0.5) })
+            .when(on, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+            .child(Icon::new(icon).size(px(14.)))
+            .on_click(cx.listener(move |v, _, _, cx| f(v, cx)))
+    }
+
+    /// The find box, the count of matches with the buttons to go through them, and the zoom.
+    fn tools(&self, active: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        let found = !self.hits.is_empty();
+        let count = if self.needle.is_empty() {
+            None
+        } else if found {
+            Some(format!("{}/{}{}", self.at + 1, self.hits.len(), if self.hits.len() >= MAX_HITS { "+" } else { "" }))
+        } else {
+            Some(t!("Bulunamadı").to_string())
+        };
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(
+                h_flex()
+                    .h(px(26.))
+                    .w(px(170.))
+                    .px_2()
+                    .gap_1()
+                    .items_center()
+                    .rounded(theme::RADIUS_SM)
+                    // while it has the keys: on the page's own colour, outlined in the accent (without, nothing showed that a click
+                    // had put the caret in it)
+                    .bg(if active { p.content_bg } else { p.hover })
+                    .border_1()
+                    .border_color(if active { p.accent } else { p.border })
+                    .when(active, |d| d.shadow(vec![BoxShadow { color: p.accent.opacity(0.25), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false }]))
+                    .child(Icon::new(L::Search).size(px(12.)).text_color(p.text_secondary))
+                    // (in the text's own colours: on the white page the theme's light text could not be seen)
+                    .child(crate::text_menu::input(&self.query).appearance(false).h_full().p_0().clear_button(t!("Temizle")).text_color(p.text)),
+            )
+            .when_some(count, |d, c| {
+                d.child(div().flex_none().px_1().text_color(if found { p.text_secondary } else { p.danger }).child(c))
+                    .child(self.tool("office-prev", L::ChevronUp, found, cx, |v, cx| v.step(-1, cx)))
+                    .child(self.tool("office-next", L::ChevronDown, found, cx, |v, cx| v.step(1, cx)))
+            })
+            .child(div().flex_none().w(px(1.)).h(px(16.)).mx_1().bg(p.divider))
+            .child(self.tool("office-zoom-out", L::ZoomOut, self.zoom > 0, cx, |v, cx| v.zoom_by(-1, cx)))
+            .child(
+                div()
+                    .id("office-zoom")
+                    .flex_none()
+                    .w(px(46.))
+                    .whitespace_nowrap()
+                    .text_center()
+                    .rounded(theme::RADIUS_SM)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .text_color(p.text_secondary)
+                    .child(format!("{} %", (ZOOMS[self.zoom] * 100.0).round() as i32))
+                    .on_click(cx.listener(|v, _, _, cx| v.zoom_reset(cx))),
+            )
+            .child(self.tool("office-zoom-in", L::ZoomIn, self.zoom + 1 < ZOOMS.len(), cx, |v, cx| v.zoom_by(1, cx)))
+    }
+
+    fn sheet_tabs(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.p;
+        let mut tabs = h_flex().flex_1().min_w_0().flex_wrap().gap_1();
+        for (i, sheet) in self.sheets.iter().enumerate() {
+            let on = i == self.chosen;
+            let name = if sheet.name.is_empty() { format!("{}", i + 1) } else { sheet.name.clone() };
+            tabs = tabs.child(
+                div()
+                    .id(("office-tab", i))
+                    .px_3()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .text_color(if on { p.text } else { p.text_secondary })
+                    .when(on, |d| d.bg(p.accent.opacity(if p.dark { 0.22 } else { 0.14 })).font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |d| d.hover(|s| s.bg(p.hover)).cursor_pointer())
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if v.chosen != i {
+                            v.chosen = i;
+                            v.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }
+                    }))
+                    .child(name),
+            );
+        }
+        tabs
+    }
+
+    fn body(&self) -> AnyElement {
+        let (p, z) = (&self.p, ZOOMS[self.zoom]);
+        let marks = self.marks();
+        let mut n = 0usize;
+        if self.sheet {
+            let sheet = self.sheets.get(self.chosen.min(self.sheets.len().saturating_sub(1)));
+            let mut area = div()
+                .id("office-sheet")
+                .size_full()
+                // room on the right and under the grid for the two bars, which lie along the box's own edges
+                .pr_3()
+                .pb_3()
+                .overflow_scroll()
+                .track_scroll(&self.scroll)
+                .when_some(sheet.filter(|s| !s.rows.is_empty()), |d, s| {
+                    // only the rows in view and a few around them: a sheet of thousands of cells, each a selectable text, made every
+                    // frame of a scroll slow
+                    let h = self.sheet_row_h();
+                    let y = (-f32::from(self.scroll.offset().y)).max(0.0);
+                    let view = f32::from(self.scroll.bounds().size.height);
+                    let view = if view > 0.0 { view } else { 1200.0 };
+                    let first = ((y / h) as usize).saturating_sub(8).min(s.rows.len());
+                    let last = (((y + view) / h).ceil() as usize + 8).min(s.rows.len());
+                    let chars = self.sheet_cols.get(self.chosen).map(Vec::as_slice);
+                    d.child(self.grid(&s.rows, chars, Some(first..last), self.chosen, 0, &mut n, &marks, None))
+                });
+            // both ways at once, so a touchpad moves the sheet diagonally (the user asked for it: one axis at a time felt stiff)
+            area.style().allow_concurrent_scroll = Some(true);
+            return div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(area)
+                .child(Scrollbar::horizontal("office-sheet-x", &self.scroll, ScrollbarMode::Always).ink(p.text_secondary))
+                .child(Scrollbar::vertical("office-sheet-y", &self.scroll, ScrollbarMode::Always).ink(p.text_secondary))
+                .into_any_element();
+        }
+        // (under the id of a document, all of which Ctrl+A selects)
+        let mut col = v_flex().id(rf_ui::text::DOCUMENT).w_full().gap(px(10. * z)).pr_3();
+        for (i, piece) in self.pieces.iter().enumerate() {
+            col = match piece {
+                Piece::Para(para) => {
+                    n += 1;
+                    let size = match para.kind {
+                        ParaKind::Heading(1) => 1.5,
+                        ParaKind::Heading(2) => 1.3,
+                        ParaKind::Heading(_) => 1.15,
+                        _ => 1.0,
+                    };
+                    let text = self.text_el(n, &para.text, &para.emph, marks.get(&(0, i, 0, 0)), None, "\n");
+                    col.child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .text_size(px(self.base * z * size))
+                            .when(matches!(para.kind, ParaKind::Heading(_)), |d| d.font_weight(FontWeight::BOLD).pt(px(4. * z)))
+                            .when(para.kind == ParaKind::Bullet, |d| d.child(div().flex_none().w(px(14. * z)).child("•")))
+                            .child(div().flex_1().min_w_0().child(text)),
+                    )
+                }
+                Piece::Table(rows) => {
+                    let scroll = &self.table_scrolls[i];
+                    let grid = self.grid(rows, None, None, 0, i, &mut n, &marks, Some(scroll));
+                    col.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(
+                                div()
+                                    .id(("office-table", i))
+                                    .w_full()
+                                    // room under the grid for the bar, which lies along the scroll area's own bottom edge
+                                    .pb_3()
+                                    .overflow_x_scroll()
+                                    .restrict_scroll_to_axis()
+                                    .track_scroll(scroll)
+                                    .child(grid),
+                            )
+                            .child(Scrollbar::horizontal(("office-table-x", i), scroll, ScrollbarMode::Always).ink(p.text_secondary)),
+                    )
+                }
+            };
+        }
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(
+                div()
+                    .id("office-text")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll)
+                    .text_color(p.text)
+                    .child(col),
+            )
+            .child(Scrollbar::vertical("office-text-y", &self.scroll, ScrollbarMode::Always).ink(p.text_secondary))
+            .into_any_element()
+    }
+}
+
+impl Render for OfficeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (p, z) = (self.p, ZOOMS[self.zoom]);
+        let cut = self.sheet && self.sheets.get(self.chosen).is_some_and(|s| s.cut);
+        let me = cx.entity().downgrade();
+        v_flex()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if !(k.modifiers.control || k.modifiers.platform) || k.modifiers.alt {
+                    return;
+                }
+                match k.key.as_str() {
+                    "f" => v.query.update(cx, |q, cx| q.focus(window, cx)),
+                    "=" | "+" => v.zoom_by(1, cx),
+                    "-" => v.zoom_by(-1, cx),
+                    "0" => v.zoom_reset(cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            // Ctrl and the wheel zoom (caught before the scroll areas inside take the turn as a scroll)
+            .child(
+                canvas(|_, _, _| (), move |bounds, _, window, _| {
+                    let (me, pinch) = (me.clone(), me.clone());
+                    window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Capture || !ev.modifiers.control || !bounds.contains(&ev.position) {
+                            return;
+                        }
+                        let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                        let _ = me.update(cx, |v, cx| {
+                            v.zoom_turn += dy;
+                            while v.zoom_turn.abs() >= ZOOM_TURN_PX {
+                                let up = v.zoom_turn > 0.0;
+                                v.zoom_turn -= if up { ZOOM_TURN_PX } else { -ZOOM_TURN_PX };
+                                v.zoom_by(if up { 1 } else { -1 }, cx);
+                            }
+                        });
+                        cx.stop_propagation();
+                    });
+                    // Two fingers spread or pinched on a touchpad zoom too. Windows reports that gesture as a pinch of its own
+                    // (Direct Manipulation), not as Ctrl and the wheel, so the zoom above never saw it (the user: "zooming does not
+                    // work yet with my touchpad and two fingers").
+                    window.on_mouse_event(move |ev: &PinchEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) {
+                            return;
+                        }
+                        let _ = pinch.update(cx, |v, cx| {
+                            v.pinch_turn += ev.delta;
+                            while v.pinch_turn.abs() >= PINCH_STEP {
+                                let up = v.pinch_turn > 0.0;
+                                v.pinch_turn -= if up { PINCH_STEP } else { -PINCH_STEP };
+                                v.zoom_by(if up { 1 } else { -1 }, cx);
+                            }
+                        });
+                        cx.stop_propagation();
+                    });
+                })
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w_full()
+                    .gap_2()
+                    .items_start()
+                    .pb_2()
+                    // (at the size of the text at 100 %: the zoom is for the text)
+                    .text_size(px(self.base))
+                    .child(if self.sheet && self.sheets.len() > 1 { self.sheet_tabs(cx) } else { h_flex().flex_1() })
+                    .child(self.tools(self.query.read(cx).focus_handle(cx).is_focused(window), cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(self.base * z))
+                    // a click in the text takes the keys (Ctrl+F, the zoom keys) to this view
+                    .on_mouse_down(MouseButton::Left, cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)))
+                    .child(self.body()),
+            )
+            .when(cut, |d| d.child(div().flex_none().pt_1().text_xs().text_color(p.text_secondary).child(t!("Önizleme sayfanın yalnızca başını gösteriyor"))))
+    }
+}
+
+/// The characters in the longest cell of each column.
+fn col_chars(rows: &[Vec<String>]) -> Vec<usize> {
+    let mut chars = vec![0; rows.iter().map(Vec::len).max().unwrap_or(0)];
+    for row in rows {
+        for (c, cell) in row.iter().enumerate() {
+            chars[c] = chars[c].max(cell.chars().count());
+        }
+    }
+    chars
+}
+
+/// Scroll `scroll` so that `line` (window coordinates) is inside its view, with a margin: down (`y`) and/or sideways (`x`).
+fn bring_into_view(scroll: &ScrollHandle, line: Bounds<Pixels>, y: bool, x: bool) {
+    const MARGIN: Pixels = px(24.);
+    let view = scroll.bounds();
+    let mut off = scroll.offset();
+    if y {
+        if line.top() < view.top() + MARGIN {
+            off.y += view.top() + MARGIN - line.top();
+        } else if line.bottom() > view.bottom() - MARGIN {
+            off.y -= line.bottom() - (view.bottom() - MARGIN);
+        }
+    }
+    if x {
+        if line.left() < view.left() + MARGIN {
+            off.x += view.left() + MARGIN - line.left();
+        } else if line.right() > view.right() - MARGIN {
+            off.x -= (line.right() - (view.right() - MARGIN)).min(line.left() - (view.left() + MARGIN));
+        }
+    }
+    let max = scroll.max_offset();
+    off.x = off.x.clamp(-max.x, px(0.));
+    off.y = off.y.clamp(-max.y, px(0.));
+    scroll.set_offset(off);
+}
+
+/// The places `needle` stands in `hay`, case ignored (and the Turkish dotless ı taken as i), as byte ranges of `hay`.
+fn find(hay: &str, needle: &str) -> Vec<Range<usize>> {
+    // (Turkish has a dotless ı whose capital is I, and a dotted İ whose small letter is i: the two i's count as one, as a word
+    // written in capitals is lowercased by Rust's rules, which know only the dotted pair)
+    let fold = |c: char| match c.to_lowercase().next().unwrap_or(c) {
+        'ı' => 'i',
+        l => l,
+    };
+    let n: Vec<char> = needle.chars().map(fold).collect();
+    if n.is_empty() {
+        return Vec::new();
+    }
+    let h: Vec<(usize, char)> = hay.char_indices().map(|(i, c)| (i, fold(c))).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + n.len() <= h.len() {
+        if (0..n.len()).all(|k| h[i + k].1 == n[k]) {
+            let end = h.get(i + n.len()).map_or(hay.len(), |x| x.0);
+            out.push(h[i].0..end);
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The styles of a text of `len` bytes: its emphasis and its matches (the current one stronger), as the ordered, separate ranges
+/// `SelectableText::highlights` takes.
+fn style_runs(len: usize, emph: &[(Range<usize>, Emph)], marks: &[(Range<usize>, bool)], p: &Palette) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut cuts: Vec<usize> = vec![0, len];
+    cuts.extend(emph.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(marks.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.retain(|&c| c <= len);
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let mut st = HighlightStyle::default();
+        let mut any = false;
+        if let Some((_, e)) = emph.iter().find(|(r, _)| r.start <= a && b <= r.end) {
+            if e.bold {
+                st.font_weight = Some(FontWeight::BOLD);
+            }
+            if e.italic {
+                st.font_style = Some(FontStyle::Italic);
+            }
+            if e.strike {
+                st.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: None });
+            }
+            any = true;
+        }
+        if let Some((_, cur)) = marks.iter().find(|(r, _)| r.start <= a && b <= r.end) {
+            st.background_color = Some(p.accent.opacity(if *cur { 0.6 } else { 0.25 }));
+            any = true;
+        }
+        if any {
+            out.push((a..b, st));
+        }
+    }
+    out
+}
+
+/// A line of prose as `rf_win::docs` writes it: its Markdown emphasis (`***`, `**`, `*`, `~~`) and escapes taken off.
+fn parse_inline(s: &str) -> (String, Vec<(Range<usize>, Emph)>) {
+    let mut out = String::new();
+    let mut runs = Vec::new();
+    let mut cur = Emph::default();
+    let mut start = 0;
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if let Some(esc) = rest.strip_prefix('\\') {
+            if let Some(c) = esc.chars().next() {
+                out.push(c);
+                i += 1 + c.len_utf8();
+                continue;
+            }
+        }
+        let (len, next) = if rest.starts_with("***") {
+            (3, Emph { bold: !cur.bold, italic: !cur.italic, ..cur })
+        } else if rest.starts_with("**") {
+            (2, Emph { bold: !cur.bold, ..cur })
+        } else if rest.starts_with("~~") {
+            (2, Emph { strike: !cur.strike, ..cur })
+        } else if rest.starts_with('*') {
+            (1, Emph { italic: !cur.italic, ..cur })
+        } else {
+            let c = rest.chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        };
+        if out.len() > start && cur != Emph::default() {
+            runs.push((start..out.len(), cur));
+        }
+        start = out.len();
+        cur = next;
+        i += len;
+    }
+    if out.len() > start && cur != Emph::default() {
+        runs.push((start..out.len(), cur));
+    }
+    (out, runs)
+}
+
+/// A Word or PowerPoint text as paragraphs and tables.
+fn office_pieces(md: &str) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for block in office_blocks(md) {
+        match block {
+            OfficeBlock::Text(text) => {
+                for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let hashes = line.chars().take_while(|&c| c == '#').count();
+                    let (kind, rest) = if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                        (ParaKind::Heading(hashes), &line[hashes + 1..])
+                    } else if let Some(rest) = line.strip_prefix("- ") {
+                        (ParaKind::Bullet, rest)
+                    } else {
+                        (ParaKind::Body, line)
+                    };
+                    let (text, emph) = parse_inline(rest.trim());
+                    out.push(Piece::Para(Para { kind, text, emph }));
+                }
+            }
+            OfficeBlock::Table(rows) => out.push(Piece::Table(rows)),
+        }
+    }
+    out
+}
+
+/// The sheets of a workbook's Markdown (`rf_win::docs::xlsx`: a `## name` heading per sheet, its table, `*…*` when cut short).
+pub(crate) fn office_sheets(md: &str) -> Vec<OfficeSheet> {
+    let mut sheets: Vec<OfficeSheet> = Vec::new();
+    for block in office_blocks(md) {
+        match block {
+            OfficeBlock::Text(text) => {
+                for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    if let Some(name) = line.strip_prefix("## ") {
+                        let mut plain = String::new();
+                        let mut chars = name.chars();
+                        while let Some(c) = chars.next() {
+                            if c == '\\' { plain.extend(chars.next()) } else { plain.push(c) }
+                        }
+                        sheets.push(OfficeSheet { name: plain, rows: Vec::new(), cut: false });
+                    } else if line == "*…*" {
+                        if let Some(last) = sheets.last_mut() { last.cut = true }
+                    }
+                }
+            }
+            OfficeBlock::Table(rows) => match sheets.last_mut() {
+                Some(last) if last.rows.is_empty() => last.rows = rows,
+                _ => sheets.push(OfficeSheet { name: String::new(), rows, cut: false }),
+            },
+        }
+    }
+    sheets
+}
+
+/// A piece of the Markdown `rf_win::docs` makes of an Office file: prose, or a table's rows (head first) with its cells unescaped.
+#[derive(Debug, PartialEq)]
+pub(crate) enum OfficeBlock {
+    Text(String),
+    Table(Vec<Vec<String>>),
+}
+
+/// `rf_win::docs` writes each table as `| a | b |` lines with a `| --- |` line under the head (`docs::table`), cells escaped with a
+/// backslash; everything between is Markdown prose.
+pub(crate) fn office_blocks(md: &str) -> Vec<OfficeBlock> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut lines = md.lines().peekable();
+    while let Some(line) = lines.next() {
+        let is_row = |l: &str| l.trim_start().starts_with('|');
+        let is_rule = |l: &str| l.trim().trim_matches('|').split('|').all(|c| !c.trim().is_empty() && c.trim().chars().all(|ch| ch == '-' || ch == ':'));
+        if is_row(line) && lines.peek().is_some_and(|n| is_row(n) && is_rule(n)) {
+            lines.next();
+            let mut rows = vec![table_cells(line)];
+            while let Some(n) = lines.next_if(|n| is_row(n)) {
+                rows.push(table_cells(n));
+            }
+            if !text.trim().is_empty() {
+                out.push(OfficeBlock::Text(std::mem::take(&mut text)));
+            }
+            text.clear();
+            out.push(OfficeBlock::Table(rows));
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if !text.trim().is_empty() {
+        out.push(OfficeBlock::Text(text));
+    }
+    out
+}
+
+pub(crate) fn table_cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut cells = vec![String::new()];
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => cells.last_mut().unwrap().extend(chars.next()),
+            '|' => cells.push(String::new()),
+            c => cells.last_mut().unwrap().push(c),
+        }
+    }
+    if cells.last().is_some_and(|c| c.trim().is_empty()) {
+        cells.pop();
+    }
+    cells.into_iter().map(|c| c.trim().to_string()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// An Office file's Markdown comes apart into its prose and its tables, with the cells as they were written (a bar or a star
+    /// in a cell is escaped by `docs::cell`, and comes back without the backslash).
+    #[test]
+    fn an_office_text_comes_apart_into_prose_and_tables() {
+        use super::{OfficeBlock, office_blocks};
+        let md = "## Blad1\n\n| Product | Q1 \\| Q2 | Note |\n| --- | --- | --- |\n| Pens | 12 | \\*new\\* |\n| Paper |  | |\n\nAfter the table.\n";
+        assert_eq!(
+            office_blocks(md),
+            vec![
+                OfficeBlock::Text("## Blad1\n\n".into()),
+                OfficeBlock::Table(vec![
+                    vec!["Product".into(), "Q1 | Q2".into(), "Note".into()],
+                    vec!["Pens".into(), "12".into(), "*new*".into()],
+                    vec!["Paper".into(), "".into(), "".into()],
+                ]),
+                OfficeBlock::Text("\nAfter the table.\n".into()),
+            ]
+        );
+        // a workbook comes apart into its sheets, each with its name (unescaped) and whether it was cut short
+        let book = "## Sales \\#1\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n*…*\n\n## Empty\n\n## Notes\n\n| X |\n| --- |\n| y |\n";
+        assert_eq!(
+            super::office_sheets(book),
+            vec![
+                super::OfficeSheet { name: "Sales #1".into(), rows: vec![vec!["A".into(), "B".into()], vec!["1".into(), "2".into()]], cut: true },
+                super::OfficeSheet { name: "Empty".into(), rows: vec![], cut: false },
+                super::OfficeSheet { name: "Notes".into(), rows: vec![vec!["X".into()], vec!["y".into()]], cut: false },
+            ]
+        );
+        // a line that starts with a bar but has no rule under it stays prose
+        assert_eq!(office_blocks("| not a table\nnext"), vec![OfficeBlock::Text("| not a table\nnext\n".into())]);
+    }
+
+    /// A Word line loses its Markdown: escapes, and the stars and tildes of bold, italic and struck-through text, whose stretches
+    /// are kept (they are drawn, and copying gives the plain text).
+    #[test]
+    fn a_line_of_prose_loses_its_markdown_and_keeps_its_emphasis() {
+        use super::{Emph, parse_inline};
+        let (text, emph) = parse_inline("Plain **bold** and *it* or ***both*** ~~gone~~ 5 \\* 3");
+        assert_eq!(text, "Plain bold and it or both gone 5 * 3");
+        let b = Emph { bold: true, ..Emph::default() };
+        let i = Emph { italic: true, ..Emph::default() };
+        let bi = Emph { bold: true, italic: true, strike: false };
+        let s = Emph { strike: true, ..Emph::default() };
+        assert_eq!(emph, vec![(6..10, b), (15..17, i), (21..25, bi), (26..30, s)]);
+        assert_eq!(parse_inline("no marks"), ("no marks".to_string(), vec![]));
+    }
+
+    /// Finding ignores case, also beyond ASCII, and gives byte ranges of the text as written.
+    #[test]
+    fn a_word_is_found_whatever_its_case() {
+        use super::find;
+        assert_eq!(find("Tape, TAPE and tape", "tape"), vec![0..4, 6..10, 15..19]);
+        assert_eq!(find("Çalışma ÇALIŞMA", "çalış"), vec![0..8, 11..18]);
+        assert_eq!(find("aaa", "aa"), vec![0..2]);
+        assert!(find("anything", "").is_empty());
+        assert!(find("short", "longer text").is_empty());
+    }
+
+    /// The emphasis and the matches of a text become separate, ordered styled stretches, a match over bold text keeping both.
+    #[test]
+    fn emphasis_and_matches_make_separate_styled_stretches() {
+        use super::{Emph, style_runs};
+        let p = crate::theme::Palette::dark();
+        let b = Emph { bold: true, ..Emph::default() };
+        let runs = style_runs(20, &[(5..10, b)], &[(8..14, false), (16..18, true)], &p);
+        let ranges: Vec<_> = runs.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(ranges, vec![5..8, 8..10, 10..14, 16..18]);
+        assert!(runs[1].1.font_weight.is_some() && runs[1].1.background_color.is_some());
+        assert!(runs[0].1.background_color.is_none() && runs[2].1.font_weight.is_none());
+        // the current match is marked stronger than the others
+        assert!(runs[3].1.background_color.unwrap().a > runs[2].1.background_color.unwrap().a);
+    }
+}

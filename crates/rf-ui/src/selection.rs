@@ -3,7 +3,7 @@
 
 use crate::{Theme, input, tokens};
 use gpui::*;
-use std::{any::TypeId, cell::RefCell, ops::Range, rc::Rc};
+use std::{any::TypeId, cell::{Cell, RefCell}, ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
 gpui::actions!(rf_selection, [CopyText, SelectText]);
@@ -29,28 +29,28 @@ pub trait TextBlock {
 
 #[derive(Clone)]
 enum Content {
-    Plain(SharedString, TextLayout),
+    Plain { text: SharedString, layout: TextLayout, separator: &'static str },
     Custom(Rc<dyn TextBlock>),
 }
 
 impl Content {
     fn text(&self) -> &str {
         match self {
-            Self::Plain(text, _) => text,
+            Self::Plain { text, .. } => text,
             Self::Custom(block) => block.text(),
         }
     }
 
     fn separator(&self) -> &'static str {
         match self {
-            Self::Plain(..) => "\n",
+            Self::Plain { separator, .. } => separator,
             Self::Custom(block) => block.separator(),
         }
     }
 
     fn same_text(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Plain(a, _), Self::Plain(b, _)) => a == b,
+            (Self::Plain { text: a, .. }, Self::Plain { text: b, .. }) => a == b,
             (Self::Custom(a), Self::Custom(b)) => Rc::ptr_eq(a, b) || a.text() == b.text(),
             _ => false,
         }
@@ -58,7 +58,7 @@ impl Content {
 
     fn contains(&self, p: Point<Pixels>) -> bool {
         match self {
-            Self::Plain(_, layout) => layout.index_for_position(p).is_ok(),
+            Self::Plain { layout, .. } => layout.index_for_position(p).is_ok(),
             Self::Custom(block) => block.contains(p),
         }
     }
@@ -67,7 +67,7 @@ impl Content {
         let text = self.text();
         let at = match self {
             Self::Custom(block) => block.caret(p),
-            Self::Plain(_, layout) => {
+            Self::Plain { layout, .. } => {
                 match layout.index_for_position(p) {
                     Ok(at) if clicks == 1 => nearest(text, layout, at, p),
                     Ok(at) | Err(at) => at,
@@ -78,7 +78,7 @@ impl Content {
         if clicks == 1 { return at..at; }
         match self {
             Self::Custom(block) => block.unit(at, clicks),
-            Self::Plain(..) => plain_unit(text, at, clicks),
+            Self::Plain { .. } => plain_unit(text, at, clicks),
         }
     }
 }
@@ -110,6 +110,18 @@ struct Block {
     id: GlobalElementId,
     hit: Hitbox,
     content: Content,
+    order: Option<u64>,
+    /// Shared with the block's `Registration`, which paints after the blocks were put in reading order.
+    index: Rc<Cell<usize>>,
+}
+
+/// Blocks are laid out in reading order, except in a grid whose fixed rows or
+/// columns are drawn apart from the ones that scroll. Such neighbours number
+/// themselves. The rest keep their place.
+fn reading_order<T>(blocks: &mut [T], order: impl Fn(&T) -> Option<u64>) {
+    for run in blocks.chunk_by_mut(|a, b| order(a).is_some() && order(b).is_some()) {
+        run.sort_by_key(&order);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,15 +301,15 @@ impl Selection {
         true
     }
 
-    fn register(&self, id: &GlobalElementId, hit: Hitbox, content: Content) -> Registration {
+    fn register(&self, id: &GlobalElementId, hit: Hitbox, content: Content, order: Option<u64>) -> Registration {
         let mut state = self.state.borrow_mut();
-        let index = state.blocks.len();
-        state.blocks.push(Block { id: id.clone(), hit, content });
+        let index = Rc::new(Cell::new(state.blocks.len()));
+        state.blocks.push(Block { id: id.clone(), hit, content, order, index: index.clone() });
         Registration { state: self.state.clone(), index }
     }
 
     pub fn register_block(&self, id: &GlobalElementId, hit: Hitbox, block: Rc<dyn TextBlock>) -> Registration {
-        self.register(id, hit, Content::Custom(block))
+        self.register(id, hit, Content::Custom(block), None)
     }
 
     fn begin(&self, block: usize, p: Point<Pixels>, clicks: usize, shift: bool, window: &mut Window) {
@@ -406,21 +418,21 @@ fn scroll_delta(y: Pixels, top: Pixels, bottom: Pixels, edge: Pixels) -> Pixels 
 
 pub struct Registration {
     state: Rc<RefCell<State>>,
-    index: usize,
+    index: Rc<Cell<usize>>,
 }
 
 impl Registration {
     pub fn accessible(&self, builder: &mut A11ySubtreeBuilder) {
         let range = self.range().unwrap_or_default();
         let state = self.state.borrow();
-        let text = state.blocks[self.index].content.text();
+        let text = state.blocks[self.index.get()].content.text();
         input::text_runs(builder, text, range.start, range.end, text.len() <= 1024 * 1024, None);
     }
 
     pub fn range(&self) -> Option<Range<usize>> {
         let state = self.state.borrow();
-        let text = state.blocks.get(self.index)?.content.text();
-        let range = state.span.as_ref()?.range(self.index, text.len())?;
+        let text = state.blocks.get(self.index.get())?.content.text();
+        let range = state.span.as_ref()?.range(self.index.get(), text.len())?;
         text.get(range.clone()).map(|_| range)
     }
 }
@@ -455,6 +467,8 @@ impl Element for Selection {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), previous: &mut Option<Previous>, window: &mut Window, _: &mut App) {
         let mut state = self.state.borrow_mut();
+        reading_order(&mut state.blocks, |b| b.order);
+        for (i, b) in state.blocks.iter().enumerate() { b.index.set(i); }
         if let Some(Previous(old)) = previous.take() {
             let [anchor, head] = old.map(|(id, content)| {
                 state.blocks.iter().position(|b| b.id == id && b.content.same_text(&content))
@@ -493,12 +507,51 @@ pub struct SelectableText {
     text: SharedString,
     styled: StyledText,
     link: Option<usize>,
+    separator: &'static str,
+    order: Option<u64>,
+    reveal: Option<(Range<usize>, Reveal)>,
 }
+
+type Reveal = Box<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 
 impl SelectableText {
     pub fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
         let text = text.into();
-        Self { id: id.into(), styled: StyledText::new(text.clone()), text, link: None }
+        Self { id: id.into(), styled: StyledText::new(text.clone()), text, link: None, separator: "\n", order: None, reveal: None }
+    }
+
+    /// Bold words or the matches of a search, in order and apart.
+    pub fn highlights(mut self, runs: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>) -> Self {
+        self.styled = self.styled.with_highlights(runs);
+        self
+    }
+
+    /// What a copy puts before this text: a tab for a cell beside another one.
+    pub fn after(mut self, separator: &'static str) -> Self {
+        self.separator = separator;
+        self
+    }
+
+    /// The text's place among its numbered neighbours, when they are not laid out in reading order.
+    pub fn reading_order(mut self, order: u64) -> Self {
+        self.order = Some(order);
+        self
+    }
+
+    /// Hands over the window bounds of the line where `range` starts, once for
+    /// each element, so its owner can scroll it into view and the reader away again.
+    pub fn reveal(mut self, range: Range<usize>, show: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+        self.reveal = Some((range, Box::new(show)));
+        self
+    }
+
+    fn show_range(&self, id: &GlobalElementId, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some((range, show)) = &self.reveal else { return };
+        let shown = window.with_element_state_mut(id, |shown: &mut Option<Range<usize>>, _| shown.replace(range.clone()));
+        if shown.as_ref() == Some(range) || self.text.get(range.clone()).is_none() { return; }
+        let layout = self.styled.layout();
+        let Some(at) = layout.position_for_index(range.start) else { return };
+        show(Bounds::new(point(bounds.left(), at.y), size(bounds.size.width, layout.line_height())), window, cx);
     }
 
     pub fn link_from(mut self, start: usize, color: Hsla) -> Self {
@@ -532,14 +585,16 @@ impl Element for SelectableText {
 
     fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut (), window: &mut Window, cx: &mut App) -> Registration {
         self.styled.prepaint(id, inspector, bounds, layout, window, cx);
+        self.show_range(id.unwrap(), bounds, window, cx);
         let hit = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        Selection::for_window(window, cx).register(id.unwrap(), hit, Content::Plain(self.text.clone(), self.styled.layout().clone()))
+        let content = Content::Plain { text: self.text.clone(), layout: self.styled.layout().clone(), separator: self.separator };
+        Selection::for_window(window, cx).register(id.unwrap(), hit, content, self.order)
     }
 
     fn paint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut (), registration: &mut Registration, window: &mut Window, cx: &mut App) {
         let shaped = self.styled.layout();
         let state = registration.state.borrow();
-        let hit = &state.blocks[registration.index].hit;
+        let hit = &state.blocks[registration.index.get()].hit;
         if hit.is_hovered(window) && let Ok(byte) = shaped.index_for_position(window.mouse_position()) {
             let link = self.link.is_some_and(|start| byte >= start);
             window.set_cursor_style(if link { CursorStyle::PointingHand } else { CursorStyle::IBeam }, hit);
@@ -599,7 +654,7 @@ fn paint_range(layout: &TextLayout, text: &str, range: Range<usize>, color: Hsla
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, End, Span, distance, plain_unit, point, px, scroll_delta, tokens};
+    use super::{Bounds, End, Span, distance, plain_unit, point, px, reading_order, scroll_delta, tokens};
 
     #[test]
     fn a_drag_copies_in_reading_order_even_when_it_goes_backwards() {
@@ -637,6 +692,14 @@ mod tests {
     fn a_picture_stays_in_its_sentence_and_cells_paste_in_columns() {
         let blocks = [("See ", "\n"), ("logo", ""), (" here", ""), ("رأس", "\n"), ("Price", "\t")];
         assert_eq!(Span::all(0, 4, 5).copy(blocks.into_iter()), "See logo here\nرأس\tPrice");
+    }
+
+    #[test]
+    fn a_grid_with_fixed_columns_is_read_row_by_row() {
+        // The fixed first column is drawn after the rest: C2 D2 C3 D3, then A2 A3.
+        let mut blocks = [("before", None), ("c2", Some(2)), ("d2", Some(3)), ("c3", Some(5)), ("d3", Some(6)), ("a2", Some(1)), ("a3", Some(4)), ("after", None)];
+        reading_order(&mut blocks, |b| b.1);
+        assert_eq!(blocks.map(|b| b.0), ["before", "a2", "c2", "d2", "a3", "c3", "d3", "after"]);
     }
 
     #[test]

@@ -41,11 +41,12 @@ pub struct Scrollbar {
     mode: ScrollbarMode,
     viewport: Viewport,
     classic: Option<&'static scroll::Classic>,
+    ink: Option<Hsla>,
 }
 
 impl Scrollbar {
     pub fn vertical(id: impl Into<ElementId>, handle: &ScrollHandle, mode: ScrollbarMode) -> Self {
-        Self { id: id.into(), handle: handle.clone(), axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None }
+        Self { id: id.into(), handle: handle.clone(), axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None, ink: None }
     }
 
     pub fn horizontal(id: impl Into<ElementId>, handle: &ScrollHandle, mode: ScrollbarMode) -> Self {
@@ -64,6 +65,12 @@ impl Scrollbar {
 
     pub fn classic(mut self, colors: &'static scroll::Classic) -> Self {
         self.classic = Some(colors);
+        self
+    }
+
+    /// The thumb's colour on a surface that is not the theme's: on a white page in the dark theme the theme's could hardly be seen.
+    pub fn ink(mut self, ink: Hsla) -> Self {
+        self.ink = Some(ink);
         self
     }
 
@@ -324,7 +331,7 @@ impl State {
                 ink.a += (colors.active.a - ink.a) * expansion;
                 ink
             } else {
-                theme.text_secondary.opacity(scroll::REST_OPACITY + (1. - scroll::REST_OPACITY) * expansion)
+                bar.ink.unwrap_or(theme.text_secondary).opacity(scroll::REST_OPACITY + (1. - scroll::REST_OPACITY) * expansion)
             };
             let corner = radius::PILL.min(width.min(thumb.length) / 2.);
             window.paint_quad(fill(bounds, ink.opacity(alpha)).corner_radii(corner));

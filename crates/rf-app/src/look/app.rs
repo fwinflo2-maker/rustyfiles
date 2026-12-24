@@ -152,10 +152,15 @@ fn handle(msg: Msg, cx: &mut App) {
             cx.set_global(LookSettings::load());
             // rustyfiles' settings too: language, theme, and whether it has a tray icon
             let settings = crate::settings::Settings::load();
-            let changed = crate::settings::window_theme_changed(cx.global::<crate::settings::Settings>(), &settings);
+            let old = cx.global::<crate::settings::Settings>();
+            let changed = crate::settings::window_theme_changed(old, &settings);
+            // (what an Office preview on screen is drawn with: drawn again at once)
+            let page_changed = old.preview_office_light != settings.preview_office_light;
             cx.set_global(settings);
             if changed {
                 crate::settings::apply_window_theme(cx);
+            }
+            if changed || page_changed {
                 cx.refresh_windows();
             }
             sync_tray(cx);
