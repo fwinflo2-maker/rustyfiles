@@ -1230,6 +1230,11 @@ pub(crate) fn page(p: &Palette, s: &Settings, size_slider: Option<AnyElement>, s
             if e.field == "dock_weather_city" {
                 out.extend(crate::dock::weather_card::cards(p, s));
             }
+            // bringing the pins of Windows' Start over is an action, not a setting: its card (`dock/start_import.rs`) closes the Start
+            // panel's own rows
+            if e.field == "dock_start_size" {
+                out.push(crate::dock::start_import::card(p));
+            }
             // what our control centre shows: a list too, so a card of its own (`dock/cc_card.rs`) right under the switch that chooses
             // our control centre; inert while the Dock is off or Windows' own quick settings are chosen
             if e.field == "dock_own_control_centre" {
@@ -2058,11 +2063,11 @@ mod tests {
         let p = Palette::light();
         let s = Settings { dock_enabled: true, ..Default::default() };
         let sections = grouped(&all).len();
-        let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 2;
+        let extras = usize::from(parts::held_off_line(&s).is_some()) + crate::dock::weather_card::cards(&p, &s).len() + 3;
         let ungrouped = 1 + sections + all.len() + extras;
         assert_eq!(page(&p, &s, None, None, None).len(), ungrouped, "every entry is a row of its own: the style is no longer drawn inside the backdrop's card");
         let off = Settings { dock_enabled: false, ..Default::default() };
-        let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 2;
+        let off_extras = usize::from(parts::held_off_line(&off).is_some()) + crate::dock::weather_card::cards(&p, &off).len() + 3;
         assert_eq!(page(&p, &off, None, None, None).len(), 1 + sections + all.len() + off_extras);
     }
 }

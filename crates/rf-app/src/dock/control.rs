@@ -11,6 +11,7 @@
 //!   it again (exit code 77, which the guard does not count as a crash); beside Explorer it starts a new dock itself
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
 //!   (`rf_win::dock::size_live`)
+//! * `start-pins` - the Start panel's pin file was written from outside (Settings' import of Windows' Start): read it again
 //!
 //! The dock KEEPS RUNNING when rustyfiles' window closes or rustyfiles quits: it is the user's taskbar. It stops only when the
 //! switch in Settings goes off (a `stop` message), when it is asked to from outside the same way, or when Windows ends the session.
@@ -23,6 +24,9 @@ use crate::settings::Settings;
 /// The single-instance group of the dock.
 pub const APP: &str = "rustyfiles-dock";
 
+/// The message that says the Start panel's pin file was written by the main rustyfiles.
+pub const START_PINS: &str = "start-pins";
+
 /// What a message on the dock's pipe asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -30,6 +34,8 @@ pub enum Command {
     /// Stop and start again (`rustyfiles --shell-restart`).
     Restart,
     Reload,
+    /// The Start panel's pin file was written from outside: the panel reads it again.
+    StartPins,
     /// The size slider moved or was let go.
     Size(rf_win::dock::size_live::Msg),
     /// A test run only (a dock started with `RUSTYFILES_TOASTS_FAKE`, whose notifications are made up): open or close the bell's
@@ -46,6 +52,7 @@ pub fn parse_command(line: &str) -> Command {
         "stop" => Command::Stop,
         "restart" => Command::Restart,
         "reload" => Command::Reload,
+        START_PINS => Command::StartPins,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
         "calendar" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleCalendar,
         other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
@@ -419,6 +426,20 @@ fn tell_to_stop() -> bool {
     false
 }
 
+/// Tells a running dock that the Start panel's pin file was written here (Settings' import), and says it again for up to two
+/// seconds while the dock answers and the word did not get through (a busy pipe drops one: issue 18). A dock that never hears it
+/// keeps the list of before and writes that back at its next pin change. False only then; no dock at all is fine, it reads the
+/// file when its panel first opens. Blocks: off the UI thread.
+pub fn tell_start_pins() -> bool {
+    for _ in 0..20 {
+        if rf_win::single_instance::send_to(APP, START_PINS) || !is_running() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 /// Before an update or an uninstall replaces the program files: a running dock holds `rustyfiles.exe` open (it outlives the
 /// window), so it is asked to stop and given a moment to let go. The settings switch stays as it is: the new version's start brings
 /// the dock back. Blocks up to a few seconds: call it where waiting is fine (the update's restart, the uninstall hook).
@@ -644,6 +665,7 @@ mod tests {
         assert_eq!(parse_command("stop"), Command::Stop);
         assert_eq!(parse_command("stop\r"), Command::Stop);
         assert_eq!(parse_command("  reload "), Command::Reload);
+        assert_eq!(parse_command("start-pins"), Command::StartPins);
         assert_eq!(parse_command("ping"), Command::Nothing);
         assert_eq!(parse_command("hello"), Command::Nothing);
         assert_eq!(parse_command(""), Command::Nothing);

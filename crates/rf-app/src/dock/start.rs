@@ -200,6 +200,9 @@ pub struct StartView {
     turkish: bool,
     pins: PinFile,
     pins_loaded: bool,
+    /// The pin file was written from outside while a load was running ([`pins_changed`]): what that load read may be the list of
+    /// before, so it is not taken and the file is read again when the load ends.
+    pins_overtaken: bool,
     /// The tiles of the pinned grid: the app each shows (a folder's first app), whether it is a folder (issue 88) and the positions of
     /// its pins in the pin file.
     pin_cells: Vec<usize>,
@@ -422,6 +425,27 @@ pub fn pin_dock_app(app: rf_win::dock::DockApp, pin: bool, cx: &mut App) {
     });
 }
 
+/// The pin file was written by the main rustyfiles (Settings' import of Windows' Start): the view reads its pins again, since what
+/// it holds is the list of before and its next change would write that list back over the import. A load that is running at this
+/// moment may have read the file already (the first one reads the pins): it is marked as overtaken, so what it read is not taken
+/// and the file is read once more when it ends ([`pins_after_load`]). Until the new list is there the view changes no pin. Without
+/// a view there is nothing to do: the file is read when the panel first opens.
+pub fn pins_changed(cx: &mut App) {
+    if let Some(view) = super::panel::view(cx) {
+        view.update(cx, |s, cx| {
+            s.pins_loaded = false;
+            s.pins_overtaken = s.loading;
+            s.load_data(cx);
+        });
+    }
+}
+
+/// What a load that has ended does with the pins it read: the pins to take, and whether the file must be read again. A load the
+/// pin file was written under (`overtaken`) takes none, whatever it read, and asks for another reading.
+fn pins_after_load(read: Option<PinFile>, overtaken: bool) -> (Option<PinFile>, bool) {
+    if overtaken { (None, true) } else { (read, false) }
+}
+
 /// True when the list changed.
 fn set_pin(pins: &mut PinFile, app: &AppEntry, pin: bool) -> bool {
     if pin {
@@ -462,6 +486,7 @@ impl StartView {
             turkish: rf_win::encoding::user_locale_is_turkish(),
             pins: PinFile::default(),
             pins_loaded: false,
+            pins_overtaken: false,
             pin_cells: Vec::new(),
             pin_folders: Vec::new(),
             pin_places: Vec::new(),
@@ -767,13 +792,14 @@ impl StartView {
                     me.apps = Arc::new(v);
                     me.rows = rows;
                 }
+                let (pins, again) = pins_after_load(pins, std::mem::take(&mut me.pins_overtaken));
                 if let Some(p) = pins {
                     me.pins = p;
                     me.pins_loaded = true;
                 }
                 me.rebuild_pin_cells();
                 cx.notify();
-                if newer && me.open() {
+                if again || (newer && me.open()) {
                     me.load_data(cx);
                 }
             });
@@ -2334,6 +2360,17 @@ mod tests {
     use super::{AppMenu, AppMenuItem, AUTO_START_EVERY, CELL_W, FieldAt, PAD, PANEL_H, PANEL_W, PowerAction, QUIET, acts, auto_start_due, pins_path, placeholder_for, power_icon, power_label, startpins};
     use crate::t;
     use std::time::{Duration, Instant};
+
+    /// The pin file written while a load runs (Settings' import): the load may have read the list of before, so nothing of it is
+    /// taken and the file is read again; a load nothing happened under takes what it read.
+    #[test]
+    fn a_load_the_pin_file_was_written_under_takes_no_pins_and_reads_again() {
+        let old = startpins::PinFile { version: 1, seeded: true, pins: vec![startpins::Pin { id: "a".into(), name: "A".into(), folder: None }] };
+        assert_eq!(super::pins_after_load(Some(old.clone()), true), (None, true), "the first load, overtaken: its list is the old one");
+        assert_eq!(super::pins_after_load(None, true), (None, true), "a later load reads no pins, and must now");
+        assert_eq!(super::pins_after_load(Some(old.clone()), false), (Some(old), false));
+        assert_eq!(super::pins_after_load(None, false), (None, false));
+    }
 
     /// Typing in Start with no rustyfiles running starts one without a window for the files, at once the first time and then not
     /// more than once a minute (one that cannot start is not started again at every keystroke).

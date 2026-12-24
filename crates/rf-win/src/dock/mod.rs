@@ -119,6 +119,7 @@ pub mod power;
 pub mod resample;
 pub mod startapps;
 pub mod startdrag;
+pub mod startimport;
 pub mod startkeys;
 pub mod startlist;
 pub mod startpage;

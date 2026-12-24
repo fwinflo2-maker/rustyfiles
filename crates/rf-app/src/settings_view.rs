@@ -6943,6 +6943,14 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             }),
         ));
     }
+    // Bringing the pins of Windows' Start over belongs to two pages: it fills the Start panel (Dock: left island, where its card is
+    // at home, `dock/start_import.rs`) and what it reads is Windows' own, which is this page. So the same card stands here and
+    // opens the same window. The search lists it once, where it is at home (a second result of the same name would only say
+    // "pick one"); it is an action with no settings field, so resetting this page has nothing of it to put back.
+    #[cfg(windows)]
+    if !collecting() {
+        out.push(crate::dock::start_import::card(p));
+    }
     // another program is the folder handler for this user (Discord, 2026-11-29: File Pilot's leftover entry, its program gone, made
     // every folder answer "Application not found", and it also wins over the switch above): said, with a way to take its place
     if let Some(other) = rf_win::default_fm::other_folder_handler(rf_win::default_fm::CLASSES) {
@@ -8141,7 +8149,8 @@ mod search_tests {
                     // (the weather-from-position card stands right after the weather city's row, inside the page, and notes its texts too)
                     // (and the card of the right island's own buttons, at the end of the right island's section: one more)
                     // (and the card of what our control centre shows, right under that switch: one more)
-                    let extra = crate::dock::weather_card::cards(&p, &s).len() + 2;
+                    // (and the card that brings the pins of Windows' Start over, after the Start panel's own rows: one more)
+                    let extra = crate::dock::weather_card::cards(&p, &s).len() + 3;
                     assert_eq!(noted.len(), entries.len() + extra, "one card per entry, none dropped and none twice");
                     assert_eq!(noted.last().map(|f| f.title.as_str()), Some("Durum simgeleri"), "the buttons' card closes the page");
                     for e in &entries {

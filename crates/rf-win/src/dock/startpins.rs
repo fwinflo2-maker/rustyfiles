@@ -156,7 +156,7 @@ fn last_two_parts(path: &str) -> String {
     format!("\\{}\\{}", parts[parts.len() - 2], parts[parts.len() - 1])
 }
 
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     s.trim().chars().flat_map(char::to_lowercase).filter(|c| *c != '\u{307}').collect()
 }
 
@@ -232,6 +232,26 @@ pub fn set_aside(path: &Path) -> std::io::Result<std::path::PathBuf> {
         }
     }
     Err(std::io::Error::other("too many set-aside pin files"))
+}
+
+/// Copies the pin file beside itself before an import writes over it (`start-pins.json.<stamp>.bak`, then `.<stamp>-2.bak` ... never
+/// over an earlier one). `stamp` is the time as the name carries it. `Ok(None)`: there is no file yet, so nothing to keep.
+pub fn backup(path: &Path, stamp: &str) -> std::io::Result<Option<std::path::PathBuf>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    for n in 1..100 {
+        let name = if n == 1 { stamp.to_string() } else { format!("{stamp}-{n}") };
+        let to = path.with_extension(format!("json.{name}.bak"));
+        if !to.exists() {
+            // (a copy that broke off, a full disk, is not left behind to pass for one)
+            std::fs::copy(path, &to).inspect_err(|_| {
+                let _ = std::fs::remove_file(&to);
+            })?;
+            return Ok(Some(to));
+        }
+    }
+    Err(std::io::Error::other("too many backups of the pin file"))
 }
 
 /// Writes snapshots of the pin list in the order they were taken, whatever order the writing threads run in: a snapshot older than
@@ -554,6 +574,23 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_backup_is_a_copy_beside_the_file_and_never_over_an_earlier_one() {
+        let dir = tmp("backup");
+        let path = dir.join(FILE);
+        assert_eq!(backup(&path, "2026-01-02-030405").unwrap(), None, "no file, nothing to keep");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "one").unwrap();
+        let a = backup(&path, "2026-01-02-030405").unwrap().unwrap();
+        assert_eq!(a.file_name().unwrap().to_string_lossy(), "start-pins.json.2026-01-02-030405.bak");
+        std::fs::write(&path, "two").unwrap();
+        let b = backup(&path, "2026-01-02-030405").unwrap().unwrap();
+        assert_ne!(a, b);
+        assert_eq!((std::fs::read_to_string(&a).unwrap().as_str(), std::fs::read_to_string(&b).unwrap().as_str()), ("one", "two"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two", "the file itself stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

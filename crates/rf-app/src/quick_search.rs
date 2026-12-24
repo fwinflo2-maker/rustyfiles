@@ -335,6 +335,16 @@ fn refresh_apps_now() -> Option<Arc<Vec<rf_win::apps::App>>> {
     }
 }
 
+/// "All apps" as the shell lists it now, never the list of the last run nor a stale one: for what must not act on an app that came
+/// or went since (the import of Windows' Start pins, which leaves out what is no app and can remove a pin). `None`: the shell did
+/// not list them. Blocks for a second or more: not on the UI thread.
+pub(crate) fn apps_from_shell() -> Option<Arc<Vec<rf_win::apps::App>>> {
+    let _one = LISTING.lock().unwrap();
+    let list = keep_apps(read_apps().ok().filter(|l| !l.is_empty())?);
+    APPS_DIRTY.store(false, std::sync::atomic::Ordering::Release);
+    Some(list)
+}
+
 /// Reads "All apps" from the shell. In the dock process this runs on the one shell thread that pumps messages: a worker thread that
 /// asks the shell becomes an apartment that never pumps, and several of those asking at once hang the shell (see `rf_win::sta::call`).
 /// The main app has always asked from its own worker threads and keeps doing so.

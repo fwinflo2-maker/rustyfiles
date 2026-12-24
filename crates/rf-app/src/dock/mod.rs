@@ -98,6 +98,8 @@ pub(crate) mod size_slider;
 mod search;
 mod start;
 mod start_button;
+// Settings' card and window for bringing the pins of Windows' Start into the Start panel
+pub(crate) mod start_import;
 mod sys_menu;
 mod sysstate;
 mod thin;
