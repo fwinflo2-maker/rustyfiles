@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, App, AppContext, Background, Bounds, BoxShadow, Div, FontWeight, Global, Hsla,
@@ -246,6 +246,15 @@ struct Active {
 }
 
 static ACTIVE: parking_lot::RwLock<Active> = parking_lot::const_rwlock(Active { name: None, style: None });
+/// Lock-free fast path for `style()` when no skin is active (the default).
+static HAS_SKIN: AtomicBool = AtomicBool::new(false);
+
+fn set_active(active: Active) {
+    let has = active.style.is_some();
+    let mut slot = ACTIVE.write();
+    *slot = active;
+    HAS_SKIN.store(has, Ordering::Release);
+}
 
 #[derive(Default)]
 struct Folders {
@@ -307,6 +316,9 @@ fn folder_name(name: &str) -> bool {
 }
 
 pub fn style() -> Option<Style> {
+    if !HAS_SKIN.load(Ordering::Acquire) {
+        return None;
+    }
     ACTIVE.read().style
 }
 
@@ -437,13 +449,15 @@ fn title_frame_with<T: Styled>(bar: T, p: &Palette, active: bool, rounded: bool)
 }
 
 pub fn title_bar(p: &Palette, height: Pixels, window: &Window, content: impl IntoElement) -> rf_ui::title_bar::TitleBar {
+    let mut bar = p.title_bar(height, content);
+    let Some(active_style) = style() else { return bar };
     let active = window.is_window_active();
     let palette = *p;
     let rounded = window_rounded(window);
-    let mut bar = p.title_bar(height, content)
+    bar = bar
         .window_controls(!own_caption_buttons())
         .background(skin_titlebar(p, active))
-        .border_bottom(style() != Some(Style::Bluecurve))
+        .border_bottom(active_style != Style::Bluecurve)
         .frame(move |bar| title_frame_with(bar, &palette, active, rounded));
     if let Some(underlay) = title_underlay(p, window, height) {
         bar = bar.underlay(underlay);
@@ -899,11 +913,20 @@ pub fn progress_fill<T: Styled + ParentElement>(fill: T, style: Style, accent: H
                 .bg(linear_gradient(180., linear_color_stop(Hsla::from(rgb(0xa6efb3)), 0.45), linear_color_stop(Hsla::from(rgb(0x00d020)), 0.56)))
         }
         Style::Solaris => fill.bg(wash(trough, rgb(0).into(), 0.30)),
-        // navy blocks: 8 px with a 2 px gap in the trough's colour
+        // navy blocks: 8 px with a 2 px gap in the trough's colour, painted in one canvas instead of 100 divs
         Style::Win98 => fill.relative().overflow_hidden().bg(accent)
-            .child(div().absolute().inset_0().flex().children((0..100).map(|_| {
-                div().w(px(10.)).h_full().flex_shrink_0().border_r_2().border_color(trough)
-            }))),
+            .child(canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                let width = f32::from(bounds.size.width);
+                let mut x = 8.;
+                while x < width {
+                    let gap = (width - x).min(2.);
+                    window.paint_quad(gpui::fill(
+                        Bounds::new(point(bounds.origin.x + px(x), bounds.origin.y), size(px(gap), bounds.size.height)),
+                        trough,
+                    ));
+                    x += 10.;
+                }
+            }).absolute().inset_0()),
         _ => clearlooks_progress(fill, accent, text),
     }
 }
@@ -1396,7 +1419,7 @@ pub fn prepare(cx: &mut App) {
     }
     let name: Arc<str> = name.into();
     let builtin = builtin(&name);
-    *ACTIVE.write() = Active { name: Some(name.clone()), style: builtin };
+    set_active(Active { name: Some(name.clone()), style: builtin });
     if !folder_name(&name) {
         return;
     }
@@ -1420,6 +1443,7 @@ pub fn prepare(cx: &mut App) {
             };
             log::info!(target: "rustyfiles::start", "skin {name}: loaded {skin:?}");
             active.style = Some(skin);
+            HAS_SKIN.store(true, Ordering::Release);
             drop(active);
             crate::settings::apply_window_theme(cx);
             cx.refresh_windows();
@@ -1607,10 +1631,12 @@ mod tests {
     #[test]
     fn clearlooks_title_text_is_white_when_active_and_muted_otherwise() {
         let p = Palette::light();
-        *ACTIVE.write() = Active { name: None, style: Some(Style::Clearlooks) };
+        set_active(Active { name: None, style: Some(Style::Clearlooks) });
+        assert!(HAS_SKIN.load(Ordering::Acquire));
         assert_eq!(title_text(&p, true), Some(Hsla::from(rgb(0xffffff))));
         assert!(title_text(&p, false).unwrap().l < 0.8);
-        *ACTIVE.write() = Active { name: None, style: None };
+        set_active(Active { name: None, style: None });
+        assert!(!HAS_SKIN.load(Ordering::Acquire));
         assert!(focus_border(&p).l <= p.accent.l);
     }
 
