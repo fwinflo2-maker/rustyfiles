@@ -317,6 +317,52 @@ pub fn usb_resume(device_id: &str) -> Result<(), String> {
     }
 }
 
+/// The battery charge limit of an Acer laptop's firmware (stops charging at 80 %), read through the helper: Windows keeps the
+/// firmware's class from a normal process. `None` whenever it cannot be known: the switch is off, the helper is older than version 9
+/// (it answers `refused`), or it did not answer. Blocking: not on the interface's thread.
+pub fn charge_limit() -> Option<rf_elevate::ChargeLimit> {
+    // (asked at the dock's start, maybe before the app's own look at the switch: look now)
+    refresh_state();
+    if !ON.load(Ordering::Relaxed) {
+        return None;
+    }
+    match rf_elevate::win::call(&rf_elevate::Request::ChargeLimit) {
+        Ok(ans) => {
+            let c = rf_elevate::parse_charge_limit_answer(&ans);
+            if c.is_none() {
+                log::info!("admin helper: charge limit answered {ans}");
+            }
+            c
+        }
+        Err(e) => {
+            log::info!("admin helper: no answer to the charge limit ({e:?})");
+            None
+        }
+    }
+}
+
+/// Turns the charge limit on or off through the helper; the state the firmware has afterwards (`None`: not known, as in
+/// [`charge_limit`]). Blocking: not on the interface's thread.
+pub fn set_charge_limit(on: bool) -> Option<rf_elevate::ChargeLimit> {
+    if !ON.load(Ordering::Relaxed) {
+        return None;
+    }
+    match rf_elevate::win::call(&rf_elevate::Request::SetChargeLimit(on)) {
+        Ok(ans) if ans == "unsupported" => Some(rf_elevate::ChargeLimit::Unsupported),
+        Ok(ans) => {
+            let c = ans.strip_prefix("ok ").and_then(rf_elevate::parse_charge_limit_answer);
+            if c.is_none() {
+                log::warn!("admin helper: turning the charge limit {} answered {ans}", if on { "on" } else { "off" });
+            }
+            c
+        }
+        Err(e) => {
+            log::warn!("admin helper: no answer to turning the charge limit ({e:?})");
+            None
+        }
+    }
+}
+
 /// Turns the switch: `on` is what the user asked for.
 pub fn toggle(on: bool, cx: &mut App) {
     if BUSY.swap(true, Ordering::Relaxed) {

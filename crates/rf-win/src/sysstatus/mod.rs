@@ -19,12 +19,13 @@
 //! | `inuse` | the user's consent store: which programs use the microphone or the camera now | none: read when the panel opens and every few seconds while it is open | nothing of its own |
 //! | `btaudio` | SetupAPI: a Bluetooth device's battery level; kernel streaming: the request that connects or lets go a headset's sound | none | nothing of its own (called from `bluetooth`'s thread, and a thread per request) |
 //! | `power` | `GetSystemPowerStatus`: battery percent, charging | `RegisterPowerSettingNotification` (callback form, no window) | nothing of our own: Windows calls back |
+//! | `lenovo_charge` | Lenovo's power driver: the firmware's battery charge limit | none: read at the dock's start and when the battery's list opens | nothing of its own |
 //! | `brightness` | DDC/CI of the primary monitor (`dxva2`) | none (a monitor's own buttons cannot be heard): read when the panel opens | a thread of its own while the panel is open |
 //!
 //! Nothing here changes a setting by itself: the writes (`audio::set_volume`, `audio::set_muted`, `media::Transport`,
 //! `brightness::Screens::set`, `audio::set_default_output`, the microphone's three, `radio::set`, `wifi::connect`, `wifi::connect_with_password`,
 //! `wifi::disconnect`, `toggles::set_dark`, `toggles::set_awake`, `toggles::set_power_mode`, `btaudio::set_connected`, `appvolume::set_mixer_level`,
-//! `appvolume::set_device_level`)
+//! `appvolume::set_device_level`, `lenovo_charge::set`)
 //! are called only as the direct result of the user's click or drag in the panel.
 //!
 //! COM: the audio, WinRT and brightness threads are initialised as MTA (what these APIs and their callbacks want). None of them is
@@ -38,6 +39,7 @@ pub mod hyperwatch;
 pub mod media;
 pub mod network;
 pub mod inuse;
+pub mod lenovo_charge;
 pub mod power;
 pub mod radio;
 pub mod toggles;

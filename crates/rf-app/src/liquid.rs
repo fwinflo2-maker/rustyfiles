@@ -170,6 +170,12 @@ fn switches() -> std::sync::MutexGuard<'static, BTreeMap<String, SwitchMotion>> 
 /// The track and thumb of a switch, over glass. The caller adds the state word beside it. `toggle` runs on a click; a disabled switch
 /// takes none. Keyboard behaviour is the same as the classic switch's (it has none of its own).
 pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    switch_track_scaled(id, p, on, disabled, 1.0, toggle)
+}
+
+/// A [`switch_track`] drawn `scale` times its size, for a switch in a row of a list rather than beside a title (the control
+/// centre's battery list: the charge limit's switch at full size was taller than its line).
+pub fn switch_track_scaled(id: ElementId, p: &Palette, on: bool, disabled: bool, scale: f32, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let now = Instant::now();
     let animate = crate::settings::animations();
     let (progress, running) = {
@@ -178,7 +184,8 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
         (m.see(on, now, animate), m.running(now, animate))
     };
     let group: SharedString = format!("liquid-switch-{id}").into();
-    let (rest, held) = (switch_thumb(progress, false), switch_thumb(progress, true));
+    let k = |r: Rect| Rect { x: r.x * scale, y: r.y * scale, w: r.w * scale, h: r.h * scale };
+    let (rest, held) = (k(switch_thumb(progress, false)), k(switch_thumb(progress, true)));
     let mut thumb = div()
         .id(ElementId::from((id.clone(), "thumb")))
         .absolute()
@@ -205,8 +212,8 @@ pub fn switch_track(id: ElementId, p: &Palette, on: bool, disabled: bool, toggle
         .tab_index(0)
         .relative()
         .flex_shrink_0()
-        .w(px(SW_W))
-        .h(px(SW_H))
+        .w(px(SW_W * scale))
+        .h(px(SW_H * scale))
         .rounded_full()
         .bg(switch_track_fill(on, p.dark, disabled, p.accent))
         // (only while the thumb slides a frame is asked for)
