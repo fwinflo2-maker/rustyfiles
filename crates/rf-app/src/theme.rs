@@ -26,6 +26,7 @@ pub struct Palette {
     pub toolbar_bg: Hsla,
     /// Opaque surface for menus, dialogs and inputs that float over other content.
     pub card_bg: Hsla,
+    pub control_bg: Option<Hsla>,
     pub(crate) custom_card: bool,
     black: bool,
     /// A bar of our own with controls and text in it that no other layer backs (the Open / Save window's name row). Clear on every
@@ -164,6 +165,7 @@ impl Palette {
             address_bg: hexa(0x000000, 0.0),
             toolbar_bg: hexa(0x000000, 0.0),
             card_bg: popup_colours::LIGHT,
+            control_bg: None,
             custom_card: false,
             black: false,
             bar_bg: hexa(0xF9F9F9, 0.0),
@@ -200,6 +202,7 @@ impl Palette {
             address_bg: hexa(0x000000, 0.0),
             toolbar_bg: hexa(0x000000, 0.0),
             card_bg: popup_colours::BLACK,
+            control_bg: None,
             black: true,
             bar_bg: hexa(0x000000, 0.0),
             tile_bg: hexa(0xFFFFFF, 0.04),
@@ -235,6 +238,7 @@ impl Palette {
             address_bg: hexa(0x000000, 0.0),
             toolbar_bg: hexa(0x000000, 0.0),
             card_bg: popup_colours::DARK,
+            control_bg: None,
             custom_card: false,
             black: false,
             bar_bg: hexa(0x2C2C2C, 0.0),
@@ -529,12 +533,12 @@ fn caption_labels() -> Labels {
 
 impl Palette {
     pub(crate) fn title_bar(&self, height: Pixels, content: impl IntoElement) -> TitleBar {
-        TitleBar {
-            surface: Surface::Window { background: self.titlebar_bg, text: self.text, hover: self.hover, pressed: self.pressed },
-            labels: caption_labels(),
+        TitleBar::new(
+            Surface::Window { background: self.titlebar_bg, text: self.text, hover: self.hover, pressed: self.pressed },
+            caption_labels(),
             height,
-            content: content.into_any_element(),
-        }
+            content.into_any_element(),
+        )
     }
 
     pub(crate) fn toggle_colors(&self, idle: Hsla) -> rf_ui::toggle::Colors {

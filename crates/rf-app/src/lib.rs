@@ -193,6 +193,7 @@ mod whats_new;
 pub(crate) mod toolbar_layout;
 mod theme;
 mod themes;
+mod skins;
 mod theme_bundle;
 mod themes_market;
 mod thumb_cache;

@@ -1019,7 +1019,8 @@ pub fn go_up(cx: &mut App) -> bool {
 /// (`liquid::switch_track`); the word and the click are the same.
 pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let id: ElementId = id.into();
-    let track: AnyElement = if p.liquid {
+    let skin = crate::skins::style();
+    let track: AnyElement = if p.liquid && skin.is_none() {
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
         let knob = if on { p.accent_text } else { p.text_secondary };
@@ -1035,7 +1036,9 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
             .tab_index(0)
             .when(on, |d| d.bg(p.accent).border_color(p.accent).justify_end())
             .when(!on, |d| d.border_color(p.text_secondary).hover(|s| s.bg(p.hover)))
-            .child(div().size(px(12.)).rounded_full().bg(knob))
+            .when_some(skin, |d, style| style.well(d, if on { p.accent } else { p.content_bg }))
+            .child(div().size(px(12.)).rounded_full().bg(knob)
+                .when_some(skin, |d, style| style.surface(d.rounded(style.radius()), knob, false)))
             .on_click(move |_, window, cx| toggle(window, cx))
             .into_any_element()
     };
@@ -1201,8 +1204,11 @@ fn icon_variant_dropdown(p: &Palette) -> Option<AnyElement> {
 }
 
 pub(crate) fn button(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
-    div()
+    let label = label.into();
+    let button = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(32.))
         .px_4()
         .flex()
@@ -1214,10 +1220,9 @@ pub(crate) fn button(id: impl Into<ElementId>, p: &Palette, label: impl Into<Sha
         .text_sm()
         .cursor_pointer()
         // Tab reaches the button, Enter / Space presses it
-        .tab_index(0)
-        .hover(|s| s.bg(p.pressed))
-        .active(|s| s.opacity(0.8))
-        .child(label.into())
+        .tab_index(0);
+    crate::skins::button(button, p, true, |d| d.hover(|s| s.bg(p.pressed)).active(|s| s.opacity(0.8)))
+        .child(label)
         .on_click(move |_, window, cx| run(window, cx))
         .into_any_element()
 }
@@ -1232,18 +1237,18 @@ pub(crate) fn icon_button(id: impl Into<ElementId>, p: &Palette, icon: L, tip: i
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .tab_index(0)
-        .active(|s| s.opacity(0.8));
-    let styled = if p.liquid {
+        .tab_index(0);
+    let styled = if p.liquid && crate::skins::style().is_none() {
         base.rounded_full()
             .bg(crate::liquid::dropdown_fill(dark, false))
             .hover(move |s| s.bg(crate::liquid::dropdown_fill(dark, true)))
+            .active(|s| s.opacity(0.8))
     } else {
-        base.rounded(theme::RADIUS_SM)
+        let button = base.rounded(theme::RADIUS_SM)
             .bg(p.hover)
             .border_1()
-            .border_color(p.border)
-            .hover(|s| s.bg(p.pressed))
+            .border_color(p.border);
+        crate::skins::button(button, p, true, |d| d.hover(|s| s.bg(p.pressed)).active(|s| s.opacity(0.8)))
     };
     styled
         .tooltip(move |_, cx| rf_ui::tooltip::text(&tip, cx))
@@ -1316,7 +1321,12 @@ pub(crate) fn card_body_marked(p: &Palette, icon: L, title: SharedString, experi
 }
 
 pub(crate) fn shell(p: &Palette) -> Div {
-    v_flex().w_full().rounded(theme::RADIUS).bg(p.hover).border(tokens::BORDER).border_color(p.border)
+    let (face, radius) = if let Some(style @ crate::skins::Style::Watercolor) = crate::skins::style() {
+        (p.card_bg, style.radius())
+    } else {
+        (p.hover, theme::RADIUS)
+    };
+    v_flex().w_full().rounded(radius).bg(face).border(tokens::BORDER).border_color(p.border)
 }
 
 /// One setting row.
@@ -2109,7 +2119,7 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                     // Always drawn while the page is longer than the window (issue 3175: "show a scroll bar at the right side"): the
                     // lists show theirs only while scrolling, as Windows does, but a settings page that is only a wheel turn away
                     // from more settings should show that there is more
-                    Scrollbar::vertical("settings-scrollbar", scroll, ScrollbarMode::Always),
+                    crate::skins::scrollbar(Scrollbar::vertical("settings-scrollbar", scroll, ScrollbarMode::Always), p),
                 ),
         )
         .into_any_element()
@@ -4971,11 +4981,32 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         },
         cx,
     )));
+    let skin = crate::skins::selection(&s.skin).to_owned();
+    let skins = crate::skins::choices(cx);
+    v.push((ag(AppearanceGroup::Theme), shell(p)
+        .child(card_body(p, L::Palette, t!("Görsel stil").into(),
+            Some(t!("Pencere ve düğme görünümü. Tema renklerini ayrıca seçebilirsiniz.").into()),
+            Some(select_box("skin", p, crate::skins::label(&skin), move |_| {
+                ["", crate::skins::BLUECURVE, crate::skins::CLEARLOOKS, crate::skins::WATERCOLOR].into_iter().chain(crate::skins::MURRINES.iter().map(|(key, ..)| *key)).chain(crate::skins::ERAS.iter().map(|(key, ..)| *key)).map(str::to_owned)
+                    .chain(skins.iter().cloned())
+                    .map(|name| Choice::new(crate::skins::label(&name), name == skin, move |_, cx| {
+                        settings::update(cx, |s| s.skin = name.clone());
+                        // the skin's own palette comes with it; "None" and folder skins keep the palette
+                        if let Some(palette) = crate::skins::preferred_palette(&name) {
+                            crate::theme_bundle::select(palette.to_owned(), cx);
+                        }
+                    }))
+                    .collect()
+            }))))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(sub(p, t!("Tema ve görsel stil"), None,
+            button("skin-preview", p, t!("Görünümü önizle"), crate::skins::open_preview)))
+        .into_any_element()));
     // the theme folder: colours and icons of the user's own (issues 93 and 94)
     let themes = crate::themes::list();
-    let cur_theme = s.theme_folder.clone();
+    let cur_theme = crate::themes::selection(&s.theme_folder).to_owned();
     let none = t!("Yok").to_string();
-    let shown_theme = if cur_theme.is_empty() { none.clone() } else { cur_theme.clone() };
+    let shown_theme = if cur_theme.is_empty() { none.clone() } else { crate::themes::label(&cur_theme).to_owned() };
     v.push((ag(AppearanceGroup::Theme), card(
         p,
         L::Palette,
@@ -4985,7 +5016,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             std::iter::once(String::new())
                 .chain(themes.iter().cloned())
                 .map(|name| {
-                    let label = if name.is_empty() { none.clone() } else { name.clone() };
+                    let label = if name.is_empty() { none.clone() } else { crate::themes::label(&name).to_owned() };
                     Choice::new(label, name == cur_theme, move |_, cx| {
                         let n = name.clone();
                         crate::theme_bundle::select(n, cx)
@@ -5002,6 +5033,15 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Dosya adı, tema klasörünün theme.toml dosyasında uzantısına verdiği rengi alır ([[file_colors]], GitHub'da docs/themes.md). Klasörler olağan renginde kalır.")),
         sw("file-type-colors", p, s.file_type_colors, |s, v| s.file_type_colors = v),
     )));
+    v.push((ag(AppearanceGroup::Theme), link_row(p, "open-skins", L::FolderOpen, t!("Görsel stil klasörünü aç"), None, |_, cx| {
+        cx.background_spawn(async {
+            if let Some(dir) = crate::skins::dir() {
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    let _ = rf_win::shell::open(&dir);
+                }
+            }
+        }).detach();
+    })));
     v.push((ag(AppearanceGroup::Theme), link_row(p, "open-themes", L::FolderOpen, t!("Tema klasörlerini aç"), None, |_, _| {
         if let Some(d) = crate::themes::dir() {
             let _ = std::fs::create_dir_all(&d);
@@ -9396,6 +9436,7 @@ fn program_key_name(key: &str) -> &'static str {
         "background_image" => t!("Arka plan resmi"),
         "dock_start_icon" => t!("Başlat düğmesi simgesi"),
         "ferry_enabled" | "ferry_visibility" | "ferry_auto_accept_trusted" => t!("Ferry"),
+        "skin" => t!("Görsel stil"),
         _ => t!("Kurulu tema"),
     }
 }

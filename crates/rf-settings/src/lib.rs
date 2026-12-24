@@ -1862,6 +1862,8 @@ pub struct Settings {
     pub catch_explorer_windows: bool,
     /// A theme folder's name in `<settings folder>\themes` (colours and icons, issues 93 and 94); empty: none.
     pub theme_folder: String,
+    /// A skin folder in `skins`, or a built-in skin (issue 93). Empty uses the default appearance.
+    pub skin: String,
     /// "Colour file names by type": a file's name takes the colour its extension has in the theme folder's `[[file_colors]]`
     /// (issue 2324). Off by default; with no theme folder, or one without file colours, it changes nothing.
     pub file_type_colors: bool,
@@ -2891,6 +2893,7 @@ impl Default for Settings {
             tab_shows_path: false,
             catch_explorer_windows: false,
             theme_folder: String::new(),
+            skin: String::new(),
             file_type_colors: false,
             before_bundle: None,
             tab_terminal_button: true,
