@@ -124,7 +124,7 @@ impl LeftIsland {
             weather: None,
             condition_room: true,
             weather_gen: 0,
-            reported: if mon.is_home() { plan::left_width(None) } else { plan::left_width_secondary(content.search) },
+            reported: if mon.is_home() || super::host::secondary_extras_on(cx) { plan::left_width(None) } else { plan::left_width_secondary(content.search) },
             button: StartButton::new(),
             t0: Instant::now(),
             pins_n: 0,
@@ -141,8 +141,8 @@ impl LeftIsland {
         me
     }
 
-    pub fn width(&self) -> f32 {
-        island_width(self.base_width(), self.pins_n)
+    pub fn width(&self, cx: &App) -> f32 {
+        island_width(self.base_width(cx), self.pins_n)
     }
 
     /// How many launchers stand at the island's right end (the pinned apps that are not running, with `dock_pins_left`).
@@ -151,8 +151,8 @@ impl LeftIsland {
     }
 
     /// The width without the launchers: the padding, the logo, the search, the weather on the home dock, the padding.
-    fn base_width(&self) -> f32 {
-        if !self.mon.is_home() {
+    fn base_width(&self, cx: &App) -> f32 {
+        if !self.mon.is_home() && !super::host::secondary_extras_on(cx) {
             // (no weather here: it is the primary monitor's)
             return plan::left_width_secondary(self.search);
         }
@@ -261,8 +261,8 @@ impl LeftIsland {
     }
 
     /// The launchers' boxes (dock units from the glass's top left corner), after the rest of the row.
-    fn pin_boxes(&self) -> Vec<[f32; 4]> {
-        pin_boxes_from(self.base_width(), self.pins_n)
+    fn pin_boxes(&self, cx: &App) -> Vec<[f32; 4]> {
+        pin_boxes_from(self.base_width(cx), self.pins_n)
     }
 
     /// The condition in words, when there is weather and the display has room for the line.
@@ -395,9 +395,13 @@ impl LeftIsland {
             let start = self.wanted_length(cx) - plan::SIDE_PAD - pins_extra(self.pins_n) + PIN_START_GAP;
             c.extend((0..self.pins_n).map(|i| [start + i as f32 * (PIN + PIN_GAP), (rf_win::dock::layout::SIDE_HEIGHT - PIN) / 2.0, PIN, PIN]));
             c
+        } else if self.mon.is_home() || super::host::secondary_extras_on(cx) {
+            let mut c = super::empty::left_controls();
+            c.extend(self.pin_boxes(cx));
+            c
         } else {
-            let mut c = if self.mon.is_home() { super::empty::left_controls() } else { super::empty::left_controls_secondary(self.search) };
-            c.extend(self.pin_boxes());
+            let mut c = super::empty::left_controls_secondary(self.search);
+            c.extend(self.pin_boxes(cx));
             c
         };
         super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point)
@@ -413,7 +417,7 @@ impl LeftIsland {
     }
 
     fn wanted_length(&self, cx: &App) -> f32 {
-        if !super::host::vertical(cx) { return self.width(); }
+        if !super::host::vertical(cx) { return self.width(cx); }
         let search = plan::shown_search(self.search).is_some();
         2.0 * plan::SIDE_PAD + plan::LOGO
             + if search { plan::LOGO_GAP + plan::SEARCH_BUTTON } else { 0.0 }
@@ -724,7 +728,7 @@ impl Render for LeftIsland {
         // hide it (`plan::shown_search`)
         let shown = plan::shown_search(self.search);
         // (issue 907: "Start only on the main screen" leaves the button off the other screens' docks, the vertical dock aside)
-        let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
+        let show_logo = vertical || self.mon.is_home() || super::host::secondary_extras_on(cx) || plan::secondary_logo(shown);
         let button = vertical || shown == Some(Search::Button);
         let search = shown.is_some().then(|| h_flex()
             .id("dock-search")
@@ -821,6 +825,7 @@ impl Render for LeftIsland {
         // The launchers at the island's right end: the island's own (apps dropped on it, which stand here whether they run or not)
         // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
         // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
+        // (the island's own launchers and, with `dock_pins_left`, the middle island's idle pinned apps stand on every dock, see `apply` in `middle.rs`)
         let launchers = (self.pins_n > 0)
             .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
             .flatten()

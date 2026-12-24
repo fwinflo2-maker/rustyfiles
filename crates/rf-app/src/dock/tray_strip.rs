@@ -112,6 +112,8 @@ enum OrderLoad {
 
 pub struct TrayState {
     right: WeakEntity<RightIsland>,
+    /// The secondary monitors' right islands, with the extras on: they get the strip's room too (off: the home island's only).
+    extra_rights: Vec<(host::MonId, WeakEntity<RightIsland>)>,
     snap: Option<TraySnapshot>,
     ids: Vec<StableId>,
     order: TrayOrder,
@@ -290,6 +292,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     });
     cx.set_global(TrayState {
         right: right.downgrade(),
+        extra_rights: Vec::new(),
         snap: None,
         ids: Vec::new(),
         order: TrayOrder::new(),
@@ -333,6 +336,25 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
             });
         })
         .detach();
+    }
+}
+
+/// A secondary monitor's dock opened with the extras on: its right island gets the strip's room too.
+pub fn attach(mon: host::MonId, right: Entity<RightIsland>, cx: &mut App) {
+    if !cx.has_global::<TrayState>() { return; }
+    let extra = {
+        let st = cx.global_mut::<TrayState>();
+        st.extra_rights.retain(|(m, w)| *m != mon && w.upgrade().is_some());
+        st.extra_rights.push((mon, right.downgrade()));
+        st.lay.extra_width()
+    };
+    right.update(cx, |v, cx| v.set_tray_extra(extra, cx));
+}
+
+/// A secondary monitor's dock closed: its island no longer follows the strip.
+pub fn detach(mon: host::MonId, cx: &mut App) {
+    if cx.has_global::<TrayState>() {
+        cx.global_mut::<TrayState>().extra_rights.retain(|(m, _)| *m != mon);
     }
 }
 
@@ -420,9 +442,14 @@ fn refresh(cx: &mut App) {
 /// The state changed: the island gets its new width, the host its new rectangles, the open panel its new size.
 fn after_change(cx: &mut App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
-    let (right, extra, gone) = (st.right.clone(), st.lay.extra_width(), st.snap.is_none());
+    let (right, extra_rights, extra, gone) = (st.right.clone(), st.extra_rights.clone(), st.lay.extra_width(), st.snap.is_none());
     if let Some(r) = right.upgrade() {
         r.update(cx, |v, cx| v.set_tray_extra(extra, cx));
+    }
+    for (_, w) in extra_rights {
+        if let Some(r) = w.upgrade() {
+            r.update(cx, |v, cx| v.set_tray_extra(extra, cx));
+        }
     }
     if overflow_rect(cx).is_some() {
         if gone {
@@ -658,14 +685,14 @@ pub fn wire(cell: Stateful<Div>, src: Source) -> Stateful<Div> {
 
 /// The strip for the right island: the cells, the chevron (when the overflow panel holds something) and the thin separator after them.
 /// `None` when there is nothing to show (no source, the host off, no icon): the island is then what it was without a strip.
-pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
+pub fn strip_element(mon: host::MonId, pal: Palette, cx: &App) -> Option<AnyElement> {
     let st = cx.try_global::<TrayState>()?;
     if st.snap.is_none() || (st.lay.visible.is_empty() && !st.lay.chevron) {
         return None;
     }
     report_rects(cx);
     // every length below is a dock unit (the default size's logical px) times the side islands' size factor
-    let k = host::side_size_on(host::MonId::HOME, cx);
+    let k = host::side_size_on(mon, cx);
     let ring = accent(cx);
     let (hover_bg, drop_bg) = (pal.hover_fill().hsla(), with_alpha(ring, 0.35));
     // the cell a button is held on (until it turns into a drag, which has its own look): the press plate
@@ -1295,6 +1322,7 @@ mod tests {
     fn state(limit: f32) -> TrayState {
         TrayState {
             right: WeakEntity::new_invalid(),
+            extra_rights: Vec::new(),
             snap: None,
             ids: Vec::new(),
             order: TrayOrder::new(),
