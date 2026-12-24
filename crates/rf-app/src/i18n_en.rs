@@ -3855,6 +3855,31 @@ pub const EN: &[(&str, &str)] = &[
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
+    // Mobile Hotspot tile in the control centre (issue 3067, 3351): English in both places (Turkish left for the maintainer)
+    ("Mobile Hotspot", "Mobile Hotspot"),
+    ("Turning on…", "Turning on…"),
+    ("Turning off…", "Turning off…"),
+    ("Blocked by policy", "Blocked by policy"),
+    ("Cellular is off", "Cellular is off"),
+    ("Band interference", "Band interference"),
+    ("Busy", "Busy"),
+    ("Could not change", "Could not change"),
+    ("Any", "Any"),
+    ("Name", "Name"),
+    ("Network name", "Network name"),
+    ("Password", "Password"),
+    ("Name must be 1 to 32 bytes", "Name must be 1 to 32 bytes"),
+    ("Show password", "Show password"),
+    ("Hide password", "Hide password"),
+    ("Edit", "Edit"),
+    ("Save", "Save"),
+    ("Cancel", "Cancel"),
+    ("Saving…", "Saving…"),
+    ("Loading…", "Loading…"),
+    ("Share connection from", "Share connection from"),
+    ("Power saving", "Power saving"),
+    ("Turn off automatically when no devices are connected", "Turn off automatically when no devices are connected"),
+    ("Hotspot settings", "Hotspot settings"),
 ];
 
 
