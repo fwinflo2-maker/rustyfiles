@@ -2726,6 +2726,28 @@ impl FolderView {
         self.load(cx);
     }
 
+    /// A live search's new query in the search that is active in `root` (Ctrl+F / the
+    /// search button, as one types): the active search takes the query in its place in the
+    /// history, so Back goes to the folder and not through the queries before the last
+    /// letter. False when the tab is elsewhere or in a search of another root: the caller
+    /// then navigates to the search.
+    pub fn replace_search(&mut self, root: PathBuf, query: String, cx: &mut Context<Self>) -> bool {
+        let Location::Search { root: current, .. } = self.location().clone() else { return false };
+        if current != root {
+            return false;
+        }
+        let to = Location::Search { root, query };
+        if *self.location() == to {
+            return true;
+        }
+        self.remember_scroll();
+        self.arm_nav_anim(crate::nav_anim::classify_navigation(self.location(), &to));
+        self.history.replace_current(to);
+        self.filter.query.clear();
+        self.load(cx);
+        true
+    }
+
     pub fn back(&mut self, cx: &mut Context<Self>) {
         // in Settings a sub-page goes back to its category's cards first (the tab's history has one place for all of Settings)
         if *self.location() == Location::Settings && crate::settings_view::go_up(cx) {
