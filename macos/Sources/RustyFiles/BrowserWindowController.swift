@@ -1091,6 +1091,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         refreshTabs()
     }
 
+    /// 通过导航复用当前标签，保留返回原目录的历史。
+    func replaceCurrentTab(_ url: URL, selecting name: String? = nil) {
+        let target = url.standardizedFileURL
+        if target != tab.url {
+            navigate(to: target, selecting: name)
+        } else if let name {
+            // 同一目录无需加入历史，但“在访达中显示”仍须选中文件。
+            reload(selecting: [name])
+        }
+    }
+
     /// Lists the tab's folder off the main thread: a slow or hung disk never stalls the window.
     private func load(_ t: BrowserTab, keepScroll: Bool = false) {
         t.loadID += 1

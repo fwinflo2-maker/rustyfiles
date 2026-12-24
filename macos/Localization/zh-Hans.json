@@ -1205,5 +1205,7 @@
 "A search from the Home folder also looks through the disks connected to this Mac (not network shares).": "从个人文件夹搜索时，也会查找连接到此 Mac 的磁盘（不包括网络共享）。",
 "Search subfolders while typing": "输入时搜索子文件夹",
 "Typing in the search box also searches the subfolders after a moment, and a click elsewhere closes the box. Off, it filters this folder and Enter searches the subfolders.": "在搜索框中输入后，稍候会同时搜索子文件夹，点按别处会关闭搜索框。关闭时，它会筛选此文件夹，按 Enter 搜索子文件夹。",
-"Copy Link to Clipboard": "将链接拷贝到剪贴板"
+"Copy Link to Clipboard": "将链接拷贝到剪贴板",
+"Folders opened from other apps": "从其他 App 打开的文件夹",
+"In the active tab": "在当前标签页中"
 }

@@ -278,7 +278,7 @@ enum SettingsContent {
             return pick(generalPool(), [
                 "A new tab opens", "Closing the last tab", "Always switch to a newly opened tab", "Open saved sessions in this window",
                 "Type in the address bar of a new tab", "The folder's path on tabs", "Close buttons on tabs", "Terminal button on tabs",
-                "Tabs as wide as their names", "Folders opened from other apps open in a new window",
+                "Tabs as wide as their names", "Folders opened from other apps",
             ])
         case .twinPane:
             return pick(generalPool(), ["Dual pane orientation", "Dual pane: each pane shows its path", "Dual pane: both panes' folders on the tab"])
@@ -588,9 +588,16 @@ extension SettingsContent {
                 title: String(localized: "Tabs as wide as their names"), detail: String(localized: "When off, all tabs are equally wide. When on, each tab fits its name, from 72 to 220 pixels."), icon: "move-horizontal",
                 control: .toggle(get: { AppSettings.tabsFitNames }, set: { AppSettings.tabsFitNames = $0 })),
             .card(
-                title: String(localized: "Folders opened from other apps open in a new window"),
-                detail: String(localized: "Off: they open as a tab in the front window."), icon: "app-window",
-                control: .toggle(get: { AppSettings.externalInNewWindow }, set: { AppSettings.externalInNewWindow = $0 })),
+                title: String(localized: "Folders opened from other apps"),
+                detail: nil, icon: "app-window",
+                control: .choice(
+                    options: [
+                        ("tab", String(localized: "In a new tab")),
+                        ("replace", String(localized: "In the active tab")),
+                        ("window", String(localized: "In a new window")),
+                    ],
+                    get: { AppSettings.externalOpenMode.rawValue },
+                    set: { AppSettings.externalOpenMode = AppSettings.ExternalOpenMode(rawValue: $0) ?? .window })),
         ]
     }
 

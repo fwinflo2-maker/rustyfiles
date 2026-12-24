@@ -388,7 +388,9 @@ impl Actions for GpuiActions<'_> {
             // does when the dock hands Win+E over: the same way in, so the setting holds whichever process caught the key (it was
             // a new window every time here).
             let prefs = self.cx.global::<crate::settings::Settings>();
-            if !prefs.launch_in_new_window || (crate::workspace::can_restore_win_e_session(prefs) && !crate::workspace::has_browser_window(self.cx)) {
+            if !matches!(prefs.launch_in_new_window, crate::settings::LaunchOpenMode::Window)
+                || (crate::workspace::can_restore_win_e_session(prefs) && !crate::workspace::has_browser_window(self.cx))
+            {
                 crate::workspace::route_ipc_shown(crate::workspace::WIN_E_ARG.to_string(), self.cx);
                 return;
             }
