@@ -1138,6 +1138,19 @@ pub enum NarrowPreviewMode {
     Normal,
 }
 
+/// Which Office files the preview pane shows as rustyfiles' own reading of them (`preview_office_reader`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OfficeReader {
+    /// Only files downloaded from the internet, which Office's preview refuses.
+    #[default]
+    Downloaded,
+    /// Those and every Excel workbook (a sheet reads well as a table, and Excel's preview is the slowest to start).
+    Sheets,
+    /// Every Word, Excel and PowerPoint file.
+    All,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DialogPlacement {
@@ -1805,6 +1818,10 @@ pub struct Settings {
     /// With two files selected (or one in each pane of a split tab) the preview pane offers to show their diff (issue 1915). Off:
     /// the bar would come up for any two files, most of which are not two versions of one file.
     pub preview_compare: bool,
+    /// Which Word, Excel and PowerPoint files the preview pane shows as the text rustyfiles reads from them, instead of through
+    /// Office's own preview (which starts Word or Excel in the background, and takes seconds). A file downloaded from the internet
+    /// is always read here, as Office refuses to show it.
+    pub preview_office_reader: OfficeReader,
     /// Folder sizes also on network drives and shares (a discussion of 2026-11-30: off keeps the network quiet while local folders
     /// are measured). Only counts while `calculate_folder_sizes` is on.
     pub folder_sizes_on_network: bool,
@@ -2718,6 +2735,7 @@ impl Default for Settings {
             calculate_folder_sizes: false,
             preview_folder_size_on_request: false,
             preview_compare: false,
+            preview_office_reader: OfficeReader::Downloaded,
             folder_sizes_on_network: true,
             folder_sizes_everything: false,
             duplicates_min_mb: 1,
