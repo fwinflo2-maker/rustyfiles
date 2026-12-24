@@ -5260,6 +5260,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     v.push(card(
         p,
+        L::Languages,
+        t!("Filter Chinese names by pinyin initials too"),
+        Some(t!("Typing pg to filter a folder also finds 苹果. Enter still searches the subfolders for the letters as typed.")),
+        sw("filter-pinyin", p, s.filter_pinyin, |s, v| s.filter_pinyin = v),
+    ));
+    v.push(card(
+        p,
         L::Keyboard,
         t!("Backspace ile üst klasöre git"),
         Some(t!("Kapalıyken Backspace dosya listesinde geçmişte geri gider. Açıkken filtre boşsa üst klasöre gider.")),

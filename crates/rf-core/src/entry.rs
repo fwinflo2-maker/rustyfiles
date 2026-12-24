@@ -105,6 +105,8 @@ pub struct Filter {
     pub patterns: String,
     /// Open/Save dialog picking a folder: files are hidden.
     pub folders_only: bool,
+    /// Chinese names are also found by the first letters of their pinyin: `pg` finds 苹果 (issue 3691; see `pinyin`).
+    pub pinyin: bool,
 }
 
 impl Filter {
@@ -126,7 +128,7 @@ impl Filter {
         // ("ext:pdf" words ask for the extension, the words beside them for the name: see `namefilter`)
         if !self.query.is_empty() {
             let kept = with_query(&self.query, |q| {
-                let found = |name: &str| q.finds(name);
+                let found = |name: &str| q.finds(name) || (self.pinyin && q.finds_by_initials(name));
                 !(q.by_ext.as_ref().is_some_and(|f| !f.ext_ok(&e.name)) || (!found(&e.name) && !e.label.as_deref().is_some_and(found)))
             });
             if !kept {
@@ -183,6 +185,12 @@ impl Query {
                 Cond::Patterns(p) => matches_folded(p, name),
                 Cond::Text(t) => contains_folded(name, t),
             })
+    }
+
+    /// [`Self::finds`] by the pinyin initials of the name (issue 3691). Plain words only: a pattern or a regular expression says
+    /// exactly what it wants.
+    fn finds_by_initials(&self, name: &str) -> bool {
+        self.conds.iter().any(|c| matches!(c, Cond::Text(t) if crate::pinyin::contains_initials(name, t)))
     }
 }
 
@@ -563,6 +571,24 @@ mod tests {
         assert_eq!(&e.name[..e.stem_len()], "x");
         let k = Entry::new("a.\u{212A}", EntryKind::File, 0, 0, 0, 0);
         assert_eq!(&k.name[..k.stem_len()], "a");
+    }
+
+    #[test]
+    fn the_pinyin_switch_finds_names_by_their_initials() {
+        let apple = Entry::new("苹果.txt", EntryKind::File, 0, 0, 0, 0);
+        let on = |q: &str| Filter { query: q.into(), pinyin: true, ..Default::default() };
+        assert!(!Filter { query: "p".into(), ..Default::default() }.accepts(&apple), "off: only the name as it is written");
+        assert!(on("P").accepts(&apple) && on("PG").accepts(&apple), "in either case, as every filter text");
+        assert!(!on("PRO").accepts(&apple));
+        assert!(on("p").accepts(&Entry::new("photos.txt", EntryKind::File, 0, 0, 0, 0)), "a Latin name is found as before");
+        // the words beside an extension take part, a pattern does not
+        assert!(on("pg ext:txt").accepts(&apple));
+        assert!(!on("pg ext:pdf").accepts(&apple));
+        assert!(!on("pg*").accepts(&apple));
+        // a folder Windows shows under another name is found by that name too
+        let mut music = Entry::new("Music", EntryKind::Dir, 0, 0, 0, 0);
+        music.label = Some("音乐".into());
+        assert!(on("yy").accepts(&music));
     }
 
     /// Issue 1298: an Open/Save dialog's type filter keeps shortcuts, which may lead to a folder (Windows' own dialog shows them);
