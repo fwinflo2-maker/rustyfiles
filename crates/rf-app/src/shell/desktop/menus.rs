@@ -28,7 +28,7 @@ use crate::t;
 type Me = WeakEntity<DesktopView>;
 
 /// Shell verbs shown as our own commands (or that make no sense here), hidden from "Show more options": `ctx_menu.rs`'s list.
-const HIDDEN_VERBS: &[&str] = &[
+pub(super) const HIDDEN_VERBS: &[&str] = &[
     "open",
     // (ours: "Dosya konumunu aç", so the shell's copy would be a second row of the same name)
     "opencontaining",
@@ -72,14 +72,28 @@ fn icon(l: L) -> MenuIcon {
 
 /// The menu entry of an item command.
 fn item_of(me: &Me, cmd: ItemCmd, paths: &[PathBuf], cx: &App) -> Item {
+    item_row(cmd, paths, cx, act(me, move |v, w, cx| match cmd {
+        ItemCmd::Open => v.open_selection(w, cx),
+        ItemCmd::OpenLocation => v.open_file_location(),
+        ItemCmd::OpenWith => v.open_with_selection(cx),
+        ItemCmd::PinToDock => v.pin_selection_to_dock(cx),
+        ItemCmd::CreateShortcut => v.create_shortcuts(cx),
+        ItemCmd::EmptyBin => v.empty_bin(w, cx),
+        ItemCmd::CopyPath => v.copy_paths_as_text(cx),
+        ItemCmd::Properties => v.properties(cx),
+        ItemCmd::Compress => {} // the submenu owns its actions
+    }))
+}
+
+pub(super) fn item_row(cmd: ItemCmd, paths: &[PathBuf], cx: &App, run: impl Fn(&mut Window, &mut App) + 'static) -> Item {
     match cmd {
-        ItemCmd::Open => Item::action(t!("Aç"), icon(L::SquareArrowOutUpRight), act(me, |v, w, cx| v.open_selection(w, cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)),
-        ItemCmd::OpenLocation => Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), act(me, |v, _, _| v.open_file_location())),
-        ItemCmd::OpenWith => Item::action(t!("Birlikte aç…"), icon(L::AppWindow), act(me, |v, _, cx| v.open_with_selection(cx))),
-        ItemCmd::PinToDock => Item::action(t!("Dock'a sabitle"), icon(L::Pin), act(me, |v, _, cx| v.pin_selection_to_dock(cx))),
-        ItemCmd::CreateShortcut => Item::action(t!("Kısayol oluştur"), icon(L::Link), act(me, |v, _, cx| v.create_shortcuts(cx))),
-        ItemCmd::EmptyBin => Item::action(t!("Geri Dönüşüm Kutusu'nu boşalt"), icon(L::Trash), act(me, |v, w, cx| v.empty_bin(w, cx))),
-        ItemCmd::CopyPath => Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_paths_as_text(cx))).hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx)),
+        ItemCmd::Open => Item::action(t!("Aç"), icon(L::SquareArrowOutUpRight), run).hint(crate::keymap_editor::menu_keys("Enter", cx)),
+        ItemCmd::OpenLocation => Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), run),
+        ItemCmd::OpenWith => Item::action(t!("Birlikte aç…"), icon(L::AppWindow), run),
+        ItemCmd::PinToDock => Item::action(t!("Dock'a sabitle"), icon(L::Pin), run),
+        ItemCmd::CreateShortcut => Item::action(t!("Kısayol oluştur"), icon(L::Link), run),
+        ItemCmd::EmptyBin => Item::action(t!("Geri Dönüşüm Kutusu'nu boşalt"), icon(L::Trash), run),
+        ItemCmd::CopyPath => Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), run).hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx)),
         // the same Compress row a file window has (issue 2094): a click makes the format chosen in Settings and
         // hovering shows the archive dialog and the other formats
         ItemCmd::Compress => {
@@ -91,7 +105,7 @@ fn item_of(me: &Me, cmd: ItemCmd, paths: &[PathBuf], cx: &App) -> Item {
                 None => Item::sub(t!("Sıkıştır"), icon(L::Archive), sub_items),
             }
         }
-        ItemCmd::Properties => Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
+        ItemCmd::Properties => Item::action(t!("Özellikler"), icon(L::Wrench), run).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
     }
 }
 
@@ -491,7 +505,7 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
 }
 
 /// No leading, trailing or doubled separators.
-fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
+pub(super) fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
     let mut out: Vec<ShellItem> = Vec::with_capacity(items.len());
     for it in items {
         if it.separator && out.last().is_none_or(|l| l.separator) {
@@ -506,6 +520,11 @@ fn tidy(items: Vec<ShellItem>) -> Vec<ShellItem> {
 }
 
 fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Item> {
+    let me = me.clone();
+    shell_rows(items, cx, Rc::new(move |id, cx| invoke_shell(&me, session, id, cx)))
+}
+
+pub(super) fn shell_rows(items: &[ShellItem], cx: &mut App, invoke: Rc<dyn Fn(u32, &mut App)>) -> Vec<Item> {
     items
         .iter()
         .map(|it| {
@@ -514,10 +533,10 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
             }
             let icon = it.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or(MenuIcon::None);
             if !it.children.is_empty() {
-                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(to_items(me, session, &tidy(it.children.clone()), cx))), click: None };
+                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(shell_rows(&tidy(it.children.clone()), cx, invoke.clone()))), click: None };
             }
-            let (id, me) = (it.id, me.clone());
-            let mut item = Item::action(it.label.clone(), icon, move |_, cx| invoke_shell(&me, session, id, cx)).enabled(it.enabled).checked(it.checked).mnemonic(it.mnemonic);
+            let (id, run) = (it.id, invoke.clone());
+            let mut item = Item::action(it.label.clone(), icon, move |_, cx| run(id, cx)).enabled(it.enabled).checked(it.checked).mnemonic(it.mnemonic);
             if let Some(h) = &it.hint {
                 item = item.hint(h.clone());
             }

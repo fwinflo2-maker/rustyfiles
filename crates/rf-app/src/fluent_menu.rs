@@ -364,6 +364,7 @@ struct HostState {
     /// menu's own handlers never has to read the view being updated.
     restore: Option<FocusHandle>,
     popup: bool,
+    external: Option<Rc<dyn Fn()>>,
     /// Opened without taking the foreground (the hooked Alt+Tab switcher over a full-screen
     /// game): its windows show without activation, and the watches must not treat another
     /// program in front as a reason to put it away.
@@ -433,6 +434,27 @@ fn show_ex(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
+    show_at(menu, pos, auto_liquid, explorer_context, original_icons, hold, min_w, passive, None, window, cx)
+}
+
+/// A request from another window must be a real popup on the caller's display.
+/// Never draw it in a file tab or bring that tab forward when the menu closes.
+#[cfg(windows)]
+pub(crate) fn show_external(menu: Menu, anchor: Point<Pixels>, area: Bounds<Pixels>, display: DisplayId, done: Rc<dyn Fn()>, window: &mut Window, cx: &mut App) -> Option<Entity<MenuView>> {
+    if in_window_menus() || is_open(cx) { return None }
+    let explorer = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+    let view = show_at(menu, anchor, None, explorer, false, None, 0., false, Some((area, display, done)), window, cx);
+    if view.read(cx).popup.is_none() {
+        close_inner(false, window, cx);
+        return None;
+    }
+    Some(view)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_at(menu: Menu, pos: Point<Pixels>, auto_liquid: Option<bool>, explorer_context: bool, original_icons: bool,
+    hold: Option<&'static str>, min_w: f32, passive: bool, location: Option<(Bounds<Pixels>, DisplayId, Rc<dyn Fn()>)>, window: &mut Window, cx: &mut App,
+) -> Entity<MenuView> {
     if host(cx).is_some() {
         close(window, cx);
     }
@@ -475,12 +497,13 @@ fn show_ex(
     // Acrylic popups (Windows 11); RF_INWINDOW_MENU=1 or a failure falls back to drawing the
     // menu inside the window.
     if !in_window_menus() {
-        let anchor = window.bounds().origin + pos;
-        let area = window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds());
-        let display = crate::theme::popup_display(window, cx);
+        let (anchor, area, display) = match &location {
+            Some((bounds, id, _)) => (pos, *bounds, Some(*id)),
+            None => (window.bounds().origin + pos, window.display(cx).map(|d| d.bounds()).unwrap_or_else(|| window.bounds()), crate::theme::popup_display(window, cx)),
+        };
         let wins: Wins = Default::default();
         view.update(cx, |m, _| m.popup = Some(PopupState { anchor, area, display, wins: wins.clone() }));
-        cx.set_global(Host(Some(HostState { main, view: view.clone(), restore: restore.clone(), popup: true, passive, wins, on_dismiss: Default::default() })));
+        cx.set_global(Host(Some(HostState { main, view: view.clone(), restore: restore.clone(), popup: true, external: location.map(|(_, _, done)| done), passive, wins, on_dismiss: Default::default() })));
         gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
         if sync_popups(&view, cx) {
             // follow level changes (submenus opening, shell items arriving)
@@ -497,7 +520,7 @@ fn show_ex(
         gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
         view.update(cx, |m, _| m.popup = None);
     }
-    cx.set_global(Host(Some(HostState { main, view: view.clone(), restore, popup: false, passive, wins: Default::default(), on_dismiss: Default::default() })));
+    cx.set_global(Host(Some(HostState { main, view: view.clone(), restore, popup: false, external: None, passive, wins: Default::default(), on_dismiss: Default::default() })));
     if !passive {
         window.focus(&view.read(cx).focus.clone(), cx);
     }
@@ -714,6 +737,9 @@ fn close_inner(restore_window: bool, window: &mut Window, cx: &mut App) {
     }
     gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
     let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
+    // A watcher can hold the view long after dismissal. Let the caller handle
+    // the next right-click immediately, without waiting for the last reference.
+    if let Some(done) = &h.external { done(); }
     // after the current update: a window can't be removed while it is the one being updated
     cx.defer(move |cx| {
         for w in wins {
@@ -725,7 +751,7 @@ fn close_inner(restore_window: bool, window: &mut Window, cx: &mut App) {
         if host(cx).is_some() {
             return;
         }
-        let passive = h.passive;
+        let passive = h.passive || h.external.is_some();
         match after_close(restore_window, cx.active_window() == Some(h.main)) {
             // a passive menu never took the foreground, so closing it must not take it back
             // either: its owner is only refreshed, and brings itself to front when it chooses
@@ -777,7 +803,7 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
         return;
     }
     let before: Vec<WindowId> = cx.windows().into_iter().map(|w| w.window_id()).collect();
-    let passive = h.passive;
+    let passive = h.passive || h.external.is_some();
     cx.set_global(Host(None));
     gpui_platform_windows::KEEP_ACTIVE_LOOK.store(false, std::sync::atomic::Ordering::Relaxed);
     let wins: Vec<AnyWindowHandle> = h.wins.borrow().iter().map(|w| w.0).collect();
@@ -796,6 +822,7 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
             window.refresh();
             run(window, cx);
         });
+        if let Some(done) = &h.external { done(); }
         // Two-step defer: runs after commands that defer opening a new window (OpenInNewWindow,
         // sidebar menu, detach_tab) and after dispatched actions whose handlers defer it (NewWindow).
         cx.defer(move |cx| {
@@ -836,7 +863,20 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
     // the stale ones
     for (lv, key) in wanted.iter().enumerate().skip(keep) {
         match open_level(view.clone(), lv, key.bounds, lv == 0 && !passive, dark, display, surface, passive, cx) {
-            Some(h) => wins.push((h, key.clone())),
+            Some(h) => {
+                // A foreground add-on has granted us activation. A GPUI popup alone
+                // can leave focus in that process and be dismissed as an orphan.
+                #[cfg(windows)]
+                if lv == 0 && host(cx).is_some_and(|s| s.external.is_some()) && (have.is_empty() || front_is_ours()) {
+                    let _ = h.update(cx, |_, w, _| {
+                        let hwnd = crate::look::window::hwnd_of(w);
+                        if hwnd != 0 && !rf_win::window::is_foreground(hwnd) {
+                            rf_win::addon_menu::focus_popup(hwnd);
+                        }
+                    });
+                }
+                wins.push((h, key.clone()));
+            }
             None if lv == 0 => return false,
             None => break,
         }

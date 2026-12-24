@@ -59,6 +59,10 @@ pub(crate) fn next(main_window_open: bool, desktop_preview_open: bool, run_in_ba
 /// Run when a window closes, and again when a request from a second launch has been acted on while a quit was held back. Windows
 /// left behind (menus, flyouts) go with the last main window, so the process cannot linger with nothing on the screen.
 pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
+    // A tray menu's popup closes before its command runs in its hidden owner.
+    // Keep the owner until it releases itself, even when a submenu closes first.
+    #[cfg(windows)]
+    if !crate::background::quitting() && crate::shell::desktop::addon::has_tray_owner(cx) { return }
     let main = crate::workspace::any_main_window(cx);
     let desktop = crate::shell::desktop::window_open(cx);
     let background = cx.global::<crate::settings::Settings>().run_in_background;

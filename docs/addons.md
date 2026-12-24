@@ -161,6 +161,26 @@ Before you open the pull request, run the list's tests: `cargo test -p rf-app --
 before it is listed, point a test copy at your own list: `RUSTYFILES_ADDONS_MANIFEST=<path to your addons.json>`, together with
 `RUSTYFILES_CONFIG_DIR=<an empty folder>` and `RUSTYFILES_MULTI_INSTANCE=1` so your own settings are not touched.
 
+## Ask for an item menu on Windows
+
+A foreground add-on can ask a running, non-elevated copy of rustyfiles to show its own item menu. This is optional.
+Keep your normal system menu for older versions, unavailable servers, virtual icons and network paths.
+
+- On a worker thread open `\\.\pipe\rustyfiles-menu-v1-<session>-default` for duplex I/O. Use the decimal Windows session
+  number. Verify the server process and executable before sending a path. Allow that process to take the foreground.
+- Send one UTF-8 JSON line, including the final newline within 32768 bytes. For example,
+  `{"path":"C:\\Work\\Notes.lnk","dir":false,"x":120,"y":340,"shift":false}`. Use the item itself, physical screen
+  coordinates at the pointer and the current Shift state. Only a single absolute local path is supported.
+- Wait up to 950 ms for the byte `A`. On refusal (`F`), failure before acceptance, or no listener, show your system menu
+  while the request is still current. After acceptance, only an explicit `F` means to fall back. A disconnect or `-`
+  means the menu closed or rustyfiles handled the command. Never reopen a dismissed menu.
+- For `O` (open), `C` (copy), `X` (cut), `R` (rename) or `D` (delete), use your usual command on the original item.
+  Check it still exists in your view and keep your normal permissions and confirmations. Close the pipe after the reply.
+
+For an isolated test, set the same `RUSTYFILES_MENU_CHANNEL` in both processes (1–64 ASCII letters, digits or hyphens)
+in place of `default`. Use a separate settings directory and multi-instance mode as above. The add-on must trust only
+the test executable for that session.
+
 ## The pull request
 
 - Title in the list's style: "MyAddon joins the add-on list" for a new one, "MyAddon in the add-on list is 0.2.0" for an update.

@@ -1907,6 +1907,10 @@ pub fn main() {
             cx.set_quit_mode(QuitMode::Explicit);
             return;
         }
+        #[cfg(windows)]
+        if !elevated_one_shot && !bar_preview && pick.is_none() && !quick_search {
+            shell::desktop::addon::listen(promotable_primary, cx);
+        }
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {

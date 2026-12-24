@@ -52,6 +52,7 @@ pub mod wall;
 mod actions;
 mod input;
 mod menus;
+pub(crate) mod addon;
 pub mod open;
 mod operations;
 mod view;

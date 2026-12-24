@@ -15,6 +15,16 @@ fn h(hwnd: isize) -> HWND {
 }
 
 fn work_of(mon: windows::Win32::Graphics::Gdi::HMONITOR) -> [f32; 4] {
+    scaled_work(mon).0
+}
+
+/// Physical screen point and work area in the target monitor's GPUI coordinates.
+pub fn menu_point(x: i32, y: i32) -> ([f32; 4], f32, f32) {
+    let (work, s) = scaled_work(unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) });
+    (work, x as f32 / s, y as f32 / s)
+}
+
+fn scaled_work(mon: windows::Win32::Graphics::Gdi::HMONITOR) -> ([f32; 4], f32) {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dx, mut dy) = (96u32, 96u32);
     unsafe {
@@ -23,7 +33,7 @@ fn work_of(mon: windows::Win32::Graphics::Gdi::HMONITOR) -> [f32; 4] {
     }
     let s = dx.max(1) as f32 / 96.0;
     let r = mi.rcWork;
-    [r.left as f32 / s, r.top as f32 / s, (r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s]
+    ([r.left as f32 / s, r.top as f32 / s, (r.right - r.left) as f32 / s, (r.bottom - r.top) as f32 / s], s)
 }
 
 /// İmlecin bulunduğu monitörün çalışma alanı, GPUI'nin mantıksal koordinatlarında (x, y, g, y).
