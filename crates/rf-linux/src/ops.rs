@@ -119,17 +119,29 @@ fn copy_file(src: &Path, dst: &Path, run: &mut Run) -> std::io::Result<bool> {
         std::os::unix::fs::symlink(target, dst)?;
         return Ok(true);
     }
-    let mut from = std::fs::File::open(src)?;
+    let from = std::fs::File::open(src)?;
     let tmp = dst.with_file_name(format!(".{}.rf-part", dst.file_name().unwrap_or_default().to_string_lossy()));
-    let mut to = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp)?;
+    // Cleanup after a failed sync must only remove a part we created (issue 5632).
+    let to = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let result = write_part(from, to, &md, run).and_then(|finished| {
+        if finished {
+            std::fs::rename(&tmp, dst)?;
+        }
+        Ok(finished)
+    });
+    if !matches!(result, Ok(true)) {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_part(mut from: std::fs::File, mut to: std::fs::File, md: &std::fs::Metadata, run: &mut Run) -> std::io::Result<bool> {
     let mut buf = vec![0u8; 1 << 20];
     let limit = run.tracker.limit.load(Ordering::Relaxed);
     let started = std::time::Instant::now();
     let mut copied: u64 = 0;
     loop {
         if run.cancelled() {
-            drop(to);
-            let _ = std::fs::remove_file(&tmp);
             return Ok(false);
         }
         let n = from.read(&mut buf)?;
@@ -151,9 +163,8 @@ fn copy_file(src: &Path, dst: &Path, run: &mut Run) -> std::io::Result<bool> {
     if let (Ok(a), Ok(m)) = (md.accessed(), md.modified()) {
         let _ = to.set_times(std::fs::FileTimes::new().set_accessed(a).set_modified(m));
     }
-    to.sync_all().ok();
-    drop(to);
-    std::fs::rename(&tmp, dst)?;
+    // Report delayed write errors before publishing the file (issue 5632).
+    to.sync_all()?;
     Ok(true)
 }
 
@@ -222,6 +233,26 @@ fn copy_tree(src: &Path, dst: &Path, run: &mut Run) -> bool {
 fn remove_any(p: &Path) -> std::io::Result<()> {
     let md = std::fs::symlink_metadata(p)?;
     if md.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }
+}
+
+// The temporary file was synced before the rename. On exFAT the new directory entry
+// can still be lost on unplug (issue 5632). Flush the volume holding the destination
+// and check that the final name is still reachable before giving up the source.
+fn check_move_destination(dir: &std::fs::File, dst: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    const EXFAT_SUPER_MAGIC: u32 = 0x2011bab0;
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the directory stays open and fstatfs initializes fs on success.
+    unsafe {
+        if libc::fstatfs(dir.as_raw_fd(), fs.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if fs.assume_init().f_type as u32 == EXFAT_SUPER_MAGIC && libc::syncfs(dir.as_raw_fd()) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    std::fs::symlink_metadata(dst)?;
+    Ok(())
 }
 
 /// Copy or move `sources` into `dest_dir`. Returns like `fileops::transfer_tracked`.
@@ -362,17 +393,36 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
                 }
             }
         }
+        // Open before writing so syncfs can report writeback errors from this copy.
+        let move_dir = if kind == Transfer::Move {
+            match std::fs::File::open(dest_dir) {
+                Ok(dir) => Some(dir),
+                Err(e) => {
+                    run.fail(dest_dir, &e);
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let before = run.errors.len();
         if !copy_tree(src, dst, &mut run) {
             return Ok(false);
         }
-        tracker.results.lock().unwrap().push((src.clone(), dst.clone()));
-        // a move across file systems removes the source only when all of it arrived
-        if kind == Transfer::Move && run.errors.len() == before {
+        if run.errors.len() != before {
+            continue;
+        }
+        if let Some(dir) = move_dir {
+            if let Err(e) = check_move_destination(&dir, dst) {
+                run.fail(dst, &e);
+                continue;
+            }
             if let Err(e) = remove_any(src) {
                 run.fail(src, &e);
+                continue;
             }
         }
+        tracker.results.lock().unwrap().push((src.clone(), dst.clone()));
     }
     if !run.errors.is_empty() {
         anyhow::bail!("{} item(s) failed:\n{}", run.errors.len(), run.errors.join("\n"));
@@ -716,5 +766,45 @@ mod tests {
         assert!(transfer(Transfer::Move, &[src], &d.join("out"), &t).is_err());
         assert_eq!(std::fs::read(d.join("out/a")).unwrap(), b"old", "a failed move leaves the destination as it was");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A directory merge takes the copy-and-remove path even on one filesystem.
+    #[test]
+    fn a_move_keeps_the_source_if_the_destination_disappears_after_copying() {
+        let d = scratch("lost-destination");
+        let src = d.join("folder");
+        let dst = d.join("out/folder");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("a"), b"original").unwrap();
+        let t = Tracker::new(Box::new(move |done, total, _| {
+            if done == total {
+                std::fs::remove_dir_all(&dst).unwrap();
+            }
+        }), Arc::new(Default::default()));
+        assert!(transfer(Transfer::Move, std::slice::from_ref(&src), &d.join("out"), &t).is_err());
+        assert_eq!(std::fs::read(src.join("a")).unwrap(), b"original");
+        assert!(t.results.lock().unwrap().is_empty());
+        assert_eq!(t.failures.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_existing_part_is_preserved_and_a_failed_copy_never_enters_undo() {
+        let d = scratch("failed-part");
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let src = d.join("a");
+        std::fs::write(&src, b"new").unwrap();
+        std::fs::write(out.join("a"), b"original").unwrap();
+        std::fs::write(out.join(".a.rf-part"), b"other").unwrap();
+        let t = tracker();
+        assert!(transfer(Transfer::Copy, std::slice::from_ref(&src), &out, &t).is_err());
+        assert_eq!(std::fs::read(src).unwrap(), b"new");
+        assert_eq!(std::fs::read(out.join("a")).unwrap(), b"original");
+        assert_eq!(std::fs::read(out.join(".a.rf-part")).unwrap(), b"other");
+        assert_eq!(t.failures.lock().unwrap().len(), 1);
+        assert!(t.results.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
