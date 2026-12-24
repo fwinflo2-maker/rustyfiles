@@ -443,6 +443,21 @@ mod tests {
         assert!(super::window_theme_changed(&old, &new));
     }
 
+    /// The preview Windows draws of a folder is 256 px, and a row has 16 px for it. The plain folder is the default.
+    #[test]
+    fn rows_show_folder_contents_only_when_asked_to() {
+        assert!(!Settings::default().folder_previews_in_rows(), "off by default");
+        assert!(!Settings::parse_lenient("show_thumbnails = true\n").unwrap().folder_previews_in_rows(), "off in a file that never named it");
+        let on = Settings::parse_migrated("row_folder_previews = true\n").unwrap();
+        assert!(on.folder_previews_in_rows());
+        let text = toml::to_string_pretty(&on).unwrap();
+        assert!(Settings::parse_migrated(&text).unwrap().folder_previews_in_rows(), "{text}");
+        let no_thumbnails = Settings::parse_migrated("row_folder_previews = true\nshow_thumbnails = false\n").unwrap();
+        assert!(!no_thumbnails.folder_previews_in_rows(), "the thumbnail switch covers it");
+        let no_folders = Settings::parse_migrated("row_folder_previews = true\nhide_folder_thumbnails = true\n").unwrap();
+        assert!(!no_folders.folder_previews_in_rows(), "so does the one that hides folders' thumbnails");
+    }
+
     /// Discussion 2907: renaming a new item right away is on by default (matching Explorer), stays on in a file that never
     /// named it, and survives a save and load once turned off.
     #[test]

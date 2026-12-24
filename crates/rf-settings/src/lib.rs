@@ -1778,6 +1778,9 @@ pub struct Settings {
     /// Folders are drawn with their plain icon, not with the pictures that are in them, while files keep their thumbnails
     /// (issue 4899). Off: a folder shows what is in it, as in Explorer.
     pub hide_folder_thumbnails: bool,
+    /// With thumbnails of folders on, a folder's row in Details and Columns shows what is in it. Off by default, because little of the
+    /// preview can be told at 16 px.
+    pub row_folder_previews: bool,
     /// Until an item's own picture comes, Windows' icon for its type (a folder's, a file type's, a custom one) instead of ours;
     /// while Windows' icon is on its way, nothing (issue 695).
     pub windows_placeholder_icons: PlaceholderIconsPref,
@@ -2848,6 +2851,7 @@ impl Default for Settings {
             show_thumbnails: true,
             list_thumbnails: true,
             hide_folder_thumbnails: false,
+            row_folder_previews: false,
             windows_placeholder_icons: PlaceholderIconsPref::Off,
             windows_preview_icons: None,
             bookmarks_bar: false,
@@ -3481,6 +3485,12 @@ impl Settings {
             DockMagnify::Subtle | DockMagnify::Full if self.dock_performance => DockMagnify::Highlight,
             chosen => chosen,
         }
+    }
+
+    /// Whether a folder's row in Details and Columns shows what is in it: `row_folder_previews`, where folders have thumbnails at all
+    /// (`thumbnails_for`).
+    pub fn folder_previews_in_rows(&self) -> bool {
+        self.thumbnails_for(true) && self.row_folder_previews
     }
 
     pub fn quick_search_file_limit(&self) -> usize {
