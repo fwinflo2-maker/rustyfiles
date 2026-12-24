@@ -162,6 +162,7 @@ mod taskbar_preview;
 mod update_splash;
 mod shelf_view;
 mod status_center;
+mod tab_slide;
 mod stopped_drives;
 mod usb_hotkey;
 mod transfer_view;
