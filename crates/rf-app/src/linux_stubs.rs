@@ -9,13 +9,8 @@ pub mod gpui_platform_windows {
     pub fn set_frame_dark(_dark: Option<bool>) {}
 
     pub mod dnd_hint {
-        pub const NONE: u32 = 0;
-        pub const COPY: u32 = 1;
-        pub const MOVE: u32 = 2;
-        pub const LINK: u32 = 4;
+        pub use rf_win::drag_hint::*;
         pub fn allowed() -> u32 { COPY | MOVE }
-        pub fn set(_hint: u32) {}
-        pub fn clear() {}
         pub fn set_virtual_reader(_f: fn(*mut std::ffi::c_void, bool) -> Option<Vec<std::path::PathBuf>>) {}
         pub fn set_drop_keeper(_f: fn(Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf>) {}
     }

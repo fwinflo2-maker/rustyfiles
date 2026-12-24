@@ -10928,7 +10928,9 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
         (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
     };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let ((ctrl, shift), alt) = (gpui_platform_windows::dnd_hint::take_drop_keys(), false);
+    #[cfg(not(any(windows, target_os = "linux")))]
     let (ctrl, shift, alt) = (false, false, false);
     drop_with_keys(sources, dest, ctrl, shift, alt, after, cx);
 }
@@ -12436,6 +12438,10 @@ impl Render for Workspace {
         };
 
         let mut menu = crate::fluent_menu::current(window, cx);
+        #[cfg(target_os = "linux")]
+        let ghost_layer = Some(crate::drag_ghost::layer());
+        #[cfg(not(target_os = "linux"))]
+        let ghost_layer = None::<AnyElement>;
         let workspace = v_flex()
             .id("workspace")
             // Release at the workspace level so navigation, redraws and focus changes
@@ -12664,6 +12670,15 @@ impl Render for Workspace {
                 }
             }))
             .relative()
+            .children(ghost_layer)
+            // (Linux: the card beside the pointer shows what Ctrl and Shift change, also while the pointer rests)
+            .when(cfg!(target_os = "linux"), |d| {
+                d.on_modifiers_changed(|_, window, cx| {
+                    if cx.has_active_drag() {
+                        window.refresh();
+                    }
+                })
+            })
             .children(backdrop_layers)
             .child({
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a

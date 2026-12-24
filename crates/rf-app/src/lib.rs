@@ -10,6 +10,8 @@ pub mod desktop_typeahead;
 #[cfg(target_os = "linux")]
 mod linux_stubs;
 #[cfg(target_os = "linux")]
+mod drag_ghost;
+#[cfg(target_os = "linux")]
 mod xwayland;
 #[cfg(target_os = "linux")]
 pub use linux_stubs::{dock, shell, video_thumb};

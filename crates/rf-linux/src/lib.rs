@@ -10,6 +10,7 @@ mod ops;
 pub mod collate;
 pub mod convert_documents;
 mod devices;
+pub mod drag_hint;
 mod inotify;
 pub mod lockers;
 pub mod gvfs;
