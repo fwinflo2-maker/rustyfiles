@@ -164,6 +164,12 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
         for _ in 0..threads.clamp(1, files.len().max(1)) {
             s.spawn(|| {
                 while !tracker.cancel.load(Ordering::Relaxed) {
+                    // the card's Pause holds the delete here, as it holds the shell's engine in its sink (issue 5533:
+                    // the card said paused and this delete went on, progress and all)
+                    tracker.wait_while_paused();
+                    if tracker.cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(f) = files.get(i) else { return };
                     if let Err(e) = remove_file(f) {
@@ -181,6 +187,10 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
         return Ok(false);
     }
     for l in &links {
+        tracker.wait_while_paused();
+        if tracker.cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         if let Err(e) = remove_link_or_dir(l) {
             log::info!("fastdelete: link {} ({e})", l.display());
         }
@@ -188,6 +198,10 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
     }
     // deepest first: walk order puts parents before their children
     for d in dirs.iter().rev() {
+        tracker.wait_while_paused();
+        if tracker.cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
         if let Err(e) = remove_link_or_dir(d) {
             log::info!("fastdelete: dir {} ({e})", d.display());
         }
@@ -266,6 +280,29 @@ mod tests {
         assert!(delete_permanent(&[victim.clone(), lone.clone()], tracker(), 8).unwrap());
         assert!(!victim.exists() && !lone.exists());
         assert_eq!(std::fs::read(keep.join("önemli.txt")).unwrap(), b"dokunma");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_paused_delete_waits_until_it_is_resumed() {
+        let base = std::env::temp_dir().join(format!("rf-fastdel-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let victim = base.join("silinecek");
+        std::fs::create_dir_all(&victim).unwrap();
+        for i in 0..50 {
+            std::fs::write(victim.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+        let t = tracker();
+        t.paused.store(true, Ordering::Relaxed);
+        let run = {
+            let (t, victim) = (t.clone(), victim.clone());
+            std::thread::spawn(move || delete_permanent(&[victim], t, 4))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert_eq!(std::fs::read_dir(&victim).unwrap().count(), 50, "nothing is deleted while paused (issue 5533)");
+        t.paused.store(false, Ordering::Relaxed);
+        assert!(run.join().unwrap().unwrap());
+        assert!(!victim.exists(), "resumed, the delete finishes");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

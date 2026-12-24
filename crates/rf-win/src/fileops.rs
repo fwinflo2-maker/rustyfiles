@@ -818,6 +818,14 @@ pub enum NoRoom {
 }
 
 impl Tracker {
+    /// Blocks while the card is paused; a cancel ends the wait at once, so the caller sees it on its next check. Our own
+    /// engines call this in their loops, as the shell's sink does in `Sink::check`.
+    pub fn wait_while_paused(&self) {
+        while self.paused.load(Ordering::Relaxed) && !self.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     pub fn set_verify(&self, v: crate::fastcopy::Verify) {
         self.verify.store(v as u8, Ordering::Relaxed);
     }
