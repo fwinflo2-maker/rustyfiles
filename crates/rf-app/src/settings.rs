@@ -247,6 +247,7 @@ pub(crate) fn popup_material(choice: MenuMaterial) -> rf_ui::look::Material {
 
 /// Resolve the same palette as the windows, including the theme folder's accent.
 pub fn apply_window_theme(cx: &mut App) {
+    crate::skins::prepare(cx);
     let family = refresh_interface_font(cx);
     #[cfg(windows)]
     if let Some(panel) = crate::dock::panel_theme(cx) {
@@ -305,7 +306,7 @@ pub fn prewarm_icon_pack(cx: &mut App) {
 
 /// DirectLook is a separate process and may already be showing a preview.
 pub(crate) fn window_theme_changed(old: &Settings, new: &Settings) -> bool {
-    old.theme != new.theme || old.theme_folder != new.theme_folder || old.accent_color != new.accent_color
+    old.theme != new.theme || old.theme_folder != new.theme_folder || old.skin != new.skin || old.accent_color != new.accent_color
         || old.menu_material != new.menu_material || old.font != new.font || old.text_percent != new.text_percent
         || old.windows_file_explorer_theme != new.windows_file_explorer_theme || old.explorer_metrics != new.explorer_metrics
 }

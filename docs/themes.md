@@ -3,6 +3,13 @@
 A theme folder can change the interface font, text size, colours and icons of folders and files. Pick one in
 Settings › Appearance › Theme folder; "Open the themes folder" there shows where they live
 (`%APPDATA%\rustyfiles\themes\`, or the portable copy's own folder).
+You can combine any theme folder with a [skin](skins.md).
+
+**Bluecurve palette**, **Clearlooks palette**, **Watercolor palette** and
+**Watercolor Ergonomic palette**, and **MurrinaCandy palette** are
+built-in choices in the same selector. Their light palettes match the
+intended classic looks and each has a dark variant. These palettes can be
+used on their own or with any skin.
 
 ```
 themes\
@@ -51,7 +58,8 @@ to use both personal settings again.
 
 Two tables, `[dark]` and `[light]`, for rustyfiles' dark and light theme (one of them is enough).
 Each key is one of the palette's colours, each value `#RRGGBB` or `#RRGGBBAA`. A colour you leave
-out keeps rustyfiles' own.
+out keeps rustyfiles' own. `control_bg` sets the face of Watercolor, Clearlooks and MurrinaCandy buttons
+and combo arrows, which otherwise use `card_bg`.
 
 ```toml
 [dark]

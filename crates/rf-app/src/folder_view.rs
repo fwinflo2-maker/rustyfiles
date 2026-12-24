@@ -12061,15 +12061,16 @@ impl FolderView {
                     // `Scrolling` mode the bar is drawn only once a scroll has already happened). The columns' sideways bar
                     // below makes the same choice.
                     .when(list_body && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
-                        d.child(
+                        d.child(crate::skins::scrollbar(
                             Scrollbar::list("list-scrollbar", &self.scroll, match scrollbar_mode() {
                                 ScrollbarMode::Always => ScrollbarMode::Always,
                                 _ => ScrollbarMode::Hover,
                             }),
-                        )
+                            p,
+                        ))
                     })
                     .when(side_bar && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
-                        d.child(Scrollbar::horizontal("list-hscrollbar", &self.scroll.0.borrow().base_handle, scrollbar_mode()))
+                        d.child(crate::skins::horizontal_scrollbar(Scrollbar::horizontal("list-hscrollbar", &self.scroll.0.borrow().base_handle, scrollbar_mode()), p))
                     })
                     .children(sideways),
             )
@@ -12286,8 +12287,10 @@ impl FolderView {
             self.home_groups.iter().find(|g| g.kind == kind).and_then(|g| g.items.get(i)).map(|(p, _)| p) == self.home_selected.as_ref()
         });
         let picked = move |kind: u8, i: usize, path: &Path| home_selected.as_deref() == Some(path) && sel_tile.is_none_or(|t| t == (kind, i));
+        let bluecurve = crate::skins::style() == Some(crate::skins::Style::Bluecurve);
+        let progress_skin = crate::skins::style().filter(|s| s.has_progress_fill());
         let card = |id: ElementId| {
-            v_flex()
+            let tile = v_flex()
                 .id(id)
                 .p_3()
                 .gap_2()
@@ -12296,10 +12299,43 @@ impl FolderView {
                 .bg(p.tile_bg)
                 .border_1()
                 .border_color(p.border)
-                .cursor_pointer()
-                .hover(|s| s.bg(p.tile_hover))
+                .cursor_pointer();
+            if bluecurve {
+                crate::skins::button(tile, p, true, |d| d)
+            } else {
+                tile.hover(|s| s.bg(p.tile_hover))
+            }
         };
-        let section = |title: &'static str| div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).when(crate::i18n::active().is_rtl(), |d| d.flex()).child(title);
+        let section = |title: &'static str| {
+            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text)
+                .when(crate::i18n::active().is_rtl(), |d| d.flex())
+                .when(bluecurve, |d| d.pb_1().border_b_1().border_color(p.border))
+                .child(title)
+        };
+        let drive_bar = |frame: Div, frac: f32, color: Hsla, pill: bool| {
+            let fill = div().h_full().w(relative(frac)).bg(color);
+            let frame = frame.bg(p.pressed);
+            if bluecurve {
+                frame.rounded(crate::skins::BLUECURVE_RADIUS).overflow_hidden()
+                    .border_1().border_color(theme::wash(p.card_bg, p.text, 0.48))
+                    .child(fill.rounded(crate::skins::BLUECURVE_RADIUS).bg(crate::skins::bluecurve_fill(color)))
+            } else if let Some(style) = progress_skin {
+                // The skin's own fill (Clearlooks stripes, XP blocks, ...); the bar keeps the caller's colour.
+                let trough = crate::skins::progress_trough(style, p);
+                style.well(frame, trough).overflow_hidden()
+                    .children((frac > 0.).then(|| crate::skins::progress_fill(fill, style, color, p.text, trough)))
+            } else {
+                frame.when(pill, |d| d.rounded_full()).child(fill.when(pill, |d| d.rounded_full()))
+            }
+        };
+        let filter_chip = |chip: Stateful<Div>, on: bool| {
+            if bluecurve {
+                crate::skins::button(chip, p, true, |d| d)
+                    .when(on, |d| d.bg(p.selection).border_color(p.accent))
+            } else {
+                chip.rounded_full().when(on, |d| d.bg(p.selection)).hover(|s| s.bg(p.hover))
+            }
+        };
         let freedesktop = matches!(crate::settings::icon_theme(), crate::settings::IconThemePref::Freedesktop);
         let pack = crate::settings::icon_theme_pack();
         // All pack work is queued on the image cache; the first paint uses the Lucide fallback.
@@ -12472,12 +12508,11 @@ impl FolderView {
                                 ),
                         )
                         .child(
-                            div()
-                                .w(px(DL_BAR))
-                                .flex_shrink_0()
-                                .h(px(if cloud_mount { 24. } else { 14. }))
-                                .when(!cloud_mount, |bar| bar.bg(p.pressed).child(div().h_full().bg(bar_color).w(relative(frac))))
-                                .when(cloud_mount, |bar| bar.text_color(p.text_secondary).child(t!("Bulut kotası için Google One’a bakın"))),
+                            if cloud_mount {
+                                div().w(px(DL_BAR)).flex_shrink_0().h(px(24.)).text_color(p.text_secondary).child(t!("Bulut kotası için Google One’a bakın"))
+                            } else {
+                                drive_bar(div().w(px(DL_BAR)).flex_shrink_0().h(px(14.)), frac, bar_color, false)
+                            },
                         )
                         .child(sized(if !cloud_mount && d.total > 0 { format::size(d.total) } else { String::new() }))
                         .child(sized(if !cloud_mount && d.total > 0 { format::size(d.free) } else { String::new() }).text_color(p.text_secondary))
@@ -12543,12 +12578,7 @@ impl FolderView {
                                             .when(crate::i18n::active().is_rtl(), |d| d.flex()).child(full)
                                     })
                                     .when(!cloud_mount, |tile| tile.child(
-                                        div()
-                                            .h(px(6.))
-                                            .w_full()
-                                            .rounded_full()
-                                            .bg(p.pressed)
-                                            .child(div().h_full().rounded_full().bg(bar_color).w(relative(frac))),
+                                        drive_bar(div().h(px(if bluecurve { 9. } else if progress_skin.is_some() { 10. } else { 6. })).w_full(), frac, bar_color, true),
                                     ))
                                     // free of total, and how full in per cent at the right (a Discord request: the card had room for it)
                                     .child(
@@ -12967,16 +12997,13 @@ impl FolderView {
         for (ix, when) in RecentWhen::ALL.into_iter().enumerate() {
             let on = self.recent_when == when;
             when_chips = when_chips.child(
-                div()
+                filter_chip(div()
                     .id(("recent-when", ix))
                     .px_2()
                     .py_0p5()
-                    .rounded_full()
                     .text_xs()
                     .cursor_pointer()
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .when(on, |d| d.bg(p.selection))
-                    .hover(|s| s.bg(p.hover))
+                    .text_color(if on { p.text } else { p.text_secondary }), on)
                     .child(when.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.recent_when = when;
@@ -12989,16 +13016,13 @@ impl FolderView {
         for (ix, size) in RecentSize::ALL.into_iter().enumerate() {
             let on = self.recent_size == size;
             size_chips = size_chips.child(
-                div()
+                filter_chip(div()
                     .id(("recent-size", ix))
                     .px_2()
                     .py_0p5()
-                    .rounded_full()
                     .text_xs()
                     .cursor_pointer()
-                    .text_color(if on { p.text } else { p.text_secondary })
-                    .when(on, |d| d.bg(p.selection))
-                    .hover(|s| s.bg(p.hover))
+                    .text_color(if on { p.text } else { p.text_secondary }), on)
                     .child(size.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.recent_size = size;
@@ -13072,7 +13096,9 @@ impl FolderView {
         // draws nothing by itself, and the bar was attached to the lists and the Settings page only). Always drawn while the page is
         // taller than the window, as on the Settings page (issue 3175): like it, Home is a page that is a wheel turn away from more,
         // not a list, and a bar that shows only while scrolling says nothing of that. Not when Settings → "Show scrollbar" is off.
-        let scrollbar = cx.global::<crate::settings::Settings>().show_scrollbar.then(|| Scrollbar::vertical("home-scrollbar", &self.home_scroll, ScrollbarMode::Always));
+        let scrollbar = cx.global::<crate::settings::Settings>().show_scrollbar.then(|| {
+            crate::skins::scrollbar(Scrollbar::vertical("home-scrollbar", &self.home_scroll, ScrollbarMode::Always), p)
+        });
         div().id("home-page").size_full().relative().child(
         div()
             .id("home")

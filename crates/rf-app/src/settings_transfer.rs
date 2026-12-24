@@ -28,6 +28,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
     "toolbar_commands",
     "app_icon",
     "theme_folder",
+    "skin",
     "background_image",
     "dock_start_icon",
     "ferry_enabled",
@@ -193,6 +194,7 @@ s.recent_hidden = old.recent_hidden.clone();
                     s.toolbar_commands = old.toolbar_commands.clone();
                     s.app_icon = old.app_icon.clone();
                     s.theme_folder = old.theme_folder.clone();
+                    s.skin = old.skin.clone();
                     s.before_bundle = old.before_bundle.clone();
                     s.background_image = old.background_image.clone();
                     s.dock_start_icon = old.dock_start_icon.clone();

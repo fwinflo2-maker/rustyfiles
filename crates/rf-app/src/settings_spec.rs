@@ -251,6 +251,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("icon_theme_pack", Some(AppearanceTheme), Top),
     p("app_icon", Some(AppearanceTheme), Top),
     p("theme_folder", Some(AppearanceTheme), Top),
+    p("skin", Some(AppearanceTheme), Top),
     p("file_type_colors", Some(AppearanceTheme), Top),
     p("before_bundle", Some(AppearanceTheme), State),
     // 1.2 appearance/glass
@@ -1380,6 +1381,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("folders_follow_sort", "Klasörler sıralamayla birlikte döner", Shown::Switch),
     ("remember_folded_groups", "Daraltılan grupları hatırla", Shown::Switch),
     ("file_type_colors", "Dosya adlarını türüne göre renklendir", Shown::Switch),
+    ("skin", "Görsel stil", Shown::Name),
     ("home_as_this_pc", "Ana sayfanın adı \"Bu bilgisayar\" olsun", Shown::Switch),
     ("conflict_primary", "Ad çakışmasında öne çıkan yanıt", Shown::Name),
     ("extract_on_open", "Arşivleri çift tıklayınca çıkar", Shown::Switch),

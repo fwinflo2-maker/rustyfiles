@@ -5915,6 +5915,12 @@ impl Workspace {
         let close_buttons = cx.global::<crate::settings::Settings>().tab_close_buttons;
         let mut tab_claimed = false;
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+        let bluecurve = crate::skins::style() == Some(crate::skins::Style::Bluecurve);
+        let watercolor = crate::skins::style() == Some(crate::skins::Style::Watercolor);
+        let clearlooks = crate::skins::style() == Some(crate::skins::Style::Clearlooks);
+        let candy = crate::skins::style().is_some_and(crate::skins::Style::chromed);
+        let tab_gap = if self.tab_lens || bluecurve || watercolor || clearlooks || candy { 0. } else { 2. };
+        let toolbar_face = if windows_theme { p.address_bg } else { p.window_bg };
         // Windows' pictures on the tabs whenever the sidebar shows them, so a tab matches its folder there (issue 1211)
         let windows_icons = windows_theme || cx.global::<crate::settings::Settings>().sidebar_windows_icons;
         // (the tab bar has the keyboard in Tab's round: the tab its Left and Right came to wears a ring)
@@ -5989,7 +5995,7 @@ impl Workspace {
             };
             rendered_tab_widths.push(tab_w);
             let active = i == self.active;
-            let tab_h = if self.tab_lens { 32. } else { 28. };
+            let tab_h = if self.tab_lens { 32. } else if watercolor { (row_h - 2.).min(32.) } else { 28. };
             let drag = TabDrag {
                 ix: i,
                 title: shown.clone(),
@@ -6027,12 +6033,25 @@ impl Workspace {
                     // A closed shape that stands a little above the strip's bottom (issue 168: "since the base of the tab shape doesn't
                     // rest on anything, it looks strange"): nothing under the strip continues the tab, so a tab open at the bottom
                     // looked cut off. Over glass the selected tab is the engine's lens, whose shape is drawn standing on the strip.
-                    .when(self.tab_lens, |d| d.rounded_t(theme::RADIUS))
-                    .when(!self.tab_lens, |d| d.rounded(theme::RADIUS).mb(px(2.)))
+                    .when(bluecurve, |d| d.rounded_t(crate::skins::BLUECURVE_RADIUS))
+                    .when(!bluecurve && self.tab_lens, |d| d.rounded_t(theme::RADIUS))
+                    .when(!bluecurve && !watercolor && !clearlooks && !candy && !self.tab_lens, |d| d.rounded(theme::RADIUS).mb(px(tab_gap)))
                     .text_sm()
                     // while the tab moves (tabs open or close beside it, the window is resized) the scene paints the fill itself: the
                     // engine's lens would trail the tab (see glass::LensPhase)
-                    .when(active && (tab_lens.is_none() || crate::glass::lens_phase(self.glass_hwnd, crate::glass::SLOT_TAB) != crate::glass::LensPhase::Rest), |d| d.bg(p.tab_active))
+                    .when(active && !clearlooks && !candy && (tab_lens.is_none() || crate::glass::lens_phase(self.glass_hwnd, crate::glass::SLOT_TAB) != crate::glass::LensPhase::Rest), |d| {
+                        if bluecurve {
+                            crate::skins::bluecurve_top_tab(d, p, toolbar_face)
+                        } else if watercolor {
+                            crate::skins::watercolor_tab(d, p, toolbar_face)
+                        } else if self.tab_lens {
+                            d.bg(p.tab_active)
+                        } else {
+                            crate::skins::skin_tab(d, p)
+                        }
+                    })
+                    .when(clearlooks, |d| crate::skins::clearlooks_tab(d, p, toolbar_face, active))
+                    .when(candy, |d| crate::skins::murrina_candy_tab(d, p, active))
                     .when_some(tab_lens, |d, key| {
                         d.relative().child(crate::glass::lens_probe_shaped(
                             crate::glass::SLOT_TAB,
@@ -6044,7 +6063,9 @@ impl Workspace {
                     // of the active tab was not seen there)
                     .when(active, |d| d.text_color(p.text))
                     // the reach strip above the tab shares this group so hovering the top edge fills the tab too (issue 4216)
-                    .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)).group_hover("tab", |s| s.bg(p.hover)))
+                    .when(!active, |d| d.text_color(p.text_secondary)
+                        .when(!clearlooks, |d| d.hover(|s| s.bg(p.hover)).group_hover("tab", |s| s.bg(p.hover))))
+                    .when(clearlooks && !active, |d| crate::skins::clearlooks_tab_hover(d, p, toolbar_face))
                     // the ring of Tab's round on the tab bar: laid over the tab, not a border of it, so nothing in it moves
                     .when(ringed == Some(i), |d| {
                         d.child(div().absolute().inset_0().rounded(theme::RADIUS).border_2().border_color(p.accent))
@@ -6210,7 +6231,7 @@ impl Workspace {
             };
             // (the strip above the tab: a press there is a press on the tab; the tab's own presses never reach it, it stops them or
             // they are below the strip's line)
-            let strip_bottom = px((row_h - if self.tab_lens { tab_h } else { tab_h + 2. }).max(0.));
+            let strip_bottom = px((row_h - tab_h - tab_gap).max(0.));
             tabs = if reach_top && strip_bottom > px(0.) {
                 tabs.child(
                     v_flex()
@@ -6298,7 +6319,7 @@ impl Workspace {
                 plus_lens && crate::glass::lens_phase(self.glass_hwnd, crate::glass::SLOT_NEW_TAB) != crate::glass::LensPhase::Rest,
                 |d| d.bg(p.tab_active),
             )
-            .text_color(p.text_secondary)
+            .text_color(crate::skins::title_text(p, window.is_window_active()).unwrap_or(p.text_secondary))
             .hover(|s| s.bg(p.hover))
             .child(new_tab_icon)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -6389,14 +6410,18 @@ impl Workspace {
             (Some(tabs), Some(plus))
         };
 
-        p.title_bar(
+        crate::skins::title_bar(
+            p,
             theme::titlebar_h(),
+            window,
             h_flex()
                     .h_full()
                     .w(px(titlebar_content_width(self.viewport_w, vtab_w)))
                     .min_w_0()
                     .overflow_hidden()
                     .items_end()
+                    // the skins that hide the bar's own text colour (their window buttons are drawn by the skin) give it here
+                    .when_some(crate::skins::title_text(p, window.is_window_active()), |d, color| d.text_color(color))
                     .child(
                         // sidebar toggle in the corner (Files has the pane button here, no app name)
                         // centered over the Back button below (title bar pads 12 px, the nav row 8 px)
@@ -6412,7 +6437,7 @@ impl Workspace {
                                 .items_center()
                                 .justify_center()
                                 .rounded(theme::RADIUS_SM)
-                                .text_color(p.text_secondary)
+                                .text_color(crate::skins::title_text(p, window.is_window_active()).unwrap_or(p.text_secondary))
                                 .hover(|s| s.bg(p.hover))
                                 .when(!popups_open, |d| d.tooltip(|_, cx| rf_ui::tooltip::label(t!("Sekme eylemleri"), cx)))
                                 .child(Icon::new(if self.compact.is_some() { L::PictureInPicture2 } else { L::PanelLeft }).size(icon::MD))
@@ -6639,7 +6664,7 @@ impl Workspace {
             .text_sm()
             .when(collapsed, |d| d.justify_center())
             .when(!collapsed, |d| d.px_2().gap_2())
-            .when(active, |d| d.bg(p.tab_active))
+            .when(active, |d| crate::skins::skin_tab(d, p))
             .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
             .child(match shell_tab_icon {
                 // an animated pack icon plays only with an element id (scoped to this tab's id)
@@ -7757,7 +7782,7 @@ impl Workspace {
             .map(|glyph| crate::icons::windows_theme_glyph(glyph, icon::MD));
         #[cfg(not(target_os = "windows"))]
         let windows_nav_icon = None;
-        div()
+        let button = div()
             .id(id)
             .role(Role::Button)
             .aria_label(accessible_name(tooltip_text(id)))
@@ -7769,11 +7794,8 @@ impl Workspace {
             .justify_center()
             .rounded(theme::RADIUS_SM)
             .text_color(if enabled { p.text } else { p.text_tertiary })
-            .when(enabled, |d| {
-                d.hover(|s| s.bg(p.hover))
-                    .active(|s| s.bg(p.pressed))
-                    .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
-            })
+            .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| f(this, window, cx))));
+        crate::skins::toolbar_button(button, p, enabled)
             .child(windows_nav_icon.unwrap_or_else(|| Icon::new(icon).size(icon::MD).into_any_element()))
             .into_any_element()
     }
@@ -7782,6 +7804,7 @@ impl Workspace {
     /// commands, like Files) and the Status Center button.
     fn render_toolbar(&mut self, available_width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let popups_open = self.popups_open(cx);
+        let bluecurve = crate::skins::style() == Some(crate::skins::Style::Bluecurve);
         let explorer_look = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let has_settings_button = cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "settings");
         let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button);
@@ -7845,10 +7868,27 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, window, cx| this.enter_search(window, cx)))
         });
+        let watercolor = crate::skins::style() == Some(crate::skins::Style::Watercolor);
         let modes = p.toggle_colors(p.text_secondary);
         let mode_btn = |id: &'static str, icon: L, on: bool, tip: &'static str, cx: &mut Context<Self>, f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             let icon = Icon::new(icon).size(toolbar::MODE_ICON).into_any_element();
-            modes.button(id, button_name(tip), on, true, Some(icon), cx.listener(move |this, _, window, cx| f(this, window, cx)))
+            let button = if watercolor {
+                // `modes.button` already installs hover/active styles, which panics if `toolbar_button` sets them again.
+                let button = h_flex()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label(SharedString::new_static(button_name(tip)))
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .justify_center()
+                    .text_color(if on { p.accent } else { p.text_secondary })
+                    .when(on, |d| d.bg(p.selection))
+                    .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
+                    .child(icon);
+                crate::skins::toolbar_button(button, p, true)
+            } else {
+                modes.button(id, button_name(tip), on, true, Some(icon), cx.listener(move |this, _, window, cx| f(this, window, cx)))
+            };
+            button
                 .size(chrome.mode_button_px)
                 .flex_shrink_0()
                 .when(!popups_open, |d| d.tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx)))
@@ -7877,14 +7917,20 @@ impl Workspace {
             .pr_1()
             .gap_1()
             .items_center()
-            .when(explorer_look, |d| d.rounded(theme::RADIUS))
-            .when(!explorer_look, |d| d.rounded_full())
-            .bg({
-                let base = p.address_bar_fill();
-                if cx.global::<crate::settings::Settings>().accent_address_bar { theme::wash(base, p.accent, theme::accent_wash_amount(p)) } else { base }
+            .when(bluecurve, |d| d.rounded(crate::skins::BLUECURVE_RADIUS))
+            .when(!bluecurve && explorer_look, |d| d.rounded(theme::RADIUS))
+            .when(!bluecurve && !explorer_look, |d| d.rounded_full())
+            .when(watercolor, |d| crate::skins::Style::Watercolor.well(d, p.card_bg))
+            .when_some(crate::skins::style().filter(|s| *s == crate::skins::Style::Clearlooks || s.chromed()),
+                |d, style| style.well(d, p.address_bar_fill()))
+            .map(|d| {
+                let face = if watercolor { p.card_bg } else { crate::skins::field_face(p.address_bar_fill()) };
+                d.bg(if cx.global::<crate::settings::Settings>().accent_address_bar {
+                    theme::wash(face, p.accent, theme::accent_wash_amount(p))
+                } else { face })
             })
             .border_1()
-            .border_color(if focused { p.accent } else { p.border })
+            .border_color(crate::skins::field_edge(p, focused))
             .relative()
             // the New Year's frost (seasonal.rs)
             .when(crate::seasonal::on(cx), |d| d.child(crate::seasonal::frost(if explorer_look { f32::from(theme::RADIUS) } else { 18. }, p.dark)))
@@ -8103,7 +8149,7 @@ impl Workspace {
         let cmd = |id: &'static str, icon: L, tip: &'static str, enabled: bool, look: crate::toolbar_layout::Look, cx: &mut Context<Self>, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             // (the word is the tooltip's, without its key: "Kes  (Ctrl+X)" is "Kes")
             let word = look.word_shown(false).then(|| crate::i18n::t_tip(tip).split("  ").next().unwrap_or_default().to_string());
-            div()
+            let button = div()
                 .id(id)
                 .role(Role::Button)
                 .aria_label(accessible_name(&crate::i18n::t_tip(tip)))
@@ -8116,11 +8162,8 @@ impl Workspace {
                 .rounded(theme::RADIUS_SM)
                 .text_color(if enabled { p.text } else { p.text_tertiary })
                 .tooltip(move |_, cx| crate::preview::clear_of_preview(rf_ui::tooltip::text(crate::i18n::t_tip(tip), cx), cx))
-                .when(enabled, |d| {
-                    d.hover(|s| s.bg(p.hover))
-                        .active(|s| s.bg(p.pressed))
-                        .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
-                })
+                .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| run(this, window, cx))));
+            crate::skins::toolbar_button(button, p, enabled)
                 .when(look.icon(), |d| d.child(div().flex().when(accent_icons && enabled, |d| d.text_color(p.accent)).child(toolbar_icon(icon))))
                 .children(word.map(|w| div().whitespace_nowrap().child(w)))
         };
@@ -8152,7 +8195,7 @@ impl Workspace {
             // (where the button stands, so its menu can open on its left edge: a click carries no bounds, issue 1876)
             let spot = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
             let reported = spot.clone();
-            h_flex()
+            let button = h_flex()
                 .id(id)
                 .relative()
                 .role(Role::Button)
@@ -8171,13 +8214,14 @@ impl Workspace {
                 // (Explorer's "See more" has no arrow, issue 229; nor with Windows' pictures in the other look, issue 403)
                 .when(!(windows_icons && id == "cb-more"), |d| d.child(div().text_color(p.text_secondary).child(toolbar_icon(L::ChevronDown))))
                 .when(enabled, |d| {
-                    d.hover(|s| s.bg(p.hover)).active(|s| s.bg(p.pressed)).on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
+                    d.on_click(cx.listener(move |this, _ev: &ClickEvent, window, cx| {
                         let menu = which(this, cx);
                         // drop down from under the button (the bar's bottom edge), its left edge under the button's
                         let pos = bar_menu_pos(spot.get(), windows_theme);
                         this.active_tab().clone().update(cx, |v, cx| v.show_bar_menu(menu, pos, window, cx));
                     }))
-                })
+                });
+            crate::skins::toolbar_button(button, p, enabled)
                 .child(canvas(move |b, _, _| reported.set(b), |_, _, _, _| ()).absolute().top_0().left_0().size_full())
         };
         let sep = || div().w(px(1.)).h(px(20.)).mx_1().bg(p.divider);
@@ -8509,7 +8553,9 @@ impl Workspace {
                         // (the line before it stays with it, wherever it stands)
                         "preview" => on("preview").then(|| {
                             let button = toggle("cb-preview", L::PanelRight, t!("Önizleme bölmesi  (Alt+P)"), preview_open, true,
-                                crate::toolbar_layout::Look::Icon, cx, |this, _, cx| this.toggle_preview(cx));
+                                crate::toolbar_layout::Look::Icon, cx, |this, _, cx| this.toggle_preview(cx))
+                                .rounded(crate::skins::corner(theme::RADIUS_SM))
+                                .when(preview_open && crate::skins::style() == Some(crate::skins::Style::Win98), |d| crate::skins::win98_button(d, p.window_bg, true));
                             h_flex().child(sep()).child(button).into_any_element()
                         }),
                         _ => None,
@@ -9226,7 +9272,7 @@ impl Workspace {
             .gap(if windows_theme { px(4.) } else { px(8.) })
             .items_center()
             .when(rail, |d| d.justify_center())
-            .rounded(if self.sidebar_lens { crate::glass::row_radius(32.) } else { theme::RADIUS_SM })
+            .rounded(if self.sidebar_lens { crate::glass::row_radius(32.) } else { crate::skins::corner(theme::RADIUS_SM) })
             .map(|d| if metrics { d.text_size(px(12.)) } else { d.text_sm() })
             // the sidebar's own text size (Settings > Appearance), as a share of the usual: 12 px with Explorer's measures, otherwise
             // `text_sm`'s 14 px on 20 px lines
@@ -9253,7 +9299,7 @@ impl Workspace {
                         None => match shell_icon {
                             Some(image) => img(image).size(px(icon_px)).into_any_element(),
                             None if windows_home => crate::icons::windows_home_icon(px(icon_px)),
-                            None => Icon::new(icon).size(px(icon_px)).text_color(icon_color).into_any_element(),
+                            None => Icon::new(icon.clone()).size(px(icon_px)).text_color(crate::skins::icon_tint(&icon, icon_color)).into_any_element(),
                         },
                     })
                     .when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))
@@ -10345,7 +10391,10 @@ impl Workspace {
         v_flex()
             .w(px(if self.sidebar_rail { RAIL_W } else { self.sidebar_w }))
             .h_full()
-            .when(explorer_look, |d| d.bg(p.sidebar_bg))
+            .when(explorer_look || crate::skins::style() == Some(crate::skins::Style::Watercolor), |d| d.bg(p.sidebar_bg))
+            // Windows 98: a white sunken well of its own, like the content beside it and Explorer's folder tree, 8 px off the
+            // window's edge as the content is off the other one
+            .when(crate::skins::style() == Some(crate::skins::Style::Win98) && !rail, |d| crate::skins::win98_field(d.p(px(2.)).ml_2(), p.content_bg))
             .child(
                 v_flex()
                     .relative()
@@ -10359,7 +10408,10 @@ impl Workspace {
                     // to scroll, a thumb drawn on an empty track; issue 419: outside the Windows look the sidebar had none at all)
                     .when(sidebar_scrollable && !classic_bar, |d| {
                         d.child(
-                            Scrollbar::vertical(bar_id, &sidebar_scroll, crate::folder_view::scrollbar_mode()).in_layout(),
+                            crate::skins::scrollbar(
+                                Scrollbar::vertical(bar_id, &sidebar_scroll, crate::folder_view::scrollbar_mode()).in_layout(),
+                                p,
+                            ),
                         )
                     })
                     .when(classic_bar, |d| d.child(
@@ -12388,7 +12440,10 @@ impl Render for Workspace {
         self.viewport_w = f32::from(window.viewport_size().width);
         // (the tab strip's selected tab and "+" button are lenses over glass; they claim them while the strip is built)
         let glass_on = self.glass_shown && self.glass_hwnd != 0;
-        self.tab_lens = glass_on;
+        let bluecurve = crate::skins::style() == Some(crate::skins::Style::Bluecurve);
+        let watercolor = crate::skins::style().filter(|style| *style == crate::skins::Style::Watercolor);
+        self.tab_lens = glass_on && !bluecurve && watercolor.is_none()
+            && !matches!(crate::skins::style(), Some(crate::skins::Style::Clearlooks | crate::skins::Style::Murrine(_) | crate::skins::Style::Luna | crate::skins::Style::Aero | crate::skins::Style::Solaris | crate::skins::Style::Win98));
         self.tab_lens_claimed = false;
         self.plus_lens_claimed = false;
         // The tabs stand in the column at the left (issue 1790): not in the small compact window. The Open / Save dialog follows
@@ -12999,6 +13054,10 @@ impl Render for Workspace {
                 let target = self.pane_target(cx);
                 self.preview.update(cx, |pv, cx| pv.set_target(target, cx));
             }
+            if crate::skins::style() == Some(crate::skins::Style::Win98) {
+                let title: SharedString = crate::i18n::td(&self.active_tab().read(cx).location().title()).into();
+                self.preview.update(cx, |pv, cx| pv.set_folder_title(title, cx));
+            }
             let pair = self.preview_pair(cx);
             self.preview.update(cx, |pv, cx| pv.set_pair(pair, cx));
             if floating_preview {
@@ -13376,8 +13435,17 @@ impl Render for Workspace {
                             // (compact: no margin and no round corners at the right and the bottom, only the edges that face the
                             // sidebar and the bars)
                             .when(!windows_theme && !compact, |d| d.mr_2().rounded(theme::RADIUS).border_1().border_color(p.border))
+                            .when(bluecurve && !windows_theme && !compact, |d| d.rounded(crate::skins::BLUECURVE_RADIUS))
                             .when(left_inset > 0., |d| d.ml_2())
                             .when(!windows_theme && compact, |d| d.rounded_tl(theme::RADIUS).border_l_1().border_t_1().border_color(p.border))
+                            .when(bluecurve && !windows_theme && compact, |d| d.rounded_tl(crate::skins::BLUECURVE_RADIUS))
+                            .when_some(watercolor.filter(|_| !windows_theme), |d, style| {
+                                if compact { d.rounded_tl(style.radius()) } else { d.rounded(style.radius()) }
+                            })
+                            // Windows 98: a square, sunken well, like the list pane of its Explorer
+                            .when(!windows_theme && crate::skins::style() == Some(crate::skins::Style::Win98), |d| {
+                                crate::skins::win98_field(d.rounded(px(0.)).border_0().p(px(2.)), p.content_bg)
+                            })
                             .children(content_commandbar)
                             .children(filter_strip)
                             // (in the Open / Save dialog, a click in the list is the user's own pick: PickSession::touched)

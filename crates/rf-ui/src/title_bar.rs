@@ -1,6 +1,6 @@
 //! Window captions. The OS owns the Windows move loop, snap menu and button presses.
 
-use gpui::{AnyElement, App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+use gpui::{AnyElement, App, Background, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TitlebarOptions,
     Window, WindowButton, WindowButtonLayout, WindowControlArea, WindowControls, WindowDecorations,
     WindowOptions, point, rgb, transparent_black};
@@ -46,6 +46,59 @@ pub struct TitleBar {
     pub labels: Labels,
     pub height: Pixels,
     pub content: AnyElement,
+    background: Option<Background>,
+    window_controls: bool,
+    border_bottom: bool,
+    underlay: Option<AnyElement>,
+    overlay_controls: Option<AnyElement>,
+    frame: Option<Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>>,
+}
+
+impl TitleBar {
+    pub fn new(surface: Surface, labels: Labels, height: Pixels, content: AnyElement) -> Self {
+        Self {
+            surface,
+            labels,
+            height,
+            content,
+            background: None,
+            window_controls: true,
+            border_bottom: true,
+            underlay: None,
+            overlay_controls: None,
+            frame: None,
+        }
+    }
+
+    pub fn background(mut self, background: impl Into<Background>) -> Self {
+        self.background = Some(background.into());
+        self
+    }
+
+    pub fn window_controls(mut self, show: bool) -> Self {
+        self.window_controls = show;
+        self
+    }
+
+    pub fn border_bottom(mut self, show: bool) -> Self {
+        self.border_bottom = show;
+        self
+    }
+
+    pub fn underlay(mut self, element: impl IntoElement) -> Self {
+        self.underlay = Some(element.into_any_element());
+        self
+    }
+
+    pub fn overlay_controls(mut self, element: impl IntoElement) -> Self {
+        self.overlay_controls = Some(element.into_any_element());
+        self
+    }
+
+    pub fn frame(mut self, f: impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static) -> Self {
+        self.frame = Some(Box::new(f));
+        self
+    }
 }
 
 const STANDARD: WindowButtonLayout = WindowButtonLayout {
@@ -149,11 +202,21 @@ impl RenderOnce for TitleBar {
             visible(group, controls).map(move |b| self.surface.button(b, self.labels, maximized, side))
         };
         // GPUI mirrors the entire row, including the inset and the button order.
-        let mut bar = h_flex().id("title-bar").w_full().flex_shrink_0().h(self.height)
-            .bg(background).text_color(text);
-        if matches!(self.surface, Surface::Window { .. }) {
+        let mut bar = h_flex().id("title-bar").relative().w_full().flex_shrink_0().h(self.height)
+            .text_color(text);
+        bar = match self.background {
+            Some(bg) => bar.bg(bg),
+            None => bar.bg(background),
+        };
+        if matches!(self.surface, Surface::Window { .. }) && self.border_bottom {
             // The tabs sit against the bottom stroke, even over a clear material.
             bar = bar.border_b(BORDER).border_color(transparent_black());
+        }
+        if let Some(frame) = self.frame {
+            bar = frame(bar);
+        }
+        if let Some(underlay) = self.underlay {
+            bar = bar.child(underlay);
         }
         // Keep the empty leading strip draggable on Windows. Linux may put
         // controls before the drag area and traffic lights stay physically left.
@@ -168,7 +231,7 @@ impl RenderOnce for TitleBar {
         let drag = h_flex().id("bar").h_full().flex_1().min_w_0()
             .pl(self.surface.drag_inset(start, window.is_fullscreen(), rem))
             .window_control_area(WindowControlArea::Drag);
-        if let Some(layout) = layout {
+        if self.window_controls && let Some(layout) = layout {
             bar = bar.children(buttons(layout.left));
         }
         #[cfg(target_os = "linux")]
@@ -180,8 +243,11 @@ impl RenderOnce for TitleBar {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut bar = movable(bar, window, cx);
         bar = bar.child(drag.child(self.content));
-        if let Some(layout) = layout {
+        if self.window_controls && let Some(layout) = layout {
             bar = bar.children(buttons(layout.right));
+        }
+        if let Some(controls) = self.overlay_controls {
+            bar = bar.child(controls);
         }
         bar
     }

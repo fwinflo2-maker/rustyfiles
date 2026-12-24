@@ -27,12 +27,29 @@ pub use fonts::{personal_fonts, prepare_font};
 
 /// The palette's colours a theme may set, by their names in `theme.toml`.
 pub const COLOR_KEYS: &[&str] = &[
-    "window_bg", "titlebar_bg", "sidebar_bg", "content_bg", "address_bar_bg", "card_bg", "bar_bg", "tile_bg", "tile_hover", "border", "divider", "text",
+    "window_bg", "titlebar_bg", "sidebar_bg", "content_bg", "address_bar_bg", "card_bg", "control_bg", "bar_bg", "tile_bg", "tile_hover", "border", "divider", "text",
     "text_secondary", "text_tertiary", "accent", "accent_text", "hover", "menu_hover_bg", "menu_hover_text", "pressed", "selection", "selection_border", "tab_active",
     "danger",
 ];
 
 const ICON_EXTS: &[&str] = &["png", "svg", "ico"];
+const BUILTIN_PALETTES: &[(&str, &str, &str)] = &[
+    (":bluecurve", "Bluecurve palette", include_str!("themes/palettes/bluecurve.toml")),
+    (":clearlooks", "Clearlooks palette", include_str!("themes/palettes/clearlooks.toml")),
+    (crate::skins::MURRINA_CANDY, "MurrinaCandy palette", include_str!("themes/palettes/murrina-candy.toml")),
+    (crate::skins::MURRINA_CANDIDO, "MurrinaCandido palette", include_str!("themes/palettes/murrina-candido.toml")),
+    (crate::skins::MURRINA_GILOUCHE, "MurrinaGilouche palette", include_str!("themes/palettes/murrina-gilouche.toml")),
+    (crate::skins::MURRINA_AQUAISH, "MurrinaAquaIsh palette", include_str!("themes/palettes/murrina-aquaish.toml")),
+    (crate::skins::MURRINA_CAPPUCCINO, "MurrinaCappuccino palette", include_str!("themes/palettes/murrina-cappuccino.toml")),
+    (crate::skins::MURRINE_NOX, "MurrineNOX palette", include_str!("themes/palettes/murrine-nox.toml")),
+    (crate::skins::XP_LUNA, "Windows XP Luna palette", include_str!("themes/palettes/xp-luna.toml")),
+    (crate::skins::AERO, "Aero palette", include_str!("themes/palettes/aero.toml")),
+    (crate::skins::SOLARIS_9, "Solaris 9 palette", include_str!("themes/palettes/solaris-9.toml")),
+    (crate::skins::WIN98, "Windows 98 palette", include_str!("themes/palettes/win98.toml")),
+    (crate::skins::WIN_ME, "Windows Me palette", include_str!("themes/palettes/win-me.toml")),
+    (":watercolor", "Watercolor palette", include_str!("themes/palettes/watercolor.toml")),
+    (":watercolor-ergonomic", "Watercolor Ergonomic palette", include_str!("themes/palettes/watercolor-ergonomic.toml")),
+];
 
 #[derive(Default, Debug)]
 pub struct Theme {
@@ -72,11 +89,32 @@ pub fn dir() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join("themes"))
 }
 
-/// The theme folders there, by name.
+pub(crate) fn local(path: &Path, directory: bool) -> bool {
+    let Ok(meta) = path.symlink_metadata() else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
+            return false;
+        }
+    }
+    if directory { meta.is_dir() } else { meta.is_file() }
+}
+
+pub fn selection(name: &str) -> &str {
+    if name == ":plastiq" { ":clearlooks" } else { name }
+}
+
+pub fn label(name: &str) -> &str {
+    let name = selection(name);
+    BUILTIN_PALETTES.iter().find(|(id, _, _)| *id == name).map_or(name, |(_, label, _)| *label)
+}
+
+/// Built-in palettes and local theme folders, by name.
 pub fn list() -> Vec<String> {
-    let Some(d) = dir() else { return Vec::new() };
-    let mut v: Vec<String> = std::fs::read_dir(d)
+    let mut v: Vec<String> = dir()
         .into_iter()
+        .flat_map(std::fs::read_dir)
         .flatten()
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -84,12 +122,14 @@ pub fn list() -> Vec<String> {
         // (a store install unpacks into `.<id>.<pid>.install` first: one left by a crash is not a theme)
         .filter(|n| !n.starts_with('.'))
         .collect();
-    v.sort_by_key(|s| s.to_lowercase());
+    v.extend(BUILTIN_PALETTES.iter().map(|(id, _, _)| (*id).into()));
+    v.sort_by_key(|s| label(s).to_lowercase());
     v
 }
 
 /// The theme in use (`""`: none). Called when the settings change.
 pub fn set(name: &str) {
+    let name = selection(name);
     let now = CURRENT.read().ok().and_then(|c| c.as_ref().map(|t| t.name.clone())).unwrap_or_default();
     if now == name && !name.is_empty() {
         return;
@@ -97,10 +137,20 @@ pub fn set(name: &str) {
     // a theme is a folder IN the themes folder: one name, no way out of it or onto another drive or server (a private security report:
     // an imported settings file named "\\host\share" and the theme was read from there)
     let one_name = !name.is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != "..";
-    let theme = one_name.then(|| dir().map(|d| load(&d.join(name), name))).flatten().map(Arc::new);
+    let theme = BUILTIN_PALETTES.iter().find(|(id, _, _)| *id == name)
+        .and_then(|(_, _, text)| parse(text).ok().map(|theme| Theme { name: name.into(), ..theme }))
+        .or_else(|| one_name.then(|| dir().map(|d| load(&d.join(name), name))).flatten())
+        .map(Arc::new);
     if let Ok(mut c) = CURRENT.write() {
         *c = theme;
     }
+}
+
+/// Whether a theme folder (an add-on or the user's own, not a built-in palette) gives colours for one mode.
+/// The skins that draw a coloured title bar of their own then colour it with the theme's accent.
+pub fn folder_colors(dark: bool) -> bool {
+    let Some(t) = current() else { return false };
+    !t.name.starts_with(':') && !(if dark { &t.dark } else { &t.light }).is_empty()
 }
 
 fn current() -> Option<Arc<Theme>> {
@@ -327,6 +377,7 @@ fn put(p: &mut Palette, set: &[(String, Hsla)]) {
     for (k, c) in set {
         match k.as_str() {
             // (the ones that fall back to another colour when a theme leaves them out)
+            "control_bg" => p.control_bg = Some(*c),
             "address_bar_bg" => p.address_bar_bg = Some(*c),
             "menu_hover_bg" => p.menu_hover_bg = Some(*c),
             "menu_hover_text" => p.menu_hover_text = Some(*c),
@@ -388,6 +439,35 @@ fn pick_icon(icons: &HashMap<String, PathBuf>, is_dir: bool, ext: &str, own_pict
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_palettes_define_an_accent_in_both_modes() {
+        for (id, _, text) in BUILTIN_PALETTES {
+            let theme = parse(text).unwrap();
+            assert!(theme.has_both_palettes(), "{id}");
+            for colors in [&theme.light, &theme.dark] {
+                assert!(colors.iter().any(|(key, _)| key == "accent"), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_plastiq_palette_resolves_to_clearlooks() {
+        assert_eq!(selection(":plastiq"), ":clearlooks");
+        assert_eq!(label(":plastiq"), "Clearlooks palette");
+        assert_eq!(selection("Plastiq"), "Plastiq");
+    }
+
+    #[test]
+    fn watercolor_palettes_keep_control_faces_separate_from_cards() {
+        for text in [include_str!("themes/palettes/watercolor.toml"), include_str!("themes/palettes/watercolor-ergonomic.toml")] {
+            let theme = parse(text).unwrap();
+            let color = |name| theme.light.iter().find(|(key, _)| key == name).map(|(_, color)| *color);
+            assert_eq!(color("control_bg"), Some(gpui::rgb(0xebebe4).into()));
+            assert_eq!(color("card_bg"), Some(gpui::rgb(0xffffff).into()));
+            assert_eq!(color("sidebar_bg"), color("window_bg"));
+        }
+    }
 
     #[test]
     fn font_and_size_are_independent_of_the_palette() {

@@ -129,26 +129,116 @@ const MAX_W: f32 = 320.0;
 
 fn field(id: impl Into<SharedString>, p: &Palette, label: impl Into<SharedString>, height: f32, fill: bool, choices: impl Fn(&App) -> Vec<Choice> + 'static) -> AnyElement {
     let key: SharedString = id.into();
+    let label = label.into();
     let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let seen = bounds.clone();
     let base = h_flex().id(ElementId::Name(key.clone())).relative().h(px(height)).gap_2().items_center().text_sm().cursor_pointer()
+        .role(Role::Button).aria_label(label.clone())
         // Tab reaches the field, Enter / Space opens it
         .tab_index(0);
     let base = if fill { base.w_full().min_w_0() } else { base.min_w(px(MIN_W)).max_w(px(MAX_W)) };
     // over glass: a capsule with a chevron-down, a wash of white or black and no border; otherwise the bordered field
-    let (field, chevron) = if p.liquid {
+    let skin = crate::skins::style();
+    let (field, chevron) = if p.liquid && skin.is_none() {
         let dark = p.dark;
         (
             base.px(px(14.)).rounded(px(height / 2.)).bg(liquid::dropdown_fill(dark, false)).hover(move |s| s.bg(liquid::dropdown_fill(dark, true))),
             L::ChevronDown,
         )
+    } else if skin == Some(crate::skins::Style::Bluecurve) {
+        let edge = crate::theme::wash(p.card_bg, p.text, 0.59);
+        let text_background = Hsla { a: 1., ..p.content_bg };
+        (
+            base.group("bluecurve-combo").pl_3()
+                .bg(text_background)
+                .rounded(crate::skins::BLUECURVE_RADIUS).overflow_hidden()
+                .border_1().border_color(edge)
+                .hover(|s| s.border_color(p.accent))
+                .active(|s| s.border_color(p.accent)),
+            L::ChevronDown,
+        )
+    } else if skin == Some(crate::skins::Style::Win98) {
+        // A white field with the sunken frame, and the chevron as its own raised grey button inside the frame
+        // (the field keeps 2 px of room for the frame, so the button does not double it).
+        (
+            crate::skins::win98_field(base.group("win98-combo").gap_0().p(px(2.)).pl(px(6.)), p.content_bg).rounded(px(0.)),
+            L::ChevronDown,
+        )
+    } else if let Some(style @ (crate::skins::Style::Clearlooks | crate::skins::Style::Murrine(_) | crate::skins::Style::Luna | crate::skins::Style::Aero | crate::skins::Style::Solaris)) = skin {
+        let face = p.control_bg.unwrap_or(p.card_bg);
+        let border = crate::theme::wash(face, p.text, 0.38);
+        let (hover, pressed) = if style != crate::skins::Style::Clearlooks {
+            (p.hover, p.pressed)
+        } else {
+            (crate::theme::wash(face, rgb(0xffffff).into(), 0.40), face)
+        };
+        (
+            base.pl_2().rounded(style.radius()).overflow_hidden().border_1().border_color(border)
+                .bg(style.chrome(face, false))
+                .hover(move |d| d.bg(style.chrome(hover, false)))
+                .active(move |d| d.bg(style.chrome(pressed, true)))
+                .focus_visible(|d| d.border_color(p.accent)),
+            L::ChevronDown,
+        )
+    } else if let Some(style @ crate::skins::Style::Watercolor) = skin {
+        (
+            base.group("watercolor-combo").pl_2().overflow_hidden()
+                .rounded(style.radius()).bg(p.card_bg)
+                .border_1().border_color(crate::theme::wash(p.card_bg, p.text, 0.30))
+                .focus_visible(|s| s.border_color(p.accent)),
+            L::ChevronDown,
+        )
     } else {
-        (base.px_3().rounded(theme::RADIUS_SM).bg(p.hover).border_1().border_color(p.border).hover(|s| s.border_color(p.text_tertiary)), L::ChevronsUpDown)
+        let button = base.pl_3().pr(if skin.is_some() { px(0.) } else { px(12.) }).rounded(theme::RADIUS_SM).bg(p.hover).border_1().border_color(p.border);
+        let arrow = if matches!(skin, Some(crate::skins::Style::Plastiq { .. })) {
+            L::ChevronDown
+        } else {
+            L::ChevronsUpDown
+        };
+        (crate::skins::button(button, p, true, |d| d.hover(|s| s.border_color(p.text_tertiary))), arrow)
     };
     let key_seen = key.clone();
     field
-        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label.into()))
-        .child(Icon::new(chevron).size(icon::SM).text_color(p.text_secondary))
+        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+        .child({
+            let icon = Icon::new(chevron).size(icon::SM).text_color(p.text_secondary);
+            if let Some(style) = skin {
+                let edge = crate::theme::wash(p.card_bg, p.text, if style == crate::skins::Style::Clearlooks { 0.18 } else { 0.30 });
+                let arrow = h_flex().h_full().w(px(25.)).justify_center().items_center().border_l_1().border_color(edge);
+                match style {
+                    crate::skins::Style::Greylooks { .. } => arrow.child(icon).into_any_element(),
+                    crate::skins::Style::Win98 => {
+                        let face = p.control_bg.unwrap_or(p.card_bg);
+                        let button = h_flex().id("win98-arrow").h_full().w(px(22.)).flex_shrink_0().justify_center().items_center();
+                        crate::skins::win98_button(button, face, false)
+                            .group_active("win98-combo", move |s| crate::skins::win98_button(s, face, true))
+                            .child(icon).into_any_element()
+                    }
+                    crate::skins::Style::Clearlooks | crate::skins::Style::Murrine(_) | crate::skins::Style::Luna | crate::skins::Style::Aero | crate::skins::Style::Solaris => arrow.w(px(24.)).child(icon).into_any_element(),
+                    crate::skins::Style::Plastiq { .. } => style.surface(arrow.rounded_r(style.radius()), p.card_bg, false).child(icon).into_any_element(),
+                    crate::skins::Style::Watercolor => {
+                        let face = p.control_bg.unwrap_or(p.card_bg);
+                        let hot = crate::theme::wash(face, p.accent, 0.15);
+                        // The field clips the fill to its frame. The arrow segment only draws the divider.
+                        arrow.id("watercolor-arrow").w(px(20.)).bg(style.chrome(face, false))
+                            .group_hover("watercolor-combo", move |s| s.bg(style.chrome(hot, false)))
+                            .group_active("watercolor-combo", move |s| s.bg(style.chrome(hot, true)))
+                            .child(div().flex().flex_col().items_center()
+                                .children([7., 5., 3., 1.].map(|width| div().w(px(width)).h(px(1.)).bg(p.text))))
+                            .into_any_element()
+                    }
+                    crate::skins::Style::Bluecurve => {
+                        let hot = crate::theme::wash(p.card_bg, p.accent, 0.21);
+                        arrow.bg(style.chrome(p.card_bg, false))
+                            .group_hover("bluecurve-combo", move |s| s.bg(style.chrome(hot, false)))
+                            .child(icon)
+                            .into_any_element()
+                    }
+                }
+            } else {
+                icon.into_any_element()
+            }
+        })
         .child(
             canvas(
                 move |b, window, cx| {
@@ -630,6 +720,9 @@ impl Render for SelectView {
             list = list.child(div().h(px(m.row_h)).flex().items_center().justify_center().text_sm().text_color(p.text_secondary).child(t!("Eşleşen öğe yok")));
         }
         let column = liquid::has_tick_column(liquid, self.choices.iter().any(|c| c.selected));
+        // Windows 98: a grey list like its menus, framed by the raised bevel, with a navy highlight and white text
+        let win98 = crate::skins::style() == Some(crate::skins::Style::Win98);
+        let win98_face = crate::skins::field_face(p.control_bg.unwrap_or(p.card_bg));
         if self.has_capsule() {
             // One capsule for the highlight (the first child: behind the rows, and before them for the scroll handle's indices). It
             // glides to the row the pointer or the keyboard is on over about 120 ms; a frame is asked for only while it moves.
@@ -693,15 +786,15 @@ impl Render for SelectView {
                     .child(label)
             } else {
                 row.px_3()
-                    .rounded(px(4.))
-                    .when(!disabled && pos == self.hl, |d| d.bg(p.hover))
+                    .rounded(px(if win98 { 0. } else { 4. }))
+                    .when(!disabled && pos == self.hl, |d| if win98 { d.bg(p.accent).text_color(p.accent_text) } else { d.bg(p.hover) })
                     .when(!disabled, |d| d.active(|s| s.bg(p.pressed)))
                     .child(label)
                     .child(
                         div()
                             .w(px(icon_px()))
                             .flex_shrink_0()
-                            .when(c.selected, |d| d.child(Icon::new(L::Check).size(px(icon_px())).text_color(if disabled { p.text_tertiary } else { p.accent }))),
+                            .when(c.selected, |d| d.child(Icon::new(L::Check).size(px(icon_px())).text_color(if disabled { p.text_tertiary } else if win98 && pos == self.hl { p.accent_text } else if win98 { p.text } else { p.accent }))),
                     )
             });
         }
@@ -709,7 +802,8 @@ impl Render for SelectView {
             .size_full()
             .px(px(m.pad_x))
             .py(px(m.pad_y))
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
+            .bg(if win98 { win98_face } else { p.popup_fill(self.surface, self.glass.as_ref()) })
+            .when(win98, |d| crate::skins::win98_button(d, win98_face, false))
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
             .text_color(p.text)

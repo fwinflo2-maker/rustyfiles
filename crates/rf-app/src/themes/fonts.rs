@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext};
 
-use super::{Theme, current, dir, match_family};
+use super::{Theme, current, dir, local, match_family};
 
 // Switching away and back can create a new theme with exactly the same name.
 fn active_family<'a>(request: &'a Arc<Theme>, active: Option<&Arc<Theme>>) -> Option<&'a str> {
@@ -75,18 +75,6 @@ fn register(cx: &mut App, family: &str, faces: Vec<Cow<'static, [u8]>>) -> Optio
     let embedded = cx.default_global::<Embedded>();
     embedded.0.extend(after.iter().filter(|n| !before.contains(n)).cloned());
     match_family(family, after)
-}
-
-fn local(path: &Path, directory: bool) -> bool {
-    let Ok(meta) = path.symlink_metadata() else { return false };
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
-            return false;
-        }
-    }
-    if directory { meta.is_dir() } else { meta.is_file() }
 }
 
 fn matches_family(data: &[u8], family: &str) -> bool {
