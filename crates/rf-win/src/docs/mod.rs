@@ -548,6 +548,17 @@ fn xlsx_sheet(xml: &str, shared: &[String]) -> Result<(Vec<Vec<String>>, bool)> 
             cells[col] = value;
         }
         if cells.iter().any(|c| !c.is_empty()) {
+            // the empty rows before it, so that each row's place is its number in Excel (the preview numbers the rows); none after
+            // the last one with text, where a sheet's formatting can run on for thousands of rows
+            if let Some(at) = attr(row, "r").and_then(|r| r.parse::<usize>().ok()) {
+                while rows.len() + 1 < at && rows.len() < SHEET_ROWS {
+                    rows.push(Vec::new());
+                }
+            }
+            if rows.len() >= SHEET_ROWS {
+                cut = true;
+                break;
+            }
             rows.push(cells);
         }
     }
@@ -940,6 +951,17 @@ mod tests {
         zip_of(&p, &[("ppt/slides/slide1.xml", &slide("Giriş", "ilk madde")), ("ppt/slides/slide2.xml", &slide("Sonuç", "son"))]);
         let Doc::Markdown(md) = read(&p, Kind::Pptx, &|s| s.to_string()).unwrap() else { panic!() };
         assert_eq!(md, "## 1. Giriş\n\n- ilk madde\n\n## 2. Sonuç\n\n- son\n\n");
+    }
+
+    /// The empty rows between a sheet's rows with text stay, so each row keeps its place (the preview numbers the rows as Excel
+    /// does); an empty row after the last one with text does not.
+    #[test]
+    fn a_sheet_keeps_its_empty_rows_between_others() {
+        let xml = r#"<worksheet xmlns="x"><sheetData><row r="2"><c r="A2"><v>1</v></c></row><row r="3"><c r="A3" s="1"/></row><row r="5"><c r="B5"><v>2</v></c></row><row r="9"><c r="A9" s="1"/></row></sheetData></worksheet>"#;
+        let (rows, cut) = super::xlsx_sheet(xml, &[]).unwrap();
+        assert!(!cut);
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(rows, vec![empty.clone(), vec!["1".to_string()], empty.clone(), empty, vec![String::new(), "2".to_string()]]);
     }
 
     /// A UYAP document in the shape of the samples a law office sent: one text, and elements that point into it.

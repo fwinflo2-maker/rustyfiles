@@ -841,6 +841,15 @@ impl Render for LookWindow {
                     }
                     return;
                 }
+                // Typing in the viewer's own box (an Office file's find box): Space is a space there, Enter the next match and the
+                // arrows move in the text, not the window's keys. Escape gives the keyboard back to the window, so a second one
+                // closes it as before.
+                if v.viewer.has_keys(window, cx) {
+                    if k == "escape" {
+                        window.focus(&v.focus, cx);
+                    }
+                    return;
+                }
                 match k {
                     "escape" | "space" => window.remove_window(),
                     "enter" => {
