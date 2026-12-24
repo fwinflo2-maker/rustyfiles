@@ -91,7 +91,9 @@ impl Render for RecyclePinDrag {
 /// Payload while a tab is dragged (reordering or detaching).
 #[derive(Clone)]
 struct TabDrag {
+    /// Where the tab stood when it was taken. It slides to other places while it is held: a drop asks `dragged_tab_ix`.
     ix: usize,
+    view: gpui::EntityId,
     title: SharedString,
     location: Location,
     icon: L,
@@ -358,11 +360,50 @@ fn hide_tab_drag_popup(cx: &mut App) {
     }
 }
 
+/// The tab being dragged slides along its strip or column while its neighbours make room (the drag itself stays GPUI's).
+struct TabSlide {
+    view: Entity<FolderView>,
+    /// Where the tab stood when it was taken: Escape puts it back there.
+    home: usize,
+    /// Along the tabs column (y) rather than the strip (x).
+    column: bool,
+    /// Where in the tab it was taken, and where the first tab started then, along that axis (window px).
+    grab: f32,
+    origin: f32,
+    scroll0: f32,
+    gap: f32,
+    offset: f32,
+    /// Neighbours on their way to a new place: how far back they start, and a serial for their animation.
+    shift: std::collections::HashMap<gpui::EntityId, (f32, u64)>,
+    /// Set once the tab is let go of and glides into its place.
+    settle: Option<u64>,
+    /// Hears Escape while the tab is held.
+    _escape: Option<Subscription>,
+}
+
+const TAB_SLIDE_MS: u64 = 150;
+static TAB_SLIDE_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn tab_slide_serial() -> u64 {
+    TAB_SLIDE_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn tab_slide_animation() -> Animation {
+    Animation::new(std::time::Duration::from_millis(TAB_SLIDE_MS)).with_easing(ease_out_quint())
+}
+
+/// The fill of the tab in the hand: the active tab's colour as it looks on the strip, but solid. The colour itself is a thin wash, and
+/// the names of the tabs it passes over would show through it.
+fn held_tab_bg(p: &Palette) -> Hsla {
+    Hsla { a: 1., ..p.window_bg }.blend(p.titlebar_bg).blend(p.tab_active)
+}
+
 enum TabDragStep {
     Stop,
     /// Snapped into another window's tab bar: hide the floating pill and raise the target window without stealing focus.
     SnapTarget(isize),
     ShowPill(rf_win::dock::layout::Rect),
+    HidePill,
     Noop,
 }
 
@@ -608,6 +649,21 @@ fn show_tab_drag_popup(
                     }
                 }
                 set_tab_drag_hover(hovered_ws, cx);
+                // over its own strip or column the tab itself slides: no pill beside it
+                if under != 0 && under == owner_hwnd && let Some(r) = rf_win::window::rect_of(under) {
+                    let column_w = cx.try_global::<OpenWorkspaces>().and_then(|g| {
+                        g.0.iter().find(|(h, _)| *h == owner_handle).and_then(|(_, w)| w.upgrade()).and_then(|w| w.read(cx).tab_column_w(cx))
+                    });
+                    let scale = rf_win::window::scale_at_screen(c.0, c.1);
+                    let over_own_tabs = match column_w {
+                        Some(w) => tab_column_snap_hit(c, r, scale, w, true),
+                        None => tab_bar_snap_hit(c, r, scale, true),
+                    };
+                    if over_own_tabs {
+                        cx.global_mut::<TabDragPopupHost>().shown = false;
+                        return (TabDragStep::HidePill, 0);
+                    }
+                }
                 // 3. Normal floating pill tracking (per-monitor DPI at cursor so mixed-DPI monitors stay crisp and correctly sized).
                 let h = cx.global_mut::<TabDragPopupHost>();
                 if !h.shown || (h.last_cursor != Some(c) && tab_drag_move_allowed(h.perf_mode, h.last_move, now)) {
@@ -629,6 +685,7 @@ fn show_tab_drag_popup(
                     rf_win::dock::panel::hide(hwnd);
                     rf_win::window::raise_no_activate(target_hwnd);
                 }
+                TabDragStep::HidePill => rf_win::dock::panel::hide(hwnd),
                 TabDragStep::ShowPill(rect) => {
                     rf_win::dock::panel::show_at(hwnd, rect);
                 }
@@ -997,6 +1054,7 @@ pub struct Workspace {
     /// Tab being opened with an animation: (its view, a serial so each opening animates anew).
     tab_anim: Option<(Entity<FolderView>, u64)>,
     tab_anim_serial: u64,
+    tab_slide: Option<TabSlide>,
     /// The tab being opened is a NEW tab the user asked for (Ctrl+T, "+"): it is opened even when another tab already shows its folder.
     asked_new_tab: bool,
     /// Settings → "dual_pane_tab_card": the card under a dual-pane tab that names its other pane's folder (see `tab_hovered`), the
@@ -3099,6 +3157,7 @@ impl Workspace {
             tab_strip_w: 0.,
             tab_anim: None,
             tab_anim_serial: 0,
+            tab_slide: None,
             asked_new_tab: false,
             tab_pane_card: None,
             tab_card_wait: None,
@@ -4393,6 +4452,167 @@ impl Workspace {
         self.active = self.tabs.iter().position(|t| t.left == active_left).unwrap_or(0);
         let _ = window;
         cx.notify();
+    }
+
+    fn tab_slide_lens(&self, column: bool) -> Vec<f32> {
+        if column { vec![VTAB_ROW_H; self.tabs.len()] } else { self.tab_widths.clone() }
+    }
+
+    fn start_tab_slide(&mut self, ix: usize, column: bool, grab: Point<Pixels>, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let lens = self.tab_slide_lens(column);
+        let Some(tab) = self.tabs.get(ix).filter(|_| lens.len() == self.tabs.len()) else { return };
+        let gap = if column { 4. } else { f32::from(rems(0.25).to_pixels(window.rem_size())) };
+        let along = |p: Point<Pixels>| f32::from(if column { p.y } else { p.x });
+        // Escape lets go of the tab, and it goes back to its place (`cancel_tab_slide`). Heard before the key
+        // bindings, which have Escape clear the list's selection. On Windows the pill's timer hears the key.
+        let escape = (!cfg!(windows)).then(|| {
+            let me = cx.entity().downgrade();
+            cx.intercept_keystrokes(move |ev, window, cx| {
+                let held = me.upgrade().is_some_and(|ws| ws.read(cx).tab_slide.as_ref().is_some_and(|s| s.settle.is_none()));
+                if ev.keystroke.key == "escape" && held {
+                    TAB_DRAGGED.store(-1, std::sync::atomic::Ordering::Relaxed);
+                    cx.stop_active_drag(window);
+                    let _ = me.update(cx, |_, cx| cx.notify());
+                    cx.stop_propagation();
+                }
+            })
+        });
+        self.tab_slide = Some(TabSlide {
+            view: tab.left.clone(),
+            home: ix,
+            column,
+            grab: along(grab),
+            origin: along(pointer) - along(grab) - crate::tab_slide::start_of(&lens, gap, ix),
+            scroll0: along(self.tab_scroll.offset()),
+            gap,
+            offset: 0.,
+            shift: Default::default(),
+            settle: None,
+            _escape: escape,
+        });
+        cx.notify();
+    }
+
+    /// The pointer moved with a tab in hand: the tab follows it, and takes the place it is nearest to.
+    fn drag_tab_to(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slide) = self.tab_slide.as_ref().filter(|s| s.settle.is_none()) else { return };
+        let (column, gap, grab) = (slide.column, slide.gap, slide.grab);
+        let along = |p: Point<Pixels>| f32::from(if column { p.y } else { p.x });
+        let at = along(pointer) - slide.origin - (along(self.tab_scroll.offset()) - slide.scroll0);
+        // (by its view: a tab may have been closed or opened while this one is held)
+        let Some(mut ix) = self.tabs.iter().position(|t| t.left == slide.view) else {
+            self.tab_slide = None;
+            cx.notify();
+            return;
+        };
+        let lens = self.tab_slide_lens(column);
+        if lens.len() != self.tabs.len() {
+            return;
+        }
+        let pinned = self.tabs.iter().take_while(|t| t.pinned).count();
+        let offset = crate::tab_slide::clamped_offset(at, grab, &lens, gap, ix, pinned);
+        let center = crate::tab_slide::start_of(&lens, gap, ix) + offset + lens[ix] / 2.;
+        let slot = crate::tab_slide::slot_at(center, &lens, gap, ix, pinned);
+        if slot != ix {
+            self.slide_tab_to(ix, slot, window, cx);
+            ix = slot;
+            TAB_DRAGGED.store(ix as isize, std::sync::atomic::Ordering::Relaxed);
+        }
+        let lens = self.tab_slide_lens(column);
+        if let Some(slide) = self.tab_slide.as_mut() {
+            slide.offset = crate::tab_slide::clamped_offset(at, grab, &lens, gap, ix, pinned);
+        }
+        cx.notify();
+    }
+
+    /// The held tab takes place `to`, and the tabs it passes glide to theirs.
+    fn slide_tab_to(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((column, gap)) = self.tab_slide.as_ref().map(|s| (s.column, s.gap)) else { return };
+        let mut lens = self.tab_slide_lens(column);
+        let shifts = crate::tab_slide::shifts(&lens, gap, from, to);
+        self.move_tab(from, to, window, cx);
+        if !column {
+            let w = lens.remove(from);
+            lens.insert(to, w);
+            self.tab_widths = lens;
+        }
+        let moved: Vec<(gpui::EntityId, f32)> =
+            shifts.into_iter().filter_map(|(i, d)| Some((self.tabs.get(i)?.left.entity_id(), d))).collect();
+        if let Some(slide) = self.tab_slide.as_mut() {
+            for (id, d) in moved {
+                slide.shift.insert(id, (d, tab_slide_serial()));
+            }
+        }
+    }
+
+    /// Where the dragged tab stands now; none when it was closed meanwhile.
+    fn dragged_tab_ix(&self, drag: &TabDrag) -> Option<usize> {
+        self.tabs.iter().position(|t| t.left.entity_id() == drag.view)
+    }
+
+    /// The drag ended without a release (Escape, or the drag taken away): the tab glides back to where it was taken.
+    fn cancel_tab_slide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slide) = self.tab_slide.as_ref().filter(|s| s.settle.is_none()) else { return };
+        let (column, gap, offset) = (slide.column, slide.gap, slide.offset);
+        let lens = self.tab_slide_lens(column);
+        let home = slide.home.min(self.tabs.len().saturating_sub(1));
+        if let Some(ix) = self.tabs.iter().position(|t| t.left == slide.view).filter(|&ix| ix != home && lens.len() == self.tabs.len()) {
+            let shown_at = crate::tab_slide::start_of(&lens, gap, ix) + offset;
+            self.slide_tab_to(ix, home, window, cx);
+            let rest = crate::tab_slide::start_of(&self.tab_slide_lens(column), gap, home);
+            if let Some(slide) = self.tab_slide.as_mut() {
+                slide.offset = shown_at - rest;
+            }
+        }
+        self.end_tab_slide(cx);
+    }
+
+    /// Whether this is the tab in the hand, or gliding back into its place.
+    fn tab_held(&self, view: &Entity<FolderView>) -> bool {
+        self.tab_slide.as_ref().is_some_and(|s| s.view == *view)
+    }
+
+    /// The tab is let go of: it glides into its place, and then the strip is as usual again.
+    fn end_tab_slide(&mut self, cx: &mut Context<Self>) {
+        let Some(slide) = self.tab_slide.as_mut().filter(|s| s.settle.is_none()) else { return };
+        let serial = tab_slide_serial();
+        slide.settle = Some(serial);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(TAB_SLIDE_MS)).await;
+            let _ = this.update(cx, |ws, cx| {
+                if ws.tab_slide.as_ref().is_some_and(|s| s.settle == Some(serial)) {
+                    ws.tab_slide = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A tab of the strip or column as it is drawn while one of them is dragged; `fill` for a box of the row's full height.
+    fn slid_tab(&self, view: gpui::EntityId, item: AnyElement, fill: bool) -> AnyElement {
+        let Some(slide) = self.tab_slide.as_ref() else { return item };
+        let column = slide.column;
+        let place = move |el: gpui::Div, d: f32| if column { el.top(px(d)) } else { el.left(px(d)) };
+        let boxed = div().relative().flex_shrink_0().when(fill, |d| d.h_full()).child(item);
+        if slide.view.entity_id() == view {
+            let offset = slide.offset;
+            let held: AnyElement = match slide.settle {
+                None => place(boxed, offset).into_any_element(),
+                Some(serial) => boxed
+                    .with_animation(("tab-settle", serial), tab_slide_animation(), move |el, t| place(el, offset * (1. - t)))
+                    .into_any_element(),
+            };
+            // painted above the neighbours it passes over
+            return gpui::deferred(held).with_priority(1).into_any_element();
+        }
+        match slide.shift.get(&view) {
+            Some(&(from, serial)) => boxed
+                .with_animation(("tab-shift", serial), tab_slide_animation(), move |el, t| place(el, from * (1. - t)))
+                .into_any_element(),
+            None => boxed.into_any_element(),
+        }
     }
 
     /// Pins tab `ix` (it moves behind the other pinned tabs) or unpins it (it moves in front of the unpinned ones).
@@ -5992,6 +6212,7 @@ impl Workspace {
             let tab_h = if self.tab_lens { 32. } else { 28. };
             let drag = TabDrag {
                 ix: i,
+                view: tab.left.entity_id(),
                 title: shown.clone(),
                 location: location.clone(),
                 icon,
@@ -5999,13 +6220,11 @@ impl Workspace {
                 pinned,
                 pill: size(px(tab_w), px(tab_h)),
             };
-            let accent = p.accent;
             let drop_bg = p.selection;
             // Over glass the selected tab is a lens the engine draws behind the scene (the tab's rectangle made taller downwards by its
             // corner, cut flat by the strip) instead of the Fluent fill. A stable key per tab, so another selection slides the lens.
             let tab_lens = (active && self.tab_lens && !tab_claimed).then(|| crate::glass::key_of(&tab.left.entity_id().as_u64()));
             tab_claimed |= tab_lens.is_some();
-            let lens_tab = tab_lens.is_some();
             let anim = self.tab_anim.as_ref().filter(|(v, _)| *v == tab.left).map(|(_, s)| *s);
             let el = h_flex()
                     .id(("tab", i))
@@ -6033,6 +6252,7 @@ impl Workspace {
                     // while the tab moves (tabs open or close beside it, the window is resized) the scene paints the fill itself: the
                     // engine's lens would trail the tab (see glass::LensPhase)
                     .when(active && (tab_lens.is_none() || crate::glass::lens_phase(self.glass_hwnd, crate::glass::SLOT_TAB) != crate::glass::LensPhase::Rest), |d| d.bg(p.tab_active))
+                    .when(self.tab_held(&tab.left), |d| d.bg(held_tab_bg(p)))
                     .when_some(tab_lens, |d, key| {
                         d.relative().child(crate::glass::lens_probe_shaped(
                             crate::glass::SLOT_TAB,
@@ -6175,21 +6395,31 @@ impl Workspace {
                         let over = ev.bounds.contains(&ev.event.position);
                         this.drag_over_tab(i, over, window, cx);
                     }))
-                    .on_drag(drag, |d: &TabDrag, cursor_offset, window, cx| {
-                        TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
-                        let dark = Palette::for_window(window).dark;
-                        let owner_hwnd = crate::look::window::hwnd_of(window);
-                        let owner_handle = window.window_handle();
-                        let display_id = window.display(cx).map(|disp| disp.id());
-                        show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
-                        cx.new(|_| d.clone())
+                    .on_drag(drag, {
+                        let me = cx.entity().downgrade();
+                        move |d: &TabDrag, cursor_offset, window, cx| {
+                            TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                            let (me, ix, pointer) = (me.clone(), d.ix, window.mouse_position());
+                            window.defer(cx, move |window, cx| {
+                                let _ = me.update(cx, |ws, cx| ws.start_tab_slide(ix, false, cursor_offset, pointer, window, cx));
+                            });
+                            // the floating pill is Windows' own window; elsewhere it opened as an empty window (the tab slides in the strip instead)
+                            if cfg!(windows) {
+                                let dark = Palette::for_window(window).dark;
+                                let owner_hwnd = crate::look::window::hwnd_of(window);
+                                let owner_handle = window.window_handle();
+                                let display_id = window.display(cx).map(|disp| disp.id());
+                                show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
+                            }
+                            cx.new(|_| d.clone())
+                        }
                     })
-                    // The drop marker of a tab that carries the glass lens must not change its box: the lens is measured from the box, and a
-                    // 2 px left border made the pill jump and narrow while a dragged tab hovered the selected one. It gets a tint instead.
-                    .drag_over::<TabDrag>(move |s, _, _, _| if lens_tab { s.bg(accent.opacity(0.22)) } else { s.border_l_2().border_color(accent) })
                     .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| {
                         hide_tab_drag_popup(cx);
-                        this.move_tab(d.ix, i, window, cx)
+                        // a tab that slid here has its place already
+                        if this.tab_slide.is_none() && let Some(ix) = this.dragged_tab_ix(d) {
+                            this.move_tab(ix, i, window, cx)
+                        }
                     }))
                     .when_some(tab_dir, |d, dir| {
                         d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
@@ -6211,8 +6441,8 @@ impl Workspace {
             // (the strip above the tab: a press there is a press on the tab; the tab's own presses never reach it, it stops them or
             // they are below the strip's line)
             let strip_bottom = px((row_h - if self.tab_lens { tab_h } else { tab_h + 2. }).max(0.));
-            tabs = if reach_top && strip_bottom > px(0.) {
-                tabs.child(
+            let reach = reach_top && strip_bottom > px(0.);
+            let item: AnyElement = if reach {
                     v_flex()
                         .id(("tab-reach", i))
                         .group("tab")
@@ -6237,11 +6467,12 @@ impl Workspace {
                                 }
                             }),
                         )
-                        .child(item),
-                )
+                        .child(item)
+                        .into_any_element()
             } else {
-                tabs.child(item)
+                item
             };
+            tabs = tabs.child(self.slid_tab(tab.left.entity_id(), item, reach));
         }
         self.tab_widths = rendered_tab_widths;
         self.tab_lens_claimed = tab_claimed;
@@ -6431,8 +6662,12 @@ impl Workspace {
                     .when(!vertical_tabs, |d| {
                         d.on_drop(cx.listener(|this, d: &TabDrag, window, cx| {
                             hide_tab_drag_popup(cx);
-                            let last = this.tabs.len().saturating_sub(1);
-                            this.move_tab(d.ix, last, window, cx)
+                            // (one that slid along the strip has its place already: past the last tab that is the end, and before the
+                            // first one it is the front)
+                            if this.tab_slide.is_none() && let Some(ix) = this.dragged_tab_ix(d) {
+                                let last = this.tabs.len().saturating_sub(1);
+                                this.move_tab(ix, last, window, cx)
+                            }
                         }))
                     }),
         )
@@ -6479,7 +6714,9 @@ impl Workspace {
             if i == pinned_n && pinned_n > 0 && pinned_n < self.tabs.len() {
                 list = list.child(div().flex_shrink_0().h(px(1.)).mx_1().my_1().bg(p.divider));
             }
-            list = list.child(self.vertical_tab(i, width - 8., collapsed, hints.get(i).cloned().flatten(), popups_open, p, window, cx));
+            let item = self.vertical_tab(i, width - 8., collapsed, hints.get(i).cloned().flatten(), popups_open, p, window, cx);
+            let view = self.tabs[i].left.entity_id();
+            list = list.child(self.slid_tab(view, item, false));
         }
         let icon_button = |id: &'static str, icon: L, label: &'static str| {
             div()
@@ -6614,6 +6851,7 @@ impl Workspace {
         let active = i == self.active;
         let drag = TabDrag {
             ix: i,
+            view: self.tabs[i].left.entity_id(),
             title: shown.clone(),
             location: location.clone(),
             icon,
@@ -6623,7 +6861,6 @@ impl Workspace {
             pinned: collapsed,
             pill: size(px(width), px(VTAB_ROW_H)),
         };
-        let accent = p.accent;
         let drop_bg = p.selection;
         h_flex()
             .id(("vtab", i))
@@ -6640,6 +6877,7 @@ impl Workspace {
             .when(collapsed, |d| d.justify_center())
             .when(!collapsed, |d| d.px_2().gap_2())
             .when(active, |d| d.bg(p.tab_active))
+            .when(self.tab_held(&self.tabs[i].left), |d| d.bg(held_tab_bg(p)))
             .when(!active, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
             .child(match shell_tab_icon {
                 // an animated pack icon plays only with an element id (scoped to this tab's id)
@@ -6756,20 +6994,31 @@ impl Workspace {
             }))
             // The dragged tab is drawn only by the floating popup (`TabDrag`'s own view is empty), so a column tab opens it as the strip's
             // tabs do: without it nothing at all followed the pointer while a tab of the column was dragged.
-            .on_drag(drag, |d: &TabDrag, cursor_offset, window, cx| {
-                TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
-                let dark = Palette::for_window(window).dark;
-                let owner_hwnd = crate::look::window::hwnd_of(window);
-                let owner_handle = window.window_handle();
-                let display_id = window.display(cx).map(|disp| disp.id());
-                show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
-                cx.new(|_| d.clone())
+            .on_drag(drag, {
+                let me = cx.entity().downgrade();
+                move |d: &TabDrag, cursor_offset, window, cx| {
+                    TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                    let (me, ix, pointer) = (me.clone(), d.ix, window.mouse_position());
+                    window.defer(cx, move |window, cx| {
+                        let _ = me.update(cx, |ws, cx| ws.start_tab_slide(ix, true, cursor_offset, pointer, window, cx));
+                    });
+                    // the floating pill is Windows' own window; elsewhere it opened as an empty window (the tab slides in the strip instead)
+                    if cfg!(windows) {
+                        let dark = Palette::for_window(window).dark;
+                        let owner_hwnd = crate::look::window::hwnd_of(window);
+                        let owner_handle = window.window_handle();
+                        let display_id = window.display(cx).map(|disp| disp.id());
+                        show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
+                    }
+                    cx.new(|_| d.clone())
+                }
             })
-            // a tab dragged onto another takes its place; in a column the line goes above the tab
-            .drag_over::<TabDrag>(move |s, _, _, _| s.border_t_2().border_color(accent))
             .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| {
                 hide_tab_drag_popup(cx);
-                this.move_tab(d.ix, i, window, cx)
+                // a tab that slid here has its place already
+                if this.tab_slide.is_none() && let Some(ix) = this.dragged_tab_ix(d) {
+                    this.move_tab(ix, i, window, cx)
+                }
             }))
             .when_some(tab_dir, |d, dir| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
@@ -7557,6 +7806,7 @@ impl Workspace {
     /// else, into a new window where it was let go of (issue 305: "dragging a tab into another existing window does not snap"). Over the
     /// window, a release where another rustyfiles window lies on top of it, or while the tab shows snapped into one, counts as outside.
     fn tab_released_outside(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_tab_slide(cx);
         let (popup_hwnd, snapped) = take_tab_drag_state(cx);
         let ix = TAB_DRAGGED.swap(-1, std::sync::atomic::Ordering::Relaxed);
         if ix < 0 || ev.button != MouseButton::Left || !cx.has_active_drag() {
@@ -12406,6 +12656,11 @@ impl Render for Workspace {
         } else {
             0.
         };
+        // Escape, or the drag taken away: no release comes, and the tab must not stay where it was held (before the tabs are drawn, so
+        // that this frame has them in their old order)
+        if !cx.has_active_drag() {
+            self.cancel_tab_slide(window, cx);
+        }
         // the accent wash of the selected tab (Settings › Appearance › Theme): only that colour changes, so the rest of the title bar is
         // drawn as before
         let titlebar = {
@@ -13047,7 +13302,9 @@ impl Render for Workspace {
             .drag_over::<TabDrag>(move |s, _, _, _| s.bg(p.selection))
             .on_drop(cx.listener(|this, d: &TabDrag, window, cx| {
                 hide_tab_drag_popup(cx);
-                this.detach_tab(d.ix, window, cx)
+                if let Some(ix) = this.dragged_tab_ix(d) {
+                    this.detach_tab(ix, window, cx)
+                }
             }))
             .child(content);
         let main_row: AnyElement = if preview_bottom {
@@ -13073,6 +13330,7 @@ impl Render for Workspace {
             // a tab let go of outside the window goes into the window under the pointer, or into a new one (issue 305; the capture
             // phase's listeners run only for a pointer over the element, this one for a pointer outside it)
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.tab_released_outside(ev, window, cx)))
+            .on_drag_move::<TabDrag>(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, window, cx| this.drag_tab_to(ev.event.position, window, cx)))
             // and so does one let go of over the window where another rustyfiles window lies on top of it, or while it shows snapped into
             // one: this runs before the drop targets under the pointer, which leaves the release to them otherwise (issue 4266)
             .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| {
