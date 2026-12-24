@@ -753,6 +753,11 @@ pub fn open_main_window_made(
     made
 }
 
+/// A main window for a tab pulled out of another one, handed back so that it can be hung on the pointer.
+pub(crate) fn open_main_window_dragged(location: Location, bounds: WindowBounds, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    open_main_window_handle(Some(location).into(), None, Some(bounds), cx)
+}
+
 /// Opens a window that was open before a restart. False when it could not be made.
 pub(crate) fn open_saved_window(saved: restart_windows::SavedWindow, cx: &mut App) -> bool {
     open_main_window_handle(workspace::WindowStart::Saved(saved), None, None, cx).is_some()

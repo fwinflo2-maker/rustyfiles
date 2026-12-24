@@ -47,6 +47,8 @@ mod drive_picker;
 // the bookmarks bar under the address bar (setting `bookmarks_bar`, issue 694)
 #[path = "bookmarks_bar.rs"]
 mod bookmarks_bar;
+#[path = "tear_off.rs"]
+mod tear_off;
 
 /// Payload while a pinned sidebar entry is dragged (reordering).
 #[derive(Clone)]
@@ -377,6 +379,8 @@ struct TabSlide {
     shift: std::collections::HashMap<gpui::EntityId, (f32, u64)>,
     /// Set once the tab is let go of and glides into its place.
     settle: Option<u64>,
+    /// The tab came in from a window drag, which the compositor runs: there is no GPUI drag with it.
+    external: bool,
     /// Hears Escape while the tab is held.
     _escape: Option<Subscription>,
 }
@@ -3043,6 +3047,10 @@ impl Workspace {
         })
         .detach();
         let ws = cx.entity().downgrade();
+        window.on_window_drag(cx, move |event, window, cx| {
+            let _ = ws.update(cx, |ws, cx| ws.window_drag_event(event, window, cx));
+        });
+        let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
             mark_closing(crate::look::window::hwnd_of(window));
@@ -4468,7 +4476,7 @@ impl Workspace {
         let escape = (!cfg!(windows)).then(|| {
             let me = cx.entity().downgrade();
             cx.intercept_keystrokes(move |ev, window, cx| {
-                let held = me.upgrade().is_some_and(|ws| ws.read(cx).tab_slide.as_ref().is_some_and(|s| s.settle.is_none()));
+                let held = me.upgrade().is_some_and(|ws| ws.read(cx).tab_slide.as_ref().is_some_and(|s| s.settle.is_none() && !s.external));
                 if ev.keystroke.key == "escape" && held {
                     TAB_DRAGGED.store(-1, std::sync::atomic::Ordering::Relaxed);
                     cx.stop_active_drag(window);
@@ -4488,6 +4496,7 @@ impl Workspace {
             offset: 0.,
             shift: Default::default(),
             settle: None,
+            external: false,
             _escape: escape,
         });
         cx.notify();
@@ -4496,7 +4505,7 @@ impl Workspace {
     /// The pointer moved with a tab in hand: the tab follows it, and takes the place it is nearest to.
     fn drag_tab_to(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(slide) = self.tab_slide.as_ref().filter(|s| s.settle.is_none()) else { return };
-        let (column, gap, grab) = (slide.column, slide.gap, slide.grab);
+        let (column, gap, grab, external) = (slide.column, slide.gap, slide.grab, slide.external);
         let along = |p: Point<Pixels>| f32::from(if column { p.y } else { p.x });
         let at = along(pointer) - slide.origin - (along(self.tab_scroll.offset()) - slide.scroll0);
         // (by its view: a tab may have been closed or opened while this one is held)
@@ -4505,6 +4514,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        if !external && self.tear_off_tab(ix, pointer, window, cx) {
+            return;
+        }
         let lens = self.tab_slide_lens(column);
         if lens.len() != self.tabs.len() {
             return;
@@ -4516,7 +4528,9 @@ impl Workspace {
         if slot != ix {
             self.slide_tab_to(ix, slot, window, cx);
             ix = slot;
-            TAB_DRAGGED.store(ix as isize, std::sync::atomic::Ordering::Relaxed);
+            if !external {
+                TAB_DRAGGED.store(ix as isize, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         let lens = self.tab_slide_lens(column);
         if let Some(slide) = self.tab_slide.as_mut() {
@@ -12658,7 +12672,7 @@ impl Render for Workspace {
         };
         // Escape, or the drag taken away: no release comes, and the tab must not stay where it was held (before the tabs are drawn, so
         // that this frame has them in their old order)
-        if !cx.has_active_drag() {
+        if !cx.has_active_drag() && !self.tab_slide.as_ref().is_some_and(|s| s.external) {
             self.cancel_tab_slide(window, cx);
         }
         // the accent wash of the selected tab (Settings › Appearance › Theme): only that colour changes, so the rest of the title bar is
