@@ -1426,6 +1426,10 @@ pub struct Settings {
     /// Programs (lower-case names, "myapp.exe") whose Open / Save windows stay Windows' own (issue 371). Added with the dialog's
     /// own button, removed in Settings › Advanced; mirrored to the file the dialog DLL reads (`rf_dialog::proto::windows_apps_path`).
     pub dialog_windows_apps: Vec<String>,
+    /// Programs (lower-case names) whose Open / Save windows are rustyfiles' even when the program adds options of its own to the
+    /// dialog (issue 735: Edge's upload, Excel; those fell back to Windows' dialog). Empty by default; mirrored to the file the dialog
+    /// DLL reads (`rf_dialog::proto::custom_apps_path`).
+    pub dialog_custom_apps: Vec<String>,
     /// Last window placement: [x, y, width, height, maximized (0/1)].
     pub window: Option<[f32; 5]>,
     /// Display UUID and the normal window's origin relative to that display.
@@ -2554,6 +2558,7 @@ impl Default for Settings {
             dialog_folders: Default::default(),
             dialog_last_folders: Default::default(),
             dialog_windows_apps: Vec::new(),
+            dialog_custom_apps: Vec::new(),
             window: None,
             window_display: None,
             date_format: DatePref::Application,

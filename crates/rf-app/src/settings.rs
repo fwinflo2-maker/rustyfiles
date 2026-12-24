@@ -326,6 +326,9 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if s.dialog_windows_apps != old.dialog_windows_apps {
         crate::picker::mirror_windows_apps(s.dialog_windows_apps.clone());
     }
+    if s.dialog_custom_apps != old.dialog_custom_apps {
+        crate::picker::mirror_custom_apps(s.dialog_custom_apps.clone());
+    }
     if s.state_api != old.state_api {
         crate::state_api::apply(s.state_api, cx);
     }

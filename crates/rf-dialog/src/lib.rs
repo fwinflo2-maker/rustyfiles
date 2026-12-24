@@ -418,9 +418,18 @@ mod com {
             }
             let _shown = Shown(&self.st);
             let off = std::env::var_os("RUSTYFILES_DIALOG_OFF").is_some();
-            if off || self.st.borrow().customized {
-                crate::log(&format!("show: Windows' dialog (customized={})", self.st.borrow().customized));
+            let customized = self.st.borrow().customized;
+            // (issue 735: a program the user named in Settings gets rustyfiles' window even with options of its own; they keep the
+            // values the program gave them, as Windows' dialog set up as the app asked has them)
+            let custom_listed = || {
+                crate::proto::custom_apps_path().and_then(|p| std::fs::read_to_string(p).ok()).is_some_and(|t| crate::proto::windows_app_listed(&t, &exe_name()))
+            };
+            if off || (customized && !custom_listed()) {
+                crate::log(&format!("show: Windows' dialog (customized={customized})"));
                 return unsafe { self.real.Show(Some(owner)) };
+            }
+            if customized {
+                crate::log("show: customized, rustyfiles' window anyway (the program is listed in Settings)");
             }
             let folder_label = self.folder_label();
             let mut req = self.request(owner);

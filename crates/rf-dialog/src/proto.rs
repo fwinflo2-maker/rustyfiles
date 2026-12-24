@@ -106,6 +106,28 @@ pub fn windows_apps_text(apps: &[String]) -> String {
     out
 }
 
+/// The programs whose Open / Save windows rustyfiles shows even when the program adds options of its own to the dialog (a check
+/// box, a drop-down): one program name per line, as in [`windows_apps_path`]'s file. The DLL reads it with [`windows_app_listed`].
+///
+/// WHY (issues 735, 1190, 1908, 2563: Edge's upload dialog, Excel's Open and Save, InDesign's Relink fell back to Windows' dialog
+/// with "customized=true"). rustyfiles' window cannot draw the app's own options, so such a dialog is Windows' by default; a user
+/// who does not need those options can name the program here, and the options then keep the values the app gave them.
+pub fn custom_apps_path() -> Option<std::path::PathBuf> {
+    windows_apps_path().map(|p| p.with_file_name(CUSTOM_APPS_FILE))
+}
+
+pub const CUSTOM_APPS_FILE: &str = "dialog-custom-apps.txt";
+
+/// The text of [`custom_apps_path`]'s file for these programs.
+pub fn custom_apps_text(apps: &[String]) -> String {
+    let mut out = String::from("# Programs whose Open / Save windows are rustyfiles' even with options of their own. Written by rustyfiles from Settings > Advanced.\n");
+    for a in apps {
+        out.push_str(a.trim());
+        out.push('\n');
+    }
+    out
+}
+
 pub fn write_msg<T: Serialize>(w: &mut impl Write, msg: &T) -> std::io::Result<()> {
     let body = serde_json::to_vec(msg)?;
     w.write_all(&(body.len() as u32).to_le_bytes())?;
@@ -317,5 +339,18 @@ mod tests {
         assert_eq!(nearest_existing_folder(Path::new("a/b"), &existing), Some(PathBuf::from("a/b")));
         assert_eq!(nearest_existing_folder(Path::new("x/y"), &existing), None, "nothing above it exists");
         assert_eq!(nearest_existing_folder(Path::new(""), &existing), None);
+    }
+
+    /// Issue 735: the list of programs whose customized dialogs are rustyfiles' anyway is read the same way, from a file of its own.
+    #[test]
+    fn the_custom_dialog_list_is_a_file_of_its_own_read_the_same_way() {
+        let text = super::custom_apps_text(&["msedge.exe".into(), "EXCEL.EXE".into()]);
+        assert!(super::windows_app_listed(&text, "MSEDGE.exe"));
+        assert!(super::windows_app_listed(&text, "excel.exe"));
+        assert!(!super::windows_app_listed(&text, "chrome.exe"));
+        if let (Some(a), Some(b)) = (super::windows_apps_path(), super::custom_apps_path()) {
+            assert_eq!(a.parent(), b.parent());
+            assert_ne!(a, b);
+        }
     }
 }

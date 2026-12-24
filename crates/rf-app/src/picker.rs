@@ -168,6 +168,22 @@ pub(crate) fn mirror_windows_apps(apps: Vec<String>) {
     });
 }
 
+/// Writes `Settings::dialog_custom_apps` to the file the dialog DLL reads (issue 735). Off the interface's thread.
+pub(crate) fn mirror_custom_apps(apps: Vec<String>) {
+    std::thread::spawn(move || {
+        let Some(path) = rustyfiles_dialog::proto::custom_apps_path() else { return };
+        if apps.is_empty() && !path.exists() {
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, rustyfiles_dialog::proto::custom_apps_text(&apps)) {
+            log::warn!("dialog custom app list: {e}");
+        }
+    });
+}
+
 /// "Use Windows' dialog for this app" (issue 371): the app is remembered, and this dialog is handed to Windows' own at once, set
 /// up as the app asked.
 fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
