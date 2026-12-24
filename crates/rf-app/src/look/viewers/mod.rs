@@ -4,6 +4,7 @@
 pub mod archive;
 /// (not in `all`: made for two files, see `LookManager::compare`)
 pub mod compare;
+pub(crate) mod code_syntax;
 pub mod csv;
 pub mod document;
 pub mod email;
@@ -15,6 +16,7 @@ pub mod markdown;
 pub mod pdf;
 pub mod rd_video;
 pub mod text;
+mod text_find;
 mod text_select;
 pub mod video;
 pub mod zoom;

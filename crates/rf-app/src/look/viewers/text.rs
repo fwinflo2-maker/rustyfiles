@@ -2,20 +2,28 @@
 //! yalnız ekrandaki satırlar çözülür ve çizilir (çok büyük günlük dosyaları da anında açılır).
 //! 2 MB'a kadar bilinen kod dosyaları syntect ile arka planda renklendirilir.
 //! Alt+L satır numaraları, Alt+Z sözcük kaydırma (ayar olarak saklanır).
+//! Over the text stand a find box (Ctrl+F) and the zoom (Ctrl and the wheel, two fingers, Ctrl and + / - / 0), as over an Office
+//! file's text (`office_view`).
 
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui::*;
-use rf_ui::{FluentBuilder as _, h_flex};
+use rf_ui::input::{InputEvent, InputState};
+use rf_ui::{FluentBuilder as _, IconName as L, h_flex, v_flex};
 use parking_lot::RwLock;
 use rf_core::textload::TextFile;
 
 use crate::look::viewer::{Prepared, Probe, Viewer, looks_like_text};
 use crate::look::config::LookSettings;
+use super::text_find::{self, Hit, MAX_HITS};
 use super::text_select::{self, Pos, Selection};
+use crate::office_view::{PINCH_STEP, ZOOM_100, ZOOM_TURN_PX, ZOOMS, find_box, tool_button};
+use crate::t;
+use crate::theme::{self, Palette};
 
 /// Bilinen metin uzantıları; bunların dışında içerik metne benziyorsa da açılır.
 pub const EXTENSIONS: &[&str] = &[
@@ -29,6 +37,8 @@ pub const EXTENSIONS: &[&str] = &[
 
 /// Metin sezgisi yalnız bu boyuta kadar denenir (büyük ikili dosyalar metin sanılmasın).
 const SNIFF_MAX: u64 = 64 << 20;
+/// The height of a line, in font sizes.
+const LINE_HEIGHT: f32 = 1.45;
 /// Renklendirme bu boyuta kadar (tüm dosya arka planda işlenir).
 const HIGHLIGHT_MAX: u64 = 2 << 20;
 /// Bir satırdan en çok bu kadar karakter çizilir.
@@ -71,18 +81,9 @@ impl Viewer for TextViewer {
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
     }
-    fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
-        // Ctrl+A selects the whole file, Ctrl+C copies what is selected
-        if mods.control && !mods.alt && !mods.shift && !mods.platform {
-            let Some(v) = &self.view else { return false };
-            return match key {
-                "a" => {
-                    v.update(cx, |v, cx| v.select_all(cx));
-                    true
-                }
-                "c" => v.update(cx, |v, cx| v.copy(cx)),
-                _ => false,
-            };
+    fn on_key(&mut self, key: &str, mods: &Modifiers, window: &mut Window, cx: &mut App) -> bool {
+        if mods.control {
+            return self.view.as_ref().is_some_and(|v| v.update(cx, |v, cx| v.key(key, mods, window, cx)));
         }
         if !mods.alt || mods.control || mods.shift {
             return false;
@@ -98,19 +99,70 @@ impl Viewer for TextViewer {
         }
         true
     }
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.read(cx).has_keys(window, cx))
+    }
     fn cleanup(&mut self) {
         self.view = None;
     }
 }
 
+/// The most of a file the preview pane reads, into memory. DirectLook, which keeps the file open, shows the rest of a longer one.
+const PANE_MAX: u64 = 32 << 20;
+
+/// Opens a file for [`TextView::in_pane`], its first lines read; None when it is not text after all. Reads the disk: not on the
+/// interface thread.
+pub(crate) fn open_for_pane(path: &Path) -> Option<(TextFile, LookSettings)> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    if !looks_like_text(&head) {
+        return None;
+    }
+    let file = TextFile::load(path, PANE_MAX).ok()?;
+    file.index_chunk();
+    Some((file, LookSettings::load()))
+}
+
 /// Satır başına renk aralıkları (bayt aralığı, renk 0xRRGGBB).
 pub(crate) type Spans = Vec<Vec<(Range<usize>, u32)>>;
+
+/// The size of the text in the preview pane.
+const PANE_FONT: f32 = 12.0;
+
+/// The zoom last chosen: it stays as one goes from file to file, as an Office file's does.
+static ZOOM: AtomicUsize = AtomicUsize::new(ZOOM_100);
 
 pub struct TextView {
     file: Option<Arc<TextFile>>,
     error: Option<String>,
     list: ListState,
-    spans: Arc<RwLock<Option<Spans>>>,
+    /// The colours of the lines coloured so far.
+    spans: Arc<RwLock<Spans>>,
+    /// Drawn in the preview pane (`TextView::in_pane`), where DirectLook's settings are not at hand: these are.
+    pane: Option<LookSettings>,
+    focus: FocusHandle,
+    /// The find box. Made at the first render: before that there is no window for it.
+    query: Option<Entity<InputState>>,
+    needle: String,
+    /// The matches found so far, in the order of the file.
+    hits: Arc<Vec<Hit>>,
+    /// The one the view is at, in `hits`.
+    at: usize,
+    /// The end of a line too long to be drawn was not searched.
+    partial: bool,
+    /// The search has not reached the end of the file yet.
+    searching: bool,
+    _search: Option<Task<()>>,
+    /// The match gone to is to be brought into view when its line is next drawn, and it is known where on the line it stands.
+    reveal: bool,
+    /// A step of `ZOOMS`, on top of the font size of the settings.
+    zoom: usize,
+    zoom_turn: f32,
+    pinch_turn: f32,
+    /// The spaces of a level of indenting, for the guides; 0 for a text that is not code, and until its colours come.
+    indent: Arc<AtomicUsize>,
+    _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
     /// Horizontal scroll (px) when lines don't wrap.
     hoff: f32,
@@ -124,25 +176,24 @@ pub struct TextView {
     copying: Option<Task<()>>,
 }
 
-pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Spans> {
+/// Colours `text` from its top and hands the lines over in batches, a small one first, so that what is on screen has its colours
+/// before the rest of a long file is done. Stops when `each` says so, and at a line too long to be drawn whole: colouring a script
+/// packed into one line of 100 KB took half a second.
+fn colour_lines(path: &Path, text: &str, dark: bool, mut each: impl FnMut(Spans) -> bool) {
     use syntect::easy::HighlightLines;
     use syntect::highlighting::ThemeSet;
-    use syntect::parsing::SyntaxSet;
     use std::sync::OnceLock;
-    static SS: OnceLock<SyntaxSet> = OnceLock::new();
     static TS: OnceLock<ThemeSet> = OnceLock::new();
-    let ss = SS.get_or_init(SyntaxSet::load_defaults_newlines);
     let ts = TS.get_or_init(ThemeSet::load_defaults);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let syntax = ss.find_syntax_by_extension(ext).or_else(|| ss.find_syntax_by_first_line(text.lines().next().unwrap_or("")))?;
-    if syntax.name == "Plain Text" {
-        return None;
-    }
+    let Some((ss, syntax)) = super::code_syntax::find(path, text.lines().next().unwrap_or("")) else { return };
     let theme = &ts.themes[if dark { "base16-ocean.dark" } else { "InspiredGitHub" }];
     let mut h = HighlightLines::new(syntax, theme);
     let mut out = Vec::new();
+    let mut batch = 200;
     for line in syntect::util::LinesWithEndings::from(text) {
-        let regions = h.highlight_line(line, ss).ok()?;
+        let long = line.len() > LINE_MAX_CHARS;
+        let line = if long { &line[..line.floor_char_boundary(LINE_MAX_CHARS)] } else { line };
+        let Ok(regions) = h.highlight_line(line, ss) else { break };
         let mut pos = 0;
         let mut spans = Vec::new();
         for (style, piece) in regions {
@@ -154,30 +205,96 @@ pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Sp
             pos += piece.len();
         }
         out.push(spans);
+        if long {
+            break;
+        }
+        if out.len() >= batch {
+            if !each(std::mem::take(&mut out)) {
+                return;
+            }
+            batch = 2000;
+        }
     }
-    Some(out)
+    each(out);
+}
+
+/// All the colours of `text` at once; None for plain text.
+#[cfg(test)]
+pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Spans> {
+    let mut all = None;
+    colour_lines(path, text, dark, |lines| {
+        all.get_or_insert_with(Spans::new).extend(lines);
+        true
+    });
+    all
 }
 
 impl TextView {
-    fn new(path: &Path, cx: &mut Context<Self>) -> Self {
+    fn empty(cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
-        let mut v = Self { file: None, error: None, list, spans: Default::default(), _tasks: Vec::new(), hoff: 0., cols: Default::default(), view_w: Default::default(), sel: None, dragging: false, copying: None };
+        Self {
+            file: None,
+            error: None,
+            list,
+            spans: Default::default(),
+            pane: None,
+            focus: cx.focus_handle(),
+            query: None,
+            needle: String::new(),
+            hits: Default::default(),
+            at: 0,
+            partial: false,
+            searching: false,
+            _search: None,
+            reveal: false,
+            zoom: ZOOM.load(Ordering::Relaxed).min(ZOOMS.len() - 1),
+            zoom_turn: 0.0,
+            pinch_turn: 0.0,
+            indent: Default::default(),
+            _subs: Vec::new(),
+            _tasks: Vec::new(),
+            hoff: 0.,
+            cols: Default::default(),
+            view_w: Default::default(),
+            sel: None,
+            dragging: false,
+            copying: None,
+        }
+    }
+
+    fn new(path: &Path, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(cx);
         match TextFile::open(path) {
-            Ok(f) => {
-                let f = Arc::new(f);
-                v.file = Some(f.clone());
-                v.index(f.clone(), cx);
-                if f.len() <= HIGHLIGHT_MAX {
-                    v.highlight(path, cx);
-                }
-            }
+            Ok(f) => v.show(f, cx.window_appearance_dark(), cx),
             Err(e) => v.error = Some(e.to_string()),
         }
         v
     }
 
+    /// The view for the preview pane, of a file opened off the interface thread (see [`open_for_pane`]). `dark`: the pane's theme.
+    pub(crate) fn in_pane((file, look): (TextFile, LookSettings), dark: bool, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(cx);
+        v.pane = Some(look);
+        v.show(file, dark, cx);
+        v
+    }
+
+    fn show(&mut self, file: TextFile, dark: bool, cx: &mut Context<Self>) {
+        let f = Arc::new(file);
+        self.file = Some(f.clone());
+        self.index(f.clone(), cx);
+        if f.len() <= HIGHLIGHT_MAX {
+            self.highlight(f.path(), dark, cx);
+        }
+    }
+
     /// Satır başlarını arka planda dizinler; liste büyüdükçe güncellenir.
     fn index(&mut self, f: Arc<TextFile>, cx: &mut Context<Self>) {
+        // (a short file for the pane is read already)
+        if f.is_indexed() {
+            self.sync_count();
+            return;
+        }
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
         let worker = f.clone();
         std::thread::Builder::new()
@@ -223,22 +340,32 @@ impl TextView {
         }
     }
 
-    fn highlight(&mut self, path: &Path, cx: &mut Context<Self>) {
+    /// The colours come in on a thread of their own, a batch of lines at a time; it stops when the view is gone (walking through a
+    /// folder of long scripts left one running for each).
+    fn highlight(&mut self, path: &Path, dark: bool, cx: &mut Context<Self>) {
         let path = path.to_path_buf();
-        let spans = self.spans.clone();
-        let dark = cx.window_appearance_dark();
-        let task = cx.background_spawn(async move {
-            let bytes = std::fs::read(&path).ok()?;
-            let (text, _) = rf_core::textload::detect_and_decode(&bytes);
-            syntax_highlight(&path, &text, dark)
-        });
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            if let Some(s) = task.await {
-                *spans.write() = Some(s);
-                let _ = this.update(cx, |v, cx| {
-                    v.list.remeasure();
-                    cx.notify();
+        let (spans, indent) = (self.spans.clone(), self.indent.clone());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        std::thread::Builder::new()
+            .name("look-textcolour".into())
+            .spawn(move || {
+                let Ok(bytes) = std::fs::read(&path) else { return };
+                let (text, _) = rf_core::textload::detect_and_decode(&bytes);
+                if super::code_syntax::find(&path, text.lines().next().unwrap_or("")).is_some() {
+                    indent.store(text_find::indent_unit(text.lines().take(2000)), Ordering::Relaxed);
+                }
+                colour_lines(&path, &text, dark, |lines| {
+                    spans.write().extend(lines);
+                    tx.unbounded_send(()).is_ok()
                 });
+            })
+            .ok();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while rx.next().await.is_some() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
             }
         }));
     }
@@ -284,6 +411,246 @@ impl TextView {
         }
     }
 
+    /// The find box has the keyboard: a key typed is the search's, not a shortcut of the window around it.
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.query.as_ref().is_some_and(|q| q.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    /// A key with Ctrl: Ctrl+A selects the whole file, Ctrl+C copies what is selected, Ctrl+F goes to the find box, Ctrl and + / - / 0
+    /// zoom. False when it is not for the text.
+    fn key(&mut self, key: &str, mods: &Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !mods.control || mods.alt || mods.platform {
+            return false;
+        }
+        match key {
+            // (with Shift too: on many keyboards the + is typed with it)
+            "=" | "+" => self.zoom_by(1, cx),
+            "-" => self.zoom_by(-1, cx),
+            "0" => self.zoom_to(ZOOM_100, cx),
+            _ if mods.shift => return false,
+            "f" => {
+                if let Some(q) = &self.query {
+                    q.update(cx, |q, cx| q.focus(window, cx));
+                }
+            }
+            "a" | "c" if self.has_keys(window, cx) => return false,
+            "a" => self.select_all(cx),
+            "c" => return self.copy(cx),
+            _ => return false,
+        }
+        true
+    }
+
+    fn zoom_by(&mut self, steps: isize, cx: &mut Context<Self>) {
+        self.zoom_to((self.zoom as isize + steps).clamp(0, ZOOMS.len() as isize - 1) as usize, cx);
+    }
+
+    fn zoom_to(&mut self, zoom: usize, cx: &mut Context<Self>) {
+        if zoom != self.zoom {
+            self.hoff *= ZOOMS[zoom] / ZOOMS[self.zoom];
+            self.zoom = zoom;
+            ZOOM.store(zoom, Ordering::Relaxed);
+            self.relayout(cx);
+        }
+    }
+
+    /// Looks for what the find box says, in the background, from the top of the file; goes to the first match from the top of the
+    /// view on as soon as it is found. A new search ends the one before it.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.hits = Default::default();
+        (self.at, self.partial, self.reveal) = (0, false, false);
+        self.searching = !self.needle.is_empty();
+        self._search = None;
+        cx.notify();
+        let Some(file) = self.file.clone().filter(|_| self.searching) else { return };
+        let (needle, top) = (self.needle.clone(), self.list.logical_scroll_top().item_ix);
+        self._search = Some(cx.spawn(async move |this, cx| {
+            let (mut from, mut shown) = (0, false);
+            loop {
+                // (asked first: lines found after this are for the next round)
+                let indexed = file.is_indexed();
+                let (f, n) = (file.clone(), needle.clone());
+                let found = cx.background_spawn(async move { text_find::search(&f, from, &n, LINE_MAX_CHARS) }).await;
+                let nothing_more = found.next == from;
+                if nothing_more && !indexed {
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                    continue;
+                }
+                from = found.next;
+                let go_on = this.update(cx, |v, cx| {
+                    Arc::make_mut(&mut v.hits).extend(found.hits);
+                    v.partial |= found.partial;
+                    v.searching = !nothing_more && v.hits.len() < MAX_HITS;
+                    if !shown {
+                        let first = v.hits.partition_point(|h| h.line < top);
+                        shown = first < v.hits.len() || !v.searching;
+                        if shown {
+                            v.at = if first < v.hits.len() { first } else { 0 };
+                            v.go(cx);
+                        }
+                    }
+                    cx.notify();
+                    v.searching
+                });
+                if !go_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// To the next (`1`) or the previous (`-1`) match, round the end.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if !self.hits.is_empty() {
+            self.at = (self.at as isize + by).rem_euclid(self.hits.len() as isize) as usize;
+            self.go(cx);
+        }
+    }
+
+    /// Scrolls to the line of the match the view is at, some lines above it kept in view; `bring_in` does the rest once it is drawn.
+    fn go(&mut self, cx: &mut Context<Self>) {
+        let (Some(file), Some(line)) = (&self.file, self.hits.get(self.at).map(|h| h.line)) else { return };
+        let view = self.list.viewport_bounds();
+        let in_view = self.list.bounds_for_item(line).is_some_and(|b| b.top() >= view.top() && b.bottom() <= view.bottom());
+        if !in_view {
+            let font = self.font_size(cx);
+            let mut room = f32::from(view.size.height) / (font * LINE_HEIGHT) / 3.0;
+            // (a wrapped line takes several rows)
+            let row = if self.look(cx).look_text_wrap { (self.view_w.get() / (font * 0.6)).max(20.0) } else { f32::INFINITY };
+            let mut top = line;
+            while top > 0 {
+                room -= (file.line(top - 1).map_or(0, |l| l.len()) as f32 / row).ceil().max(1.0);
+                if room < 0.0 {
+                    break;
+                }
+                top -= 1;
+            }
+            self.list.scroll_to(ListOffset { item_ix: top, offset_in_item: px(0.) });
+        }
+        self.reveal = true;
+        cx.notify();
+    }
+
+    /// The match gone to was drawn from `from` to `to`, on a line whose text has `left`..`right` of the window: when that is out of
+    /// sight (far along a line, or down a wrapped one), scroll it in.
+    fn bring_in(&mut self, from: Point<Pixels>, to: Point<Pixels>, (left, right): (Pixels, Pixels), row: Pixels, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.reveal) {
+            return;
+        }
+        let view = self.list.viewport_bounds();
+        if from.y < view.top() || from.y + row > view.bottom() {
+            self.list.scroll_by(from.y - view.top() - view.size.height / 3.0);
+        }
+        if !self.look(cx).look_text_wrap && (from.x < left || to.x > right) {
+            self.hoff = (self.hoff + f32::from(from.x - left - (right - left) / 3.0)).max(0.0);
+        }
+        cx.notify();
+    }
+
+    fn look<'a>(&'a self, cx: &'a App) -> &'a LookSettings {
+        self.pane.as_ref().unwrap_or_else(|| cx.global::<LookSettings>())
+    }
+
+    /// The size of the text at the zoom chosen.
+    fn font_size(&self, cx: &App) -> f32 {
+        ZOOMS[self.zoom] * if self.pane.is_some() { PANE_FONT } else { self.look(cx).look_text_font_size.clamp(6.0, 72.0) }
+    }
+
+    /// The find box, the count of matches with the buttons to go through them, and the zoom.
+    fn tools(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let query = match &self.query {
+            Some(q) => q.clone(),
+            None => {
+                let q = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Metinde ara")));
+                self._subs.push(cx.subscribe_in(&q, window, |this: &mut Self, q, ev: &InputEvent, _, cx| match ev {
+                    InputEvent::Change => {
+                        this.needle = q.read(cx).value().to_string();
+                        this.search(cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => this.step(if *shift { -1 } else { 1 }, cx),
+                    // the box shows whether it has the keys
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                }));
+                self.query = Some(q.clone());
+                q
+            }
+        };
+        let found = !self.hits.is_empty();
+        // (a "+": there may be more, further on in the file or in the part of a long line that is not drawn)
+        let more = if self.searching || self.partial || self.hits.len() >= MAX_HITS { "+" } else { "" };
+        let count = if self.needle.is_empty() || (!found && self.searching) {
+            None
+        } else if found || self.partial {
+            Some(format!("{}/{}{more}", if found { self.at + 1 } else { 0 }, self.hits.len()))
+        } else {
+            Some(t!("Bulunamadı").to_string())
+        };
+        let active = self.has_keys(window, cx);
+        h_flex()
+            .flex_none()
+            .w_full()
+            .justify_end()
+            .gap_1()
+            .px_2()
+            .py_1()
+            // (at the size of the text at 100 %: the zoom is for the text)
+            .text_size(px(PANE_FONT))
+            .child(find_box(&query, active, p))
+            .when_some(count, |d, c| {
+                d.child(div().flex_none().px_1().text_color(if found { p.text_secondary } else { p.danger }).child(c))
+                    .child(tool_button("text-prev", L::ChevronUp, found, p).on_click(cx.listener(|v, _, _, cx| v.step(-1, cx))))
+                    .child(tool_button("text-next", L::ChevronDown, found, p).on_click(cx.listener(|v, _, _, cx| v.step(1, cx))))
+            })
+            .child(div().flex_none().w(px(1.)).h(px(16.)).mx_1().bg(p.divider))
+            .child(tool_button("text-zoom-out", L::ZoomOut, self.zoom > 0, p).on_click(cx.listener(|v, _, _, cx| v.zoom_by(-1, cx))))
+            .child(
+                div()
+                    .id("text-zoom")
+                    .flex_none()
+                    .w(px(46.))
+                    .whitespace_nowrap()
+                    .text_center()
+                    .rounded(theme::RADIUS_SM)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .text_color(p.text_secondary)
+                    .child(format!("{} %", (ZOOMS[self.zoom] * 100.0).round() as i32))
+                    .on_click(cx.listener(|v, _, _, cx| v.zoom_to(ZOOM_100, cx))),
+            )
+            .child(tool_button("text-zoom-in", L::ZoomIn, self.zoom + 1 < ZOOMS.len(), p).on_click(cx.listener(|v, _, _, cx| v.zoom_by(1, cx))))
+    }
+
+    /// Ctrl and the wheel, and two fingers on a touchpad, zoom: caught before the list takes the turn as a scroll.
+    fn zoom_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        canvas(|_, _, _| (), move |bounds, _, window, _| {
+            let (wheel, pinch) = (me.clone(), me.clone());
+            window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !ev.modifiers.control || !bounds.contains(&ev.position) {
+                    return;
+                }
+                let dy = f32::from(ev.delta.pixel_delta(window.line_height()).y);
+                let _ = wheel.update(cx, |v, cx| {
+                    let steps = turned(&mut v.zoom_turn, dy, ZOOM_TURN_PX);
+                    v.zoom_by(steps, cx);
+                });
+                cx.stop_propagation();
+            });
+            window.on_mouse_event(move |ev: &PinchEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) {
+                    return;
+                }
+                let _ = pinch.update(cx, |v, cx| {
+                    let steps = turned(&mut v.pinch_turn, ev.delta, PINCH_STEP);
+                    v.zoom_by(steps, cx);
+                });
+                cx.stop_propagation();
+            });
+        })
+        .absolute()
+        .size_full()
+    }
+
     fn select_all(&mut self, cx: &mut Context<Self>) {
         self.sel = Some(Selection::all());
         cx.notify();
@@ -312,6 +679,14 @@ impl TextView {
         }));
         true
     }
+}
+
+/// The whole steps in what has been turned so far with `by` added; the rest is kept for the next turn.
+fn turned(so_far: &mut f32, by: f32, step: f32) -> isize {
+    *so_far += by;
+    let steps = (*so_far / step).trunc();
+    *so_far -= steps * step;
+    steps as isize
 }
 
 /// The drawn offset under `at` in a line's text: past its end is [`text_select::END`].
@@ -472,15 +847,16 @@ impl DarkAppearance for App {
 impl Render for TextView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Palette::for_window(window);
-        let s = cx.global::<LookSettings>();
+        let font_size = self.font_size(cx);
+        let s = self.look(cx);
         let (numbers, wrap) = (s.look_text_line_numbers, s.look_text_wrap);
-        let font_size = s.look_text_font_size.clamp(6.0, 72.0);
         let font: SharedString = if s.look_text_font.trim().is_empty() { "Cascadia Mono".into() } else { s.look_text_font.clone().into() };
         // (the built-in Inal Sans is in the font list of Settings: it is loaded where it is asked for)
         crate::ui_font::prepare(&font, cx);
         let Some(file) = self.file.clone() else {
             return div().size_full().p_4().text_color(p.danger).child(self.error.clone().unwrap_or_default()).into_any_element();
         };
+        let file_cut = file.is_cut();
         let digits = (file.line_count().max(1) as f64).log10().floor() as usize + 1;
         let gutter = px(font_size * 0.62 * digits.max(3) as f32 + 16.0);
         let spans = self.spans.clone();
@@ -496,16 +872,26 @@ impl Render for TextView {
         let vw = self.view_w.clone();
         let family = font.clone();
         let (this, sel, sel_bg) = (cx.entity().downgrade(), self.sel, p.selection);
-        div()
-            .size_full()
+        let (hits, at, reveal) = (self.hits.clone(), self.at, self.reveal);
+        let mark = move |k: usize| p.accent.opacity(if k == at { 0.6 } else { 0.25 });
+        let (unit, guide_c) = (self.indent.load(Ordering::Relaxed), p.text.opacity(0.14));
+        // (the indenting is spaces, whatever the font: a guide stands where so many of them end)
+        let space = window.text_system().advance(window.text_system().resolve_font(&gpui::font(family.clone())), px(font_size), ' ').map_or(char_w, |a| f32::from(a.width));
+        let row_h = px(font_size * LINE_HEIGHT);
+        let tools = self.tools(&p, window, cx);
+        let text = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .relative()
-            .bg(p.content_bg)
+            // a press in the text takes the keys from the find box
+            .capture_any_mouse_down(cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)))
             // Shift+wheel or a sideways swipe scrolls long lines (vertical scrolling is the list's)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 if wrap {
                     return;
                 }
-                let d = ev.delta.pixel_delta(px(font_size * 1.45));
+                let d = ev.delta.pixel_delta(row_h);
                 let sideways = if ev.modifiers.shift { f32::from(d.y) } else { f32::from(d.x) };
                 if sideways != 0.0 {
                     this.hoff = (this.hoff - sideways).clamp(0.0, max_off);
@@ -513,22 +899,18 @@ impl Render for TextView {
                     cx.stop_propagation();
                 }
             }))
+            .child(self.zoom_area(cx))
             .child(canvas(move |b, _, _| vw.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .font_family(font)
             .text_size(px(font_size))
-            .line_height(px(font_size * 1.45))
+            .line_height(row_h)
             .child(
                 list(self.list.clone(), move |i, window, _cx| {
                     let mut line = file.line(i).unwrap_or_default();
-                    if line.len() > LINE_MAX_CHARS {
-                        let mut cut = LINE_MAX_CHARS;
-                        while !line.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        line.truncate(cut);
-                        line.push('…');
+                    if let (head, true) = text_find::cut(&line, LINE_MAX_CHARS) {
+                        line = format!("{head}…");
                     }
-                    let raw: Vec<(Range<usize>, u32)> = spans.read().as_ref().and_then(|s| s.get(i)).cloned().unwrap_or_default();
+                    let raw: Vec<(Range<usize>, u32)> = spans.read().get(i).cloned().unwrap_or_default();
                     let (line, raw) = expand_tabs(&line, &raw);
                     let found = links(&line);
                     // (a colour of the highlighter under a link gives way to the link's: the highlights must not overlap)
@@ -541,6 +923,14 @@ impl Render for TextView {
                     let underline = UnderlineStyle { thickness: px(1.), color: Some(link_c), wavy: false };
                     highlights.extend(found.iter().map(|r| (r.clone(), HighlightStyle { color: Some(link_c), underline: Some(underline), ..Default::default() })));
                     highlights.sort_by_key(|(r, _)| r.start);
+                    // the matches of the search on this line, under what is selected
+                    let marks: Vec<(Range<usize>, Hsla)> = text_find::on_line(&hits, i)
+                        .map(|k| (hits[k].range.clone(), mark(k)))
+                        .filter(|(r, _)| r.end <= line.len() && line.is_char_boundary(r.start) && line.is_char_boundary(r.end))
+                        .collect();
+                    highlights = text_select::with_backgrounds(highlights, &marks);
+                    // (the match the view is at in the colour of plain text: a red word of code could not be read on the red of the accent)
+                    highlights.iter_mut().filter(|(_, h)| h.background_color == Some(mark(at))).for_each(|(_, h)| h.color = Some(text_c));
                     let sel_range = sel.and_then(|s| s.on_line(i, line.len())).filter(|r| line.is_char_boundary(r.start) && line.is_char_boundary(r.end));
                     if let Some(r) = sel_range.clone() {
                         highlights = text_select::with_selection(highlights, r, sel_bg);
@@ -548,6 +938,8 @@ impl Render for TextView {
                     if !wrap && line.len() > cols.get() {
                         cols.set(line.chars().count());
                     }
+                    // where the guides of the indenting stand: at every level this line is further in than
+                    let guides: Vec<f32> = if unit == 0 { Vec::new() } else { (0..text_find::guide_indent(i, |k| file.line(k))).step_by(unit).map(|c| c as f32 * space).collect() };
                     let targets: Vec<String> = found.iter().map(|r| link_target(&line[r.clone()])).collect();
                     // A line that starts in Hebrew, Arabic or Persian is laid out right to left and stands at the right edge
                     // (the first strong letter decides, as in Unicode's rule for a paragraph). Wrapped, it is cut into rows here
@@ -557,9 +949,27 @@ impl Render for TextView {
                     let line: &str = drawn.as_ref();
                     // (a left-to-right line is one text with one layout for the mouse; a right-to-left one has a layout per row)
                     let mut layout = None;
+                    let mut bring_in = None;
                     let text = if !rtl {
                         let styled = StyledText::new(drawn.clone()).with_highlights(highlights);
                         layout = Some(styled.layout().clone());
+                        // the match gone to: once its line is laid out, it is known where it stands
+                        if let Some(hit) = hits.get(at).filter(|h| reveal && h.line == i) {
+                            let (this, layout, range) = (this.clone(), styled.layout().clone(), hit.range.clone());
+                            bring_in = Some(
+                                canvas(|_, _, _| (), move |b, _, _, cx| {
+                                    let (Some(from), Some(to)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) else { return };
+                                    // (after the drawing: a change made during it would not be drawn)
+                                    cx.defer(move |cx| {
+                                        let _ = this.update(cx, |v, cx| v.bring_in(from, to, (b.left(), b.right()), row_h, cx));
+                                    });
+                                })
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            );
+                        }
                         line_text(("look-text-line", i).into(), styled, found, targets)
                     } else {
                         let room = view_w - 16.0 - if numbers { f32::from(gutter) } else { 0.0 } - font_size;
@@ -583,7 +993,13 @@ impl Render for TextView {
                                     h.underline = None;
                                     h.background_color = None;
                                 });
-                                let row_sel = sel_range.clone().map(|s| s.start.max(row.start)..s.end.min(row.end)).filter(|s| s.start < s.end);
+                                let row_backs: Vec<(Range<usize>, Hsla)> = marks
+                                    .iter()
+                                    .cloned()
+                                    .chain(sel_range.clone().map(|s| (s, sel_bg)))
+                                    .map(|(s, c)| (s.start.max(row.start)..s.end.min(row.end), c))
+                                    .filter(|(s, _)| s.start < s.end)
+                                    .collect();
                                 let row_targets = row_links.iter().map(|(k, _)| targets[*k].clone()).collect();
                                 let row_links = row_links.into_iter().map(|(_, l)| l).collect();
                                 let styled = StyledText::new(piece).with_highlights(row_highlights);
@@ -621,24 +1037,23 @@ impl Render for TextView {
                                             let _ = this.update(cx, |v, cx| v.drag_to(pos, ev.pressed_button == Some(MouseButton::Left), cx));
                                         }
                                     })
-                                    .when_some(row_sel, |d, s| {
+                                    .relative()
+                                    .children(row_backs.into_iter().map(|(s, back)| {
                                         let (layout, piece_start, font_w) = (row_layout.clone(), row.start, font_size * 0.6);
                                         let chars: Vec<usize> = line[s.clone()].char_indices().map(|(k, _)| s.start + k).collect();
-                                        d.relative().child(
-                                            canvas(|_, _, _| {}, move |_, _, window, _| {
+                                        canvas(|_, _, _| {}, move |_, _, window, _| {
                                                 // the selected letters' places: a right-to-left run puts them right to left, so take the span of them all
                                                 let shift = row_offset(&layout);
                                                 let xs: Vec<Pixels> = chars.iter().filter_map(|&k| layout.position_for_index(k - piece_start + RLE.len()).map(|p| p.x + shift)).collect();
                                                 let (Some(&lo), Some(&hi)) = (xs.iter().min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)), xs.iter().max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))) else { return };
                                                 let top = layout.bounds().origin.y;
-                                                window.paint_quad(fill(Bounds::new(point(lo, top), size(hi - lo + px(font_w), layout.line_height())), sel_bg));
+                                                window.paint_quad(fill(Bounds::new(point(lo, top), size(hi - lo + px(font_w), layout.line_height())), back));
                                             })
                                             .absolute()
                                             .top_0()
                                             .left_0()
-                                            .size_full(),
-                                        )
-                                    })
+                                            .size_full()
+                                    }))
                                     .child(text)
                             }))
                             .into_any_element()
@@ -679,26 +1094,48 @@ impl Render for TextView {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .relative()
                                 .text_color(text_c)
-                                .map(|d| if rtl { d.overflow_hidden().child(text) } else if wrap { d.whitespace_normal().child(text) } else { d.overflow_hidden().child(div().whitespace_nowrap().ml(px(-hoff)).child(text)) }),
+                                // (on a wrapped line beside its first row only: the next ones start at the left, where the guides are)
+                                .children(guides.into_iter().filter(|_| !rtl).map(|x| div().absolute().top_0().left(px(x - hoff)).w(px(1.)).bg(guide_c).map(|d| if wrap { d.h(row_h) } else { d.h_full() })))
+                                .map(|d| if rtl { d.overflow_hidden().child(text) } else if wrap { d.whitespace_normal().child(text) } else { d.overflow_hidden().child(div().whitespace_nowrap().ml(px(-hoff)).child(text)) })
+                                .children(bring_in),
                         )
                         .into_any_element()
                 })
                 .size_full(),
             )
+            .when(file_cut, |d| {
+                d.child(div().absolute().bottom_0().left_0().right_0().px_2().py_1().bg(p.content_bg).text_xs().text_color(p.text_secondary).child(t!("The preview shows only the start of this file, Space shows all of it")))
+            })
             // a thin horizontal bar: where the view is along the longest line
             .when(!wrap && max_off > 0.0 && view_w > 0.0, |d| {
                 let thumb = (view_w * view_w / total_w).max(24.0);
                 let left = (view_w - thumb) * (hoff / max_off);
                 d.child(div().absolute().bottom(px(2.)).left(px(left)).w(px(thumb)).h(px(4.)).rounded_full().bg(num_c).opacity(0.7))
-            })
+            });
+        v_flex()
+            .size_full()
+            // (in the pane the box around it has the background)
+            .when(self.pane.is_none(), |d| d.bg(p.content_bg))
+            // the keys are this view's once its text is clicked; before that the window of DirectLook hands them over
+            // (`TextViewer::on_key`)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| {
+                if v.key(&ev.keystroke.key, &ev.keystroke.modifiers, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(tools)
+            .child(text)
             .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PDF, RLE, expand_tabs, link_target, links, rows_between, rtl_row};
+    use super::{LINE_MAX_CHARS, PDF, RLE, colour_lines, expand_tabs, link_target, links, rows_between, rtl_row, syntax_highlight};
+    use std::path::Path;
     use gpui::HighlightStyle;
 
     #[test]
@@ -712,6 +1149,32 @@ mod tests {
         assert_eq!(pick("ğüş https://ü.example/ş — next"), ["https://ü.example/ş"]);
         assert_eq!(link_target("www.a.b"), "https://www.a.b");
         assert_eq!(link_target("http://a.b"), "http://a.b");
+    }
+
+    #[test]
+    fn the_first_lines_are_coloured_before_the_rest_and_a_view_that_is_gone_stops_it() {
+        let text = "let a = 1;\n".repeat(10_000);
+        let mut batches = Vec::new();
+        colour_lines(Path::new("a.js"), &text, true, |lines| {
+            batches.push(lines.len());
+            batches.len() < 3
+        });
+        assert_eq!(batches, [200, 2000, 2000]);
+    }
+
+    #[test]
+    fn a_script_packed_into_one_line_is_coloured_as_far_as_it_is_drawn() {
+        let text = format!("// note\n{}\nlast\n", "var a=1;".repeat(20_000));
+        let spans = syntax_highlight(Path::new("a.js"), &text, true).unwrap();
+        assert_eq!(spans.len(), 2, "nothing after the long line");
+        assert_eq!(spans[1].last().unwrap().0.end, LINE_MAX_CHARS);
+    }
+
+    #[test]
+    fn a_turn_of_the_wheel_gives_whole_steps_and_keeps_the_rest() {
+        let mut turn = 0.0;
+        assert_eq!([30.0, 30.0, 70.0, -100.0].map(|by| super::turned(&mut turn, by, 40.0)), [0, 1, 2, -2]);
+        assert_eq!(turn, -10.0);
     }
 
     #[test]

@@ -95,24 +95,36 @@ pub fn word_at(line: &str, off: usize) -> Range<usize> {
     start..end
 }
 
-/// `highlights` (sorted, not overlapping) with the selected bytes `sel` on the background `bg`: a highlight that the selection
-/// cuts is split, so that the colours of the code stay under the selection and no two ranges overlap.
+/// `highlights` (sorted, not overlapping) with the selected bytes `sel` on the background `bg`.
 pub fn with_selection(highlights: Vec<(Range<usize>, HighlightStyle)>, sel: Range<usize>, bg: Hsla) -> Vec<(Range<usize>, HighlightStyle)> {
-    if sel.is_empty() {
+    with_backgrounds(highlights, &[(sel, bg)])
+}
+
+/// `highlights` with the pieces `backs` on a background of their own (the selection, the matches of a search); both sorted, and not
+/// overlapping among themselves. A highlight that a piece cuts is split, so that the colours of the code stay under it and no two
+/// ranges overlap. It goes through both once: a script packed into one line has thousands of each.
+pub fn with_backgrounds(highlights: Vec<(Range<usize>, HighlightStyle)>, backs: &[(Range<usize>, Hsla)]) -> Vec<(Range<usize>, HighlightStyle)> {
+    if backs.iter().all(|(r, _)| r.is_empty()) {
         return highlights;
     }
-    let mut cuts: Vec<usize> = highlights.iter().flat_map(|(r, _)| [r.start, r.end]).chain([sel.start, sel.end]).collect();
+    let mut cuts: Vec<usize> = highlights.iter().map(|(r, _)| r).chain(backs.iter().map(|(r, _)| r)).flat_map(|r| [r.start, r.end]).collect();
     cuts.sort_unstable();
     cuts.dedup();
-    let mut out = Vec::new();
+    let (mut h, mut b) = (0, 0);
+    let mut out = Vec::with_capacity(cuts.len());
     for w in cuts.windows(2) {
         let piece = w[0]..w[1];
-        let style = highlights.iter().find(|(r, _)| r.start <= piece.start && piece.end <= r.end).map(|(_, s)| *s);
-        let selected = sel.start <= piece.start && piece.end <= sel.end;
-        match (style, selected) {
-            (Some(s), false) => out.push((piece, s)),
-            (s, true) => out.push((piece, HighlightStyle { background_color: Some(bg), ..s.unwrap_or_default() })),
-            (None, false) => {}
+        while highlights.get(h).is_some_and(|(r, _)| r.end <= piece.start) {
+            h += 1;
+        }
+        while backs.get(b).is_some_and(|(r, _)| r.end <= piece.start) {
+            b += 1;
+        }
+        let style = highlights.get(h).filter(|(r, _)| r.start <= piece.start).map(|(_, s)| *s);
+        match (style, backs.get(b).filter(|(r, _)| r.start <= piece.start)) {
+            (s, Some((_, bg))) => out.push((piece, HighlightStyle { background_color: Some(*bg), ..s.unwrap_or_default() })),
+            (Some(s), None) => out.push((piece, s)),
+            (None, None) => {}
         }
     }
     out
@@ -209,6 +221,11 @@ mod tests {
         assert_eq!(with_selection(vec![(0..4, red)], 3..3, bg), vec![(0..4, red)]);
         // no colours at all
         assert_eq!(with_selection(vec![], 1..3, bg), vec![(1..3, sel(HighlightStyle::default()))]);
+        // two matches in one colour, and one past the last
+        assert_eq!(
+            with_backgrounds(vec![(0..10, red)], &[(2..3, bg), (5..6, bg), (12..14, bg)]),
+            vec![(0..2, red), (2..3, sel(red)), (3..5, red), (5..6, sel(red)), (6..10, red), (12..14, sel(HighlightStyle::default()))]
+        );
     }
 
     #[test]
