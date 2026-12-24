@@ -9416,7 +9416,7 @@ impl Workspace {
         // the folder tree stands right under the pinned folders, above the drives and the tags (the
         // tree is what one works in, the drives and tags are looked at less often)
         // the user's folder groups, under the pins (`sidebar_groups_on`, off by default)
-        let (with_groups, group_shown) = self.append_sidebar_groups(col, &cur, rail, p, cx);
+        let (with_groups, group_shown) = self.append_sidebar_groups(col, &cur, rail, rail_peek, p, cx);
         col = with_groups;
         shown_elsewhere |= group_shown;
         let hidden = cx.global::<crate::settings::Settings>().sidebar_hidden.clone();
@@ -10491,7 +10491,7 @@ fn sidebar_row_base_height(metrics: bool, explorer_look: bool, rail: bool, rail_
 }
 
 fn sidebar_section_separator_height(extra_compact: bool) -> f32 {
-    if extra_compact { 9. } else { 17. }
+    if extra_compact { 10. } else { 17. }
 }
 
 #[cfg(test)]
@@ -10520,7 +10520,7 @@ mod sidebar_density_tests {
             }
         }
         assert_eq!(sidebar_section_separator_height(false), 17.);
-        assert_eq!(sidebar_section_separator_height(true), 9.);
+        assert_eq!(sidebar_section_separator_height(true), 10.);
     }
 }
 /// The icons-only sidebar, and the width below which a drag collapses to it.
