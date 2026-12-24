@@ -208,6 +208,14 @@ pub(crate) async fn settle_in_use(paths: Vec<PathBuf>, why: &'static str, skip: 
                 all.push(l.clone());
             }
         }
+        // Only this program holds the items (issue 5631): the window would name rustyfiles itself and offer no way to close it,
+        // so let go of what we show of them and try the operation again instead of asking. Once per set of items in a short
+        // while: a hold of ours that does not let go still gets the window and its Skip button rather than a retry for ever.
+        if !all.is_empty() && all.iter().all(|l| l.pid == std::process::id()) && self_retry_once(&paths) {
+            let held = paths.clone();
+            let _ = cx.background_spawn(async move { rf_win::preview_host::release_paths(&held, std::time::Duration::from_secs(2)) }).await;
+            return true;
+        }
         let closable: Vec<u32> = all.iter().filter(|l| lockers::can_close(l)).map(|l| l.pid).collect();
         let rich = in_use_rich(&paths, &holdings);
         let msg = in_use_message(why, &holdings, single_file_target(&paths, &holdings));
@@ -262,6 +270,20 @@ pub(crate) async fn settle_in_use(paths: Vec<PathBuf>, why: &'static str, skip: 
         }
         force = true;
     }
+}
+
+/// Whether an operation whose items only this program holds may be tried again at once (see `settle_in_use`): true the first
+/// time for a set of items and false while that try is still recent, so a hold that never lets go cannot loop for ever.
+fn self_retry_once(paths: &[PathBuf]) -> bool {
+    static LAST: std::sync::Mutex<Option<(Vec<PathBuf>, std::time::Instant)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if let Some((tried, when)) = &*last {
+        if tried == paths && when.elapsed() < std::time::Duration::from_secs(15) {
+            return false;
+        }
+    }
+    *last = Some((paths.to_vec(), std::time::Instant::now()));
+    true
 }
 
 /// The question before a copy into `folder` that does not fit on its disk.
@@ -2465,6 +2487,16 @@ impl FolderView {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    /// Issue 5631: a set of items only this program holds is tried again at once once and not again while that try is recent.
+    #[test]
+    fn a_self_held_set_is_retried_once_and_not_in_a_loop() {
+        let one = vec![PathBuf::from(r"C:\Users\Public\Demo\photo-5631.jpg")];
+        let two = vec![PathBuf::from(r"C:\Users\Public\Demo\other-5631.jpg")];
+        assert!(super::self_retry_once(&one), "the first try goes ahead");
+        assert!(!super::self_retry_once(&one), "the same set is not retried again at once");
+        assert!(super::self_retry_once(&two), "another set still gets its try");
+    }
 
     #[test]
     fn the_programs_holding_a_file_are_one_row_each() {
