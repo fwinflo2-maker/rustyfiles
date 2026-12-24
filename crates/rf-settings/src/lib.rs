@@ -1476,9 +1476,10 @@ pub struct Settings {
     /// With `tc_keys`: F5, F6 and F8 (Delete) first show Total Commander's question: the items, and for a copy or a move the target
     /// folder in a box that can be edited. Off: they act at once, as before.
     pub tc_confirm_ops: bool,
-    /// With `tc_keys`: the arrows, Home / End and Page Up / Down without Ctrl take every mark and the selection off as they move the
-    /// cursor, as the list does without Total Commander's keys; Ctrl with them moves the cursor alone, Shift still extends, Insert,
-    /// Space and * still mark. Off: the marks stay while the cursor moves, as in Total Commander.
+    /// With `tc_keys`: the arrows, Home / End and Page Up / Down without Ctrl let go of what was selected the Explorer way (a click,
+    /// Ctrl / Shift with a click, a box, Ctrl+A, Shift with the arrows) as they move the cursor, and what Insert, Space and * marked
+    /// stays marked; Ctrl with them moves the cursor alone, Shift still extends. Off: everything stays while the cursor moves, as in
+    /// Total Commander.
     pub tc_arrows_unmark: bool,
     /// Switch to tabs 1–9 with Ctrl+1..9 (like Firefox). On by default.
     pub ctrl_number_tabs: bool,
