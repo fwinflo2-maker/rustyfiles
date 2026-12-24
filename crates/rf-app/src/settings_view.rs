@@ -6944,20 +6944,30 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         ));
     }
     // another program is the folder handler for this user (Discord, 2026-11-29: File Pilot's leftover entry, its program gone, made
-    // every folder answer "Application not found", and it also wins over the switch above): said, with a way to take its place
-    if let Some(other) = rf_win::default_fm::other_folder_handler(rf_win::default_fm::CLASSES) {
+    // every folder answer "Application not found", and it also wins over the switch above): said, with a way to take its place.
+    // Another copy of rustyfiles too: the switch above looks on in every copy, whichever one Windows starts.
+    let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
+    let program = rf_win::default_fm::other_folder_handler(rf_win::default_fm::CLASSES);
+    let copy = program.is_none();
+    if let Some(other) = program.or_else(|| rf_win::default_fm::other_copy(&exe, rf_win::default_fm::CLASSES)) {
         let who = other.program.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| other.command.clone());
         let mut text = t!("{program} klasörleri açan program olarak kayıtlı: Windows klasörleri onunla açar, rustyfiles'ın varsayılan dosya yöneticisi ayarı geçerli olmaz.").replace("{program}", &who);
         if !other.program_exists {
             text.push(' ');
             text.push_str(t!("Bu program artık bulunamıyor, bu yüzden klasörler açılmıyor olabilir (\"Uygulama bulunamadı\")."));
         }
-        let take = button("dfm-take-over", p, t!("Yine de rustyfiles kullansın"), |window, _| {
-            let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
+        let (title, label) = if copy {
+            (t!("Klasörleri rustyfiles'ın başka bir kopyası açıyor"), t!("Bu kopyayı kullan"))
+        } else {
+            (t!("Klasörleri başka bir program açıyor"), t!("Yine de rustyfiles kullansın"))
+        };
+        let take = button("dfm-take-over", p, label, move |window, _| {
+            let exe = exe.clone();
             std::thread::spawn(move || {
                 let classes = rf_win::default_fm::CLASSES;
                 // (its values are kept and put back when the default file manager is turned off)
-                let r = rf_win::default_fm::enable(&exe, classes).and_then(|_| rf_win::default_fm::take_over_folders(&exe, classes));
+                let r = rf_win::default_fm::enable(&exe, classes)
+                    .and_then(|_| if copy { Ok(()) } else { rf_win::default_fm::take_over_folders(&exe, classes) });
                 if let Err(e) = r {
                     log::warn!("default file manager, taking over: {e:#}");
                 }
@@ -6965,7 +6975,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             });
             window.refresh();
         });
-        out.push(card(p, L::TriangleAlert, t!("Klasörleri başka bir program açıyor"), Some(&text), take));
+        out.push(card(p, L::TriangleAlert, title, Some(&text), take));
     }
     part_at(out.len(), Sub::FilesArchives);
     out.extend(archives);
