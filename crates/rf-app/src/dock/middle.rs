@@ -154,9 +154,9 @@ pub struct MiddleIsland {
     levels_peak: f32,
     /// Counts the times the icons were asked for again (a new unit or peak): a load that ends under an older number is dropped.
     icon_gen: u32,
-    /// Where the pointer last was over the dock (logical px from the REST island's left edge); `None` before it first came. It stays
-    /// where it was when the pointer leaves, so the bell shrinks away in place.
-    pointer_x: Option<f32>,
+    /// The bell's way after the pointer over the dock (logical px from the REST island's left edge); `None` before it first came. It ends
+    /// where the pointer was when it leaves, so the bell shrinks away in place.
+    pointer_x: Option<magnify::Glide>,
     /// The x the last frame was drawn with (a press holds that one).
     bell_x: Option<f32>,
     /// Files from another program are being dragged over the island: the magnification follows them (their moves come as drag moves,
@@ -373,6 +373,21 @@ impl MiddleIsland {
 
     fn now_ms(&self) -> u64 {
         self.t0.elapsed().as_millis() as u64
+    }
+
+    /// The same clock with its fraction, for the bell's way: whole ms are uneven steps on a fast display.
+    fn now_exact(&self) -> f64 {
+        self.t0.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// The icons a held button kept still may move again: the bell goes on from where it was held. False: none was held.
+    fn unfreeze(&mut self) -> bool {
+        let Some((held, _)) = self.frozen.take() else { return false };
+        let now = self.now_exact();
+        if let Some(bell) = self.pointer_x.as_mut() {
+            bell.resume(held, now);
+        }
+        true
     }
 
     /// The island's width at rest (logical px).
@@ -668,11 +683,11 @@ impl MiddleIsland {
         }
     }
 
-    /// The pointer is over the dock at `x`, logical px from the REST island's left edge: the bell follows it directly. `strength` is the
+    /// The pointer is over the dock at `x`, logical px from the REST island's left edge: the bell glides after it. `strength` is the
     /// setting; `button_down` whether a mouse button is held.
     fn pointer_moved(&mut self, x: f32, strength: magnify::Strength, button_down: bool, cx: &mut Context<Self>) {
         // a move with no button held ends a press whose release this view never saw (it happened outside the window)
-        if !button_down && self.frozen.take().is_some() {
+        if !button_down && self.unfreeze() {
             cx.notify();
         }
         // With the magnification off nothing here changes what is drawn: no frame, no animation, no look at the animations setting.
@@ -691,16 +706,24 @@ impl MiddleIsland {
         }
         let now = self.now_ms();
         let entering = !self.presence.is_in();
-        let delta = self.pointer_x.map_or(f32::INFINITY, |old| (old - x).abs());
-        self.pointer_x = Some(x);
+        let delta = self.pointer_x.map_or(f32::INFINITY, |bell| (bell.target() - x).abs());
+        let exact = self.now_exact();
         if entering {
             // the setting is looked at when the bell starts, not on every mouse event (it is a system call)
-            self.presence.set_duration(plan::hover_duration(crate::settings::animations()));
+            let duration = plan::hover_duration(crate::settings::animations());
+            match self.pointer_x.as_mut() {
+                // the last bell is still going out: this one goes on from it
+                Some(bell) if !self.presence.at_rest(now) => bell.set_duration(duration, exact),
+                // nothing is magnified: it comes in where the pointer came in
+                _ => self.pointer_x = Some(magnify::Glide::at(x, duration)),
+            }
+            self.presence.set_duration(duration);
             self.presence.set_bounce(plan::lively_bounce(cx.try_global::<crate::settings::Settings>()), now);
             self.presence.enter(now);
         }
         // a hair of movement while the bell is settled is not worth a frame: the sizes would not differ by a pixel
         if move_needs_frame(strength, entering, delta, self.presence.settled(now)) {
+            self.pointer_x.get_or_insert(magnify::Glide::at(x, 0)).go(x, exact);
             cx.notify();
         }
     }
@@ -710,7 +733,7 @@ impl MiddleIsland {
         if self.drag.is_some() {
             return;
         }
-        self.frozen = None;
+        self.unfreeze();
         if self.presence.is_in() {
             let now = self.now_ms();
             self.presence.set_duration(plan::hover_duration(crate::settings::animations()));
@@ -722,7 +745,7 @@ impl MiddleIsland {
     /// A button went down on the dock: the icons stand still until it is up.
     fn pressed(&mut self) {
         let now = self.now_ms();
-        self.frozen = self.bell_x.or(self.pointer_x).map(|x| (x, self.presence.value(now)));
+        self.frozen = self.bell_x.or(self.pointer_x.map(|bell| bell.target())).map(|x| (x, self.presence.value(now)));
     }
 
     /// A left button went down at `at` (the window's logical px), either on the empty glass or on an item-aligned strip at the screen edge.
@@ -778,7 +801,7 @@ impl MiddleIsland {
             self.end_drag(true, cx);
         }
         let was_pressed = self.pressed_ix.take().is_some();
-        if self.frozen.take().is_some() || was_pressed {
+        if self.unfreeze() || was_pressed {
             cx.notify();
         }
     }
@@ -1350,8 +1373,11 @@ impl MiddleIsland {
         // the magnification follows the icon in the hand as it follows the pointer; it was held where the button went down
         let margin = host::insets_on(self.mon, Kind::Middle, cx).margins[if host::vertical(cx) { 1 } else { 0 }];
         let bx = (f32::from(pos.x) - margin) / k;
-        let bell_moved = self.pointer_x.is_none_or(|old| (old - bx).abs() > 0.25);
-        self.pointer_x = Some(bx);
+        let bell_moved = self.pointer_x.is_none_or(|bell| (bell.target() - bx).abs() > 0.25);
+        if bell_moved {
+            let exact = self.now_exact();
+            self.pointer_x.get_or_insert(magnify::Glide::at(bx, 0)).go(bx, exact);
+        }
         let slid = self.drag.as_mut().is_some_and(|d| d.moved(x, y, self.last_glass, &self.last_slots, now));
         if slid || bell_moved {
             cx.notify();
@@ -1370,7 +1396,7 @@ impl MiddleIsland {
         let Some(drag) = reorder::Drag::begin(reorder::kinds(&self.items), ix, x, &self.last_slots, dur, bounce) else { return };
         self.drag = Some(drag);
         // (the bell no longer stays where the button went down: it follows the icon in the hand)
-        self.frozen = None;
+        self.unfreeze();
         self.settle = None;
         self.swallow_click = true;
         self.pressed_ix = None;
@@ -1671,8 +1697,9 @@ impl Render for MiddleIsland {
             self.pointer_left(cx);
         }
         let now = self.now_ms();
-        if !self.presence.settled(now) && self.frozen.is_none() {
-            // the bell is still coming in or going out: one more frame
+        let exact = self.now_exact();
+        if (!self.presence.settled(now) || self.pointer_x.is_some_and(|bell| !bell.settled(exact))) && self.frozen.is_none() {
+            // the bell is still coming in or going out, or on its way to the pointer: one more frame
             window.request_animation_frame();
         }
         // What the icons do after a click, and the slides of the icons making room for one in the hand. At rest all of this is empty:
@@ -1714,7 +1741,7 @@ impl Render for MiddleIsland {
         // (a pressed button holds the sizes it went down with)
         let (pointer, height) = match self.frozen {
             Some((x, h)) => (Some(x), h),
-            None => (self.pointer_x, self.presence.value(now)),
+            None => (self.pointer_x.map(|bell| bell.value(exact)), self.presence.value(now)),
         };
         self.bell_x = pointer;
         // (no bell while the dock is thin; it comes in with the growth, and task buttons do not grow at all)

@@ -9,7 +9,7 @@
 //!
 //! Coming in and going out are [`Presence`]'s, a spring (`FADE_MS` sets its pace): the bell's height goes from 0 to 1 and back, while the bell itself
 //! sits where the pointer last was (so it shrinks away in place when the pointer leaves). While the pointer moves inside, the
-//! presence is 1 and the sizes follow the pointer directly.
+//! presence is 1 and the bell glides after the pointer ([`Glide`]).
 
 use super::hover::Slot;
 use super::layout::{DOCK_PADDING, ICON_GAP, ICON_REST, SEPARATOR_WIDTH};
@@ -276,6 +276,92 @@ impl Presence {
     /// True when the height is 0 and staying there: the dock is at rest and nothing needs to be drawn differently.
     pub fn at_rest(&self, now_ms: u64) -> bool {
         self.to == 0.0 && self.settled(now_ms)
+    }
+}
+
+/// How long the bell is felt to take to reach the pointer, as a part of the time it takes to come in (`FADE_MS`): 80 ms. The bell is then
+/// about 25 ms behind a pointer that moves steadily, too little to be seen as lag, and enough to round off the steps it moves in.
+pub const GLIDE_PART: f32 = 0.5;
+/// The bell counts as arrived when it is this close to the pointer (logical px: no size differs by a pixel then).
+pub const GLIDE_EPS: f32 = 0.1;
+
+/// Where the bell stands while the pointer moves over the dock. Mouse messages do not come in step with the display: one frame gets
+/// several, the next none, and a pointer that crosses the dock quickly is an icon further at every one of them. A bell drawn where the
+/// last message was therefore moves in uneven steps. This one goes after the pointer as a spring without bounce, and every frame asks
+/// it for the place of that frame's own time, so it moves evenly at whatever rate the display runs.
+///
+/// Like [`Presence`] a pure function of the time (in ms, with its fraction: at 120 Hz a whole ms is an eighth of a frame), and a new
+/// target takes over the place and the speed the bell has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    /// The place and its speed (px per ms) when the target was last changed.
+    from: f32,
+    vel: f32,
+    to: f32,
+    started_ms: f64,
+    /// [`Presence`]'s: `FADE_MS`, or 0 with the animations off (the bell is where the pointer is).
+    duration_ms: u32,
+    /// So long after `started_ms` the bell is at its target and stays.
+    settle_ms: f32,
+}
+
+impl Glide {
+    /// Standing at `x`.
+    pub fn at(x: f32, duration_ms: u32) -> Glide {
+        Glide { from: x, vel: 0.0, to: x, started_ms: 0.0, duration_ms, settle_ms: 0.0 }
+    }
+
+    /// Where it is going: the pointer's last place.
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+
+    fn spring(&self) -> super::spring::Spring {
+        super::spring::Spring::smooth(self.duration_ms as f32 * GLIDE_PART)
+    }
+
+    /// The place and its speed (px per ms) at `now_ms`.
+    fn state(&self, now_ms: f64) -> (f32, f32) {
+        if self.settled(now_ms) {
+            return (self.to, 0.0);
+        }
+        let (e, v) = self.spring().at(self.from - self.to, self.vel, (now_ms - self.started_ms) as f32);
+        (self.to + e, v)
+    }
+
+    /// The place at `now_ms`.
+    pub fn value(&self, now_ms: f64) -> f32 {
+        self.state(now_ms).0
+    }
+
+    /// True once it has arrived: no more frames are needed until the pointer moves.
+    pub fn settled(&self, now_ms: f64) -> bool {
+        self.duration_ms == 0 || now_ms - self.started_ms >= f64::from(self.settle_ms)
+    }
+
+    fn start(&mut self, from: f32, vel: f32, to: f32, now_ms: f64) {
+        (self.from, self.vel, self.to, self.started_ms) = (from, vel, to, now_ms);
+        self.settle_ms = if self.duration_ms == 0 { 0.0 } else { self.spring().settle_ms(from - to, vel, GLIDE_EPS) };
+    }
+
+    /// The pointer is at `x` now.
+    pub fn go(&mut self, x: f32, now_ms: f64) {
+        let (from, vel) = self.state(now_ms);
+        self.start(from, vel, x, now_ms);
+    }
+
+    /// The bell was held at `x` (a button was down) and is let go: it goes on to the pointer from there.
+    pub fn resume(&mut self, x: f32, now_ms: f64) {
+        self.start(x, 0.0, self.to, now_ms);
+    }
+
+    /// The animations setting, as [`Presence::set_duration`]; a way under way is gone on with at the new pace.
+    pub fn set_duration(&mut self, duration_ms: u32, now_ms: f64) {
+        if self.duration_ms != duration_ms {
+            let (from, vel) = self.state(now_ms);
+            self.duration_ms = duration_ms;
+            self.start(from, vel, self.to, now_ms);
+        }
     }
 }
 
@@ -624,6 +710,73 @@ mod tests {
         p.set_duration(FADE_MS);
         p.leave(100);
         assert!(p.value(100) == 1.0 && !p.settled(150), "and on again: the next change is a spring from where it stands");
+    }
+
+    #[test]
+    fn the_bell_glides_to_the_pointer_and_stops_there() {
+        let mut g = Glide::at(100.0, FADE_MS);
+        assert!(g.settled(0.0) && g.value(0.0) == 100.0);
+        g.go(154.0, 1000.0);
+        assert_eq!(g.target(), 154.0);
+        assert!(!g.settled(1000.0) && (g.value(1000.0) - 100.0).abs() < 1e-3, "it starts where it was");
+        // frame by frame at 120 Hz: always onwards, never past the pointer, and no step is more than a third of the way
+        let mut last = 100.0;
+        for i in 1..=60 {
+            let x = g.value(1000.0 + f64::from(i) * 1000.0 / 120.0);
+            assert!(x >= last - 1e-3 && x <= 154.0 + 1e-3 && x - last < 18.0, "{last} -> {x}");
+            last = x;
+        }
+        assert!(g.settled(1500.0) && g.value(1500.0) == 154.0);
+        // where it is taken as arrived there is nothing left to see
+        let end = 1000.0 + f64::from(g.settle_ms);
+        assert!((g.value(end - 0.01) - 154.0).abs() <= GLIDE_EPS * 1.01);
+    }
+
+    #[test]
+    fn uneven_mouse_messages_give_an_even_bell() {
+        // a pointer at a steady 1 px per ms whose messages reach the frames unevenly: a frame of 8 ms gets the news of 16 ms, the next
+        // none. Drawn at the last message the bell would step 16, 0, 16, 0; it must go about 8 every frame, a short way behind.
+        let mut g = Glide::at(0.0, FADE_MS);
+        let mut last = 0.0;
+        for frame in 0..100u32 {
+            let now = f64::from(frame) * 8.0;
+            if frame % 2 == 0 {
+                g.go(now as f32, now);
+            }
+            let x = g.value(now);
+            if frame > 40 {
+                assert!((4.0..12.0).contains(&(x - last)), "frame {frame}: {}", x - last);
+                assert!((10.0..45.0).contains(&(now as f32 - x)), "frame {frame}: {} behind", now as f32 - x);
+            }
+            last = x;
+        }
+    }
+
+    #[test]
+    fn a_new_place_of_the_pointer_and_the_end_of_a_press_never_make_the_bell_jump() {
+        let mut g = Glide::at(0.0, FADE_MS);
+        g.go(200.0, 0.0);
+        let (x, v) = g.state(30.0);
+        g.go(50.0, 30.0);
+        let (x2, v2) = g.state(30.0);
+        assert!((x - x2).abs() < 1e-3 && (v - v2).abs() < 1e-3, "it turns with the place and the speed it has");
+        // held at 80 by a button, then let go
+        g.resume(80.0, 100.0);
+        assert!((g.value(100.0) - 80.0).abs() < 1e-3 && g.target() == 50.0);
+        assert_eq!(g.value(1000.0), 50.0);
+    }
+
+    #[test]
+    fn with_animations_off_the_bell_is_where_the_pointer_is() {
+        let mut g = Glide::at(0.0, 0);
+        g.go(200.0, 10.0);
+        assert!(g.settled(10.0) && g.value(10.0) == 200.0);
+        g.set_duration(FADE_MS, 20.0);
+        assert_eq!(g.value(20.0), 200.0, "turning them on moves nothing");
+        g.go(100.0, 30.0);
+        assert!((g.value(30.0) - 200.0).abs() < 1e-3 && !g.settled(30.0));
+        g.set_duration(0, 35.0);
+        assert!(g.settled(35.0) && g.value(35.0) == 100.0, "turning them off ends the way");
     }
 
     #[test]
