@@ -200,8 +200,10 @@ impl KeyLayer {
                         || k.mods.shift() || k.mods.ctrl() || k.flags & LLKHF_ALTDOWN != 0 {
                         return false;
                     }
-                    let owns_combo = (self.shared.win_on() && self.shared.combos_on())
-                        || (k.vk == VK_E && self.shared.win_e_on());
+                    let capture_quick_search = k.vk == VK_SPACE && self.shared.quick_search_capture_on();
+                    let owns_combo = !capture_quick_search && ((self.shared.win_on() && self.shared.combos_on())
+                        || (k.vk == VK_E && self.shared.win_e_on())
+                        || (k.vk == VK_SPACE && self.shared.quick_search_on()));
                     if !owns_combo {
                         return false;
                     }
@@ -213,7 +215,7 @@ impl KeyLayer {
                     if self.remote_win.contains(&true) {
                         self.remote_keys[slot] = Some(!log_only);
                         self.send_mask(log_only);
-                        self.shared.post(Posted::WinCombo(combo));
+                        self.shared.post(if k.vk == VK_SPACE && self.shared.quick_search_on() && !capture_quick_search { Posted::QuickSearch } else { Posted::WinCombo(combo) });
                         return !log_only;
                     }
                 }
@@ -251,8 +253,12 @@ impl KeyLayer {
             if !self.win.any_down() {
                 self.combo_masked = false;
             }
-        } else if (win_key || self.shared.win_e_on() || self.shared.emoji_on() || self.shared.history_on()) && !stale && !self.shared.remote_in_front() {
-            let shell_combos = win_key && self.shared.combos_on();
+        } else if (win_key || self.shared.win_e_on() || self.shared.emoji_on() || self.shared.history_on() || self.shared.quick_search_on())
+            && !stale && !self.shared.remote_in_front() {
+            let quick_search_capture_key = self.shared.quick_search_capture_on() && k.vk == VK_SPACE;
+            let shell_combos = win_key && self.shared.combos_on() && !quick_search_capture_key;
+            // Issue 5415: allow only Space through the panel-key gate when the user bound Win+Space to HyperSearch.
+            let quick_search_key = self.shared.quick_search_on() && !quick_search_capture_key && k.vk == VK_SPACE;
             // A permission for one key must never enable the other, Win+Tab or Win+Space.
             use crate::shellhost::input_panel::View;
             let own_panel = match k.vk {
@@ -263,7 +269,7 @@ impl KeyLayer {
             let panel_key = if own_panel { !stand_down } else { shell_combos };
             // About to decide on a chord with a Windows key believed down: ask the keyboard once.
             // If neither Windows key is down, the belief is stale, so let the typing pass.
-            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (panel_key || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_SPACE | super::machine::VK_TAB)) &&
+            if k.down && !k.injected() && combo_slot(k.vk).is_some() && (panel_key || quick_search_key || !matches!(k.vk, VK_OEM_PERIOD | VK_V | VK_SPACE | super::machine::VK_TAB)) &&
                 self.win.any_down() && let Some(p) = &self.probe && !p.down(VK_LWIN) && !p.down(VK_RWIN) {
                 self.win.forget_held();
                 self.held.lwin = false;
@@ -274,7 +280,7 @@ impl KeyLayer {
             let modifier_held = k.mods.shift() || k.mods.ctrl() || alt;
             // (Win+Shift+S needs to know that Shift is the ONLY modifier held)
             let shift_only = k.mods.shift() && !k.mods.ctrl() && !alt;
-            match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, panel_key) {
+            match self.win.feed_ex(k.vk, k.down, k.injected(), modifier_held, shift_only, panel_key || quick_search_key) {
                 WinOutcome::Tap if win_key => {
                     // the mask goes in BEFORE the release is let through; in log-only mode nothing is sent
                     self.send_mask(log_only);
@@ -285,6 +291,7 @@ impl KeyLayer {
                         || (c == super::machine::Combo::Explorer && self.shared.win_e_on())
                         || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on())
                         || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
+                        || (c == super::machine::Combo::NextLayout && quick_search_key)
                         || (win_key && self.shared.panel_on(c)) =>
                 {
                     // A failed post must leave both halves of the shortcut to Windows.
@@ -302,7 +309,11 @@ impl KeyLayer {
                         self.combo_down[slot] = true;
                     }
                     if !panel {
-                        self.shared.post(Posted::WinCombo(c));
+                        self.shared.post(if c == super::machine::Combo::NextLayout && quick_search_key {
+                            Posted::QuickSearch
+                        } else {
+                            Posted::WinCombo(c)
+                        });
                     }
                     taken = true;
                 }
@@ -2046,6 +2057,34 @@ mod tests {
             assert!(!r.feed.push_raw(VK_SPACE, 0x39, LLKHF_INJECTED, false));
             assert!(r.posted().is_empty());
         }
+    }
+
+    #[test]
+    fn configured_win_space_opens_quick_search_without_claiming_other_win_keys() {
+        let mut r = rig_with(false, false, false);
+        r.shared.set_quick_search(true);
+        assert!(!r.win_down(VK_LWIN));
+        assert!(r.feed.push_raw(VK_SPACE, 0x39, 0, true));
+        assert!(r.feed.push_raw(VK_SPACE, 0x39, 0, false));
+        assert!(!r.feed.push_raw(VK_TAB, 0x0F, 0, true), "Win+Tab stays with Windows");
+        assert!(!r.feed.push_raw(VK_TAB, 0x0F, 0, false));
+        assert!(!r.win_up(VK_LWIN));
+        assert_eq!(r.posted(), vec![Posted::QuickSearch]);
+        assert_eq!(r.mask.sent(), 1);
+    }
+
+    #[test]
+    fn win_space_passes_through_while_settings_records_the_quick_search_shortcut() {
+        let mut r = rig_with(true, false, false);
+        r.shared.set_combos(true);
+        r.shared.set_quick_search(true);
+        r.shared.set_quick_search_capture(true);
+        assert!(!r.win_down(VK_LWIN));
+        assert!(!r.feed.push_raw(VK_SPACE, 0x39, 0, true));
+        assert!(!r.feed.push_raw(VK_SPACE, 0x39, 0, false));
+        assert!(!r.win_up(VK_LWIN));
+        assert!(r.posted().is_empty());
+        assert_eq!(r.mask.sent(), 0);
     }
 
     #[test]

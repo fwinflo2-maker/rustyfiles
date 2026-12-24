@@ -108,7 +108,7 @@ pub trait Actions {
     fn show_desktop(&mut self);
     /// Win+R: Windows' native Run dialog (issue 1075). False when it could not be opened.
     fn open_run_dialog(&mut self) -> bool;
-    /// Fallback when Windows' native Run dialog cannot open without Explorer (issue 1075).
+    /// Win+R's fallback or the configured Win+Space (#5415): open HyperSearch through the main process.
     fn open_quick_search(&mut self);
     /// Win+I: Windows Settings, which only Explorer opens for that key (issue 2279).
     fn open_windows_settings(&mut self);
@@ -294,6 +294,14 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.log("win+space: would switch to the next keyboard layout (log only)");
             } else {
                 a.next_layout();
+            }
+        }
+        Posted::QuickSearch => {
+            if log_only {
+                a.log("win+space: would open HyperSearch in the main process (log only)");
+            } else {
+                a.open_quick_search();
+                a.log("win+space: opened HyperSearch in the main process");
             }
         }
         Posted::EmojiKey { key, session } => {
@@ -535,6 +543,8 @@ struct KeysHost {
     shared: Option<Arc<Shared>>,
     installed: bool,
     log_only: bool,
+    quick_search: bool,
+    service_commands: futures::channel::mpsc::UnboundedSender<ServiceCommand>,
     /// The last "ready" line written, so that the same state is not written again at every reload of the settings.
     last_ready: String,
     // (kept alive: dropping a task stops it)
@@ -552,6 +562,8 @@ pub enum Role {
 }
 
 static ROLE: std::sync::OnceLock<Role> = std::sync::OnceLock::new();
+static QUICK_SEARCH_CAPTURE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUICK_SEARCH_CAPTURE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether this process takes Win+E alone: rustyfiles is the default file manager, and (in the file manager's process) no dock runs.
 ///
@@ -601,6 +613,34 @@ pub fn watch_main(cx: &mut App) {
         stop(cx);
         std::future::ready(())
     }).detach();
+}
+
+/// Temporarily gives Win+Space back to Settings while it records the HyperSearch shortcut (#5415).
+pub(crate) fn quick_search_capture_changed(active: bool, cx: &mut App) {
+    QUICK_SEARCH_CAPTURE_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
+    let generation = QUICK_SEARCH_CAPTURE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if let Some(role) = ROLE.get() {
+        apply(cx, *role);
+    }
+    if ROLE.get() != Some(&Role::Dock) {
+        let command = if active { "quick-search-capture-on" } else { "quick-search-capture-off" };
+        std::thread::spawn(move || {
+            if !rf_win::single_instance::send_to(crate::dock::control::APP, command) {
+                log::debug!("keys: the Dock did not receive the HyperSearch shortcut capture state");
+            }
+        });
+    }
+    if active {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_secs(16)).await;
+            cx.update(|cx| {
+                if QUICK_SEARCH_CAPTURE_GENERATION.load(std::sync::atomic::Ordering::Relaxed) == generation {
+                    quick_search_capture_changed(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 pub fn watch(cx: &mut App, role: Role) {
@@ -682,6 +722,8 @@ fn apply(cx: &mut App, role: Role) {
     let dock_enabled = dock_in_charge(role, s.dock_enabled, probes.dock_answers);
     let win_e = win_e_wanted(role, probes.default_fm, dock_enabled);
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
+    let capture_active = QUICK_SEARCH_CAPTURE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+    let quick_search = quick_search_wanted(role, dock_enabled, mode, s, capture_active);
     let combos = role == Role::Dock && combos_wanted(win, mode);
     let emoji = s.emoji_panel;
     let history = clip_panel_takes(View::Clipboard, s.shell_clip_panel, win, mode);
@@ -691,13 +733,13 @@ fn apply(cx: &mut App, role: Role) {
         cx.set_global(PanelOwner { _claim: claim });
     }
     let owner = cx.has_global::<PanelOwner>();
-    if !win && !alt && !win_e && !task_manager && !owner {
+    if !win && !alt && !win_e && !task_manager && !quick_search && !owner {
         stop_because(cx, "no shortcuts wanted");
         if role == Role::Dock { note_hook(win, alt, true); }
         return;
     }
     if !cx.has_global::<KeysHost>() {
-        start(cx, role);
+        start(cx, role, quick_search);
     }
     let (emoji, history) = (owner && emoji, owner && history);
     let win_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_win_search);
@@ -707,12 +749,20 @@ fn apply(cx: &mut App, role: Role) {
     let grave_left = cx.try_global::<Settings>().is_some_and(|s| s.dock_switcher_leave_grave);
     let (own_cc, own_notes) = cx.try_global::<Settings>().map_or((false, false), |s| (s.dock_own_control_centre, s.dock_own_notifications));
     let host = cx.global_mut::<KeysHost>();
+    if host.quick_search != quick_search {
+        host.quick_search = quick_search;
+        if host.service_commands.unbounded_send(ServiceCommand::QuickSearch(quick_search)).is_err() {
+            log::warn!("keys: the worker stopped before the HyperSearch shortcut could be updated");
+        }
+    }
     let Some(shared) = &host.shared else { return };
     shared.set_combos(combos);
     shared.set_win_e(win_e && host.installed);
     shared.set_emoji(emoji && host.installed);
     if !history || !host.installed { shared.set_history(false); }
     shared.set_task_manager(task_manager && host.installed);
+    shared.set_quick_search(quick_search && host.installed);
+    shared.set_quick_search_capture(capture_active);
     shared.set_grave_left(grave_left);
     let dock_keys = role == Role::Dock && win && dock_enabled;
     shared.set_digits(dock_keys);
@@ -760,6 +810,10 @@ fn apply(cx: &mut App, role: Role) {
     history_changed(cx);
 }
 
+fn quick_search_wanted(role: Role, dock_enabled: bool, mode: Option<ShellMode>, settings: &Settings, capture_active: bool) -> bool {
+    eligible(role, dock_enabled, mode) && crate::quick_search::uses_win_space_hotkey(settings) && !capture_active
+}
+
 /// Tells the Dock page whether the hook of the parts that want it could be had (one hook serves both).
 fn note_hook(win: bool, alt: bool, ok: bool) {
     use crate::dock::parts::Why;
@@ -794,6 +848,7 @@ fn stop_because(cx: &mut App, why: &str) {
         shared.set_wanted(false, false);
         shared.set_win_e(false);
         shared.set_task_manager(false);
+        shared.set_quick_search(false);
     }
     drop(host);
     log::info!("keys: stopping the layer ({why})");
@@ -802,7 +857,13 @@ fn stop_because(cx: &mut App, why: &str) {
     crate::clip_panel::sync(cx);
 }
 
-fn start(cx: &mut App, role: Role) {
+#[derive(Clone, Copy)]
+enum ServiceCommand {
+    Beat,
+    QuickSearch(bool),
+}
+
+fn start(cx: &mut App, role: Role, quick_search: bool) {
     let log_only = log_only_from(std::env::var(ENV_LOG_ONLY).ok().as_deref());
     if log_only {
         log::info!("keys: log-only mode ({ENV_LOG_ONLY}): decisions are logged, no key is swallowed or sent, nothing is opened");
@@ -819,10 +880,12 @@ fn start(cx: &mut App, role: Role) {
     // Starting, reinstalling and joining the hook can wait on Windows. Only the UI
     // stamps the heartbeat. The worker gets one request per reply and exits when
     // the host drops its task, even if the first install is still in progress.
-    let (tick, mut ticks) = futures::channel::mpsc::unbounded::<()>();
+    let (service_commands, mut commands) = futures::channel::mpsc::unbounded::<ServiceCommand>();
+    let beat_commands = service_commands.clone();
     let (report, mut reports) = futures::channel::mpsc::unbounded::<(Arc<Shared>, bool, bool, Beat)>();
     cx.background_executor().spawn(async move {
         let mut service = KeyService::system(deliver, log_only);
+        service.set_quick_search(quick_search);
         if let Err(e) = service.start_disarmed() {
             log::warn!("keys: the keyboard layer could not start: {e:#}");
         }
@@ -832,10 +895,14 @@ fn start(cx: &mut App, role: Role) {
             shared.set_remote(rf_win::winkey::remote::foreground_is_remote_client());
             let full = rf_win::dock::fullscreen::exclusive_d3d();
             let live = service.installed() && shared.delivery_available();
-            if report.unbounded_send((shared.clone(), live, full, result)).is_err() || ticks.next().await.is_none() {
+            if report.unbounded_send((shared.clone(), live, full, result)).is_err() {
                 break;
             }
-            result = service.check_hook();
+            match commands.next().await {
+                Some(ServiceCommand::QuickSearch(on)) => service.set_quick_search(on),
+                Some(ServiceCommand::Beat) => result = service.check_hook(),
+                None => break,
+            }
         }
     }).detach();
     let beat = cx.spawn(async move |cx| {
@@ -851,10 +918,19 @@ fn start(cx: &mut App, role: Role) {
                 }
             });
             cx.background_executor().timer(Duration::from_millis(HEARTBEAT_EVERY_MS)).await;
-            if tick.unbounded_send(()).is_err() { break; }
+            if beat_commands.unbounded_send(ServiceCommand::Beat).is_err() { break; }
         }
     });
-    cx.set_global(KeysHost { shared: None, installed: false, log_only, last_ready: String::new(), _beat: beat, _posts: posts });
+    cx.set_global(KeysHost {
+        shared: None,
+        installed: false,
+        log_only,
+        quick_search,
+        service_commands,
+        last_ready: String::new(),
+        _beat: beat,
+        _posts: posts,
+    });
 }
 
 fn on_posted(p: Posted, cx: &mut App) {
@@ -886,7 +962,7 @@ mod win_e_tests {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring in the toolkit's own `test` attribute, which replaces the standard one)
-    use super::{Actions, Settings, clip_panel_takes, combos_wanted, handle, is_windows_start, log_only_from, ready_line, wanted, windows_switcher_takes_full_screen};
+    use super::{Actions, Role, Settings, clip_panel_takes, combos_wanted, handle, is_windows_start, log_only_from, quick_search_wanted, ready_line, wanted, windows_switcher_takes_full_screen};
     use rf_win::shellhost::input_panel::View;
     use rf_win::switcher::chord::{Effect, Scope};
     use rf_win::winkey::fakes::FakeCanary;
@@ -1296,6 +1372,29 @@ mod tests {
         assert!(f.lines.last().unwrap().contains("would"));
         handle(Posted::WinCombo(rf_win::winkey::Combo::NextLayout), false, &shared(), &mut f);
         assert_eq!(f.layouts, 1);
+    }
+
+    #[test]
+    fn configured_win_space_opens_hypersearch_in_main_and_log_only_does_not() {
+        let mut shared = shared();
+        shared.set_quick_search(true);
+        let mut f = Fake::default();
+        handle(Posted::QuickSearch, true, &shared, &mut f);
+        assert_eq!(f.quick_searches, 0);
+        handle(Posted::QuickSearch, false, &shared, &mut f);
+        assert_eq!(f.quick_searches, 1);
+        assert_eq!(f.layouts, 0);
+        assert_eq!(f.lines, vec!["win+space: would open HyperSearch in the main process (log only)", "win+space: opened HyperSearch in the main process"]);
+    }
+
+    #[test]
+    fn the_dock_can_own_win_space_without_owning_the_global_hotkey() {
+        let mut settings = Settings::default();
+        settings.quick_search_keys = "win-space".into();
+        use rf_win::shellhost::ShellMode::Shell;
+        assert!(quick_search_wanted(Role::Dock, true, Some(Shell), &settings, false));
+        assert!(!quick_search_wanted(Role::Dock, true, Some(Shell), &settings, true));
+        assert!(!quick_search_wanted(Role::Main, true, Some(Shell), &settings, false));
     }
 
     #[test]

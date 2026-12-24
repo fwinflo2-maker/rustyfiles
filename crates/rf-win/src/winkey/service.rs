@@ -187,6 +187,8 @@ pub struct KeyService<F: KeyFeed> {
     digits: bool,
     /// Win+S and Win+Q are wanted (see `set_search`).
     search: bool,
+    /// Win+Space is wanted as the configured HyperSearch shortcut (see `set_quick_search`).
+    quick_search: bool,
     /// Win+A and Win+N are wanted (see `set_panels`).
     panels: (bool, bool),
     /// Ctrl+Shift+Esc is wanted (see `set_task_manager`).
@@ -233,6 +235,7 @@ impl<F: KeyFeed> KeyService<F> {
             emoji: false,
             digits: false,
             search: false,
+            quick_search: false,
             panels: (false, false),
             task_manager: false,
             grave_left: false,
@@ -272,7 +275,7 @@ impl<F: KeyFeed> KeyService<F> {
     /// removes everything when both are off. An error is a hook that could not be installed; the service keeps trying at its beats
     /// (within the limits above) as long as a setting is on.
     pub fn set_wanted(&mut self, win_key: bool, own_switcher: bool) -> anyhow::Result<()> {
-        if !win_key && !own_switcher && !self.win_e && !self.emoji && !self.task_manager {
+        if !win_key && !own_switcher && !self.win_e && !self.emoji && !self.task_manager && !self.quick_search {
             self.stop_because("both settings are off");
             return Ok(());
         }
@@ -302,6 +305,7 @@ impl<F: KeyFeed> KeyService<F> {
             shared.set_emoji(self.emoji);
             shared.set_digits(self.digits);
             shared.set_search(self.search);
+            shared.set_quick_search(self.quick_search);
             shared.set_panels(self.panels.0, self.panels.1);
             shared.set_task_manager(self.task_manager);
             shared.set_grave_left(self.grave_left);
@@ -346,6 +350,14 @@ impl<F: KeyFeed> KeyService<F> {
         self.search = on;
         if let Some(r) = &self.running {
             r.shared.set_search(on);
+        }
+    }
+
+    /// Win+Space opens HyperSearch instead of switching layouts when it is the configured shortcut (issue 5415).
+    pub fn set_quick_search(&mut self, on: bool) {
+        self.quick_search = on;
+        if let Some(r) = &self.running {
+            r.shared.set_quick_search(on);
         }
     }
 
@@ -720,6 +732,18 @@ mod tests {
         assert!(!shared.emoji_on());
         r.svc.set_wanted(false, false).unwrap();
         assert!(!r.svc.installed());
+    }
+
+    #[test]
+    fn quick_search_alone_keeps_the_hook_installed_until_its_setting_is_cleared() {
+        let mut r = rig();
+        r.svc.set_quick_search(true);
+        r.svc.set_wanted(false, false).unwrap();
+        assert!(r.svc.installed());
+        assert!(r.svc.shared().unwrap().quick_search_on());
+        r.svc.set_quick_search(false);
+        r.svc.set_wanted(false, false).unwrap();
+        assert!(!r.svc.installed() && !r.svc.wanted());
     }
 
     #[test]
