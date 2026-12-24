@@ -9,6 +9,7 @@ use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
 use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR, w};
 
 const CLSID_QUIET_HOURS: GUID = GUID::from_u128(0xf53321fa_34f8_4b7f_b9a3_361877cb94cf);
+const UNRESTRICTED: &str = "Microsoft.QuietHoursProfile.Unrestricted";
 const OFF: PCWSTR = w!("Microsoft.QuietHoursProfile.Unrestricted");
 const ON: PCWSTR = w!("Microsoft.QuietHoursProfile.PriorityOnly");
 
@@ -32,16 +33,37 @@ fn with_settings<T>(f: impl FnOnce(&IQuietHoursSettings) -> windows::core::Resul
     }
 }
 
-/// Whether the banners show ("Do not disturb" off). True when Windows cannot be asked.
-pub fn banners_enabled() -> bool {
+fn banners_for_profile(profile: Option<&str>) -> bool {
+    profile == Some(UNRESTRICTED)
+}
+
+fn read_banners_enabled() -> windows::core::Result<bool> {
     with_settings(|s| unsafe {
         let mut id = PWSTR::null();
         s.get_profile(&mut id).ok()?;
-        let off = !id.is_null() && id.as_wide() == OFF.as_wide();
-        CoTaskMemFree(Some(id.0 as *const _));
+        let profile = (!id.is_null()).then(|| String::from_utf16_lossy(id.as_wide()));
+        let off = banners_for_profile(profile.as_deref());
+        if !id.is_null() {
+            CoTaskMemFree(Some(id.0 as *const _));
+        }
         Ok(off)
     })
-    .unwrap_or_else(|e| {
+}
+
+/// Whether Windows has "Do not disturb" on; `None` when Windows cannot be asked.
+pub fn do_not_disturb_enabled() -> Option<bool> {
+    match read_banners_enabled() {
+        Ok(banners) => Some(!banners),
+        Err(e) => {
+            log::warn!("toasts: cannot read Do not disturb: {e}");
+            None
+        }
+    }
+}
+
+/// Whether the banners show ("Do not disturb" off). True when Windows cannot be asked.
+pub fn banners_enabled() -> bool {
+    read_banners_enabled().unwrap_or_else(|e| {
         log::warn!("toasts: cannot read Do not disturb: {e}");
         true
     })
@@ -53,11 +75,31 @@ pub fn set_banners_enabled(on: bool) -> bool {
         log::warn!("toasts: cannot change Do not disturb: {e}");
         return false;
     }
-    banners_enabled() == on
+    match read_banners_enabled() {
+        Ok(enabled) => enabled == on,
+        Err(e) => {
+            log::warn!("toasts: cannot verify Do not disturb: {e}");
+            false
+        }
+    }
+}
+
+/// The user pressed the button: changes Windows' Do not disturb profile and confirms the new state.
+pub fn toggle_do_not_disturb() -> Option<bool> {
+    let on = !do_not_disturb_enabled()?;
+    set_banners_enabled(!on).then_some(on)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_unrestricted_profile_enables_banners() {
+        assert!(super::banners_for_profile(Some("Microsoft.QuietHoursProfile.Unrestricted")));
+        assert!(!super::banners_for_profile(Some("Microsoft.QuietHoursProfile.PriorityOnly")));
+        assert!(!super::banners_for_profile(Some("Microsoft.QuietHoursProfile.AlarmsOnly")));
+        assert!(!super::banners_for_profile(None));
+    }
+
     /// By hand, on a real desktop (it flips the switch for a moment and puts it back):
     /// `cargo test -p rf-win --lib toasts::mute -- --ignored --nocapture`.
     #[test]
