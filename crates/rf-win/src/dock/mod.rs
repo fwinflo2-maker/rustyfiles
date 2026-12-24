@@ -84,6 +84,7 @@ pub mod band_backdrop;
 pub mod calendar;
 pub mod clock;
 pub mod corners;
+pub mod edge_clicks;
 pub mod covered;
 pub mod dragkeys;
 pub mod empty_spot;

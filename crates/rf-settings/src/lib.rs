@@ -2096,6 +2096,8 @@ pub struct Settings {
     /// The dock hides at the bottom of the screen and comes up when the pointer reaches the edge (off; issue 112). It reserves no
     /// band then: windows use the whole screen.
     pub dock_autohide: bool,
+    /// With auto-hide on, a left click at the bottom of the monitor shows or hides its dock.
+    pub dock_click_toggle: bool,
     /// With auto-hide on: the dock hides only while a window lies where it stands, and comes back up when that window is minimised,
     /// closed or moved away (off: it hides whenever the pointer leaves it). A user on Discord, 2026-11-20.
     pub dock_autohide_windows: bool,
@@ -2827,6 +2829,7 @@ impl Default for Settings {
             dock_side_same: true,
             dock_side_size: 100,
             dock_autohide: false,
+            dock_click_toggle: false,
             dock_autohide_windows: false,
             dock_autohide_delay: 9,
             dock_autohide_slide: true,

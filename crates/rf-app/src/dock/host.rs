@@ -123,6 +123,7 @@ pub struct Prefs {
     pub start_main_only: bool,
     /// The dock hides at the bottom edge until the pointer reaches it.
     pub autohide: bool,
+    click_toggle: bool,
     /// The islands on a solid fill, without glass.
     pub opaque: bool,
     /// The One bar's task buttons with window titles (`thin::titles_wanted`): the middle islands lay their items out again.
@@ -177,6 +178,7 @@ impl Prefs {
             search: s.dock_search,
             start_main_only: s.dock_start_main_only,
             autohide: s.dock_autohide,
+            click_toggle: s.dock_autohide && s.dock_click_toggle,
             opaque: s.dock_opaque || s.dock_performance,
             window_titles: super::thin::titles_wanted(s),
             opacity: s.dock_opacity.map(|v| v.min(100)),
@@ -382,6 +384,8 @@ struct Dock {
     told_bands: Vec<i32>,
     /// Auto-hide: the islands are away below the screen's edge ([`autohide_step`]).
     tucked: bool,
+    /// An edge click left this dock up. A panel opened from the keyboard can also show it temporarily.
+    click_shown: bool,
     /// Auto-hide: when the pointer was last over the dock (or a panel of it was open).
     inside_at: Option<Instant>,
     /// Auto-hide's slide ([`slide_tuck`]): counts the slides begun, so that a later one (or a show or hide at once) stops the one under
@@ -424,6 +428,7 @@ pub struct Host {
     secondary_watch: Option<Task<()>>,
     /// Auto-hide: watches the pointer at the screen's bottom edge; there only while the setting is on.
     autohide_watch: Option<Task<()>>,
+    edge_clicks: Option<(rf_win::dock::edge_clicks::EdgeClicks, Task<()>)>,
     /// The primary monitor as the last layout saw it: a layout event that comes from another monitor's change does not move the home
     /// dock, and a panel open on the home dock stays where it is for it.
     last_primary: Option<MonitorInfo>,
@@ -1839,7 +1844,8 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         left_pins: 0,
         fullscreen: rf_win::dock::fullscreen::on_monitor(d.info.rect),
         peek_until: None,
-        tucked: false,
+        tucked: host.edge_clicks.is_some(),
+        click_shown: false,
         slide_gen: 0,
         sliding: false,
         slide_each: Vec::new(),
@@ -1865,12 +1871,16 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     REOPEN_TRIES.store(0, std::sync::atomic::Ordering::Relaxed);
     log::info!("dock: a dock on {} ({}x{} at {} %)", d.name, d.info.rect.width(), d.info.rect.height(), d.info.dpi * 100 / 96);
     let setup = setup_jobs(&dock, &geo);
+    let tucked = dock.tucked;
     if let Some(h) = host_mut(cx) {
         h.next_id += 1;
         h.docks.push(dock);
     }
     let dark = cx.try_global::<Env>().is_some_and(|e| e.dark);
     on_message_loop(cx, move || start_windows(setup, dark));
+    if tucked {
+        apply_visibility(id, cx);
+    }
     cx.refresh_windows();
 }
 
@@ -1969,11 +1979,11 @@ fn make_islands(dock: &mut Dock, geo: &Geo, scale: f32, lines: &rf_win::dock::cl
     let display = cx.primary_display().map(|d| d.id());
     let (left_glass, middle_glass, right_glass) = (Rc::new(RefCell::new(IslandGlass::new())), Rc::new(RefCell::new(IslandGlass::new())), Rc::new(RefCell::new(IslandGlass::new())));
     let (city, lg) = (city.to_string(), left_glass.clone());
-    let left = open_island(geo.placements.left.window, scale, display, mon, Kind::Left, true, move |_, cx| LeftIsland::new(lg, mon, &city, locate, content, cx), cx);
+    let left = open_island(geo.placements.left.window, scale, display, dock, Kind::Left, true, move |_, cx| LeftIsland::new(lg, mon, &city, locate, content, cx), cx);
     let mg = middle_glass.clone();
-    let middle = open_island(geo.placements.middle.window, scale, display, mon, Kind::Middle, false, move |_, cx| MiddleIsland::new(mg, mon, cx), cx);
+    let middle = open_island(geo.placements.middle.window, scale, display, dock, Kind::Middle, false, move |_, cx| MiddleIsland::new(mg, mon, cx), cx);
     let (rg, right_lines) = (right_glass.clone(), lines.clone());
-    let right = open_island(geo.placements.right.window, scale, display, mon, Kind::Right, true, move |_, cx| RightIsland::new(rg, mon, right_lines, content, cx), cx);
+    let right = open_island(geo.placements.right.window, scale, display, dock, Kind::Right, true, move |_, cx| RightIsland::new(rg, mon, right_lines, content, cx), cx);
     if let Some((handle, hwnd, entity)) = left {
         dock.placed.push(Placed { kind: Kind::Left, handle, hwnd, glass: left_glass });
         dock.left = Some(entity);
@@ -2040,6 +2050,7 @@ const AUTOHIDE_EVERY: Duration = Duration::from_millis(80);
 /// Auto-hide (Settings > Dock, issue 112): the watch runs only while the setting is on. Turned on, the docks stay up until the pointer
 /// has been away from them for [`AUTOHIDE_AFTER`]; turned off, every dock comes back up.
 fn sync_autohide(cx: &mut App) {
+    sync_edge_clicks(cx);
     let Some(host) = cx.try_global::<Host>() else { return };
     let want = host.prefs.autohide;
     if want == host.autohide_watch.is_some() {
@@ -2076,6 +2087,111 @@ fn sync_autohide(cx: &mut App) {
     });
     if let Some(h) = host_mut(cx) {
         h.autohide_watch = Some(task);
+    }
+}
+
+fn sync_edge_clicks(cx: &mut App) {
+    let Some(host) = host_mut(cx) else { return };
+    if host.prefs.click_toggle == host.edge_clicks.is_some() {
+        return;
+    }
+    if !host.prefs.click_toggle {
+        host.edge_clicks = None;
+        let now = Instant::now();
+        for d in &mut host.docks {
+            d.inside_at = Some(now);
+            d.edge_since = None;
+        }
+        return;
+    }
+
+    let (tx, mut clicks) = futures::channel::mpsc::unbounded();
+    let watch = match rf_win::dock::edge_clicks::EdgeClicks::start(move |down, up| {
+        let _ = tx.unbounded_send((down, up));
+    }) {
+        Ok(watch) => watch,
+        Err(err) => {
+            log::warn!("dock edge clicks: could not start the watch: {err}");
+            return;
+        }
+    };
+    let task = cx.spawn(async move |cx| {
+        while let Some((down, up)) = clicks.next().await {
+            cx.update(|cx| toggle_at_edge(down, up, cx));
+        }
+        // If Windows rejected the hook, the hover watch can keep the dock reachable.
+        cx.update(|cx| {
+            if let Some(host) = host_mut(cx) {
+                host.edge_clicks = None;
+            }
+        });
+    });
+    let Some(host) = host_mut(cx) else { return };
+    host.edge_clicks = Some((watch, task));
+    let mut changed = Vec::new();
+    for d in &mut host.docks {
+        d.click_shown = false;
+        if !d.tucked {
+            d.tucked = true;
+            changed.push(d.id);
+        }
+    }
+    for id in changed {
+        slide_tuck(id, cx);
+    }
+}
+
+fn click_tucked(shown_by_click: bool, panel_open: bool) -> bool {
+    !shown_by_click && !panel_open
+}
+
+/// The two physical pixel rows used for auto-hide, bounded to this monitor even in a stacked layout.
+fn at_bottom_edge(rect: Rect, p: windows::Win32::Foundation::POINT) -> bool {
+    rect.contains(p.x, p.y) && p.y >= rect.bottom - 2
+}
+
+fn toggle_at_edge(down: windows::Win32::Foundation::POINT, up: windows::Win32::Foundation::POINT, cx: &mut App) {
+    use rf_win::dock::corners::{Corner, hit};
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+
+    let Some(host) = cx.try_global::<Host>() else { return };
+    if host.edge_clicks.is_none() {
+        return;
+    }
+    let Some(dock) = host.docks.iter().find(|d| {
+        let rect = host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect);
+        !d.fullscreen && at_bottom_edge(rect, down) && at_bottom_edge(rect, up)
+    }) else { return };
+    // At zero edge gap, the island can reach the same pixels. Its resting glass still protects
+    // a button whose panel began animating before this click was processed.
+    for point in [down, up] {
+        let on_island = !dock.tucked && dock.geo.as_ref().is_some_and(|g| {
+            [g.islands.left, g.islands.middle, g.islands.right].iter().any(|r| r.contains(point.x, point.y))
+        });
+        if on_island || [Corner::Start, Corner::Desktop].into_iter().any(|corner| hit(dock.id.0, corner, point.x, point.y)) {
+            return;
+        }
+        let root = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+        if dock.placed.iter().any(|p| p.hwnd == root.0 as isize) {
+            return;
+        }
+    }
+
+    let id = dock.id;
+    let hide = !dock.tucked;
+    let active = host.active_dock().id == id;
+    if hide && active {
+        let cause = rf_win::dock::panel::CloseCause::ForegroundLost;
+        super::panel::close(cause, cx);
+        super::app_menu::close(cause, cx);
+        super::island_menu::close(cause, cx);
+        super::sys_menu::close(cause, cx);
+        super::hover_preview::clicked(cx);
+    }
+    if let Some(dock) = host_mut(cx).and_then(|h| h.dock_mut(id)) {
+        dock.click_shown = !hide;
+        dock.tucked = hide;
+        slide_tuck(id, cx);
     }
 }
 
@@ -2320,13 +2436,24 @@ fn autohide_step(cx: &mut App) -> bool {
     if !host.prefs.autohide {
         return false;
     }
-    let Some((x, y)) = cursor_px() else { return true };
     let active = host.active_dock().id;
-    let busy = super::panel::is_open(cx)
-        || super::app_menu::is_open(cx)
-        || super::island_menu::is_open(cx)
-        || super::sys_menu::is_open(cx)
-        || super::hover_preview::is_shown(cx);
+    let busy = ours_open(cx);
+    if host.edge_clicks.is_some() {
+        // Start and other panels invoked from the keyboard still need their island.
+        // Closing the panel restores the visibility requested by the last edge click.
+        let changed: Vec<_> = host.docks.iter().filter_map(|d| {
+            let down = click_tucked(d.click_shown, busy && d.id == active);
+            (d.tucked != down).then_some((d.id, down))
+        }).collect();
+        for (id, down) in changed {
+            if let Some(d) = host_mut(cx).and_then(|h| h.dock_mut(id)) {
+                d.tucked = down;
+                slide_tuck(id, cx);
+            }
+        }
+        return true;
+    }
+    let Some((x, y)) = cursor_px() else { return true };
     let wanting = rf_win::dock::attention::any_wanting();
     let for_windows = cx.try_global::<Settings>().is_some_and(|s| s.dock_autohide_windows);
     let after = cx.try_global::<Settings>().map_or(AUTOHIDE_AFTER, |s| Duration::from_millis(u64::from(s.dock_autohide_delay) * 100));
@@ -2719,6 +2846,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     let Some(host) = host_mut(cx) else { return };
     host.settings_stamp = stamp;
     let ch = changes(&host.prefs, &new);
+    let click_mode_changed = host.prefs.click_toggle != new.click_toggle;
     let popup_changed = host.prefs.popup_no_glass != new.popup_no_glass;
     // (no island watches the app's theme: the dock is drawn again when it follows the theme or just stopped)
     let repaint = host.prefs.app_theme || new.app_theme || host.prefs.text_color != new.text_color;
@@ -2756,7 +2884,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     if (ch.reserve || ch.autohide) && !ch.size {
         apply_reserve(cx);
     }
-    if ch.autohide {
+    if ch.autohide || click_mode_changed {
         sync_autohide(cx);
     }
     if ch.opaque {
@@ -2988,12 +3116,13 @@ fn open_island<V: Render + 'static>(
     rect: Rect,
     scale: f32,
     display: Option<DisplayId>,
-    mon: MonId,
+    dock: &Dock,
     kind: Kind,
     framed: bool,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, isize, Entity<V>)> {
+    let mon = dock.id;
     let (x, y, w, h) = plan::logical(rect, scale);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))),
@@ -3002,7 +3131,7 @@ fn open_island<V: Render + 'static>(
         display_id: display,
         titlebar: None,
         focus: false,
-        show: true,
+        show: !dock.tucked,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -3092,7 +3221,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         left_pins: 0,
         fullscreen: false,
         peek_until: None,
-        tucked: false,
+        tucked: prefs.click_toggle,
+        click_shown: false,
         slide_gen: 0,
         sliding: false,
         slide_each: Vec::new(),
@@ -3137,6 +3267,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         live: SizeLive::new(prefs.size.permille()),
         secondary_watch: None,
         autohide_watch: None,
+        edge_clicks: None,
         last_primary: rf_win::dock::primary_monitor(),
         wake_gen: 0,
     };
@@ -3438,8 +3569,42 @@ mod tests {
         assert!(!region_differs(Some(&[]), &[]));
     }
 
+    #[test]
+    fn edge_clicks_use_each_monitors_own_bottom_rows() {
+        use windows::Win32::Foundation::POINT;
+        let upper = Rect::new(-1920, -1080, 0, 0);
+        let lower = Rect::new(-1920, 0, 0, 1080);
+        assert!(super::at_bottom_edge(upper, POINT { x: -500, y: -1 }));
+        assert!(super::at_bottom_edge(upper, POINT { x: -500, y: -2 }));
+        assert!(!super::at_bottom_edge(upper, POINT { x: -500, y: -3 }));
+        assert!(!super::at_bottom_edge(upper, POINT { x: -500, y: 0 }));
+        assert!(!super::at_bottom_edge(upper, POINT { x: 0, y: -1 }));
+        assert!(super::at_bottom_edge(lower, POINT { x: -500, y: 1079 }));
+    }
+
+    #[test]
+    fn click_toggle_stays_latched_across_panel_activity() {
+        assert!(super::click_tucked(false, false));
+        assert!(!super::click_tucked(true, false));
+        assert!(!super::click_tucked(true, true));
+        assert!(!super::click_tucked(false, true));
+    }
+
+    #[test]
+    fn click_toggle_is_opt_in_and_survives_a_settings_round_trip() {
+        let old = crate::settings::Settings::parse_lenient("dock_autohide = true").unwrap();
+        assert!(!Prefs::of(&old).click_toggle);
+        let enabled = crate::settings::Settings { dock_click_toggle: true, ..old };
+        let text = toml::to_string(&enabled).unwrap();
+        let mut read = crate::settings::Settings::parse_lenient(&text).unwrap();
+        assert!(Prefs::of(&read).click_toggle);
+        read.dock_autohide = false;
+        assert!(!Prefs::of(&read).click_toggle);
+        assert!(read.dock_click_toggle);
+    }
+
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, click_toggle: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {

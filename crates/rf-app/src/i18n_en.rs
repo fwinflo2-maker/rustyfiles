@@ -1495,6 +1495,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Uzantı değişince uyar", "Warn when the extension changes"),
     ("Üzerine gelince seç", "Select on hover"),
     ("Dock'u otomatik gizle", "Hide the dock automatically"),
+    ("Dock'u tıklayarak açıp kapat", "Click to toggle Dock"),
+    ("Dock'u göstermek veya gizlemek için ekranın alt kenarına sol tıklayın. İmleci hareket ettirmek ve pencerelerin Dock'u örtmesi görünürlüğü değiştirmez.", "Left-click the bottom edge of the screen to show or hide the Dock. Moving the pointer or covering the Dock with a window leaves it as it is."),
     ("Otomatik gizleme kapalı: bu ayar yalnızca \"Dock'u otomatik gizle\" açıkken işe yarar.", "Auto-hide is off: this setting only works while \"Hide the dock automatically\" is on."),
     ("Dock ekranın altında saklanır, imleç alt kenara gelince çıkar ve imleç ayrılınca yeniden saklanır. Açıkken pencereler için yer ayırmaz.", "The dock waits below the bottom of the screen, comes up when the pointer reaches the bottom edge and goes away again when the pointer leaves it. While on, it reserves no room for windows."),
     ("Düz arka plan", "Solid background"),
