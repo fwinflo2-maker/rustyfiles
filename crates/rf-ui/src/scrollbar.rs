@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{Along, App, Axis, Bounds, Div, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+use gpui::{Along, App, Axis, Background, Bounds, Div, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, Position, ScrollHandle, Style, Styled, TouchDragEvent, TouchPhase, UniformListScrollHandle, Window,
     div, fill, point, px, relative, size};
@@ -82,6 +82,18 @@ enum Viewport {
     Columns(ScrollHandle),
 }
 
+/// Custom track and thumb visuals for a skin (rest, hover, active).
+#[derive(Clone)]
+pub struct Skin {
+    pub track_width: Pixels,
+    pub track_bg: [Hsla; 3],
+    pub thumb_width: Pixels,
+    pub thumb_inset: Pixels,
+    pub thumb_radius: Pixels,
+    pub min_length: Pixels,
+    pub thumb_bg: [Background; 3],
+}
+
 pub struct Scrollbar {
     id: ElementId,
     handle: Handle,
@@ -89,6 +101,7 @@ pub struct Scrollbar {
     mode: ScrollbarMode,
     viewport: Viewport,
     classic: Option<&'static scroll::Classic>,
+    skin: Option<Skin>,
 }
 
 impl Scrollbar {
@@ -97,7 +110,7 @@ impl Scrollbar {
     }
 
     fn on(id: ElementId, handle: Handle, mode: ScrollbarMode) -> Self {
-        Self { id, handle, axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None }
+        Self { id, handle, axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None, skin: None }
     }
 
     pub fn horizontal(id: impl Into<ElementId>, handle: &ScrollHandle, mode: ScrollbarMode) -> Self {
@@ -124,6 +137,11 @@ impl Scrollbar {
         self
     }
 
+    pub fn skin(mut self, skin: Skin) -> Self {
+        self.skin = Some(skin);
+        self
+    }
+
     /// Follow the visible edge even when the rows extend beyond it (issue 1442).
     pub fn within_columns(mut self, columns: &ScrollHandle) -> Self {
         self.viewport = Viewport::Rows(columns.clone());
@@ -142,7 +160,8 @@ impl Scrollbar {
             Viewport::Rows(columns) => visible_rows(bounds, columns.bounds()),
         };
         let reserve = matches!(&self.viewport, Viewport::Columns(rows) if rows.max_offset().y > px(0.));
-        track_bounds(viewport, self.axis, self.classic.is_some(), reserve)
+        let thickness = self.skin.as_ref().map(|s| s.track_width);
+        track_bounds_with(viewport, self.axis, thickness, self.classic.is_some(), reserve)
     }
 }
 
@@ -154,8 +173,13 @@ fn visible_rows(mut rows: Bounds<Pixels>, columns: Bounds<Pixels>) -> Bounds<Pix
     rows
 }
 
+#[cfg(test)]
 fn track_bounds(view: Bounds<Pixels>, axis: Axis, classic: bool, reserve: bool) -> Bounds<Pixels> {
-    let thickness = if classic { scroll::CLASSIC_TRACK } else { scroll::TRACK };
+    track_bounds_with(view, axis, None, classic, reserve)
+}
+
+fn track_bounds_with(view: Bounds<Pixels>, axis: Axis, thickness: Option<Pixels>, classic: bool, reserve: bool) -> Bounds<Pixels> {
+    let thickness = thickness.unwrap_or(if classic { scroll::CLASSIC_TRACK } else { scroll::TRACK });
     let width = thickness.min(view.size.along(axis.invert()));
     match axis {
         Axis::Vertical => Bounds::new(point(view.right() - width, view.top()), size(width, view.size.height)),
@@ -207,8 +231,11 @@ impl Element for Scrollbar {
         })?;
         let bounds = self.handle.bounds();
         let track = self.track(bounds, layout);
-        let inset = if self.classic.is_some() { scroll::CLASSIC_INSET } else { scroll::INSET };
-        let Some(thumb) = Thumb::new(track, self.axis, bounds.size.along(self.axis), extent, offset, inset) else {
+        let (inset, minimum) = match &self.skin {
+            Some(skin) => (skin.thumb_inset, skin.min_length),
+            None => (if self.classic.is_some() { scroll::CLASSIC_INSET } else { scroll::INSET }, scroll::MIN_LENGTH),
+        };
+        let Some(thumb) = Thumb::with_minimum(track, self.axis, bounds.size.along(self.axis), extent, offset, inset, minimum) else {
             // A resize can remove the track before the pointer is released.
             state.release(&self.handle);
             state.activity.set(Activity::default());
@@ -236,6 +263,7 @@ pub(crate) struct Thumb {
 }
 
 impl Thumb {
+    #[cfg(test)]
     pub(crate) fn new(track: Bounds<Pixels>, axis: Axis, viewport: Pixels, extent: Pixels, offset: Pixels, inset: Pixels) -> Option<Self> {
         Self::with_minimum(track, axis, viewport, extent, offset, inset, scroll::MIN_LENGTH)
     }
@@ -259,7 +287,10 @@ impl Thumb {
                 let x = if classic { track.center().x - width / 2. } else { track.right() - scroll::INSET - width };
                 Bounds::new(point(x, self.position), size(width, self.length))
             }
-            Axis::Horizontal => Bounds::new(point(self.position, track.bottom() - scroll::INSET - width), size(self.length, width)),
+            Axis::Horizontal => {
+                let y = if classic { track.center().y - width / 2. } else { track.bottom() - scroll::INSET - width };
+                Bounds::new(point(self.position, y), size(self.length, width))
+            }
         }
     }
 
@@ -373,18 +404,31 @@ impl State {
             self.wake_at_idle(end, window, cx);
         }
         if alpha > 0. {
-            let available = hit.bounds.size.along(thumb.axis.invert()) - scroll::INSET;
-            let width = (scroll::THUMB + (scroll::ACTIVE - scroll::THUMB) * expansion).min(available);
-            let bounds = thumb.bounds(hit.bounds, width, bar.classic.is_some());
-            let ink = if let Some(colors) = bar.classic {
-                let mut ink = colors.thumb;
-                ink.a += (colors.active.a - ink.a) * expansion;
-                ink
+            if let Some(skin) = &bar.skin {
+                let track_bg = skin.track_bg[if dragging { 2 } else if hover { 1 } else { 0 }];
+                if track_bg.a > 0. {
+                    window.paint_quad(fill(hit.bounds, track_bg.opacity(alpha)));
+                }
+                let width = skin.thumb_width.min(hit.bounds.size.along(thumb.axis.invert()));
+                let bounds = thumb.bounds(hit.bounds, width, true);
+                let bg = skin.thumb_bg[if dragging { 2 } else if over_thumb { 1 } else { 0 }];
+                let bg = if alpha < 1. { bg.opacity(alpha) } else { bg };
+                let corner = skin.thumb_radius.min(width.min(thumb.length) / 2.);
+                window.paint_quad(fill(bounds, bg).corner_radii(corner));
             } else {
-                theme.text_secondary.opacity(scroll::REST_OPACITY + (1. - scroll::REST_OPACITY) * expansion)
-            };
-            let corner = radius::PILL.min(width.min(thumb.length) / 2.);
-            window.paint_quad(fill(bounds, ink.opacity(alpha)).corner_radii(corner));
+                let available = hit.bounds.size.along(thumb.axis.invert()) - scroll::INSET;
+                let width = (scroll::THUMB + (scroll::ACTIVE - scroll::THUMB) * expansion).min(available);
+                let bounds = thumb.bounds(hit.bounds, width, bar.classic.is_some());
+                let ink = if let Some(colors) = bar.classic {
+                    let mut ink = colors.thumb;
+                    ink.a += (colors.active.a - ink.a) * expansion;
+                    ink
+                } else {
+                    theme.text_secondary.opacity(scroll::REST_OPACITY + (1. - scroll::REST_OPACITY) * expansion)
+                };
+                let corner = radius::PILL.min(width.min(thumb.length) / 2.);
+                window.paint_quad(fill(bounds, ink.opacity(alpha)).corner_radii(corner));
+            }
         }
         let interactive = visible || alpha > 0.;
         if interactive || reveal {
