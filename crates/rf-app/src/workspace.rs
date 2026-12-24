@@ -5009,6 +5009,18 @@ impl Workspace {
     }
 
     fn navigate(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
+        // Windows' applet namespaces (Control Panel, All Tasks a.k.a. God Mode...) have no list a file manager can show ("The parameter
+        // is incorrect" when tried in a pane): Explorer shows them, in a window of its own
+        if let Location::Shell { parsing, .. } = &loc && rf_win::shellfolder::is_applet(parsing) {
+            let uri = format!("shell:{parsing}");
+            std::thread::spawn(move || match std::process::Command::new("explorer.exe").arg(&uri).spawn() {
+                Ok(mut child) => {
+                    let _ = child.wait();
+                }
+                Err(e) => log::warn!("{uri}: {e}"),
+            });
+            return;
+        }
         if matches!(loc, Location::Settings) && let Some(ix) = self.settings_tab_elsewhere(cx) {
             self.activate(ix, window, cx);
             return;
@@ -9761,6 +9773,13 @@ impl Workspace {
             let net = Location::Shell { parsing: rf_win::shellfolder::NETWORK.to_string(), name: t!("Ağ").to_string() };
             let active = cur == net;
             col = col.child(self.sidebar_item("sb-net-all".into(), L::Network, p.text_secondary, t!("Ağ").to_string(), net, active, false, None, p, cx, &["network-workgroup", "network-server", "folder-remote"]));
+            // God Mode (Windows' All Tasks folder), right under Network, while its switch in Settings is on
+            if cx.global::<crate::settings::Settings>().god_mode_entry {
+                let god = Location::Shell { parsing: crate::god_mode::GOD_MODE.to_string(), name: t!("God Mode").to_string() };
+                let active = cur == god;
+                let row = self.sidebar_item("sb-god".into(), L::Settings, p.text_secondary, t!("God Mode").to_string(), god, active, false, None, p, cx, &[]);
+                col = col.child(div().id("sb-god-tip").tooltip(|_, cx| rf_ui::tooltip::label(crate::god_mode::god_mode_note(), cx)).child(row));
+            }
             for (i, (name, target)) in network.into_iter().enumerate() {
                 let loc = Location::Path(target);
                 let active = cur == loc;
