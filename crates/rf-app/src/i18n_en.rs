@@ -1475,6 +1475,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Liste düzeninde de küçük resim göster", "Show thumbnails in the List layout too"),
     ("Klasörlerin küçük resimlerini gizle", "Hide thumbnails of folders"),
     ("Klasörler, içlerindeki resimlerle değil düz simgeleriyle gösterilir; dosyaların küçük resimleri kalır", "Folders show their plain icon instead of the pictures inside them; files keep their thumbnails"),
+    ("Ayrıntılar ve Sütunlar düzenlerinde klasörün içindekileri göster", "Show folder contents in Details and Columns"),
+    ("Klasör simgesinin yerinde, içindeki dosyaların küçük bir önizlemesi görünür", "A small preview of the files inside replaces the folder icon"),
     ("Sürücülerin doluluğunu sayıyla göster", "Show drive space in numbers"),
     ("Her sürücünün çubuğunun altında kullanılan ve toplam alan", "Used and total space under each drive's bar"),
     ("Boş alanı göster", "Show the free space"),

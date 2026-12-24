@@ -130,10 +130,16 @@ fn forget_pending(thumb_use: &mut HashMap<u64, (u64, usize)>, thumb_cost: &mut u
     }
 }
 
-/// The smallest picture size at which a folder shows what is in it. Explorer starts at its medium icons; here the list rows
-/// (Details, Columns: `row_picture`, asked at `ICON_PX`) show it too, so that a full folder and an empty one look different in every
-/// layout. The Grid's smallest tiles are 64 px and the Cards' 96 px.
-const FOLDER_PREVIEW_MIN: u32 = ICON_PX;
+/// The smallest picture size at which a folder shows what is in it. Explorer does so from its medium icons up. The Grid's smallest
+/// tiles are 64 px and the Cards' 96 px, the lists' rows far less.
+const FOLDER_PREVIEW_MIN: u32 = 64;
+
+/// Whether a folder's picture of `size` px shows what is in it. With `any_size` the asker wants that below the usual limit too: a row
+/// of Details or Columns whose switch is on, and the desktop. Windows draws the preview at 256 px, and at 16 px a narrow smudge is
+/// left of it on Windows 10. Pure.
+fn shows_folder_contents(size: u32, any_size: bool) -> bool {
+    any_size || size >= FOLDER_PREVIEW_MIN
+}
 
 /// The key of a file's picture. The preview pane's picture (made by the pool's urgent lane) has a key space of its own:
 /// were it the list's key, a tile the list had already queued at the same size would answer the pane's request
@@ -549,18 +555,17 @@ impl ImageCache {
         self.icon_sized(dir, e, row_icon_px(), cx)
     }
 
-    /// A list row's picture (Details, Columns): a folder shows what is in it, as Explorer's medium icons do, brought to the row
-    /// icon's size on the worker; files, and a folder until its preview has come (or when `previews` is off: Settings › "Show
-    /// thumbnails"), get `icon` as before. A folder Windows gives no preview for (an empty one, a customised one) keeps its icon.
+    /// A list row's picture (Details, Columns). With `previews` on (`Settings::folder_previews_in_rows`) a folder shows what is in it,
+    /// as Explorer's medium icons do. Files, and a folder until its preview has come, get `icon`. A folder Windows gives no preview
+    /// for (an empty one, a customised one) keeps its icon.
+    ///
+    /// It is asked at the row icon's own size. The shell is asked for a folder's preview at 256 px whatever the size here is, and the
+    /// icon that stands in for a missing one then is the drawing made for the row, not the 32 px one shrunk to 16 (issue 2317).
     /// `side`: the square it is drawn in, in the interface's pixels (`icons::row_icon_side`).
     pub fn row_picture(&mut self, dir: &Path, e: &Entry, side: u32, previews: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         if previews
             && e.is_dir()
-            && let Some(p) = {
-                // (at least 32 px: Windows draws a folder's contents only from its medium size up)
-                let px = ICON_PX.max(ui_px(side));
-                self.thumbnail_fit(dir, e, px, px, cx)
-            }
+            && let Some(p) = self.thumbnail_fit_any_size(dir, e, ui_px(side), ui_px(side), cx)
         {
             return Some(p);
         }
@@ -1027,7 +1032,7 @@ impl ImageCache {
     }
 
     pub fn thumbnail(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        self.thumbnail_as(dir, e, size, false, None, cx)
+        self.thumbnail_as(dir, e, size, false, None, false, cx)
     }
 
     /// `thumbnail` for an asker that knows how many of the screen's pixels its box has (`box_px`): a picture Windows hands over
@@ -1035,16 +1040,24 @@ impl ImageCache {
     /// comes at 256 px, and squeezed into a tile by the graphics card it was soft and jagged (issue 253). The grid's tiles ask
     /// this way. `size` is what Windows is asked for, as in `thumbnail`.
     pub fn thumbnail_fit(&mut self, dir: &Path, e: &Entry, size: u32, box_px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        self.thumbnail_as(dir, e, size, false, Some(box_px), cx)
+        self.thumbnail_as(dir, e, size, false, Some(box_px), false, cx)
+    }
+
+    /// `thumbnail_fit` for an asker that wants a folder's contents however small the picture is (`shows_folder_contents`): the list
+    /// rows whose switch is on, and the desktop, whose small and medium icons are under the limit of the lists.
+    pub fn thumbnail_fit_any_size(&mut self, dir: &Path, e: &Entry, size: u32, box_px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        self.thumbnail_as(dir, e, size, false, Some(box_px), true, cx)
     }
 
     /// The picture the user is looking at right now (the preview pane's, Quick Look's): made by the pool's urgent lane,
     /// at normal priority and not behind the list's own tiles. The list's tiles use `thumbnail`.
     pub fn pane_picture(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
-        self.thumbnail_as(dir, e, size, true, None, cx)
+        self.thumbnail_as(dir, e, size, true, None, false, cx)
     }
 
-    fn thumbnail_as(&mut self, dir: &Path, e: &Entry, size: u32, urgent: bool, fit: Option<u32>, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    /// `any_size`: a folder shows its contents below the usual limit too (`shows_folder_contents`).
+    #[allow(clippy::too_many_arguments)]
+    fn thumbnail_as(&mut self, dir: &Path, e: &Entry, size: u32, urgent: bool, fit: Option<u32>, any_size: bool, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         // (a picture made to fit a box is another picture than the one left as it came: its own place in the cache)
         let key_size = (size, fit);
         // A cloud placeholder can have a thumbnail in Windows' cache (Phone Link, for example). Ask only for that picture:
@@ -1114,7 +1127,7 @@ impl ImageCache {
         // In native mode (or when the pack has no folder icon), a plain folder at >= 64px shows Explorer's folder preview.
         let own = shell_own_picture(e) && !sftp;
         let folder_preview = e.is_dir()
-            && size >= FOLDER_PREVIEW_MIN
+            && shows_folder_contents(size, any_size)
             && !own
             && !rf_win::ftp::is_remote(dir)
             && !crate::nav_touch::may_hold_archive(dir);
@@ -1318,7 +1331,7 @@ pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs:
 #[cfg(test)]
 mod tests {
     // (not `super::*`: the toolkit's glob import brings a `test` attribute of its own that shadows the standard one)
-    use super::{FAILED_RETRY_AFTER, cost, failed_retry_due, file_picture_key, folder_icon_is_real, folder_icon_shows_on_pin, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture};
+    use super::{FAILED_RETRY_AFTER, cost, failed_retry_due, file_picture_key, folder_icon_is_real, folder_icon_shows_on_pin, folder_keeps_shell_icon, forget_pending, refresh_folder_icons, row_icon_px, set_ui_scale, shell_own_picture, shows_folder_contents};
     use crate::settings::IconThemePref;
 
     #[test]
@@ -1388,6 +1401,17 @@ mod tests {
             assert_eq!(row_icon_px(), px, "at {scale}");
         }
         set_ui_scale(1.0);
+    }
+
+    /// Pull request 3610 lowered the size for every asker, and a folder in the List layout (asked at 32 px, drawn at 20) became a
+    /// narrow smudge. Only the askers that name it get a small preview.
+    #[test]
+    fn a_small_folder_shows_its_contents_only_when_asked_for_any_size() {
+        for size in [16, 20, 32, 48] {
+            assert!(!shows_folder_contents(size, false), "{size} px is the plain folder");
+            assert!(shows_folder_contents(size, true), "{size} px in a row whose switch is on, or on the desktop");
+        }
+        assert!(shows_folder_contents(64, false), "the smallest tile of the Grid");
     }
 
     /// A picture asked for and dropped leaves nothing charged behind; one that holds pixels gives back what it cost.

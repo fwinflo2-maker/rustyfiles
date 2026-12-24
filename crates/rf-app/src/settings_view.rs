@@ -5250,6 +5250,15 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             Some(t!("Klasörler, içlerindeki resimlerle değil düz simgeleriyle gösterilir; dosyaların küçük resimleri kalır")),
             sw("thumbs-folders", p, s.hide_folder_thumbnails, |s, v| s.hide_folder_thumbnails = v),
         ));
+        if s.thumbnails_for(true) {
+            v.push(card(
+                p,
+                L::FolderOpen,
+                t!("Ayrıntılar ve Sütunlar düzenlerinde klasörün içindekileri göster"),
+                Some(t!("Klasör simgesinin yerinde, içindeki dosyaların küçük bir önizlemesi görünür")),
+                sw("thumbs-rows", p, s.row_folder_previews, |s, v| s.row_folder_previews = v),
+            ));
+        }
     }
     let placeholder_choices = || {
         vec![

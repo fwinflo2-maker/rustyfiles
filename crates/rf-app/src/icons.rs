@@ -54,7 +54,7 @@ mod row_icon_tests {
 impl RowIcons {
     pub fn new(settings: &Settings, dark: bool, row_h: Pixels) -> Self {
         // (only a folder's row shows what is in it; a file's is its icon either way)
-        Self { previews: settings.thumbnails_for(true), windows: settings.windows_placeholder_icons, dark, side: row_icon_side(row_h) }
+        Self { previews: settings.folder_previews_in_rows(), windows: settings.windows_placeholder_icons, dark, side: row_icon_side(row_h) }
     }
 
     fn fallback(&self, is_dir: bool, classify: impl FnOnce() -> Category) -> Option<Category> {
