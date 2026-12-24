@@ -18,34 +18,66 @@ pub struct DocumentViewer {
 }
 
 pub(super) struct DocView {
-    doc: Option<Result<Markdown, String>>,
+    doc: Option<Result<Shown, String>>,
+    /// An Office file's view, once drawn: the window asks it whether its find box has the keyboard.
+    office_ui: Option<Entity<crate::office_view::OfficeView>>,
+}
+
+pub(super) enum Shown {
+    Page(Markdown),
+    /// The Markdown of a Word, Excel or PowerPoint file: drawn as the preview pane draws it (`office_view`), with its tables as
+    /// grids, a workbook's sheets as tabs, a find box and the zoom. As a page here it was light text on black with the tables as
+    /// text, unlike the pane (the user: "the old black unstructured version").
+    Office { md: SharedString, sheet: bool },
+}
+
+impl From<Markdown> for Shown {
+    fn from(doc: Markdown) -> Self {
+        Self::Page(doc)
+    }
 }
 
 impl DocView {
     /// Loading and parsing belong to the same job. Keep only the rendered
     /// document after conversion, including for large notebooks and sheets.
-    pub(super) fn load(cx: &mut App, read: impl FnOnce() -> Result<Markdown, String> + Send + 'static) -> Entity<Self> {
+    pub(super) fn load<T: Into<Shown> + Send + 'static>(cx: &mut App, read: impl FnOnce() -> Result<T, String> + Send + 'static) -> Entity<Self> {
         cx.new(|cx| {
             let task = cx.background_spawn(async move { read() });
             cx.spawn(async move |this, cx| {
                 let doc = task.await;
                 let _ = this.update(cx, |v: &mut DocView, cx| {
-                    v.doc = Some(doc);
+                    v.doc = Some(doc.map(Into::into));
                     cx.notify();
                 });
             }).detach();
-            Self { doc: None }
+            Self { doc: None, office_ui: None }
         })
     }
 }
 
 impl Render for DocView {
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Palette::for_window(window);
         let page = div().id("dl-doc-scroll").size_full().overflow_y_scroll().bg(p.content_bg).text_color(p.text).px_8().py_6();
         match &self.doc {
             Some(Err(e)) => div().size_full().p_4().text_color(p.danger).child(crate::i18n::td(e)).into_any_element(),
-            Some(Ok(text)) => text.in_pane(page, window).into_any_element(),
+            Some(Ok(Shown::Page(text))) => text.in_pane(page, window).into_any_element(),
+            Some(Ok(Shown::Office { md, sheet })) => {
+                // the white page of the preview's setting too (`preview_office_light`)
+                let paper = crate::preview::Preview::office_palette(&p, cx).unwrap_or(p);
+                let ui = crate::office_view::office_view_entity("dl-office", md, *sheet, &paper, 14.0, window, cx);
+                self.office_ui = Some(ui.clone());
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(paper.content_bg)
+                    .text_color(paper.text)
+                    .px_6()
+                    .py_4()
+                    .child(ui)
+                    .into_any_element()
+            }
             _ => div().size_full().p_6().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")).into_any_element(),
         }
     }
@@ -71,13 +103,21 @@ impl Viewer for DocumentViewer {
     }
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let path = f.path.clone();
+        let office = match &*f.ext.to_ascii_lowercase() {
+            "xlsx" | "xlsm" | "xltx" => Some(true),
+            "docx" | "docm" | "dotx" | "pptx" | "pptm" | "ppsx" | "potx" => Some(false),
+            _ => None,
+        };
         self.view = kind(f).map(|kind| DocView::load(cx, move || {
             let doc = rf_win::docs::read(&path, kind, &|s| crate::i18n::t(s).to_string()).map_err(|e| format!("{e:#}"))?;
             let source = match doc {
                 Doc::Markdown(md) => md,
                 Doc::Html(html) => super::markdown::html_page_as_text(&html),
             };
-            Ok(Markdown::parse(&source, super::markdown::open_link))
+            Ok(match office {
+                Some(sheet) => Shown::Office { md: source.into(), sheet },
+                None => Shown::Page(Markdown::parse(&source, super::markdown::open_link)),
+            })
         }));
         Prepared::new((900.0, 760.0), super::file_name(&f.path))
     }
@@ -86,6 +126,10 @@ impl Viewer for DocumentViewer {
             Some(v) => v.clone().into_any_element(),
             None => div().into_any_element(),
         }
+    }
+    fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        let ui = self.view.as_ref().and_then(|v| v.read(cx).office_ui.clone());
+        ui.is_some_and(|ui| ui.read(cx).has_keys(window, cx))
     }
     fn cleanup(&mut self) {
         self.view = None;

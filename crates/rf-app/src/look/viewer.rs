@@ -132,6 +132,11 @@ pub trait Viewer: 'static {
     fn on_key(&mut self, _key: &str, _mods: &Modifiers, _window: &mut Window, _cx: &mut App) -> bool {
         false
     }
+    /// A text box of the viewer's own has the keyboard (the find box of an Office file): the window's keys without a modifier
+    /// (Space and Escape close it, Enter opens the file, the arrows step through the list) are left to it.
+    fn has_keys(&self, _window: &Window, _cx: &App) -> bool {
+        false
+    }
     fn cleanup(&mut self) {}
 }
 

@@ -162,23 +162,33 @@ impl Preview {
 
         // ---- a text / archive / shortcut block after the properties
         let block: Option<AnyElement> = if let Some(text) = text {
+            // (a CSV file is drawn as an Excel sheet read here: it showed its raw lines in this pane)
+            let office = text.in_office_view(&e).is_some();
+            let paper = office.then(|| Self::office_palette(&p, cx)).flatten();
             Some(
                 div()
                     .id("preview-text")
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
+                    // (an Office text read here scrolls by itself, in `office_view`)
+                    .when(office, |d| d.flex().flex_col())
+                    .when(!office, |d| d.overflow_y_scroll().restrict_scroll_to_axis())
                     .p_2()
                     .rounded(theme::RADIUS_SM)
                     .bg(p.tile_bg)
                     .border_1()
                     .border_color(p.border)
+                    .when_some(paper.as_ref(), |d, lp| d.bg(lp.content_bg).border_color(lp.border).text_color(lp.text))
                     .text_xs()
+                    .when(self.shows_downloaded_note(&path), |d| d.child(div().pb_1().child(downloaded_note(paper.as_ref().unwrap_or(&p)))))
                     .map(|d| match text {
                         PreviewText::Markdown(doc) => doc.in_pane(d, window),
-                        PreviewText::Plain(t) => d.font_family("Cascadia Mono").text_color(p.text_secondary)
+                        PreviewText::Plain(t) if !office => d.font_family("Cascadia Mono").text_color(p.text_secondary)
                             .child(code_text(&t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
+                        PreviewText::Plain(t) | PreviewText::Office(t) => d.child(div().flex_1().min_h_0().child(
+                            table_or_office("pv-wide-office", &t, &e, paper.as_ref().unwrap_or(&p), 12.0, window, cx),
+                        )),
                     })
                     .into_any_element(),
             )
