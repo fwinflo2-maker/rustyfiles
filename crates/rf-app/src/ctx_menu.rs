@@ -1351,6 +1351,8 @@ pub enum BarMenu {
     Extract,
     /// The optional Ferry button: the "Ferry ile gönder" submenu for the selection, the devices nearby in one click.
     Ferry,
+    /// The Collections button shown in Windows 11 Gallery: lists the Pictures library folders and lets the user add or remove them.
+    GalleryCollections,
 }
 
 impl FolderView {
@@ -1417,6 +1419,70 @@ impl FolderView {
                     return;
                 }
                 crate::ferry::menu_items(&sel, cx)
+            }
+            BarMenu::GalleryCollections => {
+                let folders = self.gallery_folders(cx);
+                let mut rows: Vec<Item> = Vec::new();
+                for dir in folders {
+                    let name = rf_core::history::display_name(&dir);
+                    let path_text = dir.to_string_lossy().into_owned();
+                    let open_dir = dir.clone();
+                    let open_me = me.clone();
+                    let rem_dir = dir.clone();
+                    let rem_me = me.clone();
+                    let sub = vec![
+                        Item::action(t!("Klasörü aç"), icon(L::FolderOpen), move |_, cx| {
+                            if let Some(v) = open_me.upgrade() {
+                                v.update(cx, |v, cx| v.navigate(Location::Path(open_dir.clone()), cx));
+                            }
+                        }),
+                        Item::action(t!("Koleksiyondan kaldır"), icon(L::Trash), move |_, cx| {
+                            let target = rem_dir.clone();
+                            let view = rem_me.clone();
+                            cx.spawn(async move |cx| {
+                                let res = cx.background_spawn(async move { rf_win::libraries::remove_gallery_collection(&target) }).await;
+                                if let Err(e) = res {
+                                    log::warn!("gallery: could not remove collection folder: {e:#}");
+                                    return;
+                                }
+                                let _ = cx.update(|cx| {
+                                    if let Some(v) = view.upgrade() {
+                                        v.update(cx, |v, cx| v.reload_gallery(true, cx));
+                                    }
+                                });
+                            })
+                            .detach();
+                        }),
+                    ];
+                    rows.push(Item::sub(name, icon(L::Folder), sub).hint(path_text));
+                }
+                if !rows.is_empty() {
+                    rows.push(Item::Separator);
+                }
+                let add_me = me.clone();
+                rows.push(Item::action(t!("Klasör ekle…"), icon(L::FolderPlus), move |_, cx| {
+                    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+                    let title = t!("Galeri koleksiyonuna klasör ekle").to_string();
+                    rf_win::sta::run(move |owner| {
+                        let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::Folder));
+                    });
+                    let view = add_me.clone();
+                    cx.spawn(async move |cx| {
+                        let Ok(Some(picked)) = rx.await else { return };
+                        let res = cx.background_spawn(async move { rf_win::libraries::add_gallery_collection(&picked) }).await;
+                        if let Err(e) = res {
+                            log::warn!("gallery: could not add collection folder: {e:#}");
+                            return;
+                        }
+                        let _ = cx.update(|cx| {
+                            if let Some(v) = view.upgrade() {
+                                v.update(cx, |v, cx| v.reload_gallery(true, cx));
+                            }
+                        });
+                    })
+                    .detach();
+                }));
+                rows
             }
             BarMenu::More => {
                 // (what it holds: `MORE_KEYS`, less what `more_left_out` takes away)

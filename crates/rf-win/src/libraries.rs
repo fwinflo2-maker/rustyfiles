@@ -4,10 +4,10 @@
 
 use std::path::PathBuf;
 
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, STGM_READ};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, STGM_READ, STGM_READWRITE};
 use windows::Win32::UI::Shell::{
-    DSFT_DETECT, IShellItem, IShellItemArray, IShellLibrary, LFF_FORCEFILESYSTEM, SHCreateItemFromParsingName,
-    SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, ShellLibrary,
+    DSFT_DETECT, FOLDERID_PicturesLibrary, IShellItem, IShellItemArray, IShellLibrary, LFF_FORCEFILESYSTEM,
+    SHCreateItemFromParsingName, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, ShellLibrary,
 };
 use windows::core::PCWSTR;
 
@@ -26,8 +26,84 @@ pub struct Library {
     pub default_save: Option<PathBuf>,
 }
 
-fn libraries_dir() -> Option<PathBuf> {
+pub fn libraries_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"Microsoft\Windows\Libraries"))
+}
+
+/// Path to the user's Pictures library file (which backs Windows 11 Gallery's Collections).
+pub fn pictures_library_path() -> Option<PathBuf> {
+    libraries_dir().map(|d| d.join("Pictures.library-ms"))
+}
+
+/// The file-system folders currently included in Windows 11 Gallery's Collections (the Pictures library).
+pub fn gallery_collections() -> Vec<PathBuf> {
+    if let Some(path) = pictures_library_path() {
+        if let Some(lib) = load(&path) {
+            return lib.folders;
+        }
+    }
+    ensure_com();
+    unsafe {
+        let Ok(lib) = CoCreateInstance::<_, IShellLibrary>(&ShellLibrary, None, CLSCTX_INPROC_SERVER) else {
+            return Vec::new();
+        };
+        if lib.LoadLibraryFromKnownFolder(&FOLDERID_PicturesLibrary, STGM_READ.0).is_err() {
+            return Vec::new();
+        }
+        let mut folders = Vec::new();
+        if let Ok(arr) = lib.GetFolders::<IShellItemArray>(LFF_FORCEFILESYSTEM) {
+            let n = arr.GetCount().unwrap_or(0);
+            for i in 0..n {
+                if let Ok(it) = arr.GetItemAt(i) {
+                    if let Some(p) = display(&it, SIGDN_FILESYSPATH) {
+                        folders.push(PathBuf::from(p));
+                    }
+                }
+            }
+        }
+        folders
+    }
+}
+
+/// Opens the Pictures library for writing (used by Windows 11 Gallery's Collections).
+fn open_pictures_library_rw() -> anyhow::Result<IShellLibrary> {
+    ensure_com();
+    unsafe {
+        if let Some(path) = pictures_library_path().filter(|p| p.exists()) {
+            let w = wide(&path);
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
+            let lib: IShellLibrary = CoCreateInstance(&ShellLibrary, None, CLSCTX_INPROC_SERVER)?;
+            lib.LoadLibraryFromItem(&item, STGM_READWRITE.0)?;
+            return Ok(lib);
+        }
+        let lib: IShellLibrary = CoCreateInstance(&ShellLibrary, None, CLSCTX_INPROC_SERVER)?;
+        lib.LoadLibraryFromKnownFolder(&FOLDERID_PicturesLibrary, STGM_READWRITE.0)?;
+        Ok(lib)
+    }
+}
+
+/// Adds `folder` to Windows 11 Gallery's Collections (the Pictures library).
+pub fn add_gallery_collection(folder: &std::path::Path) -> anyhow::Result<()> {
+    let lib = open_pictures_library_rw()?;
+    let w = wide(folder);
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
+        lib.AddFolder(&item)?;
+        lib.Commit()?;
+    }
+    Ok(())
+}
+
+/// Removes `folder` from Windows 11 Gallery's Collections (the Pictures library).
+pub fn remove_gallery_collection(folder: &std::path::Path) -> anyhow::Result<()> {
+    let lib = open_pictures_library_rw()?;
+    let w = wide(folder);
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
+        lib.RemoveFolder(&item)?;
+        lib.Commit()?;
+    }
+    Ok(())
 }
 
 fn display(item: &IShellItem, sigdn: windows::Win32::UI::Shell::SIGDN) -> Option<String> {

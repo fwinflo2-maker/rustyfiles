@@ -7694,6 +7694,7 @@ impl Workspace {
             && tab.selection_paths().iter().all(|p| rf_archive::is_supported(p));
         // a phone's folder takes a cut, a delete and a paste through Windows' engine (issue 221); its items are not renamed here
         let in_shell = matches!(tab.location(), Location::Shell { .. });
+        let in_gallery = matches!(tab.location(), Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing));
         let can_organize = can_sort_or_filter(tab.location());
         let writable_sel = has_sel;
         // Ferry sends files from the disk: not a phone's items, nor an archive's (by the name alone: nothing is asked of the disk here)
@@ -7992,6 +7993,12 @@ impl Workspace {
             };
             if let Some(el) = el {
                 slots.push(Some(el));
+            }
+            if name == "view" && in_gallery {
+                let label = crate::i18n::tx("Koleksiyonlar", "Collections");
+                slots.push(Some(
+                    drop("cb-gallery-collections", L::Images, Some(label), "Galeri koleksiyonları", true, crate::toolbar_layout::Look::Both, cx, |_, _| crate::ctx_menu::BarMenu::GalleryCollections).into_any_element(),
+                ));
             }
         }
         let left_group: Vec<AnyElement> = crate::toolbar_layout::tidy(slots).into_iter().map(|el| el.unwrap_or_else(|| sep().into_any_element())).collect();
@@ -9245,6 +9252,24 @@ impl Workspace {
             cx,
             &["user-home", "folder-home"],
         ));
+        if cx.global::<crate::settings::Settings>().show_gallery && self.places.read(cx).gallery_available {
+            let gallery_loc = Location::Shell { parsing: rf_win::shellfolder::GALLERY.to_string(), name: t!("Galeri").to_string() };
+            let gallery_active = matches!(&cur, Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing));
+            head = head.child(self.sidebar_item_with_shell_icon(
+                "sb-gallery".into(),
+                L::Images,
+                p.accent,
+                t!("Galeri").into(),
+                gallery_loc,
+                gallery_active,
+                false,
+                None,
+                p,
+                cx,
+                &["folder-pictures", "image-x-generic"],
+                Some(rf_win::shellfolder::GALLERY),
+            ));
+        }
         if !rail && explorer_look {
             head = head.child(div().mx_2().mt(px(if extra_compact { 4. } else { 8. })).mb(below_divider).h(px(1.)).flex_shrink_0().bg(section_divider));
         }
@@ -12270,7 +12295,10 @@ impl Render for Workspace {
         // the pane shows them too, issue 2351)
         let previewable = {
             let loc = self.active_tab().read(cx).location();
-            loc.path().is_some() || loc.cloud_address().is_some() || matches!(loc, Location::Search { .. })
+            loc.path().is_some()
+                || loc.cloud_address().is_some()
+                || matches!(loc, Location::Search { .. })
+                || matches!(loc, Location::Shell { parsing, .. } if rf_win::shellfolder::is_gallery(parsing))
         };
         let content_left_border_w = if windows_theme { 0. } else { CONTENT_BORDER_W };
         let content_right_inset_w = if !windows_theme && !compact { CONTENT_BORDER_W + CONTENT_CARD_RIGHT_MARGIN_W } else { 0. };

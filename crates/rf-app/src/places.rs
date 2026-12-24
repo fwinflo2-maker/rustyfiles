@@ -679,6 +679,10 @@ pub struct Places {
     /// Devices under This PC that are not drives (MTP phones, cameras): browsed as shell
     /// folders.
     pub devices: Vec<rf_win::shellfolder::ShellChild>,
+    /// Whether Windows 11's Gallery namespace is registered on this PC (read off the UI thread).
+    pub gallery_available: bool,
+    /// File-system folders currently included in Windows 11 Gallery's Collections (the Pictures library).
+    pub gallery_folders: Vec<PathBuf>,
     /// Whether the Windows Recycle Bin contains items; `None` until the shell has answered.
     pub recycle_full: Option<bool>,
     recycle_icon_hovered: bool,
@@ -719,6 +723,8 @@ impl Places {
                 libraries,
                 network,
                 devices: Vec::new(),
+                gallery_available: false,
+                gallery_folders: Vec::new(),
                 recycle_full: None,
                 recycle_icon_hovered: false,
                 loaded: seeded,
@@ -740,6 +746,7 @@ impl Places {
         let mut pins = cx.global::<crate::settings::Settings>().pinned.clone();
         let mut recycle_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let mut show_libraries = cx.global::<crate::settings::Settings>().show_libraries;
+        let mut show_gallery = cx.global::<crate::settings::Settings>().show_gallery;
         // (a pinned hidden folder leaves and comes back with "Show hidden items": issue 5075)
         let mut show_hidden = cx.global::<crate::settings::Settings>().show_hidden;
         let mut show_system = cx.global::<crate::settings::Settings>().show_system_files;
@@ -748,6 +755,7 @@ impl Places {
             let settings = cx.global::<crate::settings::Settings>();
             let now_pins = settings.pinned.clone();
             let now_libraries = settings.show_libraries;
+            let now_gallery = settings.show_gallery;
             let now_recycle_theme = settings.windows_file_explorer_theme;
             let now_hidden = settings.show_hidden;
             let now_system = settings.show_system_files;
@@ -755,10 +763,11 @@ impl Places {
                 p.set_recycle_icon_hovered(false, cx);
             }
             recycle_theme = now_recycle_theme;
-            if now != hidden || now_pins != pins || now_libraries != show_libraries || now_hidden != show_hidden || now_system != show_system {
+            if now != hidden || now_pins != pins || now_libraries != show_libraries || now_gallery != show_gallery || now_hidden != show_hidden || now_system != show_system {
                 hidden = now;
                 pins = now_pins;
                 show_libraries = now_libraries;
+                show_gallery = now_gallery;
                 show_hidden = now_hidden;
                 show_system = now_system;
                 p.refresh(cx);
@@ -1036,8 +1045,10 @@ impl Places {
             let drives = rf_win::drives::visible_drives();
             let libraries = if want_libraries { rf_win::libraries::list() } else { Vec::new() };
             let network = rf_win::network::network_shortcuts();
+            let gallery_available = rf_win::shellfolder::gallery_available();
+            let gallery_folders = if gallery_available { rf_win::libraries::gallery_collections() } else { Vec::new() };
             log::debug!("places: pins, drives, libraries and network read in {} ms", t.elapsed().as_millis());
-            (pinned, user_folders, drives, libraries, network)
+            (pinned, user_folders, drives, libraries, network, gallery_available, gallery_folders)
         });
         let began = std::time::Instant::now();
         // The first reading of the recent items waits (see `first_recent`): only Home and the jump list show them, and reading them
@@ -1063,7 +1074,7 @@ impl Places {
             r
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (pinned, user_folders, mut drives, libraries, network) = work.await;
+            let (pinned, user_folders, mut drives, libraries, network, gallery_available, gallery_folders) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
             // thread and not in the piece the sidebar waits for
             let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
@@ -1103,6 +1114,8 @@ impl Places {
                 crate::stopped_drives::retain_present(&p.drives, cx);
                 p.libraries = libraries;
                 p.network = network;
+                p.gallery_available = gallery_available;
+                p.gallery_folders = gallery_folders;
                 p.loaded = true;
                 p.remember_read();
                 cx.notify();

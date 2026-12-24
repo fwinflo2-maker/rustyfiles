@@ -29,6 +29,22 @@ use crate::shell::ensure_com;
 pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// Windows' Network folder: the computers and devices found on the local network (issue 468).
 pub const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
+/// Windows 11's Gallery virtual folder (flat view of photos in the Pictures library collections).
+pub const GALLERY: &str = "::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}";
+
+/// True when `parsing` names Windows 11's Gallery virtual folder.
+pub fn is_gallery(parsing: &str) -> bool {
+    parsing.trim().eq_ignore_ascii_case(GALLERY)
+}
+
+/// Whether Windows 11's Gallery namespace is registered on this machine (false on Windows 10).
+pub fn gallery_available() -> bool {
+    const KEYS: [&str; 2] = [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace_41040327\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
+    ];
+    KEYS.iter().any(|k| windows_registry::LOCAL_MACHINE.open(k).is_ok())
+}
 
 /// One child of a shell folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -631,6 +647,14 @@ mod tests {
     fn last_segment_of_parsing_names() {
         assert_eq!(last_segment(r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\Foo"), "Foo");
         assert_eq!(last_segment("Foo"), "Foo");
+    }
+
+    #[test]
+    fn recognizes_windows_gallery_parsing_name() {
+        assert!(is_gallery("::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"));
+        assert!(is_gallery(" ::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C} "));
+        assert!(!is_gallery(THIS_PC));
+        assert!(!is_gallery(NETWORK));
     }
 }
 

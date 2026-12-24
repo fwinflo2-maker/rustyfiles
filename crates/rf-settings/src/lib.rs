@@ -1856,6 +1856,8 @@ pub struct Settings {
     /// The limit of those files in MB; `None` = the default, 512 MB, and no key in the file.
     pub thumb_disk_mb: Option<u32>,
     pub show_libraries: bool,
+    /// Windows 11's Gallery in the sidebar under Home (flat view of photos in the Pictures library collections). Off by default.
+    pub show_gallery: bool,
     /// A "Kullanıcı klasörleri" section in the sidebar, under the pinned folders: Desktop, Downloads, Documents, Pictures, Music and
     /// Videos apart from the pins, as Explorer listed them under "This PC" before Windows 11 put them with the pins. Each is where
     /// Windows has it now (a folder moved to another drive or into a sync folder too). Off by default; the pins stay as they are.
@@ -2737,6 +2739,7 @@ impl Default for Settings {
             thumb_disk_cache: true,
             thumb_disk_mb: None,
             show_libraries: false,
+            show_gallery: false,
             sidebar_user_folders: false,
             sidebar_recent: 0,
             hd_pinned_top: false,

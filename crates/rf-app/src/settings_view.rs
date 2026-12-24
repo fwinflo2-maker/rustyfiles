@@ -4312,6 +4312,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     }
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
+    let gallery = s.show_gallery;
     let user_folders = s.sidebar_user_folders;
     let recent = s.sidebar_recent;
     let groups_on = s.sidebar_groups_on;
@@ -4375,6 +4376,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 sub(&pp, t!("Bulut ve Linux"), None, switch("sb-cloud", &pp, shown("cloud"), {
                     let on = shown("cloud");
                     move |_, cx| settings::update(cx, |s| show_section(s, "cloud", !on))
+                })),
+                sub(&pp, t!("Galeri"), Some(t!("Windows 11 Galerisi (Resimler koleksiyonundaki fotoğraflar)")), switch("sb-gallery", &pp, gallery, move |_, cx| {
+                    settings::update(cx, |s| s.show_gallery = !gallery)
                 })),
                 sub(&pp, t!("Kütüphaneler"), Some(t!("Sabitlenenlerle aynı klasörleri gösterir")), switch("sb-libs", &pp, libs, move |_, cx| {
                     settings::update(cx, |s| s.show_libraries = !libs)
