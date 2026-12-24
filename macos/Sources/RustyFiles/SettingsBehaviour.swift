@@ -184,6 +184,13 @@ extension AppSettings {
         set { store(newValue, "selectOnHover") }
     }
 
+    /// ⇧-click in Tiles, Cards and List selects everything from the last clicked item to this one,
+    /// as Details does and as in Explorer. Off: it adds the clicked item alone, as Finder's icons do.
+    static var shiftClickRange: Bool {
+        get { flag("shiftClickRange", true) }
+        set { store(newValue, "shiftClickRange") }
+    }
+
     static var showExtensions: Bool {
         get { flag("showExtensions", true) }
         set { store(newValue, "showExtensions") }

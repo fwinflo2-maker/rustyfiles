@@ -672,6 +672,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             let rows = rows.subtracting(IndexSet(foldedRows))
             let paths = Set(rows.map(gridPath))
             tiles.selectionIndexPaths = paths
+            tiles.rangeAnchor = nil
             if scrollToFirst, let first = rows.first {
                 tiles.scrollToItems(at: [gridPath(first)], scrollPosition: .nearestHorizontalEdge)
             }
@@ -702,7 +703,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         listWidths = nil
         switch viewMode {
         case .details, .columns: table.reloadData()
-        case .tiles, .cards, .list: tiles.reloadData()
+        case .tiles, .cards, .list:
+            // the rows may stand elsewhere now
+            tiles.rangeAnchor = nil
+            tiles.reloadData()
         }
     }
 
