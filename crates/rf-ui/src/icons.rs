@@ -223,6 +223,7 @@ icons! {
     Play => "play",
     Plus => "plus",
     Power => "power",
+    Presentation => "presentation",
     Printer => "printer",
     Projector => "projector",
     Puzzle => "puzzle",
