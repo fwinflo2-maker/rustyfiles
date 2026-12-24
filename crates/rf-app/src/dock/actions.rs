@@ -36,6 +36,15 @@ pub fn open_quick_search() {
     run_rustyfiles(quick_search_args());
 }
 
+/// The command line that opens the standalone Notifications window in rustyfiles.
+pub fn notifications_window_args() -> Vec<String> {
+    vec![super::notif_window::LAUNCH_ARG.to_string()]
+}
+
+pub fn open_notifications_window() {
+    run_rustyfiles(notifications_window_args());
+}
+
 /// The command line that starts the main rustyfiles without a window (for the file index the dock's search asks it for).
 pub fn background_main_args() -> Vec<String> {
     vec![crate::search_pipe::START_ARG.to_string()]
@@ -192,6 +201,7 @@ mod tests {
     #[test]
     fn the_search_field_opens_the_quick_search_the_way_the_launch_argument_does() {
         assert_eq!(quick_search_args(), vec!["--quick-search".to_string()]);
+        assert_eq!(notifications_window_args(), vec!["--notifications".to_string()]);
     }
 
     #[test]

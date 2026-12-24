@@ -601,6 +601,7 @@ impl NotifView {
     fn render_header(&self, look: &Look, show_clear: bool, cx: &mut Context<Self>) -> AnyElement {
         let focus = self.stop("notif-clear", 0, cx);
         let mute_focus = self.stop("notif-mute", 0, cx);
+        let open_focus = self.stop("notif-open-window", 0, cx);
         let muted = self.muted;
         let (hover, pressed, ring) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla(), look.accent);
         h_flex()
@@ -609,6 +610,31 @@ impl NotifView {
             .items_center()
             .px(px(4.))
             .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(t!("Bildirimler")))
+            .child(
+                div()
+                    .id("notif-open-window")
+                    .h(px(30.))
+                    .px(px(8.))
+                    .mr(px(2.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .text_sm()
+                    .track_focus(&open_focus)
+                    .focus_visible(move |s| s.border_color(ring))
+                    .hover(move |s| s.bg(hover))
+                    .active(move |s| s.bg(pressed))
+                    .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Ayrı pencerede aç")).build(w, cx))
+                    .child(Icon::new(L::PictureInPicture2).size(px(15.)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.closing = true;
+                        super::actions::open_notifications_window();
+                        cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
+                    })),
+            )
             .child(
                 div()
                     .id("notif-mute")
@@ -797,7 +823,7 @@ impl Render for NotifView {
 }
 
 /// The window to bring forward for a notification of `app_id`: the first (frontmost) window of the running app with that id.
-fn window_of(groups: &[(String, Vec<rf_win::tasklist::Task>)], app_id: &str) -> Option<isize> {
+pub(super) fn window_of(groups: &[(String, Vec<rf_win::tasklist::Task>)], app_id: &str) -> Option<isize> {
     let id = app_id.trim();
     groups.iter().find(|(g, _)| g.eq_ignore_ascii_case(id)).and_then(|(_, tasks)| tasks.first()).map(|t| t.hwnd)
 }

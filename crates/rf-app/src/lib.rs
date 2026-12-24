@@ -1397,8 +1397,10 @@ pub fn main() {
     let new_window = arg.as_deref() == Some(rf_win::jumplist::NEW_WINDOW_ARG);
     // `--downloads`: HyperDownload's window (a running rustyfiles opens it; a first start opens it beside its own window)
     let downloads_window = arg.as_deref() == Some(downloads_view::LAUNCH_ARG);
+    // `--notifications`: the standalone multi-column Notifications window (discussion 5109)
+    let notifications_window = arg.as_deref() == Some(dock::notif_window::LAUNCH_ARG);
     // (`--hd-follow=` is not a folder either: it was handed to Explorer, which opened Documents, and the download was never shown)
-    let arg = arg.filter(|_| !new_window && !downloads_window && hd_follow.is_none());
+    let arg = arg.filter(|_| !new_window && !downloads_window && !notifications_window && hd_follow.is_none());
     let win_e = arg.as_deref() == Some(workspace::WIN_E_ARG);
     let explicit_this_pc = win_e || arg.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(workspace::WIN_E_PLACE));
     // Win+E starting a fresh process opens where File Explorer is set to open (This PC or Home).
@@ -1627,6 +1629,7 @@ pub fn main() {
         _ if pick.is_some() => format!("{}{}", picker::PICK_PREFIX, pick.as_deref().unwrap_or_default()),
         _ if new_window => rf_win::jumplist::NEW_WINDOW_ARG.to_string(),
         _ if downloads_window => downloads_view::LAUNCH_ARG.to_string(),
+        _ if notifications_window => dock::notif_window::LAUNCH_ARG.to_string(),
         _ if quick_search => quick_search::LAUNCH_ARG.to_string(),
         _ if hd_follow.is_some() => format!("{}{}", hyperdownload::FOLLOW_PREFIX, hd_follow.as_deref().unwrap_or_default()),
         _ if no_window || background_start => search_pipe::START_MSG.to_string(),
@@ -1728,7 +1731,7 @@ pub fn main() {
         quick_search::disable_hotkey();
     }
     let promotable_primary = _instance.is_some() && !multi && !bar_preview && !dock && !snip_only;
-    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !bar_preview && !dock;
+    let primary_instance = _instance.is_some() && pick.is_none() && !quick_search && !notifications_window && !bar_preview && !dock;
     // the pointer motion blur's helper belongs to this process while the Dock is off (see cursor_blur); before the settings load,
     // which starts it. (A test copy beside the real app counts too, so the effect can be tried there.)
     cursor_blur::MAIN_OWNER.store((primary_instance || multi) && pick.is_none() && !quick_search && !bar_preview && !dock && !snip_only, std::sync::atomic::Ordering::Relaxed);
@@ -1774,7 +1777,7 @@ pub fn main() {
     // (what draws the first window, the card or the CPU: asked before the window layer makes its devices)
     gpui_platform_windows::hybrid::set_mode(settings::start_renderer_mode(dock));
     // (the first window on the CPU renderer or on the card: what this machine was like the last time, see `fast_start`)
-    fast_start::before_app(!dock && !bar_preview && pick.is_none() && !quick_search && !snip_only && !no_window && !open_look_settings);
+    fast_start::before_app(!dock && !bar_preview && pick.is_none() && !quick_search && !notifications_window && !snip_only && !no_window && !open_look_settings);
     start_mark("before the app");
     run_ui(rf_ui::Interface::Workspace, move |cx| {
         ui_stall::start(cx);
@@ -1861,6 +1864,8 @@ pub fn main() {
             // started for the quick search only: no main window (it quits when that closes,
             // unless running in the background)
             None if quick_search => quick_search::toggle(cx),
+            // started for the Notifications window only: no main file manager window
+            None if notifications_window => dock::notif_window::open_window(cx),
             // started by the dock for its file search: no window, no tray icon; it ends by itself when nobody searches for a while
             None if no_window => search_pipe::watch_idle(cx),
             // the start at sign-in: everything but the window
@@ -1909,7 +1914,7 @@ pub fn main() {
         }
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
-        if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {
+        if background::should_activate_main_services_at_start(pick.is_some(), quick_search || notifications_window) {
             activate_main_services(cx);
         }
         // Test copies (`multi == true`) explicitly asking for the state pipe still get it when not a picker / quick search.

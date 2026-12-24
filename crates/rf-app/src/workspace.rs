@@ -2124,6 +2124,10 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         crate::downloads_view::open_window(cx);
         return true;
     }
+    if msg.trim() == crate::dock::notif_window::LAUNCH_ARG {
+        crate::dock::notif_window::open_window(cx);
+        return true;
+    }
     if msg.trim() == crate::quick_search::LAUNCH_ARG {
         crate::quick_search::toggle(cx);
         return true;

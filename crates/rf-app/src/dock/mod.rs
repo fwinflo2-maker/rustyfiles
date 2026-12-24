@@ -79,6 +79,7 @@ mod middle;
 mod notif_model;
 mod notif_state;
 mod notif_view;
+pub(crate) mod notif_window;
 pub(crate) mod own_pins;
 pub(crate) mod parts;
 pub(crate) mod parts_status;
