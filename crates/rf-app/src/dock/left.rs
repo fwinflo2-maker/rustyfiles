@@ -56,6 +56,9 @@ pub struct LeftIsland {
     carry_watch: Option<gpui::Task<()>>,
     /// The release that ended a carry is not a click on the launcher it began on.
     swallow_click: bool,
+    /// The part of a wheel notch the wheel has turned over the island's glass and not used yet (issue 3770; a touchpad turns in
+    /// small parts).
+    vol_rest: f32,
 }
 
 /// A pressed launcher. `moving`: the pointer has left the place of the press, so it is a drag and no longer a click.
@@ -135,6 +138,7 @@ impl LeftIsland {
             carry: None,
             carry_watch: None,
             swallow_click: false,
+            vol_rest: 0.0,
         };
         me.sync_hover_grow(cx);
         me.set_weather_source(city, location, cx);
@@ -910,6 +914,13 @@ impl Render for LeftIsland {
             .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.right_click(ev.position, ev.modifiers.shift, cx)))
             // a double click on the same glass shows the desktop (again: brings the windows back), as the island's menu says
             .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.left_down(ev.position, ev.click_count, cx)))
+            // the wheel over the island's glass: with the overall switch on, the system's volume, the whole dock being the volume
+            // surface (issue 3770)
+            .on_scroll(cx.listener(|me, ev: &ScrollEvent, _, cx| {
+                if let Some(volume) = super::right::glass_scrolled(&mut me.vol_rest, ev, cx) {
+                    super::right::show_volume(volume, cx);
+                }
+            }))
             // A shortcut, a program or a folder dropped anywhere on the island becomes one of its own launchers (from a file list,
             // the desktop, or the Start panel, whose classic apps are dragged as their shortcut files). The island lights up under it.
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_fill).rounded(px(rf_win::dock::layout::radius() * k)))

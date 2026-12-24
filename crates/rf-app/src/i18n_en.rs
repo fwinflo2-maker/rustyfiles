@@ -3186,10 +3186,10 @@ pub const EN: &[(&str, &str)] = &[
         "Çalışan bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek yalnızca o uygulamanın sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Henüz ses çalmamış bir uygulamada değişen bir şey olmaz.",
         "Turning the mouse wheel over a running app's Dock icon turns only that app's volume up or down; the level is shown on the icon for a moment. Nothing changes for an app that has not played any sound yet.",
     ),
-    ("Simge üzerinde kaydırarak sistemin sesini ayarla", "Scroll over an icon to change the overall volume"),
+    ("Dock üzerinde kaydırarak sistemin sesini ayarla", "Scroll over the dock to change the overall volume"),
     (
-        "Açıkken bir uygulamanın Dock simgesi üzerinde fare tekerleğini çevirmek o uygulamanın sesi yerine sistemin sesini açar ya da kısar; düzey simgenin üzerinde kısa süre gösterilir. Kapalıyken uygulamanın kendi sesi değişir.",
-        "When on, turning the mouse wheel over an app's Dock icon turns the overall volume up or down instead of that app's own volume; the level is shown on the icon for a moment. When off, the app's own volume changes.",
+        "Açıkken Dock'un herhangi bir yerinde fare tekerleğini çevirmek sistemin sesini açar ya da kısar — yalnızca uygulama simgelerinin üzerinde değil; tekerlek çevrilirken ses simgesinin çevresinde bir dikdörtgen kaydırıcı açılır, düzeyi gösterir ve sonra kaybolur. Kapalıyken tekerlek yalnızca uygulama simgesinin kendi sesini değiştirir.",
+        "When on, turning the mouse wheel anywhere over the dock turns the system volume up or down — not only over app icons; while the wheel turns, a rectangular slider opens around the volume symbol, shows the level and then disappears. When off, the wheel over an icon changes only the app's own volume.",
     ),
     ("Windows Güvenliği", "Windows Security"),
     ("Ses", "Sound"),
