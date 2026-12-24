@@ -3996,6 +3996,8 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    ("Animasyonları ekranın karelerine göre zamanla", "Time animations by the display's frames"),
+    ("Dock'un hareketleri, pencerenin çizildiği an yerine ekranın yenilendiği ana göre hesaplanır: yüksek yenileme hızlı ekranlarda daha düzgün akar.", "The Dock's motions are timed by the moment the display refreshes instead of the moment a window is drawn: smoother on high refresh rate displays."),
     // Opt-in right-to-left languages (issue 2481, discussion 4246)
     ("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.", "The right-to-left layout is new: some places may still read left to right."),
     // Settings › Keyboard shortcuts: commands off the list, named beside a shortcut that takes their keys (issue 5006)

@@ -281,7 +281,7 @@ impl LeftIsland {
     }
 
     fn now_ms(&self) -> u64 {
-        self.t0.elapsed().as_millis() as u64
+        rf_win::dock::frame_clock::ms_since(self.t0)
     }
 
     fn sync_hover_grow(&mut self, cx: &App) {

@@ -562,6 +562,14 @@ pub mod dock {
     pub mod dragkeys {
         pub fn escape_down() -> bool { false }
     }
+    pub mod frame_clock {
+        use std::time::{Duration, Instant};
+        // No compositor grid on Linux, so this is the plain wall clock (the frame clock switched off).
+        pub fn set_on(_on: bool) {}
+        pub fn now() -> Instant { Instant::now() }
+        pub fn until_shown(at: Instant) -> Duration { at.saturating_duration_since(Instant::now()) }
+        pub fn ms_since(t0: Instant) -> u64 { now().saturating_duration_since(t0).as_millis() as u64 }
+    }
     pub mod thin {
         pub const INTENT_SLACK: f32 = 5.0;
         pub const INTENT_MS: u64 = 50;
