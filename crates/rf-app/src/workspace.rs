@@ -922,6 +922,10 @@ pub struct Workspace {
     /// then the clear row last): the arrow keys move it and Enter takes it, as with the address
     /// completions above. It was mouse-only, so the list could not be walked from the keyboard.
     search_hist_sel: Option<usize>,
+    /// Counts the queries typed in the search box: a live search started for an older query
+    /// does not run after the pause (Ctrl+F / the search button search the subfolders as one types).
+    search_live_gen: u64,
+    _search_live_task: Option<Task<()>>,
     /// Files' "Filter by" strip under the command bar (name filter for this folder).
     filter_bar: bool,
     // Enter targets the arrow-selected result rather than the first result in this filter session.
@@ -2255,6 +2259,20 @@ pub fn show_in_folder_from(from: AnyWindowHandle, file: &Path, cx: &mut App) {
     route_ipc(format!("{SELECT_TAB_PREFIX}{}", file.display()), cx);
 }
 
+/// How long the search box waits after the last key before it searches the subfolders
+/// (a search is a disk read on the thread `rf-search`; the quick search's pause is the same kind).
+const SEARCH_LIVE_DELAY: std::time::Duration = std::time::Duration::from_millis(140);
+
+/// Where a search let go (Escape, or the search box emptied) goes back to: the folder of
+/// the active search, or Home for a search that covered every indexed drive.
+fn search_box_left(loc: &Location) -> Option<Location> {
+    match loc {
+        Location::Search { root, .. } if root.as_os_str().is_empty() => Some(Location::Home),
+        Location::Search { root, .. } => Some(Location::Path(root.clone())),
+        _ => None,
+    }
+}
+
 /// Puts a search at the front of the remembered ones (once, whatever its case; ten are kept).
 fn remember_search(history: &mut Vec<String>, q: &str) {
     let q = q.trim();
@@ -2354,6 +2372,23 @@ mod search_history_tests {
         assert_eq!(search_history_step(Some(0), 4, false), Some(3), "up past the first search wraps to the clear row");
         assert_eq!(search_history_step(Some(2), 4, false), Some(1));
         assert_eq!(search_history_step(None, 0, true), None, "no list, no highlight");
+    }
+}
+
+#[cfg(test)]
+mod search_box_tests {
+    use super::search_box_left;
+    use rf_core::Location;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_emptied_search_box_goes_back_to_the_folder_of_the_search() {
+        let root = PathBuf::from(r"C:\Work");
+        assert_eq!(search_box_left(&Location::Search { root: root.clone(), query: "rapor".into() }), Some(Location::Path(root)));
+        assert_eq!(search_box_left(&Location::Search { root: PathBuf::new(), query: "rapor".into() }), Some(Location::Home));
+        // a folder is left as it is: the box only filters there
+        assert_eq!(search_box_left(&Location::Path(PathBuf::from(r"C:\Work"))), None);
+        assert_eq!(search_box_left(&Location::Home), None);
     }
 }
 
@@ -2727,6 +2762,8 @@ impl Workspace {
                 if let Some(tab) = this.tabs.get(this.active).map(|t| t.view().clone()) {
                     tab.update(cx, |v, cx| v.set_query(q, cx));
                 }
+                // (the subfolders are searched as one types, as Ctrl+Space does: search_typed)
+                this.search_typed(window, cx);
             }
             // clicking elsewhere: the Omnibar shows the path again (the query stays as a chip)
             if let InputEvent::Blur = ev {
@@ -2892,6 +2929,8 @@ impl Workspace {
             _addr_task: None,
             search,
             search_hist_sel: None,
+            search_live_gen: 0,
+            _search_live_task: None,
             filter_bar: false,
             filter_arrow_used: false,
             filter_input,
@@ -5435,24 +5474,79 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Searches the active tab's folder and its subfolders for `q`, and remembers the search.
-    fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// The folder a search looks in: the tab's folder, the folder of the search that is
+    /// active, or every indexed drive for a search that runs everywhere.
+    fn search_root(&self, cx: &Context<Self>) -> PathBuf {
         // (a page that is no folder, Home: every indexed drive, the empty root; it searched nothing at all before, issue 377)
         // the globe button (or an everywhere-search being edited) widens the scope to every indexed drive, issue 736
-        let root = if self.search_everywhere {
+        if self.search_everywhere {
             PathBuf::new()
         } else {
             match self.active_tab().read(cx).location() {
                 Location::Search { root, .. } => root.clone(),
                 l => l.path().map(Path::to_path_buf).unwrap_or_default(),
             }
-        };
+        }
+    }
+
+    /// Shows the search of `root` for `q` in the active tab: a search already active in that
+    /// folder takes the new query in its place (no new Back step for each letter), else one starts.
+    fn start_search(&mut self, q: String, cx: &mut Context<Self>) {
+        let root = self.search_root(cx);
+        let tab = self.active_tab().clone();
+        let replaced = tab.update(cx, |v, cx| v.replace_search(root.clone(), q.clone(), cx));
+        if !replaced {
+            tab.update(cx, |v, cx| v.navigate(Location::Search { root, query: q }, cx));
+        }
+    }
+
+    /// Searches the active tab's folder and its subfolders for `q`, and remembers the search.
+    fn run_search(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
         if q.is_empty() {
             return;
         }
         crate::settings::update(cx, |s| remember_search(&mut s.search_history, &q));
-        self.active_tab().clone().update(cx, |v, cx| v.navigate(Location::Search { root, query: q }, cx));
+        self.start_search(q, cx);
         self.focus_active(window, cx);
+    }
+
+    /// Typing in the search box (Ctrl+F and the Omnibar's search button) searches the folder
+    /// and its subfolders as one types, as the quick search (Ctrl+Space) does: what Enter
+    /// runs is run after a short pause, and the box keeps the focus. An emptied box goes back
+    /// to the folder, as Escape does (the box stays open, empty). Enter runs the search at
+    /// once and remembers it in the past searches; a query only typed is not remembered.
+    fn search_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_live_gen = self.search_live_gen.wrapping_add(1);
+        let serial = self.search_live_gen;
+        self._search_live_task = None;
+        if !self.search_mode {
+            return;
+        }
+        if self.search.read(cx).value().trim().is_empty() {
+            if let Some(tab) = self.tabs.get(self.active).map(|t| t.view().clone()) {
+                tab.update(cx, |v, cx| {
+                    if let Some(back) = search_box_left(v.location()) {
+                        v.navigate(back, cx);
+                    }
+                });
+            }
+            return;
+        }
+        self._search_live_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(SEARCH_LIVE_DELAY).await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                if this.search_live_gen != serial || !this.search_mode {
+                    return;
+                }
+                // the text the box holds now: Enter may have run it already, and a search of
+                // that same query in that folder is left alone by start_search
+                let q = this.search.read(cx).value().trim().to_string();
+                if q.is_empty() {
+                    return;
+                }
+                this.start_search(q, cx);
+            });
+        }));
     }
 
     /// Under the empty search box: the searches run before (a click, or the arrows and Enter, run one again).
@@ -7669,8 +7763,8 @@ impl Workspace {
                 v.set_query(String::new(), cx);
                 // leave a recursive search result back to its folder
                 // (a search started on Home has no folder: back to Home)
-                if let Location::Search { root, .. } = v.location().clone() {
-                    v.navigate(if root.as_os_str().is_empty() { Location::Home } else { Location::Path(root) }, cx);
+                if let Some(back) = search_box_left(v.location()) {
+                    v.navigate(back, cx);
                 }
             });
         }
