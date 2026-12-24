@@ -32,6 +32,7 @@ pub mod tags;
 pub mod touched;
 pub mod transfer;
 pub mod treemap;
+pub mod tree_templates;
 
 pub use entry::{Entry, EntryKind, attrs};
 pub use history::{History, Location};

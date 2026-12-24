@@ -119,6 +119,7 @@ mod open_rules_page;
 mod ops;
 mod multi_rename;
 mod organizer;
+mod tree_templates;
 #[cfg(windows)]
 mod picker;
 mod nav_touch;
@@ -645,6 +646,8 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     shell::keylayer::watch_main(cx);
     // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
     organizer::init(cx);
+    // the saved folder-tree templates (read once at start, so the context menu never waits on it)
+    tree_templates::ensure(cx);
     // Ferry (off until the user turns it on): only the main process listens
     ferry::init(cx);
     cx.background_spawn(async { crate::admin_helper::check_version() }).detach();

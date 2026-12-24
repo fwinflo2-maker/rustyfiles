@@ -1227,6 +1227,7 @@ fn sub_icon(p: &Palette, icon: L, title: &str, desc: Option<&str>, control: AnyE
 fn toolbar_icon_of(key: &str) -> L {
     match key {
         "new" => L::CirclePlus,
+        "templates" => L::FolderTree,
         "newfolder" => L::FolderPlus,
         "cut" => L::Scissors,
         "copy" => L::Copy,
@@ -4441,8 +4442,9 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         move || {
             use crate::toolbar_layout::{Look, SEP};
             // (key, id, label, off unless asked for)
-            const BUTTONS: [(&str, &str, &str, bool); 32] = [
+            const BUTTONS: [(&str, &str, &str, bool); 33] = [
                 ("new", "tb-new", "Yeni", false),
+                ("templates", "tb-templates", "Templates", false),
                 ("newfolder", "tb-newfolder", "Yeni klasör", true),
                 ("cut", "tb-cut", "Kes", false),
                 ("copy", "tb-copy", "Kopyala", false),

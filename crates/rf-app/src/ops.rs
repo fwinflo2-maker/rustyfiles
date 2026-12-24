@@ -1308,6 +1308,38 @@ impl FolderView {
         );
     }
 
+    /// "From a template > name": asks for the template's variables and creates its tree in this
+    /// folder (a changed existing name gets a number after it, nothing is replaced).
+    pub fn generate_from_template(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shell_read_only(cx) {
+            return;
+        }
+        let Some(dir) = self.current_dir() else { return };
+        if crate::archive_view::split(&dir).is_some() || rf_win::ftp::is_remote(&dir) {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        crate::tree_templates::dialog::generate(
+            id,
+            dir,
+            std::rc::Rc::new(move |cx| {
+                let _ = me.update(cx, |v, cx| v.refresh(cx));
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// "From a template > Save this folder as a template...": a name is asked first, then the
+    /// folder's arborescence (folders and file names, no contents) is saved as a new template.
+    pub fn save_folder_as_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = self.current_dir() else { return };
+        if crate::archive_view::split(&dir).is_some() || rf_win::ftp::is_remote(&dir) {
+            return;
+        }
+        crate::tree_templates::dialog::capture(dir, window, cx);
+    }
+
     /// "New folder" on a device: its name is asked, then the shell's engine makes it and the list is read again.
     fn ask_device_folder(&mut self, parsing: String, window: &mut Window, cx: &mut Context<Self>) {
         let taken: Vec<String> = self.entries.iter().map(|e| e.name.to_lowercase()).collect();
