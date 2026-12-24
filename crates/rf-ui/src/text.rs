@@ -517,34 +517,6 @@ pub fn mail_body(paragraphs: &[Arc<Rich>], window: &Window, cx: &App) -> AnyElem
         .into_any_element()
 }
 
-/// Plain text (a text file in the file manager's preview pane), each line in its own direction: a line whose first strong
-/// letter is right-to-left stands at the right edge and is cut into rows in reading order, as in DirectLook's text viewer; any
-/// other line is drawn as before. A text without right-to-left letters is drawn as one text, as it always was.
-pub fn plain_text(text: &SharedString, window: &Window, cx: &App) -> AnyElement {
-    if !crate::input::has_rtl(text) {
-        return text.clone().into_any_element();
-    }
-    let colors = Colors::of(window, cx);
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .children(text.lines().map(|line| {
-            if crate::input::first_strong_is_rtl(line) {
-                let at = line.as_ptr() as usize - text.as_ptr() as usize;
-                // (a tab as four spaces, as in DirectLook's text viewer: inside a right-to-left row a tab's width came out wrong and
-                // the row ran past the right edge)
-                let line = line.trim_end().replace('\t', "    ");
-                let rich = Rich { spans: vec![(0..line.len(), Marks::default())], text: line, direction: Some(true), at, ..Rich::default() };
-                RichText::new(Arc::new(rich), colors).into_any_element()
-            } else {
-                // (an empty line keeps its height)
-                div().child(if line.is_empty() { " ".to_string() } else { line.to_string() }).into_any_element()
-            }
-        }))
-        .into_any_element()
-}
-
 
 fn alignment(rtl: bool) -> TextAlign {
     if rtl { TextAlign::Right } else { TextAlign::Left }

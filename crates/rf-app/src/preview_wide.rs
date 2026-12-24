@@ -27,7 +27,7 @@ impl Preview {
 
         let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
         let has_extra = self.extra.as_ref().is_some_and(|(xp, _)| *xp == path);
-        let has_block = text.is_some() || has_extra;
+        let has_block = self.shows_text(&path) || has_extra;
         let kind = if has_block {
             VisualKind::Compact
         } else if handler || (playable && video) {
@@ -161,24 +161,34 @@ impl Preview {
             .children(hash_under);
 
         // ---- a text / archive / shortcut block after the properties
-        let block: Option<AnyElement> = if let Some(text) = text {
+        let block: Option<AnyElement> = if let Some(code) = self.code_of(&path) {
+            Some(div().flex_1().min_w_0().h_full().overflow_hidden().rounded(theme::RADIUS_SM).bg(p.tile_bg).border_1().border_color(p.border).child(code).into_any_element())
+        } else if let Some(text) = text {
+            // (a CSV file is drawn as an Excel sheet read here: it showed its raw lines in this pane)
+            let office = text.in_office_view().is_some();
+            let paper = office.then(|| Self::office_palette(&p, cx)).flatten();
             Some(
                 div()
                     .id("preview-text")
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
+                    // (an Office text read here scrolls by itself, in `office_view`)
+                    .when(office, |d| d.flex().flex_col())
+                    .when(!office, |d| d.overflow_y_scroll().restrict_scroll_to_axis())
                     .p_2()
                     .rounded(theme::RADIUS_SM)
                     .bg(p.tile_bg)
                     .border_1()
                     .border_color(p.border)
+                    .when_some(paper.as_ref(), |d, lp| d.bg(lp.content_bg).border_color(lp.border).text_color(lp.text))
                     .text_xs()
+                    .when(self.shows_downloaded_note(&path), |d| d.child(div().pb_1().child(downloaded_note(paper.as_ref().unwrap_or(&p)))))
                     .map(|d| match text {
                         PreviewText::Markdown(doc) => doc.in_pane(d, window),
-                        PreviewText::Plain(t) => d.font_family("Cascadia Mono").text_color(p.text_secondary)
-                            .child(code_text(&t, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx)),
+                        PreviewText::Csv(t) | PreviewText::Office(t) => d.child(div().flex_1().min_h_0().child(
+                            table_or_office("pv-wide-office", &path, &t, &e, paper.as_ref().unwrap_or(&p), 12.0, window, cx),
+                        )),
                     })
                     .into_any_element(),
             )

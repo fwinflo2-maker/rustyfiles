@@ -16,6 +16,7 @@ use rf_core::textload::TextFile;
 use crate::look::viewer::{Prepared, Probe, Viewer, looks_like_text};
 use crate::look::config::LookSettings;
 use super::text_select::{self, Pos, Selection};
+use crate::t;
 
 /// Bilinen metin uzantıları; bunların dışında içerik metne benziyorsa da açılır.
 pub const EXTENSIONS: &[&str] = &[
@@ -72,17 +73,8 @@ impl Viewer for TextViewer {
         self.view.as_ref().map_or_else(|| div().into_any_element(), |v| v.clone().into_any_element())
     }
     fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
-        // Ctrl+A selects the whole file, Ctrl+C copies what is selected
-        if mods.control && !mods.alt && !mods.shift && !mods.platform {
-            let Some(v) = &self.view else { return false };
-            return match key {
-                "a" => {
-                    v.update(cx, |v, cx| v.select_all(cx));
-                    true
-                }
-                "c" => v.update(cx, |v, cx| v.copy(cx)),
-                _ => false,
-            };
+        if mods.control {
+            return self.view.as_ref().is_some_and(|v| v.update(cx, |v, cx| v.key(key, mods, cx)));
         }
         if !mods.alt || mods.control || mods.shift {
             return false;
@@ -103,14 +95,38 @@ impl Viewer for TextViewer {
     }
 }
 
+/// The most of a file the preview pane reads, into memory. DirectLook, which keeps the file open, shows the rest of a longer one.
+const PANE_MAX: u64 = 32 << 20;
+
+/// Opens a file for [`TextView::in_pane`], its first lines read; None when it is not text after all. Reads the disk: not on the
+/// interface thread.
+pub(crate) fn open_for_pane(path: &Path) -> Option<(TextFile, LookSettings)> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    if !looks_like_text(&head) {
+        return None;
+    }
+    let file = TextFile::load(path, PANE_MAX).ok()?;
+    file.index_chunk();
+    Some((file, LookSettings::load()))
+}
+
 /// Satır başına renk aralıkları (bayt aralığı, renk 0xRRGGBB).
 pub(crate) type Spans = Vec<Vec<(Range<usize>, u32)>>;
+
+/// The size of the text in the preview pane.
+const PANE_FONT: f32 = 12.0;
 
 pub struct TextView {
     file: Option<Arc<TextFile>>,
     error: Option<String>,
     list: ListState,
-    spans: Arc<RwLock<Option<Spans>>>,
+    /// The colours of the lines coloured so far.
+    spans: Arc<RwLock<Spans>>,
+    /// Drawn in the preview pane (`TextView::in_pane`), where DirectLook's settings are not at hand: these are.
+    pane: Option<LookSettings>,
+    focus: FocusHandle,
     _tasks: Vec<Task<()>>,
     /// Horizontal scroll (px) when lines don't wrap.
     hoff: f32,
@@ -124,25 +140,24 @@ pub struct TextView {
     copying: Option<Task<()>>,
 }
 
-pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Spans> {
+/// Colours `text` from its top and hands the lines over in batches, a small one first, so that what is on screen has its colours
+/// before the rest of a long file is done. Stops when `each` says so, and at a line too long to be drawn whole: colouring a script
+/// packed into one line of 100 KB took half a second.
+fn colour_lines(path: &Path, text: &str, dark: bool, mut each: impl FnMut(Spans) -> bool) {
     use syntect::easy::HighlightLines;
     use syntect::highlighting::ThemeSet;
-    use syntect::parsing::SyntaxSet;
     use std::sync::OnceLock;
-    static SS: OnceLock<SyntaxSet> = OnceLock::new();
     static TS: OnceLock<ThemeSet> = OnceLock::new();
-    let ss = SS.get_or_init(SyntaxSet::load_defaults_newlines);
     let ts = TS.get_or_init(ThemeSet::load_defaults);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let syntax = ss.find_syntax_by_extension(ext).or_else(|| ss.find_syntax_by_first_line(text.lines().next().unwrap_or("")))?;
-    if syntax.name == "Plain Text" {
-        return None;
-    }
+    let Some((ss, syntax)) = super::code_syntax::find(path, text.lines().next().unwrap_or("")) else { return };
     let theme = &ts.themes[if dark { "base16-ocean.dark" } else { "InspiredGitHub" }];
     let mut h = HighlightLines::new(syntax, theme);
     let mut out = Vec::new();
+    let mut batch = 200;
     for line in syntect::util::LinesWithEndings::from(text) {
-        let regions = h.highlight_line(line, ss).ok()?;
+        let long = line.len() > LINE_MAX_CHARS;
+        let line = if long { &line[..line.floor_char_boundary(LINE_MAX_CHARS)] } else { line };
+        let Ok(regions) = h.highlight_line(line, ss) else { break };
         let mut pos = 0;
         let mut spans = Vec::new();
         for (style, piece) in regions {
@@ -154,30 +169,69 @@ pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Sp
             pos += piece.len();
         }
         out.push(spans);
+        if long {
+            break;
+        }
+        if out.len() >= batch {
+            if !each(std::mem::take(&mut out)) {
+                return;
+            }
+            batch = 2000;
+        }
     }
-    Some(out)
+    each(out);
+}
+
+/// All the colours of `text` at once; None for plain text.
+#[cfg(test)]
+pub(crate) fn syntax_highlight(path: &Path, text: &str, dark: bool) -> Option<Spans> {
+    let mut all = None;
+    colour_lines(path, text, dark, |lines| {
+        all.get_or_insert_with(Spans::new).extend(lines);
+        true
+    });
+    all
 }
 
 impl TextView {
-    fn new(path: &Path, cx: &mut Context<Self>) -> Self {
+    fn empty(cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
-        let mut v = Self { file: None, error: None, list, spans: Default::default(), _tasks: Vec::new(), hoff: 0., cols: Default::default(), view_w: Default::default(), sel: None, dragging: false, copying: None };
+        Self { file: None, error: None, list, spans: Default::default(), pane: None, focus: cx.focus_handle(), _tasks: Vec::new(), hoff: 0., cols: Default::default(), view_w: Default::default(), sel: None, dragging: false, copying: None }
+    }
+
+    fn new(path: &Path, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(cx);
         match TextFile::open(path) {
-            Ok(f) => {
-                let f = Arc::new(f);
-                v.file = Some(f.clone());
-                v.index(f.clone(), cx);
-                if f.len() <= HIGHLIGHT_MAX {
-                    v.highlight(path, cx);
-                }
-            }
+            Ok(f) => v.show(f, cx.window_appearance_dark(), cx),
             Err(e) => v.error = Some(e.to_string()),
         }
         v
     }
 
+    /// The view for the preview pane, of a file opened off the interface thread (see [`open_for_pane`]). `dark`: the pane's theme.
+    pub(crate) fn in_pane((file, look): (TextFile, LookSettings), dark: bool, cx: &mut Context<Self>) -> Self {
+        let mut v = Self::empty(cx);
+        v.pane = Some(look);
+        v.show(file, dark, cx);
+        v
+    }
+
+    fn show(&mut self, file: TextFile, dark: bool, cx: &mut Context<Self>) {
+        let f = Arc::new(file);
+        self.file = Some(f.clone());
+        self.index(f.clone(), cx);
+        if f.len() <= HIGHLIGHT_MAX {
+            self.highlight(f.path(), dark, cx);
+        }
+    }
+
     /// Satır başlarını arka planda dizinler; liste büyüdükçe güncellenir.
     fn index(&mut self, f: Arc<TextFile>, cx: &mut Context<Self>) {
+        // (a short file for the pane is read already)
+        if f.is_indexed() {
+            self.sync_count();
+            return;
+        }
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
         let worker = f.clone();
         std::thread::Builder::new()
@@ -223,22 +277,29 @@ impl TextView {
         }
     }
 
-    fn highlight(&mut self, path: &Path, cx: &mut Context<Self>) {
+    /// The colours come in on a thread of their own, a batch of lines at a time; it stops when the view is gone (walking through a
+    /// folder of long scripts left one running for each).
+    fn highlight(&mut self, path: &Path, dark: bool, cx: &mut Context<Self>) {
         let path = path.to_path_buf();
         let spans = self.spans.clone();
-        let dark = cx.window_appearance_dark();
-        let task = cx.background_spawn(async move {
-            let bytes = std::fs::read(&path).ok()?;
-            let (text, _) = rf_core::textload::detect_and_decode(&bytes);
-            syntax_highlight(&path, &text, dark)
-        });
-        self._tasks.push(cx.spawn(async move |this, cx| {
-            if let Some(s) = task.await {
-                *spans.write() = Some(s);
-                let _ = this.update(cx, |v, cx| {
-                    v.list.remeasure();
-                    cx.notify();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        std::thread::Builder::new()
+            .name("look-textcolour".into())
+            .spawn(move || {
+                let Ok(bytes) = std::fs::read(&path) else { return };
+                let (text, _) = rf_core::textload::detect_and_decode(&bytes);
+                colour_lines(&path, &text, dark, |lines| {
+                    spans.write().extend(lines);
+                    tx.unbounded_send(()).is_ok()
                 });
+            })
+            .ok();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while rx.next().await.is_some() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
             }
         }));
     }
@@ -282,6 +343,19 @@ impl TextView {
             s.cursor = pos;
             cx.notify();
         }
+    }
+
+    /// A key with Ctrl: Ctrl+A selects the whole file, Ctrl+C copies what is selected. False when it is not for the text.
+    fn key(&mut self, key: &str, mods: &Modifiers, cx: &mut Context<Self>) -> bool {
+        if !mods.control || mods.alt || mods.shift || mods.platform {
+            return false;
+        }
+        match key {
+            "a" => self.select_all(cx),
+            "c" => return self.copy(cx),
+            _ => return false,
+        }
+        true
     }
 
     fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -472,15 +546,16 @@ impl DarkAppearance for App {
 impl Render for TextView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::theme::Palette::for_window(window);
-        let s = cx.global::<LookSettings>();
+        let s = self.pane.as_ref().unwrap_or_else(|| cx.global::<LookSettings>());
         let (numbers, wrap) = (s.look_text_line_numbers, s.look_text_wrap);
-        let font_size = s.look_text_font_size.clamp(6.0, 72.0);
+        let font_size = if self.pane.is_some() { PANE_FONT } else { s.look_text_font_size.clamp(6.0, 72.0) };
         let font: SharedString = if s.look_text_font.trim().is_empty() { "Cascadia Mono".into() } else { s.look_text_font.clone().into() };
         // (the built-in Inal Sans is in the font list of Settings: it is loaded where it is asked for)
         crate::ui_font::prepare(&font, cx);
         let Some(file) = self.file.clone() else {
             return div().size_full().p_4().text_color(p.danger).child(self.error.clone().unwrap_or_default()).into_any_element();
         };
+        let file_cut = file.is_cut();
         let digits = (file.line_count().max(1) as f64).log10().floor() as usize + 1;
         let gutter = px(font_size * 0.62 * digits.max(3) as f32 + 16.0);
         let spans = self.spans.clone();
@@ -499,7 +574,18 @@ impl Render for TextView {
         div()
             .size_full()
             .relative()
-            .bg(p.content_bg)
+            // in the pane the box around it has the background; and there the keys are this view's once its text is clicked (the window
+            // of DirectLook hands them over by `TextViewer::on_key`)
+            .when(self.pane.is_none(), |d| d.bg(p.content_bg))
+            .when(self.pane.is_some(), |d| {
+                d.track_focus(&self.focus)
+                    .capture_any_mouse_down(cx.listener(|v, _, window, cx| window.focus(&v.focus, cx)))
+                    .on_key_down(cx.listener(|v, ev: &KeyDownEvent, _, cx| {
+                        if v.key(&ev.keystroke.key, &ev.keystroke.modifiers, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
             // Shift+wheel or a sideways swipe scrolls long lines (vertical scrolling is the list's)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 if wrap {
@@ -528,7 +614,7 @@ impl Render for TextView {
                         line.truncate(cut);
                         line.push('…');
                     }
-                    let raw: Vec<(Range<usize>, u32)> = spans.read().as_ref().and_then(|s| s.get(i)).cloned().unwrap_or_default();
+                    let raw: Vec<(Range<usize>, u32)> = spans.read().get(i).cloned().unwrap_or_default();
                     let (line, raw) = expand_tabs(&line, &raw);
                     let found = links(&line);
                     // (a colour of the highlighter under a link gives way to the link's: the highlights must not overlap)
@@ -686,6 +772,9 @@ impl Render for TextView {
                 })
                 .size_full(),
             )
+            .when(file_cut, |d| {
+                d.child(div().absolute().bottom_0().left_0().right_0().px_2().py_1().bg(p.content_bg).text_xs().text_color(p.text_secondary).child(t!("The preview shows only the start of this file, Space shows all of it")))
+            })
             // a thin horizontal bar: where the view is along the longest line
             .when(!wrap && max_off > 0.0 && view_w > 0.0, |d| {
                 let thumb = (view_w * view_w / total_w).max(24.0);
@@ -698,7 +787,8 @@ impl Render for TextView {
 
 #[cfg(test)]
 mod tests {
-    use super::{PDF, RLE, expand_tabs, link_target, links, rows_between, rtl_row};
+    use super::{LINE_MAX_CHARS, PDF, RLE, colour_lines, expand_tabs, link_target, links, rows_between, rtl_row, syntax_highlight};
+    use std::path::Path;
     use gpui::HighlightStyle;
 
     #[test]
@@ -712,6 +802,25 @@ mod tests {
         assert_eq!(pick("ğüş https://ü.example/ş — next"), ["https://ü.example/ş"]);
         assert_eq!(link_target("www.a.b"), "https://www.a.b");
         assert_eq!(link_target("http://a.b"), "http://a.b");
+    }
+
+    #[test]
+    fn the_first_lines_are_coloured_before_the_rest_and_a_view_that_is_gone_stops_it() {
+        let text = "let a = 1;\n".repeat(10_000);
+        let mut batches = Vec::new();
+        colour_lines(Path::new("a.js"), &text, true, |lines| {
+            batches.push(lines.len());
+            batches.len() < 3
+        });
+        assert_eq!(batches, [200, 2000, 2000]);
+    }
+
+    #[test]
+    fn a_script_packed_into_one_line_is_coloured_as_far_as_it_is_drawn() {
+        let text = format!("// note\n{}\nlast\n", "var a=1;".repeat(20_000));
+        let spans = syntax_highlight(Path::new("a.js"), &text, true).unwrap();
+        assert_eq!(spans.len(), 2, "nothing after the long line");
+        assert_eq!(spans[1].last().unwrap().0.end, LINE_MAX_CHARS);
     }
 
     #[test]
