@@ -256,8 +256,9 @@ jobs:
         # ordinary release here either)
         run: vpk upload github -c win-arm64 -o Releases-arm64 --merge --repoUrl https://github.com/${{ github.repository }} --token ${{ github.token }} ${{ steps.v.outputs.pre == 'true' && '--pre' || '--publish' }} --releaseName "rustyfiles ${{ steps.v.outputs.version }}" --tag ${{ github.ref_name }}
 
-  # Linux packages, an experimental download beside the Windows and Mac files: a Debian package, an RPM (Fedora, openSUSE) and an
-  # AppImage for the other distributions. Built inside Ubuntu 20.04, so the program needs glibc 2.30 and runs on Ubuntu 20.04,
+  # Linux packages, an experimental download beside the Windows and Mac files: a Debian package, an RPM (Fedora, openSUSE),
+  # a Flatpak bundle, a .tar.zst archive and an AppImage for the other distributions. Built inside Ubuntu 20.04, so the
+  # program needs glibc 2.30 and runs on Ubuntu 20.04,
   # Debian 11, RHEL/Alma/Rocky 9 and anything newer (built on Ubuntu 22.04 it needed 2.35 and did not install on RHEL 9; on the
   # runner's own Ubuntu it would need 2.39). It does not wait for the Windows build: only its upload below waits for the release
   # that build publishes.
@@ -282,8 +283,8 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential pkg-config git curl ca-certificates file rpm \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libfontconfig1-dev
+          apt-get install -y --no-install-recommends build-essential pkg-config git curl ca-certificates file rpm zstd flatpak \
+            desktop-file-utils libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libfontconfig1-dev
       - uses: actions/checkout@v4
       - name: Rust
         # the "stable" branch, pinned to its commit (pinned, it needs the toolchain named)
@@ -295,10 +296,14 @@ jobs:
           ./packaging/linux/build-deb.sh
           ./packaging/linux/build-appimage.sh
           ./packaging/linux/build-rpm.sh
+          ./packaging/linux/build-tar.sh
+          ./packaging/linux/build-flatpak.sh
           # fixed names, like the Mac's .dmg: the version is in the release, and a '~' in a name would come out as '.' on GitHub
           mkdir dist
           cp target/linux-deb/rustyfiles_*.deb dist/rustyfiles-linux-${{ matrix.arch }}.deb
           cp target/linux-rpm/rpmbuild/RPMS/${{ matrix.arch }}/rustyfiles-*.rpm dist/rustyfiles-linux-${{ matrix.arch }}.rpm
+          cp target/linux-tar/rustyfiles-*-${{ matrix.arch }}.tar.zst dist/rustyfiles-linux-${{ matrix.arch }}.tar.zst
+          cp target/linux-flatpak/rustyfiles-*-${{ matrix.arch }}.flatpak dist/rustyfiles-linux-${{ matrix.arch }}.flatpak
           cp target/linux-appimage/rustyfiles-*-${{ matrix.arch }}.AppImage dist/rustyfiles-linux-${{ matrix.arch }}.AppImage
       - name: Upload
         # v7.0.2, pinned to its commit
@@ -334,7 +339,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download ${{ github.ref_name }} --repo ${{ github.repository }} --dir onrelease \
-            --pattern 'rustyfiles-linux-*.deb' --pattern 'rustyfiles-linux-*.rpm' --pattern 'rustyfiles-linux-*.AppImage'
+            --pattern 'rustyfiles-linux-*.deb' --pattern 'rustyfiles-linux-*.rpm' --pattern 'rustyfiles-linux-*.tar.zst' --pattern 'rustyfiles-linux-*.flatpak' --pattern 'rustyfiles-linux-*.AppImage'
           cd onrelease && sha256sum * > ../rustyfiles-linux-SHA256SUMS && cd .. && cat rustyfiles-linux-SHA256SUMS
           gh release upload ${{ github.ref_name }} rustyfiles-linux-SHA256SUMS --clobber --repo ${{ github.repository }}
 

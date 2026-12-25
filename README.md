@@ -479,8 +479,10 @@ its own release. Apple silicon and Intel Macs with macOS 26 (Tahoe). It updates 
 
 The file manager on Linux, from the same code: tabs, dual pane, the views, archives as folders,
 DirectLook on <kbd>Space</kbd>, search and Freedesktop icon themes, on Wayland and X11. Packages for
-x86-64 and ARM come with every release: a .deb (Debian, Ubuntu), an .rpm (Fedora, openSUSE) and an
-AppImage for the rest, on the [Releases](https://github.com/gelenmedya/rustyfiles/releases) page. The
+x86-64 and ARM come with every release: a .deb (Debian, Ubuntu), an .rpm (Fedora, openSUSE), a
+Flatpak bundle (`flatpak install --user ./rustyfiles-linux-x86_64.flatpak`), a .tar.zst archive
+(`./install.sh` installs it for the current user) and an AppImage, on the
+[Releases](https://github.com/gelenmedya/rustyfiles/releases) page. The
 Dock, the desktop and the other shell parts are Windows only. Known so far: on some Intel graphics the
 text shows as white squares ([#4156](https://github.com/gelenmedya/rustyfiles/issues/4156)). Reports
 are welcome in the #linux-beta channel on [Discord](https://discord.gg/rustyfiles) or as an issue.
@@ -518,7 +520,7 @@ scoop install rustyfiles/rustyfiles
 **Portable or ARM64:** a portable zip and an ARM64 installer (`rustyfiles-win-arm64-Setup.exe`) are
 on the [Releases](https://github.com/gelenmedya/rustyfiles/releases) page. Windows 11 is recommended; rustyfiles
 also runs on Windows 10, where it is tested less and a few Windows 11 looks (such as Mica) fall back to a plain one.
-Linux packages (.deb, .rpm and AppImage, for x86-64 and ARM) are on the same page: see [Linux (beta)](#linux-beta).
+Linux packages (.deb, .rpm, .flatpak, .tar.zst and AppImage, for x86-64 and ARM) are on the same page: see [Linux (beta)](#linux-beta).
 
 **Folders and <kbd>Win</kbd>+<kbd>E</kbd> in rustyfiles:** turn on Settings › Advanced › Set as
 default file manager. You can turn it off any time.
