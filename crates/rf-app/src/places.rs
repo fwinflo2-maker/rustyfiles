@@ -201,6 +201,20 @@ pub struct Recent {
     pub size: Option<u64>,
     /// When the file was created, when Windows keeps that stamp (Home's Recent can filter by it).
     pub created_ms: Option<i64>,
+    /// Linux: an execute bit is set (issue 4512), read with the size from the same metadata.
+    pub executable: bool,
+}
+
+/// Whether a file's metadata has an execute bit (issue 4512); Windows has no such bit.
+#[cfg(target_os = "linux")]
+fn meta_executable(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    rf_win::security::is_executable(meta.permissions().mode())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn meta_executable(_meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Adds `path` to the sidebar's Drives section, or takes it out when it is there (issue 408).
@@ -351,6 +365,7 @@ fn arrived_file(e: &std::fs::DirEntry, meta: &std::fs::Metadata, since: i64) -> 
         is_dir: false,
         size: Some(meta.len()),
         created_ms: meta.created().ok().map(ms_of),
+        executable: meta_executable(meta),
     })
 }
 
@@ -436,6 +451,7 @@ fn arrivals() -> Vec<Recent> {
                 is_dir: meta.is_dir(),
                 size: (!meta.is_dir()).then(|| meta.len()),
                 created_ms: meta.created().ok().map(ms_of),
+                executable: meta_executable(&meta),
             })
         })
         .collect()
@@ -523,6 +539,7 @@ fn windows_recent(limit: usize) -> Vec<Recent> {
             is_dir: meta.is_dir(),
             size: (!meta.is_dir()).then(|| meta.len()),
             created_ms: meta.created().ok().map(ms_of),
+            executable: meta_executable(&meta),
         });
         if out.len() >= limit {
             break;
@@ -548,6 +565,7 @@ fn desktop_recent(limit: usize) -> Vec<Recent> {
             is_dir: meta.is_dir(),
             size: (!meta.is_dir()).then(|| meta.len()),
             created_ms: meta.created().ok().map(ms_of),
+            executable: meta_executable(&meta),
         });
         if out.len() >= limit {
             break;
@@ -561,7 +579,7 @@ fn same_recent(a: &[Recent], b: &[Recent]) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
-            .all(|(x, y)| x.target == y.target && x.used_ms == y.used_ms && x.is_dir == y.is_dir && x.size == y.size && x.created_ms == y.created_ms)
+            .all(|(x, y)| x.target == y.target && x.used_ms == y.used_ms && x.is_dir == y.is_dir && x.size == y.size && x.created_ms == y.created_ms && x.executable == y.executable)
 }
 
 /// Whether two paths name the same folder, whatever the letters' case and a trailing separator. Pure.
@@ -1397,7 +1415,7 @@ mod recent_merge_tests {
     use std::path::PathBuf;
 
     fn r(p: &str, at: i64) -> Recent {
-        Recent { name: p.into(), target: PathBuf::from(p), used_ms: at, is_dir: false, size: None, created_ms: None }
+        Recent { name: p.into(), target: PathBuf::from(p), used_ms: at, is_dir: false, size: None, created_ms: None, executable: false }
     }
 
     /// Issue 421: downloads and copies join Windows' recent items: newest first, each place once, at most the limit.

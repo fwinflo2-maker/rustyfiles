@@ -4278,6 +4278,71 @@ impl FolderView {
         self.selected.len() == 1 && self.selected.iter().all(|&i| self.entries.get(i as usize).is_some_and(|e| e.is_dir()))
     }
 
+    /// Linux: whether every selected item is a file whose execute bit is set, from metadata the listing already read
+    /// (issue 4512). `None` when the row does not apply: no selection, a folder among them, or no cached listing entry.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn selection_all_executable(&self, items: &[PathBuf], cx: &App) -> Option<bool> {
+        if items.is_empty() {
+            return None;
+        }
+        if matches!(self.location(), Location::Home) {
+            let places = self.places.read(cx);
+            let mut all = true;
+            for p in items {
+                let r = places.recent.iter().find(|r| r.target == *p)?;
+                if r.is_dir {
+                    return None;
+                }
+                all &= r.executable;
+            }
+            return Some(all);
+        }
+        let acted = self.acted_on();
+        if acted.is_empty() || acted.len() != items.len() {
+            return None;
+        }
+        let mut all = true;
+        for ei in acted {
+            let e = self.entries.get(ei as usize)?;
+            if e.is_dir() {
+                return None;
+            }
+            all &= e.executable;
+        }
+        Some(all)
+    }
+
+    /// Linux: records a changed execute bit in what the context menu reads (issue 4512), so the row is right before
+    /// the watcher lists the folder again.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn executable_changed(&mut self, paths: &[PathBuf], executable: bool, cx: &mut Context<Self>) {
+        if matches!(self.location(), Location::Home) {
+            self.places.update(cx, |p, _| {
+                for r in &mut p.recent {
+                    if !r.is_dir && paths.contains(&r.target) {
+                        r.executable = executable;
+                    }
+                }
+            });
+            return;
+        }
+        let mut changed = false;
+        for ei in self.acted_on() {
+            let Some(p) = self.path_of(ei) else { continue };
+            if paths.contains(&p)
+                && let Some(e) = self.entries.get_mut(ei as usize)
+                && !e.is_dir()
+            {
+                e.executable = executable;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+        self.soft_reload(cx);
+    }
+
     /// Settings › "rustyfiles' menu on Recent items" (issue 594): on Home, the recent item a click or a right click selected stands
     /// for the selection, so that the menu's commands (open, delete, copy, cut, properties, Windows' own) act on it. (Not "only with
     /// nothing selected": Home has no rows of its own, so a selection there is one left over from the folder before.)
@@ -13613,6 +13678,7 @@ mod tile_tests {
             is_dir,
             size: None,
             created_ms: None,
+            executable: false,
         }
     }
 
@@ -17609,7 +17675,7 @@ mod recent_sort_tests {
     use std::path::PathBuf;
 
     fn r(name: &str, size: Option<u64>) -> Recent {
-        Recent { name: name.into(), target: PathBuf::from(name), used_ms: 0, is_dir: size.is_none(), size, created_ms: None }
+        Recent { name: name.into(), target: PathBuf::from(name), used_ms: 0, is_dir: size.is_none(), size, created_ms: None, executable: false }
     }
 
     #[test]

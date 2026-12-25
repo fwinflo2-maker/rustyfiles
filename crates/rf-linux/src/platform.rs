@@ -4103,6 +4103,9 @@ pub mod listing {
             attrs,
         );
         e.link = link;
+        // (the same metadata read as the size: issue 4512)
+        use std::os::unix::fs::PermissionsExt as _;
+        e.executable = meta.permissions().mode() & 0o111 != 0;
         e
     }
 

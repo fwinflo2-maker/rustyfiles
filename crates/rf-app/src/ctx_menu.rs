@@ -848,6 +848,18 @@ impl FolderView {
                 });
             }));
         }
+        // Linux: a file can be made executable or have its execute bits cleared (issue 4512). The row is checked
+        // when every selected file is executable; folders are left out, since their x bit means their contents can be entered.
+        // The listing already read the mode with the size, so the menu does not touch the disk on the interface thread.
+        #[cfg(target_os = "linux")]
+        if !in_archive && let Some(all_exec) = self.selection_all_executable(items, cx) {
+            let paths = items.to_vec();
+            let label = if all_exec { t!("Remove executable") } else { t!("Make executable") };
+            v.push(
+                Item::action(label, icon(L::Play), act(me, move |v, w, cx| v.toggle_executable(paths.clone(), !all_exec, w, cx)))
+                    .checked(all_exec),
+            );
+        }
         raise(&mut v, type_from, &mut type_at);
         v.push(Item::Separator);
 
