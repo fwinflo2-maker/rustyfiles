@@ -13,28 +13,109 @@ enum GitRepo {
         let hasUpstream: Bool
     }
 
+    /// Tracks running background read `git` processes so navigation, timeouts and app quit
+    /// terminate them instead of letting them pile up or outlive the app.
+    final class ReadScope: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var current: Process?
+
+        var isCancelled: Bool { lock.withLock { cancelled } }
+
+        fileprivate func attach(_ p: Process) -> Bool {
+            lock.withLock {
+                if cancelled { return false }
+                current = p
+                return true
+            }
+        }
+
+        fileprivate func detach(_ p: Process) {
+            lock.withLock {
+                if current === p { current = nil }
+            }
+        }
+
+        func cancel() {
+            let proc: Process? = lock.withLock {
+                cancelled = true
+                let p = current
+                current = nil
+                return p
+            }
+            if let proc, proc.isRunning { proc.terminate() }
+        }
+    }
+
+    private final class ReadRegistry: @unchecked Sendable {
+        private let lock = NSLock()
+        private var terminating = false
+        private var active: [ObjectIdentifier: Process] = [:]
+
+        func add(_ p: Process) -> Bool {
+            lock.withLock {
+                if terminating { return false }
+                active[ObjectIdentifier(p)] = p
+                return true
+            }
+        }
+
+        func remove(_ p: Process) {
+            lock.withLock { _ = active.removeValue(forKey: ObjectIdentifier(p)) }
+        }
+
+        func terminateAll(permanently: Bool) {
+            let procs: [Process] = lock.withLock {
+                if permanently { terminating = true }
+                let list = Array(active.values)
+                active.removeAll()
+                return list
+            }
+            for p in procs where p.isRunning { p.terminate() }
+        }
+    }
+
+    private static let reads = ReadRegistry()
+
+    /// Default limit for automatic background `git status` reads while browsing.
+    static let backgroundReadTimeout: TimeInterval = 10
+
+    /// Stops every in-flight background `git` read (called on quit so updates/quits never leave
+    /// orphaned `git status` processes running).
+    static func terminateAllReads(permanently: Bool = false) {
+        reads.terminateAll(permanently: permanently)
+    }
+
+    /// False on network shares (SMB, AFP, NFS): automatic `git status` walks can saturate a
+    /// slow share and stall every other file operation on it, the way folder size scans do.
+    nonisolated static func isLocalVolume(_ dir: URL) -> Bool {
+        guard dir.isFileURL else { return false }
+        return (try? dir.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) != false
+    }
+
     /// Runs git in `dir`; (exit status, output, error output). Never with what the repository's own
     /// settings would start by themselves (a private security report): its file monitor, its
     /// filters, its submodules, a signature program, a fetch of missing objects. Browsing a folder
     /// someone else made reads its status, and `.git/config` can name any program for those.
     /// Mirrors rf-win/src/git.rs (`git_base`, `git_read`, `git_cmd`).
-    static func run(_ args: [String], in dir: URL) -> (Int32, String, String) {
-        let (st, out, err) = runData(args, in: dir)
+    static func run(_ args: [String], in dir: URL, scope: ReadScope? = nil, timeout: TimeInterval? = nil) -> (Int32, String, String) {
+        let (st, out, err) = runData(args, in: dir, scope: scope, timeout: timeout)
         return (st, String(decoding: out, as: UTF8.self), err)
     }
 
-    static func runData(_ args: [String], in dir: URL) -> (Int32, Data, String) {
+    static func runData(_ args: [String], in dir: URL, scope: ReadScope? = nil, timeout: TimeInterval? = nil) -> (Int32, Data, String) {
+        if scope?.isCancelled == true { return (-1, Data(), "") }
         // these never look at a file's content: no filter can run, so none is looked for
         let reads = ["config", "for-each-ref", "remote", "show-ref", "symbolic-ref", "rev-parse"].contains(args.first ?? "")
         var pre = Self.base
         if reads || args.first == "status" { pre += Self.readOnly }
         if !reads {
-            switch Self.filterOverrides(dir) {
+            switch Self.filterOverrides(dir, scope: scope, timeout: timeout) {
             case .success(let o): pre += o
             case .failure(let why): return (-1, Data(), why.text)
             }
         }
-        return exec(pre + args, in: dir, quiet: reads || args.first == "status")
+        return exec(pre + args, in: dir, quiet: reads || args.first == "status", scope: scope, timeout: timeout)
     }
 
     /// For every git: the file monitor and the untracked cache are programs or files the repository
@@ -47,9 +128,11 @@ enum GitRepo {
     static let readOnly: [String] = ["-c", "log.showSignature=false", "-c", "protocol.allow=never"]
         + ["file", "ssh", "git", "http", "https", "ext", "fd"].flatMap { ["-c", "protocol.\($0).allow=never"] }
 
-    private static func exec(_ args: [String], in dir: URL, quiet: Bool) -> (Int32, Data, String) {
+    static func exec(_ args: [String], in dir: URL, quiet: Bool, scope: ReadScope? = nil,
+                     timeout: TimeInterval? = nil, program: String = AppSettings.gitProgram) -> (Int32, Data, String) {
+        if scope?.isCancelled == true { return (-1, Data(), "") }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: AppSettings.gitProgram)
+        p.executableURL = URL(fileURLWithPath: program)
         p.arguments = args
         p.currentDirectoryURL = dir
         var env = ProcessInfo.processInfo.environment
@@ -68,6 +151,31 @@ enum GitRepo {
         p.standardOutput = out
         p.standardError = err
         guard (try? p.run()) != nil else { return (-1, Data(), String(localized: "git could not be started")) }
+        if quiet {
+            guard reads.add(p) else {
+                p.terminate()
+                p.waitUntilExit()
+                return (-1, Data(), "")
+            }
+        }
+        defer { if quiet { reads.remove(p) } }
+        if let scope, !scope.attach(p) {
+            p.terminate()
+            p.waitUntilExit()
+            return (-1, Data(), "")
+        }
+        defer { scope?.detach(p) }
+        var timer: DispatchSourceTimer?
+        if let timeout {
+            let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            t.schedule(deadline: .now() + timeout)
+            t.setEventHandler {
+                if p.isRunning { p.terminate() }
+            }
+            t.resume()
+            timer = t
+        }
+        defer { timer?.cancel() }
         // (both read at once: a full error pipe would hold git while the output is read)
         var e = Data()
         let errDone = DispatchSemaphore(value: 0)
@@ -78,6 +186,7 @@ enum GitRepo {
         let o = out.fileHandleForReading.readDataToEndOfFile()
         errDone.wait()
         p.waitUntilExit()
+        guard p.terminationReason == .exit else { return (-1, Data(), "") }
         return (p.terminationStatus, o, String(decoding: e, as: UTF8.self))
     }
 
@@ -87,8 +196,8 @@ enum GitRepo {
     /// settings name, so none of their programs runs. Its local, worktree and included files
     /// count, not the user's own (system, global): theirs are the user's choice, except when the
     /// repository names a Git LFS extension, which the user's LFS filter would then run.
-    static func filterOverrides(_ dir: URL) -> Result<[String], Refusal> {
-        let (st, out, err) = exec(base + ["config", "--list", "-z", "--name-only", "--show-scope"], in: dir, quiet: true)
+    static func filterOverrides(_ dir: URL, scope: ReadScope? = nil, timeout: TimeInterval? = nil) -> Result<[String], Refusal> {
+        let (st, out, err) = exec(base + ["config", "--list", "-z", "--name-only", "--show-scope"], in: dir, quiet: true, scope: scope, timeout: timeout)
         guard st == 0 else { return .failure(Refusal(text: err.isEmpty ? String(localized: "git config failed") : err)) }
         return overrides(from: out)
     }
@@ -135,11 +244,11 @@ enum GitRepo {
         return nil
     }
 
-    static func info(_ dir: URL) -> Info? {
-        guard dir.isFileURL, FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return nil }
+    static func info(_ dir: URL, scope: ReadScope? = nil, timeout: TimeInterval = backgroundReadTimeout) -> Info? {
+        guard isLocalVolume(dir), FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return nil }
         // a quick look for a .git above, so folders outside any repository cost nothing
         guard let d = repoRoot(dir) else { return nil }
-        let (st, out, _) = run(["status", "--porcelain=v2", "--branch", "--untracked-files=no"], in: dir)
+        let (st, out, _) = run(["status", "--porcelain=v2", "--branch", "--untracked-files=no"], in: dir, scope: scope, timeout: timeout)
         guard st == 0 else { return nil }
         var branch = "", ahead = 0, behind = 0, upstream = false
         for line in out.split(separator: "\n") {
@@ -395,15 +504,22 @@ extension FileListController {
     /// strip are read again.
     /// Reads the branch strip again for the folder shown (off the main thread).
     func refreshGit() {
-        guard let dir = url, dir.isFileURL, archive == nil else {
+        gitRefreshScope?.cancel()
+        gitRefreshScope = nil
+        guard let dir = url, dir.isFileURL, archive == nil, GitRepo.isLocalVolume(dir) else {
             status.git = nil
             return
         }
-        Task.detached(priority: .utility) {
-            let info = GitRepo.info(dir)
-            await MainActor.run { [weak self] in
-                guard let self, self.url == dir else { return }
-                self.status.git = info
+        let scope = GitRepo.ReadScope()
+        gitRefreshScope = scope
+        // run on GCD instead of Swift's cooperative pool: `git status` blocks on pipe reads
+        DispatchQueue.global(qos: .utility).async {
+            let info = GitRepo.info(dir, scope: scope)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self, self.url == dir, !scope.isCancelled else { return }
+                    self.status.git = info
+                }
             }
         }
     }

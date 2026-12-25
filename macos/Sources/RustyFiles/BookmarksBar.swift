@@ -137,12 +137,12 @@ final class BookmarksBar: FlippedView {
         if let u = Bookmark.localPath(target) {
             var dir: ObjCBool = false
             if FileManager.default.fileExists(atPath: u.path, isDirectory: &dir), !dir.boolValue {
-                NSWorkspace.shared.open(u)
+                NSWorkspace.shared.open(u, configuration: NSWorkspace.OpenConfiguration())
             } else {
                 onOpen?(u, newTab)
             }
         } else if let u = URL(string: target) {
-            NSWorkspace.shared.open(u)
+            NSWorkspace.shared.open(u, configuration: NSWorkspace.OpenConfiguration())
         }
     }
 

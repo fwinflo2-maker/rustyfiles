@@ -291,13 +291,13 @@ enum Grouping {
 
 /// `git status` for the folder shown: each entry's state, by its name in the folder.
 enum GitStatus {
-    /// nil when the folder is not in a Git work tree.
-    static func read(_ dir: URL) -> [String: String]? {
-        guard GitRepo.repoRoot(dir) != nil, FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return nil }
-        let (st, data, _) = GitRepo.runData(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."], in: dir)
+    /// nil when the folder is not in a local Git work tree.
+    static func read(_ dir: URL, scope: GitRepo.ReadScope? = nil, timeout: TimeInterval = GitRepo.backgroundReadTimeout) -> [String: String]? {
+        guard GitRepo.isLocalVolume(dir), GitRepo.repoRoot(dir) != nil, FileManager.default.isExecutableFile(atPath: AppSettings.gitProgram) else { return nil }
+        let (st, data, _) = GitRepo.runData(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", "."], in: dir, scope: scope, timeout: timeout)
         guard st == 0 else { return nil }
         // paths are relative to the work tree's root; ask where we are in it
-        let prefix = gitPrefix(dir)
+        let prefix = gitPrefix(dir, scope: scope, timeout: timeout)
         var result: [String: String] = [:]
         let fields = data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
         var i = 0
@@ -319,8 +319,8 @@ enum GitStatus {
         return result
     }
 
-    private static func gitPrefix(_ dir: URL) -> String {
-        let (st, out, _) = GitRepo.run(["rev-parse", "--show-prefix"], in: dir)
+    private static func gitPrefix(_ dir: URL, scope: GitRepo.ReadScope?, timeout: TimeInterval) -> String {
+        let (st, out, _) = GitRepo.run(["rev-parse", "--show-prefix"], in: dir, scope: scope, timeout: timeout)
         return st == 0 ? out.trimmingCharacters(in: .whitespacesAndNewlines) : ""
     }
 

@@ -330,7 +330,7 @@ final class StatusCardView: HoverView {
         switch card.state {
         case .running: card.cancel?()
         default:
-            if let folder = card.folder { NSWorkspace.shared.open(folder) }
+            if let folder = card.folder { NSWorkspace.shared.open(folder, configuration: NSWorkspace.OpenConfiguration()) }
         }
     }
 

@@ -360,6 +360,43 @@ enum SelfTest {
             } else { check(false, "a filter name that cannot be passed safely, or a cut listing, stops git") }
         }
 
+        // 0a2. background git reads skip non-local URLs, respect timeouts, cancel when superseded,
+        // and stop on app termination so slow shares cannot accumulate orphaned git processes
+        do {
+            check(GitRepo.isLocalVolume(root) && !GitRepo.isLocalVolume(URL(string: "https://example.com")!),
+                  "local folders are local volumes and non-file URLs are not")
+
+            let t0 = Date()
+            let (timedStatus, _, _) = GitRepo.exec(["5"], in: root, quiet: true, timeout: 0.2, program: "/bin/sleep")
+            check(timedStatus != 0 && Date().timeIntervalSince(t0) < 2,
+                  "a timed-out background git read is terminated promptly")
+
+            let scope = GitRepo.ReadScope()
+            let done = DispatchSemaphore(value: 0)
+            var cancelStatus: Int32 = 0
+            let t1 = Date()
+            DispatchQueue.global(qos: .utility).async {
+                cancelStatus = GitRepo.exec(["5"], in: root, quiet: true, scope: scope, program: "/bin/sleep").0
+                done.signal()
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) { scope.cancel() }
+            let okCancel = done.wait(timeout: .now() + 2) == .success
+            check(okCancel && cancelStatus != 0 && Date().timeIntervalSince(t1) < 2,
+                  "cancelling a GitRepo.ReadScope terminates its running process")
+
+            let doneAll = DispatchSemaphore(value: 0)
+            var termStatus: Int32 = 0
+            let t2 = Date()
+            DispatchQueue.global(qos: .utility).async {
+                termStatus = GitRepo.exec(["5"], in: root, quiet: true, program: "/bin/sleep").0
+                doneAll.signal()
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) { GitRepo.terminateAllReads() }
+            let okTerm = doneAll.wait(timeout: .now() + 2) == .success
+            check(okTerm && termStatus != 0 && Date().timeIntervalSince(t2) < 2,
+                  "GitRepo.terminateAllReads stops active background reads")
+        }
+
         // 0b. a two-finger swipe as macOS 26 sends it: a .began with no movement, movement on
         // .changed, the end as .cancelled (issue 430); and a vertical scroll that is not one
         func scroll(_ v: SwipeScrollView, _ phase: Int64, dx: Int32, dy: Int32 = 0) {

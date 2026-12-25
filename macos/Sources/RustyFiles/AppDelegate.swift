@@ -205,6 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        GitRepo.terminateAllReads(permanently: true)
         saveSession()
         FerryService.shared.stop()
     }
