@@ -1,6 +1,6 @@
 //! The document family's work that needs Windows: pictures into a PDF (decoded here, written by `rf_convert::PicturePdf`) and the
 //! pages of a PDF into pictures (rendered by Windows' own PDF engine, `look::pdf`, then written by `rf_convert`). Nothing is ever
-//! replaced (`rf_convert::write_new`). The rest of the family (Markdown, HTML, TXT, DOCX, EPUB, ODT) is pure and lives in `rf_convert`.
+//! replaced (`rf_convert::write_new`). Word exports DOCX to PDF. The other document pairs live in `rf_convert`.
 //!
 //! Runs on a worker thread: decoding and WinRT calls block.
 
@@ -10,6 +10,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rf_convert::{Picture, PictureFormat, PictureOptions};
 
 use crate::convert::Outcome;
+
+mod word;
+
+/// Keep the original page layout by sending the document itself to Word.
+pub fn convert_document_file(source: &Path, to: rf_convert::DocFormat) -> anyhow::Result<rf_convert::Converted> {
+    convert_document_file_with_template(source, to, None)
+}
+
+/// [`convert_document_file`], with the reference `.docx` a DOCX is styled from (`rf_convert`'s own rule: ignored for every other target).
+pub fn convert_document_file_with_template(source: &Path, to: rf_convert::DocFormat, docx_template: Option<&Path>) -> anyhow::Result<rf_convert::Converted> {
+    if to == rf_convert::DocFormat::Pdf && rf_convert::ext_of(source) == "docx" {
+        return word::export(source);
+    }
+    rf_convert::convert_document_file_with_template(source, to, docx_template)
+}
 
 /// Pictures a PDF keeps pixel for pixel: the formats that are lossless themselves. A photograph (JPEG, HEIC, AVIF, WebP, RAW…) is
 /// stored as a JPEG of the quality asked for, as a viewer's "print to PDF" does, so a hundred photographs do not make a gigabyte.
@@ -200,6 +215,36 @@ mod tests {
 
     fn data(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name)
+    }
+
+    #[test]
+    fn invalid_docx_cannot_fall_back_to_a_reflowed_pdf() {
+        let dir = temp("invalid-word");
+        let source = dir.join("broken.DOCX");
+        std::fs::write(&source, b"not a DOCX").unwrap();
+        let err = convert_document_file(&source, rf_convert::DocFormat::Pdf).unwrap_err();
+        assert!(err.to_string().contains("valid DOCX"));
+        assert!(!dir.join("broken.pdf").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "requires Microsoft Word for desktop"]
+    fn word_exports_beside_the_original_without_replacing_a_pdf() {
+        use rf_convert::DocFormat;
+        let dir = temp("word-export");
+        let md = dir.join("Report 01.md");
+        std::fs::write(&md, "# Quarterly overview").unwrap();
+        let source = convert_document_file(&md, DocFormat::Docx).unwrap().files.remove(0);
+        let original = std::fs::read(&source).unwrap();
+        std::fs::write(dir.join("Report 01.pdf"), b"keep").unwrap();
+        let made = convert_document_file(&source, DocFormat::Pdf).unwrap();
+        assert!(made.notes.is_empty());
+        assert_eq!(made.files, [dir.join("Report 01 (2).pdf")]);
+        assert_eq!(crate::look::pdf::Pdf::open(&made.files[0], None).unwrap().page_count(), 1);
+        assert_eq!(std::fs::read(dir.join("Report 01.pdf")).unwrap(), b"keep");
+        assert_eq!(std::fs::read(source).unwrap(), original);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A Markdown document written as a PDF by our own writer is drawn by Windows' engine: the title is there as dark pixels on white,

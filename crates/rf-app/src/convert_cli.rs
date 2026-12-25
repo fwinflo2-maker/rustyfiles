@@ -277,7 +277,7 @@ fn convert_all(job: &Job, files: &[PathBuf]) -> Vec<(bool, String)> {
         }
     }
     // a document of the family, each beside itself
-    let document = |f: &PathBuf, to: DocFormat, lines: &mut Vec<(bool, String)>| match rf_convert::convert_document_file(f, to) {
+    let document = |f: &PathBuf, to: DocFormat, lines: &mut Vec<(bool, String)>| match crate::convert_documents::convert_document_file(f, to) {
         Ok(done) => lines.push(done_line(f, &done.files, &done.notes)),
         Err(e) => lines.push(failed_line(f, &e)),
     };
