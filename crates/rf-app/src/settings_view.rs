@@ -3263,6 +3263,13 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar")),
         sw("always-classic", p, s.menu.always_classic, |s, v| s.menu.always_classic = v),
     ));
+    v.push(card(
+        p,
+        L::Rows3,
+        t!("Her zaman klasik tarzda menü (rustyfiles)"),
+        Some(t!("Windows'un klasik menüsünü açmak yerine rustyfiles'ın kendi menüsünü (tema, HyperGlass ve animasyonlarla) çizer. Açıkken şu seçenekleri geçersiz kılar: \"Simge düğmeleri yerine satırlar\" (açık), \"Kabuk uzantılarını alt menüye taşı\" (kapalı), \"Diğer programların komutları şuradan gelsin\" (Yalnızca klasik menü) ve \"Aynı komut iki menüde de varsa klasik olanı göster\" (açık).")),
+        sw("classic-style-menu", p, s.menu.classic_style, |s, v| s.menu.classic_style = v),
+    ));
     // (Shift+right-click opened the classic menu until issue 833; kept as a choice, off)
     v.push(card(
         p,

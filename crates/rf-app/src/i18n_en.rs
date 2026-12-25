@@ -2901,6 +2901,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Önizlemeyi Dock'a yaklaştır", "Preview closer to the Dock"),
     ("Pencere önizlemeleri Dock'un hemen üstünde, büyüyen simgeye değmeden açılır. Kapalıyken diğer açılır pencereler kadar yukarıda durur.", "Window previews open just above the Dock, clear of the growing icon. When off, they stand as high as the other pop-ups."),
     ("Her zaman klasik Windows menüsü", "Always the classic Windows menu"),
+    ("Her zaman klasik tarzda menü (rustyfiles)", "Always classic-style menu (rustyfiles)"),
+    ("Windows'un klasik menüsünü açmak yerine rustyfiles'ın kendi menüsünü (tema, HyperGlass ve animasyonlarla) çizer. Açıkken şu seçenekleri geçersiz kılar: \"Simge düğmeleri yerine satırlar\" (açık), \"Kabuk uzantılarını alt menüye taşı\" (kapalı), \"Diğer programların komutları şuradan gelsin\" (Yalnızca klasik menü) ve \"Aynı komut iki menüde de varsa klasik olanı göster\" (açık).", "Keeps rustyfiles' own themed menu (with theme, HyperGlass, and animations) instead of opening Windows' classic menu. While on, it overrides \"Rows instead of icon buttons\" (on), \"Move shell extensions to a submenu\" (off), \"Other programs' commands come from\" (Classic menu only), and \"When a command is in both menus, show the classic one\" (on)."),
     ("Shift+sağ tık Windows'un klasik menüsünü açsın", "Shift+right-click opens Windows' classic menu"),
     ("Kapalıyken Shift+sağ tık rustyfiles'ın menüsünü bütün komutlarıyla açar.", "Off, Shift+right-click opens rustyfiles' menu with every command."),
     ("Klasörleri başka bir program açıyor", "Another program opens folders"),
