@@ -259,6 +259,15 @@ final class ListHeaderView: HoverView {
 
     private var resizing: (left: Int, right: Int, startX: CGFloat, leftStart: CGFloat, rightStart: CGFloat)?
 
+    /// A column moved while being dragged; `onMoveEnd` gets the order it was let go in.
+    var onMove: (() -> Void)?
+    var onMoveEnd: (([ListColumn]) -> Void)?
+    /// A header pressed: a click sorts when let go, a drag past a few points moves the column.
+    private var pressed: (column: ListColumn, x: CGFloat)?
+    private var drag: (column: ListColumn, grab: CGFloat, ghost: ColumnGhost)?
+    private var scrollWatch: NSObjectProtocol?
+    var draggedColumn: ListColumn? { drag?.column }
+
     private var columns: [(ListColumn, NSRect)] {
         guard let table else { return [] }
         let n = table.tableColumns.count
@@ -285,20 +294,11 @@ final class ListHeaderView: HoverView {
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
         let cols = columns
-        let hot = hoverPoint.flatMap { pt in handle(at: pt) == nil ? cols.firstIndex { $0.1.contains(pt) } : nil }
+        let hot = drag != nil ? nil : hoverPoint.flatMap { pt in handle(at: pt) == nil ? cols.firstIndex { $0.1.contains(pt) } : nil }
         for (i, (col, r)) in cols.enumerated() {
             let box = r.insetBy(dx: 0, dy: 2)
             if hot == i { Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.hover) }
-            let active = col == sortKey
-            let color = active ? p.text : p.textSecondary
-            let w = Draw.textWidth(col.title, font: Metrics.textXs)
-            let arrowW: CGFloat = active ? 4 + 12 : 0
-            let inner = r.insetBy(dx: 8, dy: 0)
-            let labelX = col == .size ? inner.maxX - min(w + arrowW, inner.width) : inner.minX
-            Draw.text(col.title, in: NSRect(x: labelX, y: 0, width: min(w, inner.width - arrowW), height: bounds.height), font: Metrics.textXs, color: color)
-            if active {
-                Draw.icon(ascending ? "chevron-up" : "chevron-down", in: NSRect(x: labelX + w + 4, y: 0, width: 12, height: bounds.height), size: 12, color: p.textSecondary)
-            }
+            if col != draggedColumn { drawTitle(of: col, in: r, palette: p) }
             if i > 0 {
                 p.divider.setFill()
                 NSRect(x: r.minX, y: 7, width: 1, height: bounds.height - 14).fill()
@@ -306,6 +306,20 @@ final class ListHeaderView: HoverView {
         }
         p.divider.setFill()
         NSRect(x: 0, y: bounds.height - 1, width: bounds.width, height: 1).fill()
+    }
+
+    /// The column's name, with the chevron when the list is sorted by it.
+    fileprivate func drawTitle(of col: ListColumn, in r: NSRect, palette p: Palette) {
+        let active = col == sortKey
+        let color = active ? p.text : p.textSecondary
+        let w = Draw.textWidth(col.title, font: Metrics.textXs)
+        let arrowW: CGFloat = active ? 4 + 12 : 0
+        let inner = r.insetBy(dx: 8, dy: 0)
+        let labelX = col == .size ? inner.maxX - min(w + arrowW, inner.width) : inner.minX
+        Draw.text(col.title, in: NSRect(x: labelX, y: r.minY, width: min(w, inner.width - arrowW), height: r.height), font: Metrics.textXs, color: color)
+        if active {
+            Draw.icon(ascending ? "chevron-up" : "chevron-down", in: NSRect(x: labelX + w + 4, y: r.minY, width: 12, height: r.height), size: 12, color: p.textSecondary)
+        }
     }
 
     /// A right click on the header: the columns to show, ticked (Windows' header menu with
@@ -335,13 +349,13 @@ final class ListHeaderView: HoverView {
             resizing = (i - 1, i, event.locationInWindow.x, table.tableColumns[i - 1].width, table.tableColumns[i].width)
             return
         }
-        if let (col, _) = columns.first(where: { $0.1.contains(pt) }) { onSort?(col) }
+        if let (col, _) = columns.first(where: { $0.1.contains(pt) }) { pressed = (col, pt.x) }
     }
 
     /// Dragging a divider resizes the two adjacent columns together so the divider tracks
     /// the pointer directly instead of shifting Name and unrelated columns (issue 2491).
     override func mouseDragged(with event: NSEvent) {
-        guard let resizing, let table else { return }
+        guard let resizing, let table else { return dragColumn(with: event) }
         let dx = event.locationInWindow.x - resizing.startX
         let isRightLast = resizing.right == table.tableColumns.count - 1
         let leftMin = table.tableColumns[resizing.left].minWidth
@@ -362,7 +376,186 @@ final class ListHeaderView: HoverView {
         window?.invalidateCursorRects(for: self)
     }
 
-    override func mouseUp(with event: NSEvent) { resizing = nil }
+    override func mouseUp(with event: NSEvent) {
+        resizing = nil
+        let click = pressed
+        pressed = nil
+        if drag != nil { return endDrag() }
+        // as in Finder, the sort changes when the button is let go on the same header
+        let pt = convert(event.locationInWindow, from: nil)
+        if let click, columns.contains(where: { $0.0 == click.column && $0.1.contains(pt) }) { onSort?(click.column) }
+    }
+
+    // MARK: moving a column, as in Finder: it follows the pointer and the others make room
+
+    private func dragColumn(with event: NSEvent) {
+        guard let table, let pressed else { return }
+        let x = convert(event.locationInWindow, from: nil).x
+        if drag == nil {
+            guard abs(x - pressed.x) > 4 else { return }
+            // Name stays first; having been dragged, letting go of it does not sort either
+            guard pressed.column != .name else { return self.pressed = nil }
+            guard let r = columns.first(where: { $0.0 == pressed.column })?.1 else { return }
+            startDrag(pressed.column, box: r, grab: pressed.x - r.minX)
+        }
+        guard let drag else { return }
+        var cols = columns
+        // the columns were made again under the pointer (another folder was opened)
+        guard var i = cols.firstIndex(where: { $0.0 == drag.column }) else { return endDrag() }
+        // the column's width now: it can change under the pointer, and a swap decided with
+        // another width would be undone by the next event
+        let width = cols[i].1.width
+        drag.ghost.frame.size.width = width
+        let left = min(max(x - drag.grab, cols[0].1.maxX), max(cols[cols.count - 1].1.maxX - width, cols[0].1.maxX))
+        drag.ghost.frame.origin.x = frame.minX + left
+        // a neighbour gives way once the dragged column's edge is past its middle
+        var moved = false
+        while i + 1 < cols.count, left + width > cols[i + 1].1.midX {
+            table.moveColumn(i, toColumn: i + 1)
+            i += 1
+            moved = true
+            onMove?()
+            cols = columns
+        }
+        while i > 1, left < cols[i - 1].1.midX {
+            table.moveColumn(i, toColumn: i - 1)
+            i -= 1
+            moved = true
+            onMove?()
+            cols = columns
+        }
+        if moved { needsDisplay = true }
+    }
+
+    /// Picks the column up: a picture of its header and of the rows on screen.
+    private func startDrag(_ col: ListColumn, box: NSRect, grab: CGFloat) {
+        guard let table, let scroll = table.enclosingScrollView, let host = superview else { return }
+        let i = table.column(withIdentifier: .init(col.rawValue))
+        guard i >= 0 else { return }
+        let ghost = ColumnGhost(header: self, column: col, cells: picture(of: i, box: box))
+        ghost.frame = NSRect(x: frame.minX + box.minX, y: frame.minY, width: box.width, height: scroll.frame.maxY - frame.minY)
+        ghost.subviews.forEach { $0.frame = ghost.bounds }
+        host.addSubview(ghost, positioned: .above, relativeTo: nil)
+        drag = (col, grab, ghost)
+        onMove?()
+        needsDisplay = true
+        // the list can be scrolled with the column in the hand: its rows are pictured again
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scrollWatch = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
+            // after the table has made the rows that came into view
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.pictureAgain() } }
+        }
+    }
+
+    /// The cells of column `i` that are on screen.
+    private func picture(of i: Int, box: NSRect) -> NSImage? {
+        guard let table else { return nil }
+        let visible = table.visibleRect
+        let part = NSRect(x: box.minX, y: visible.minY, width: box.width, height: visible.height)
+        guard let rep = table.bitmapImageRepForCachingDisplay(in: part) else { return nil }
+        table.cacheDisplay(in: part, to: rep)
+        let image = NSImage(size: part.size)
+        image.addRepresentation(rep)
+        return image
+    }
+
+    private func pictureAgain() {
+        guard let drag, let table, let i = columns.firstIndex(where: { $0.0 == drag.column }) else { return }
+        // the real cells are hidden while their column is in the hand: shown for the picture only
+        func cells(hidden: Bool) {
+            table.enumerateAvailableRowViews { row, _ in (row.view(atColumn: i) as? NSView)?.isHidden = hidden }
+        }
+        cells(hidden: false)
+        drag.ghost.show(picture(of: i, box: columns[i].1))
+        cells(hidden: true)
+    }
+
+    /// Another view mode or a page took the header away: no mouse-up will come.
+    override func viewDidHide() {
+        super.viewDidHide()
+        cancelDrag()
+    }
+
+    /// Lets go of the column where it is, without a click.
+    func cancelDrag() {
+        pressed = nil
+        if drag != nil { endDrag() }
+    }
+
+    private func endDrag() {
+        guard let drag, let table else { return }
+        if let scrollWatch { NotificationCenter.default.removeObserver(scrollWatch) }
+        scrollWatch = nil
+        drag.ghost.removeFromSuperview()
+        self.drag = nil
+        pressed = nil
+        needsDisplay = true
+        onMoveEnd?(table.tableColumns.dropFirst().compactMap { ListColumn(rawValue: $0.identifier.rawValue) })
+    }
+}
+
+/// The column in the hand: its heading and cells, lifted over the list. On Liquid Glass it is
+/// a lens like the one under the selected row, elsewhere a solid card.
+private final class ColumnGhost: FlippedView {
+    private let content: ColumnPicture
+
+    func show(_ cells: NSImage?) {
+        content.cells = cells
+        content.needsDisplay = true
+    }
+
+    init(header: ListHeaderView, column: ListColumn, cells: NSImage?) {
+        let picture = ColumnPicture(header: header, column: column, cells: cells)
+        content = picture
+        super.init(frame: .zero)
+        picture.autoresizingMask = [.width, .height]
+        if AppSettings.isGlass {
+            let lens = LensView(cornerRadius: 14)
+            lens.autoresizingMask = [.width, .height]
+            lens.contentView = picture
+            addSubview(lens)
+        } else {
+            picture.solid = true
+            alphaValue = 0.94
+            addSubview(picture)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class ColumnPicture: FlippedView {
+    private weak var header: ListHeaderView?
+    private let column: ListColumn
+    var cells: NSImage?
+    var solid = false
+
+    init(header: ListHeaderView, column: ListColumn, cells: NSImage?) {
+        self.header = header
+        self.column = column
+        self.cells = cells
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let header else { return }
+        let p = Palette.of(self)
+        if solid {
+            Draw.roundedRect(bounds, radius: Metrics.radiusSmall, fill: p.cardBg.withAlphaComponent(1))
+            Draw.roundedRect(bounds, radius: Metrics.radiusSmall, fill: p.hover)
+        }
+        header.drawTitle(of: column, in: NSRect(x: 0, y: 0, width: bounds.width, height: header.frame.height), palette: p)
+        if let cells {
+            cells.draw(in: NSRect(origin: NSPoint(x: 0, y: header.frame.height), size: cells.size), from: .zero,
+                operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        }
+    }
 }
 
 // MARK: - rows

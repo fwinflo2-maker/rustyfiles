@@ -93,6 +93,19 @@ extension AppSettings {
         set { store(newValue.map(\.rawValue), "columns") }
     }
 
+    /// Where the headers were dragged to; empty until one has been. See `ColumnOrder`.
+    private static var columnOrder: [String] { d.stringArray(forKey: "columnOrder") ?? [] }
+    private static var defaultColumnOrder: [String] { ([ListColumn.folder] + ListColumn.optional + [.status]).map(\.rawValue) }
+
+    /// The columns after Name in the order the list shows them.
+    static func arranged(_ shown: [ListColumn]) -> [ListColumn] {
+        ColumnOrder.arranged(shown.map(\.rawValue), saved: columnOrder, defaults: defaultColumnOrder).compactMap(ListColumn.init(rawValue:))
+    }
+
+    static func saveColumnOrder(_ shown: [ListColumn]) {
+        store(ColumnOrder.saving(shown.map(\.rawValue), saved: columnOrder, defaults: defaultColumnOrder), "columnOrder")
+    }
+
     static func showsColumn(_ c: ListColumn) -> Bool { columns.contains(c) }
 
     static func setShowsColumn(_ c: ListColumn, _ on: Bool) {
