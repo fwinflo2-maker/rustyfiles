@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{DockApp, IconSource, Launch, PinnedApp, is_uuid, is_web_app, looks_packaged};
+use super::model::{DockApp, IconSource, Launch, PinnedApp, different_profiles, has_own_identity, is_uuid, is_web_app, looks_packaged};
 
 /// The file's name in the config folder.
 pub const FILE: &str = "dock-pins.json";
@@ -121,7 +121,7 @@ pub fn pin_from_app(app: &DockApp) -> Option<OwnPin> {
         Launch::Link(path) => (LaunchRec::Link { path: path.clone() }, None, None),
         Launch::Exe { path, args } => {
             let exe = path.to_string_lossy().to_lowercase();
-            let id = app_id_of(&app.key, &exe);
+            let id = if has_own_identity(app) { Some(app.key.to_lowercase()) } else { app_id_of(&app.key, &exe) };
             (LaunchRec::Exe { path: path.clone(), args: args.clone() }, Some(exe), id)
         }
         Launch::Packaged(id) => (LaunchRec::Packaged { id: id.clone() }, None, Some(id.to_lowercase())),
@@ -177,14 +177,28 @@ fn same_pin(p: &OwnPin, pin: &OwnPin) -> bool {
 fn find_in(list: &[OwnPin], app: &DockApp) -> Option<usize> {
     let key = app.key.to_lowercase();
     let same = |f: &dyn Fn(&OwnPin) -> bool| list.iter().position(f);
+    // A browser profile's window the dock does not show as pinned (`model::has_own_identity`) is not found by the program of a pin
+    // of ANOTHER profile, one with another id or (made before pins kept the id) other arguments: a second profile is not "already
+    // pinned" because the first one's pin starts the same program, and unpinning it must not take the first one's pin away.
+    // (An app the dock shows as pinned was matched to its pin by the dock's own rules, `model::pin_matches`.)
+    let theirs_args = match &app.launch {
+        Some(Launch::Exe { args, .. }) => args.trim().to_string(),
+        _ => String::new(),
+    };
+    let other_id = |p: &OwnPin| {
+        !app.pinned
+            && has_own_identity(app)
+            && (p.aumid.as_deref().is_some_and(|a| a != key) || matches!(&p.launch, LaunchRec::Exe { args, .. } if !args.trim().is_empty() && different_profiles(args, &theirs_args)))
+    };
+    let same_but_id = |f: &dyn Fn(&OwnPin) -> bool| list.iter().position(|p| !other_id(p) && f(p));
     same(&|p| p.aumid.as_deref() == Some(key.as_str()))
-        .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str())))
+        .or_else(|| same_but_id(&|p| p.exe.as_deref() == Some(key.as_str())))
         .or_else(|| {
             let theirs = match &app.launch {
                 Some(Launch::Exe { path, .. }) | Some(Launch::Link(path)) => Some(path.to_string_lossy().to_lowercase()),
                 _ => None,
             }?;
-            same(&|p| p.program().as_deref() == Some(theirs.as_str()))
+            same_but_id(&|p| p.program().as_deref() == Some(theirs.as_str()))
         })
         .or_else(|| {
             // The name is the weakest evidence: a different program with the same name (a second build of the same app, a copy)
@@ -1046,6 +1060,45 @@ mod tests {
         assert_eq!(p.icon, IconSource::File(PathBuf::from(r"C:\N\notepad.exe")));
         // and it is found again as a running app with the same key
         assert!(f.is_pinned(&app));
+    }
+
+    #[test]
+    fn each_profile_of_a_browser_is_pinned_on_its_own() {
+        let mut f = PinFile { seeded: true, ..PinFile::default() };
+        let chrome = PathBuf::from(r"C:\a\chrome.exe");
+        let profile = |n: u32| {
+            let mut a = dock_app(&format!("P{n}"), &format!("chrome.userdata.profile{n}"), Some(Launch::Exe { path: chrome.clone(), args: format!("--profile-directory=\"Profile {n}\"") }), false);
+            a.icon = IconSource::Resource { file: PathBuf::from(format!(r"C:\u\Profile {n}\Google Profile.ico")), index: 0 };
+            a
+        };
+        assert!(f.pin(&profile(2)));
+        assert!(f.pin(&profile(4)), "the second profile is not the first one's pin");
+        assert!(!f.pin(&profile(4)), "already on the list");
+        let p = f.pins[1].to_pinned();
+        assert_eq!(p.aumid.as_deref(), Some("chrome.userdata.profile4"));
+        assert_eq!(p.launch, Launch::Exe { path: chrome.clone(), args: "--profile-directory=\"Profile 4\"".into() });
+        assert_eq!(p.icon, IconSource::Resource { file: PathBuf::from(r"C:\u\Profile 4\Google Profile.ico"), index: 0 });
+        // a profile's pin made before pins kept the id (its arguments only) is not the other profile's either
+        f.pins[1].aumid = None;
+        f.pins.remove(0);
+        assert_eq!(f.find(&profile(2)), None, "profile 2 is not profile 4's old pin");
+        assert_eq!(f.find(&profile(4)), Some(0));
+    }
+
+    #[test]
+    fn a_profile_pin_without_id_is_not_matched_to_another_profile_or_miss_its_own_for_quotes() {
+        let mut f = PinFile { seeded: true, ..PinFile::default() };
+        let chrome = PathBuf::from(r"C:\a\chrome.exe");
+        let app_with_args = |key: &str, args: &str| {
+            let mut a = dock_app("Chrome", key, Some(Launch::Exe { path: chrome.clone(), args: args.into() }), false);
+            a.icon = IconSource::Resource { file: PathBuf::from(r"C:\u\Profile\Google Profile.ico"), index: 0 };
+            a
+        };
+        assert!(f.pin(&app_with_args("Chrome", r#"--profile-directory="Default""#)));
+        f.pins[0].aumid = None; // a hand-made pin in dock-pins.json with arguments only
+        assert_eq!(f.find(&app_with_args("chrome.userdata.profile4", "--profile-directory=Default")), Some(0), "quoted pin and unquoted window name the same folder");
+        assert_eq!(f.find(&app_with_args("chrome.userdata.profile4", "--profile-directory=default")), Some(0), "letter case of the folder does not matter");
+        assert_eq!(f.find(&app_with_args("chrome.userdata.profile4", "--profile-directory=Profile 4")), None, "another named profile is not this pin");
     }
 
     #[test]
