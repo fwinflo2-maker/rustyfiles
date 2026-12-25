@@ -413,6 +413,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_apps_left", Some(DockStart), Top),
     p("dock_left_centre", Some(DockStart), Top),
     p("dock_left_centre_space", Some(DockStart), Child),
+    p("dock_left_width", Some(DockStart), Child),
     p("dock_own_start", Some(DockStart), Top),
     p("dock_start_icon", Some(DockStart), Child),
     p("dock_start_app_overview", Some(DockStart), Child),

@@ -4275,6 +4275,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Kalın ayırıcılar", "Thick dividers"),
     ("İnce çerçeve", "Outlines"),
     ("Yumuşak dolgu", "Soft pills"),
+    // Custom left-island width (Settings > Dock > Start and search)
+    ("Sol ada genişliği", "Left island width"),
+    ("Sol adanın sağ kenarını sürükleyerek ayarlanan genişlik; kenara çift tıklamak ya da buradan sıfırlamak otomatik genişliğe döndürür.", "Width set by dragging the left island's edge; double-clicking the edge or resetting here returns to automatic width."),
 ];
 
 

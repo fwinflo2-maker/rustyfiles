@@ -122,6 +122,8 @@ pub(crate) enum Control {
     Color(fn(&Settings) -> &str, fn(&mut Settings, String)),
     /// Custom image path for the dock's Start button (Browse + Reset).
     StartIcon(fn(&Settings) -> &str, fn(&mut Settings, String)),
+    /// Custom left-island width in dock units (`0.0`: automatic; Reset returns to automatic).
+    LeftWidth(fn(&Settings) -> f32, fn(&mut Settings, f32)),
 }
 
 /// One setting of the page.
@@ -618,6 +620,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             t!("Başlat ile uygulamalar arasındaki boşluk"),
             Some(t!("Başlat ve arama ortadayken uygulamalarla aralarındaki boşluk. Büyütme açıkken küçük bir boşluk, simgelerin üzerine gelince büyüyeceği yeri azaltır.")),
             Control::Pick(|s| s.dock_left_centre_space, |s, v| s.dock_left_centre_space = v, left_centre_space_choices),
+        ),
+        e(
+            "dock-left-width",
+            "dock_left_width",
+            Start,
+            dock,
+            L::MoveHorizontal,
+            t!("Sol ada genişliği"),
+            Some(t!("Sol adanın sağ kenarını sürükleyerek ayarlanan genişlik; kenara çift tıklamak ya da buradan sıfırlamak otomatik genişliğe döndürür.")),
+            Control::LeftWidth(|s| s.dock_left_width, |s, v| s.dock_left_width = v),
         ),
         e(
             "dock-own-start",
@@ -1673,6 +1685,7 @@ fn value_words(e: &Entry, s: &Settings) -> Option<String> {
         Control::AppsWhere(get, _) => label_of(apps_where_choices(), get(s)),
         Control::Search(get, _) => label_of(search_choices(), get(s)),
         Control::Color(get, _) => Some(rf_win::accent::parse_hex(get(s)).map_or_else(|| t!("Varsayılan").to_string(), rf_win::accent::to_hex)),
+        Control::LeftWidth(get, _) => Some(left_width_label(get(s))),
         Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) => None,
     }
 }
@@ -1710,6 +1723,15 @@ fn reset_entry(e: &Entry, s: &mut Settings) {
         Control::City(get, set) | Control::Apps(get, set) | Control::Calendar(get, set) | Control::Color(get, set) | Control::StartIcon(get, set) => {
             set(s, get(&d).to_string())
         }
+        Control::LeftWidth(get, set) => set(s, get(&d)),
+    }
+}
+
+fn left_width_label(width: f32) -> String {
+    if width > 0.0 {
+        format!("{} px", width.round() as u32)
+    } else {
+        t!("Otomatik").to_string()
     }
 }
 
@@ -2057,6 +2079,15 @@ fn live_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
                 .children(has.then(|| button("dock-start-icon-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, String::new())))))
                 .into_any_element()
         }
+        Control::LeftWidth(get, set) => {
+            let w = get(s);
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(inert_value(p, left_width_label(w)))
+                .children((w > 0.0).then(|| button("dock-left-width-reset", p, t!("Sıfırla"), move |_, cx| settings::update(cx, |s| set(s, 0.0)))))
+                .into_any_element()
+        }
     }
 }
 
@@ -2194,6 +2225,7 @@ fn inert_control(p: &Palette, s: &Settings, e: &Entry) -> AnyElement {
         Control::AppsWhere(get, _) => label(apps_where_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Search(get, _) => label(search_choices().into_iter().find(|(v, _)| *v == get(s)).map(|(_, l)| l).unwrap_or_default()),
         Control::Color(get, _) => label(rf_win::accent::parse_hex(get(s)).map_or_else(|| t!("Varsayılan").to_string(), rf_win::accent::to_hex)),
+        Control::LeftWidth(get, _) => label(left_width_label(get(s))),
         Control::City(..) | Control::Apps(..) | Control::Calendar(..) | Control::StartIcon(..) => v_flex().into_any_element(),
     }
 }
@@ -2450,7 +2482,7 @@ mod tests {
         assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_labels", "dock_text_color", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
-        assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
+        assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_left_width", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);
         assert_eq!(ids(Section::Apps), ["dock_hyperisland", "dock_hyperisland_lock_keys", "dock_hyperisland_hide_music_fullscreen", "dock_hover_previews", "dock_preview_size", "dock_preview_near", "dock_preview_middle_close", "dock_app_menu", "dock_middle_click_close", "dock_attention_bounce", "dock_ignore_attention", "dock_app_badges", "dock_pins_left", "dock_running_divider", "dock_all_desktops", "dock_recent_apps", "dock_hide_recycle_bin", "dock_hide_downloads", "dock_show_task_manager", "dock_ignored_apps", "dock_scroll_volume", "dock_scroll_volume_step"]);
         assert_eq!(ids(Section::AltTab), ["shell_own_switcher", "dock_switcher_hover_selects", "dock_switcher_glass", "dock_switcher_leave_grave"]);
         assert_eq!(ids(Section::Keys), ["dock_leave_win_shift_s", "dock_leave_win_v"]);
@@ -2588,6 +2620,10 @@ mod tests {
             Control::StartIcon(get, set) => {
                 assert_ne!(get(s), "custom.png");
                 set(s, "custom.png".to_string());
+            }
+            Control::LeftWidth(get, set) => {
+                let next = if get(s) > 0.0 { 0.0 } else { 420.0 };
+                set(s, next);
             }
         }
     }

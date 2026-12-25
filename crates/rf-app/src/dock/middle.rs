@@ -445,6 +445,13 @@ impl MiddleIsland {
         .detach();
     }
 
+    /// How many of the left island's own launchers this dock shows there: none on another monitor's dock while the pins are the main
+    /// dock's only.
+    fn left_own_n(&self, cx: &App) -> usize {
+        let main_only = cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_main_only);
+        if !self.mon.is_home() && main_only { 0 } else { self.left_own.len() }
+    }
+
     fn apply(&mut self, groups: Vec<(String, Vec<Task>)>, foreground: isize, cx: &mut Context<Self>) {
         // (kept so that a drop can rebuild the island at once, see `commit_drop`)
         self.last_groups.clone_from(&groups);
@@ -456,7 +463,7 @@ impl MiddleIsland {
         // running windows by the pins' rules, and are then taken out again: running or not they stand on the left island and are not
         // this island's. Not on another monitor's dock while the pins are the main dock's only (`dock_pins_main_only`): there their
         // windows show as any running app's.
-        let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { self.left_own.len() };
+        let own_n = self.left_own_n(cx);
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&self.pins, groups, foreground), Vec::new())
         } else {
@@ -1472,6 +1479,29 @@ impl MiddleIsland {
         cx.notify();
     }
 
+    /// A launcher of the left island was dragged to another place there (`from` -> `to` within `left_pins`). The island's own launchers
+    /// stand first and have a list of their own in `dock-pins.json`; behind them are this island's pins that are not running, whose
+    /// order is the pin list's (the running pins keep their slots). A launcher stays among its kind: dragged past the last one it
+    /// stops there.
+    pub(super) fn reorder_left_pin(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let own_n = self.left_own_n(cx).min(self.left_pins.len());
+        let Some(to) = left_destination(own_n, self.left_pins.len(), from, to) else { return };
+        if from < own_n {
+            let (app, target) = (self.left_pins[from].0.clone(), self.left_pins[to].0.clone());
+            super::reorder::move_item(&mut self.left_own, from, to);
+            self.apply(self.last_groups.clone(), self.last_foreground, cx);
+            super::own_pins::move_left(app, target, cx);
+            return;
+        }
+        let idle: Vec<rf_win::dock::DockApp> = self.left_pins[own_n..].iter().map(|(a, _, _)| a.clone()).collect();
+        let Some(order) = left_pin_order(&self.pins, &idle, from - own_n, to - own_n) else { return };
+        let before: Vec<String> = self.pins.iter().map(|p| p.name.clone()).collect();
+        let placed: Vec<rf_win::dock::pinorder::Placed> = order.iter().map(|&i| rf_win::dock::pinorder::Placed::Existing(i)).collect();
+        self.pins = order.iter().map(|&i| self.pins[i].clone()).collect();
+        self.apply(self.last_groups.clone(), self.last_foreground, cx);
+        super::own_pins::set_order(placed, before, cx);
+    }
+
     /// A drop changed the order: the model is changed here and now (so that nothing flickers back while the file is written), the island is
     /// rebuilt from the task list it last saw, and the pin file is written on a worker thread.
     fn commit_drop(&mut self, landing: Landing, cx: &mut Context<Self>) {
@@ -2393,6 +2423,39 @@ fn hidden_places(s: &Settings, home: bool) -> model::HiddenPlaces {
     model::HiddenPlaces { recycle_bin: s.dock_hide_recycle_bin, downloads: s.dock_hide_downloads }
 }
 
+/// Where the left island's launcher `from` lands when it is let go at `to`: within its own kind, the `own_n` launchers that are the
+/// island's own or the idle pins behind them. `None` when that is where it is.
+fn left_destination(own_n: usize, len: usize, from: usize, to: usize) -> Option<usize> {
+    if from >= len {
+        return None;
+    }
+    let (first, last) = if from < own_n { (0, own_n - 1) } else { (own_n, len - 1) };
+    Some(to.clamp(first, last)).filter(|to| *to != from)
+}
+
+/// Computes the new permutation of `pins` indices when `left_apps[from]` is moved to `left_apps[to]`,
+/// keeping every running pin (and any pin not in `left_apps`) at its original slot.
+fn left_pin_order(pins: &[PinnedApp], left_apps: &[rf_win::dock::DockApp], from: usize, to: usize) -> Option<Vec<usize>> {
+    if from >= left_apps.len() || to >= left_apps.len() || from == to {
+        return None;
+    }
+    let mut slots: Vec<usize> = Vec::with_capacity(left_apps.len());
+    let mut search_from = 0usize;
+    for app in left_apps {
+        let rel = pins[search_from..].iter().position(|p| p.name == app.name && Some(&p.launch) == app.launch.as_ref())?;
+        let idx = search_from + rel;
+        slots.push(idx);
+        search_from = idx + 1;
+    }
+    let mut moved = slots.clone();
+    super::reorder::move_item(&mut moved, from, to);
+    let mut order: Vec<usize> = (0..pins.len()).collect();
+    for (&slot, &picked) in slots.iter().zip(&moved) {
+        order[slot] = picked;
+    }
+    Some(order)
+}
+
 /// Takes the first `n` items of a merged list out: the left island's own launchers, which were merged in front of the pins. What is
 /// left is the middle island's list as it would be without them.
 fn split_own_left(mut items: Vec<DockItem>, n: usize) -> (Vec<DockItem>, Vec<rf_win::dock::DockApp>) {
@@ -2490,6 +2553,51 @@ mod tests {
         assert_eq!(format_task_title(Some("draft.md"), "Notepad"), "draft.md - Notepad");
         assert_eq!(format_task_title(Some("   "), "Explorer"), "Explorer");
         assert_eq!(format_task_title(None, "Explorer"), "Explorer");
+    }
+
+    #[test]
+    fn a_left_launcher_stays_among_its_own_kind() {
+        use super::left_destination;
+        // two of the island's own, then three idle pins
+        assert_eq!(left_destination(2, 5, 0, 1), Some(1));
+        assert_eq!(left_destination(2, 5, 0, 4), Some(1), "past its own kind it stops at the last one");
+        assert_eq!(left_destination(2, 5, 1, 3), None);
+        assert_eq!(left_destination(2, 5, 4, 0), Some(2));
+        assert_eq!(left_destination(2, 5, 2, 0), None);
+        assert_eq!(left_destination(0, 3, 2, 0), Some(0));
+        assert_eq!(left_destination(0, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn left_pin_order_reorders_idle_pins_around_running_slots_and_same_names() {
+        use rf_win::dock::{DockApp, IconSource, Launch, PinnedApp};
+        let app_pin = |name: &str, exe: &str| PinnedApp {
+            name: name.into(),
+            aumid: None,
+            exe: Some(exe.to_lowercase()),
+            launch: Launch::Exe { path: std::path::PathBuf::from(exe), args: String::new() },
+            icon: IconSource::File(std::path::PathBuf::from(exe)),
+        };
+        let to_dock = |p: &PinnedApp| DockApp {
+            key: p.exe.clone().unwrap_or_else(|| p.name.to_lowercase()),
+            name: p.name.clone(),
+            pinned: true,
+            launch: Some(p.launch.clone()),
+            icon: p.icon.clone(),
+            windows: Vec::new(),
+            active: false,
+        };
+        let p0 = app_pin("Browser", r"C:\apps\browser_a.exe");
+        let running = app_pin("Discord", r"C:\apps\discord.exe");
+        let p1 = app_pin("Browser", r"C:\apps\browser_b.exe");
+        let p2 = app_pin("Calc", r"C:\apps\calc.exe");
+        let pins = vec![p0.clone(), running.clone(), p1.clone(), p2.clone()];
+        let left = vec![to_dock(&p0), to_dock(&p1), to_dock(&p2)];
+        // Move third left pin (Calc, pin index 3) before first left pin (Browser A, pin index 0); Discord stays at index 1.
+        let order = super::left_pin_order(&pins, &left, 2, 0).expect("valid reorder");
+        assert_eq!(order, vec![3, 1, 0, 2]);
+        assert_eq!(super::left_pin_order(&pins, &left, 1, 1), None);
+        assert_eq!(super::left_pin_order(&pins, &left, 5, 0), None);
     }
 
     #[test]

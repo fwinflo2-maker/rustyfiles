@@ -331,6 +331,17 @@ impl PinFile {
         }
     }
 
+    /// Moves a launcher of the left island's list to the place of another one there. False when either is not on it, or nothing moves.
+    pub fn move_left(&mut self, app: &DockApp, target: &DockApp) -> bool {
+        let (Some(from), Some(to)) = (self.find_left(app), self.find_left(target)) else { return false };
+        if from == to {
+            return false;
+        }
+        let pin = self.left.remove(from);
+        self.left.insert(to, pin);
+        true
+    }
+
     /// Puts a launcher at the end of the left island's list. A pin of the middle island that is the same launcher MOVES there (an
     /// app is on one list only). False when the left island has it already.
     pub fn pin_left(&mut self, pin: OwnPin) -> bool {
@@ -893,6 +904,15 @@ mod tests {
         assert!(!f.pin_left(OwnPin::from_pinned(&a)));
         assert!(f.pin_left(OwnPin::from_pinned(&b)));
         assert!(f.pins.is_empty() && f.left.len() == 3);
+        // dragged to another place among the launchers (A, C, B): it takes the place of the one it is let go on, both ways
+        let names = |f: &PinFile| f.left.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let mut m = f.clone();
+        let app_b = dock_app("B", r"c:\b.exe", Some(b.launch.clone()), true);
+        assert!(m.move_left(&running_a, &app_b));
+        assert_eq!(names(&m), ["C", "B", "A"]);
+        assert!(m.move_left(&running_a, &c));
+        assert_eq!(names(&m), ["A", "C", "B"]);
+        assert!(!m.move_left(&running_a, &running_a));
         // the list survives the file, a launcher whose program is gone stays in it and out of the island
         let back = PinFile::parse(&f.to_json()).unwrap();
         assert_eq!(back, f);

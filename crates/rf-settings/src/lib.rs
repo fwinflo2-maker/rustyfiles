@@ -2343,6 +2343,9 @@ pub struct Settings {
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
     /// "I would like to see apps pinned appearing on the left dock when they are not open".
     pub dock_pins_left: bool,
+    /// Custom width (dock units) set by dragging the left island's edge (`0.0`: automatic width).
+    #[serde(default)]
+    pub dock_left_width: f32,
     /// The bottom dock's apps beside Start and search instead of in the middle of the screen, as on Windows 10 (off). Issue 2004;
     /// the layout is vtinev's, from pull request 2021.
     pub dock_apps_left: bool,
@@ -3112,6 +3115,7 @@ impl Default for Settings {
             dock_labels: false,
             dock_text_color: String::new(),
             dock_pins_left: false,
+            dock_left_width: 0.0,
             dock_apps_left: false,
             dock_left_centre: false,
             dock_left_centre_space: rf_win::dock::layout::LEFT_CENTRE_SPACE as u8,
