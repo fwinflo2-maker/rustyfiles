@@ -527,7 +527,7 @@ impl FolderView {
         let mut open_row = None;
         if mp.open {
             open_row = Some(v.len());
-            v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_selected(cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)));
+            v.push(Item::action(t!("Aç"), open_icon, act(me, |v, _, cx| v.open_selected(cx))).command("open").hint(crate::keymap_editor::menu_keys("Enter", cx)));
         }
         // a shortcut's "Open file location" right under Open, as in Explorer (issue 317): its target's folder, with the target selected
         if items.len() == 1 && !in_archive && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
@@ -616,7 +616,7 @@ impl FolderView {
             // the same in quotation marks, as File Explorer's "Copy as path" gives it, beside the row (discussion 1033: pasting into a
             // terminal a path with a space in it; Ctrl+Alt+C did it already, but nothing in the menu said so)
             v.push(
-                Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx)))
+                Item::action(t!("Öğe yolunu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))).command("copyaspath")
                     .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+C", cx))
                     .side(L::Quote, t!("Tırnak içinde kopyala"), false, act(me, |v, _, cx| v.copy_path_with(true, cx)))
                     // (its keys apart from its name: as a row of its own they go to the shortcut column, issue 1400)
@@ -962,7 +962,7 @@ impl FolderView {
             click: None,
         });
         if explorer_theme && mp.properties {
-            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
+            v.push(Item::action(t!("Özellikler"), icon(L::Wrench), act(me, |v, _, cx| v.properties(cx))).command("properties").hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         }
         let mut quick = self.quick_clipboard(me, true);
         if explorer_theme {
@@ -1041,7 +1041,7 @@ impl FolderView {
         }
         let d = dir.to_path_buf();
         v.push(Item::action(t!("Kenar çubuğuna sabitle"), icon(L::Pin), act(me, move |v, _, cx| v.pin(d.clone(), cx))));
-        v.push(Item::action(t!("Yolu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))));
+        v.push(Item::action(t!("Yolu kopyala"), icon(L::ClipboardCopy), act(me, |v, _, cx| v.copy_path(cx))).command("copyaspath"));
         let folder = dir.to_path_buf();
         v.push(Item::action(t!("Adı kopyala"), icon(L::ClipboardCopy), move |_, cx| crate::ops::copy_folder_name(&folder, cx)));
         if !self.is_search() && !crate::archive_view::is_browsable_path(dir) && !rf_win::ftp::is_remote(dir) {
