@@ -46,88 +46,6 @@ pub mod gpui_platform_windows {
     }
 }
 
-pub mod dock {
-    pub use rf_win::dock::{layout, magnify, monitors, panel, preview, spring, startrecent, startuser, status_order};
-
-    pub mod cc_model {
-        pub const PARTS: &[&str] = &[];
-    }
-    pub mod parts {
-        use crate::settings::Settings;
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        pub enum Part { Desktop, Taskbar, WinKey, Switcher, TrayHost }
-        impl Part {
-            pub const ALL: [Part; 5] = [Part::Desktop, Part::Taskbar, Part::WinKey, Part::Switcher, Part::TrayHost];
-            pub fn field(self) -> &'static str {
-                match self {
-                    Part::Desktop => "shell_desktop_cover",
-                    Part::Taskbar => "shell_hide_taskbar",
-                    Part::WinKey => "shell_win_key",
-                    Part::Switcher => "shell_own_switcher",
-                    Part::TrayHost => "shell_tray_host",
-                }
-            }
-            pub fn from_field(name: &str) -> Option<Part> {
-                Self::ALL.into_iter().find(|p| p.field() == name)
-            }
-            pub fn own_value(self, _s: &Settings) -> bool { false }
-            pub fn set_own_value(self, _s: &mut Settings, _on: bool) {}
-            pub fn label(self) -> &'static str { "" }
-        }
-        pub fn hold_on_as_shell(_s: &mut Settings) {}
-    }
-    pub mod parts_status {
-        pub fn poll(_cx: &mut gpui::App) {}
-    }
-    pub mod actions {
-        use std::path::Path;
-        pub(crate) fn show_in_folder_args(_path: &Path) -> Vec<String> { Vec::new() }
-        pub(crate) fn run_rustyfiles(_args: Vec<String>) {}
-    }
-    pub mod side_card {
-        use gpui::*;
-        pub(crate) fn card(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
-            div().into_any_element()
-        }
-    }
-    pub mod size_pref {
-        pub use rf_settings::size_pref::*;
-    }
-    pub mod size_slider {
-        use gpui::*;
-        pub fn control(_p: &crate::theme::Palette, _s: &crate::settings::Settings, _cx: &mut App) -> AnyElement {
-            div().into_any_element()
-        }
-    }
-    pub mod weather_card {
-        pub fn cards() -> Vec<String> { Vec::new() }
-    }
-    pub mod control {
-        pub const APP: &str = "rustyfiles-dock";
-        #[derive(Debug, Clone, PartialEq, Eq, Default)]
-        pub struct MenuSettings;
-        impl MenuSettings {
-            pub fn decode(_msg: &str) -> Option<Self> { None }
-            pub fn of(_s: &crate::settings::Settings) -> Self { Self }
-            pub fn apply(&self, _s: &mut crate::settings::Settings) {}
-        }
-        pub fn start_early(_s: &crate::settings::Settings) -> bool { false }
-        pub fn start_if_wanted(_s: &crate::settings::Settings) {}
-        pub fn stop_for_update() {}
-        pub fn stop_now() -> bool { false }
-        pub fn sync_process(_s: &crate::settings::Settings) {}
-    }
-
-    pub fn acquire() -> Option<(rf_win::single_instance::InstanceGuard, futures::channel::mpsc::UnboundedReceiver<String>)> {
-        None
-    }
-    pub fn run(_rx: Option<futures::channel::mpsc::UnboundedReceiver<String>>, cx: &mut gpui::App) {
-        cx.quit();
-    }
-    pub fn restart_requested() -> bool { false }
-}
-
 pub mod shell {
     pub mod desktop {
         pub mod args {
@@ -159,11 +77,34 @@ pub mod shell {
         pub fn run() -> i32 { 0 }
     }
     pub mod keylayer {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Role {
+            Dock,
+            Main,
+        }
         pub fn watch_main(_cx: &mut gpui::App) {}
+        pub fn on_settings(_cx: &mut gpui::App) {}
+        pub fn stop(_cx: &mut gpui::App) {}
+        pub fn watch(_cx: &mut gpui::App, _role: Role) {}
+        pub fn toggle_show_desktop() {}
+        pub(crate) fn history_enabled(_cx: &gpui::App) -> bool { false }
+        pub(crate) fn history_changed(_cx: &gpui::App) {}
+        pub fn wanted(_s: &crate::settings::Settings) -> (bool, bool) { (false, false) }
     }
     pub mod exits {
         #[derive(Debug, Clone, Copy)]
-        pub enum Exit { AnotherHost, Normal }
+        pub enum Exit {
+            AnotherHost,
+            StopMessage,
+            RestartMessage,
+            SwitchOff,
+            SessionEnding,
+            NoMonitor,
+            NoIsland,
+            IslandsClosed,
+            Panic,
+            RunReturned,
+        }
         pub fn log_exit(_why: Exit, _detail: &str) {}
         pub fn on_panic(_info: &std::panic::PanicHookInfo<'_>) {}
         pub fn after_run() {}
@@ -171,6 +112,13 @@ pub mod shell {
     pub mod cover {
         pub fn window_ids(_cx: &gpui::App) -> Vec<gpui::WindowId> { Vec::new() }
         pub fn recover_explorer_icons() {}
+        pub fn refresh_dock_windows(cx: &mut gpui::App) { cx.refresh_windows(); }
+        pub fn layout_changed(_cx: &mut gpui::App) {}
+        pub fn on_settings(_cx: &mut gpui::App) {}
+        pub fn stop(_cx: &mut gpui::App) {}
+        pub fn only_these_left<T: PartialEq>(open: &[T], panels: &[T], covers: &[T]) -> bool {
+            open.iter().all(|w| panels.contains(w) || covers.contains(w))
+        }
     }
     pub mod timing {
         pub fn mark(_label: &str) {}
@@ -180,13 +128,56 @@ pub mod shell {
         // (no shell guard on Linux: no start looks for one)
         pub fn looks_at_start(_first_arg: Option<&str>) -> bool { false }
     }
-    pub fn is_host_arg(_arg: Option<&str>) -> bool { false }
+    pub mod live {
+        use rf_win::shellhost::mode::ShellMode;
+        pub fn holds_edges() -> bool { false }
+        pub fn start(_cx: &mut gpui::App) {}
+        pub fn stop(_cx: &mut gpui::App) {}
+        pub fn layout_changed(_cx: &mut gpui::App) {}
+        pub fn on_shell_changed(_mode: ShellMode, _cx: &mut gpui::App) {}
+        pub fn current() -> Option<ShellMode> { None }
+    }
+    pub mod trayhost {
+        pub fn on_settings(_cx: &mut gpui::App) {}
+        pub fn stop(_cx: &mut gpui::App) {}
+    }
+    pub mod startup {
+        pub fn run_once_per_sign_in(_ready: Option<std::sync::mpsc::Receiver<()>>) {}
+    }
+    pub mod theme {
+        pub fn watch() {}
+    }
+    pub mod autoplay {
+        pub fn arrived(_letter: char) {}
+    }
+    pub mod taskbar_hide {
+        pub fn on_settings(_cx: &mut gpui::App) {}
+        pub fn stop(_cx: &mut gpui::App) {}
+        pub fn in_force(_cx: &gpui::App) -> bool { false }
+        pub fn goes_first(_cx: &gpui::App) -> bool { false }
+        pub fn band_changed(_band: Option<i32>, _cx: &gpui::App) {}
+        pub fn other_bands_changed(_bands: Vec<(String, i32)>, _cx: &gpui::App) {}
+        pub fn release_autohide_now() {}
+        pub fn fault(_cx: &gpui::App) -> Option<rf_win::taskbar_hide::Fault> { None }
+    }
+    /// The shell host's command-line argument (the same process as the dock).
+    pub const ARG: &str = "--shell";
+    pub fn is_host_arg(arg: Option<&str>) -> bool {
+        matches!(arg, Some(crate::dock::ARG) | Some(ARG))
+    }
     pub fn note_host_start(_args: &[String]) {}
 }
 
 pub mod snip {
     use gpui::*;
     pub fn active(_cx: &App) -> bool { false }
+    pub fn start_after(wait: std::time::Duration, cx: &mut App) {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(wait).await;
+            cx.update(|_| {});
+        })
+        .detach();
+    }
     pub fn is_arg(_arg: Option<&str>) -> bool { false }
     pub fn run_standalone(cx: &mut App) { cx.quit(); }
     pub fn settings_cards(_p: &crate::theme::Palette, _s: &crate::settings::Settings) -> Vec<AnyElement> { Vec::new() }
@@ -235,6 +226,32 @@ pub mod dock_page {
         pub control: Control,
     }
     pub(crate) fn entries() -> Vec<Entry> { Vec::new() }
+    pub(crate) fn set_taskbar_layout(s: &mut Settings, v: u8) {
+        s.dock_apps_left = v == 2;
+        s.dock_left_centre = v == 1;
+    }
+    pub(crate) fn taskbar_layout_of(s: &Settings) -> u8 {
+        if s.dock_apps_left {
+            2
+        } else if s.dock_left_centre {
+            1
+        } else {
+            0
+        }
+    }
+    pub(crate) fn set_scroll_volume(s: &mut Settings, v: u8) {
+        s.dock_scroll_volume = v == 1;
+        s.dock_scroll_volume_overall = v == 2;
+    }
+    pub(crate) fn scroll_volume_of(s: &Settings) -> u8 {
+        if s.dock_scroll_volume_overall {
+            2
+        } else if s.dock_scroll_volume {
+            1
+        } else {
+            0
+        }
+    }
     pub(crate) fn changed_rows(_s: &Settings) -> Vec<(&'static str, Option<String>, Option<String>, Vec<&'static str>)> { Vec::new() }
     pub(crate) fn reset_field(_s: &Settings, _field: &str) -> Option<Settings> { None }
     pub(crate) fn words_of(_field: &str, _s: &Settings) -> Option<Option<String>> { None }
@@ -317,30 +334,123 @@ pub mod glass {
 
 pub mod glass_watch {
     use gpui::*;
-    pub struct PopupGlass;
+    use rf_win::glass::GlassState;
+
+    /// How long to wait before trying again after the 1st, 2nd and 3rd failure.
+    pub const RETRY_AFTER_MS: [u64; 3] = [5_000, 30_000, 120_000];
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Phase {
+        Starting,
+        Running,
+        Failed { at_ms: u64 },
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Act {
+        Nothing,
+        GiveUp(String),
+        Retry,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Machine {
+        pub phase: Phase,
+        pub retries: usize,
+    }
+
+    impl Default for Machine {
+        fn default() -> Self {
+            Machine { phase: Phase::Starting, retries: 0 }
+        }
+    }
+
+    impl Machine {
+        pub fn fallback(&self) -> bool {
+            self.phase != Phase::Running
+        }
+        pub fn settled(&self) -> bool {
+            matches!(self.phase, Phase::Running)
+        }
+        pub fn attach_failed(&mut self, now_ms: u64) {
+            self.phase = Phase::Failed { at_ms: now_ms };
+        }
+        pub fn recover_after_wake(&mut self) -> bool {
+            if matches!(self.phase, Phase::Failed { .. }) {
+                self.retries = 0;
+                self.phase = Phase::Starting;
+                true
+            } else {
+                false
+            }
+        }
+        pub fn observe(&mut self, engine: &GlassState, now_ms: u64) -> Act {
+            match self.phase {
+                Phase::Failed { at_ms } => match RETRY_AFTER_MS.get(self.retries) {
+                    Some(&wait) if now_ms.saturating_sub(at_ms) >= wait => {
+                        self.retries += 1;
+                        self.phase = Phase::Starting;
+                        Act::Retry
+                    }
+                    _ => Act::Nothing,
+                },
+                Phase::Starting | Phase::Running => match engine {
+                    GlassState::Running => {
+                        self.phase = Phase::Running;
+                        Act::Nothing
+                    }
+                    GlassState::Starting => Act::Nothing,
+                    GlassState::Failed(why) => {
+                        self.phase = Phase::Failed { at_ms: now_ms };
+                        Act::GiveUp(why.clone())
+                    }
+                    GlassState::Off => {
+                        self.phase = Phase::Failed { at_ms: now_ms };
+                        Act::GiveUp("the engine no longer holds this window".into())
+                    }
+                },
+            }
+        }
+    }
+
+    pub struct PopupGlass {
+        _private: (),
+    }
+
     impl PopupGlass {
-        pub fn start(_hwnd: isize, _dark: bool) -> Self { Self }
-        pub fn start_panel(_hwnd: isize, _dark: bool) -> Self { Self }
+        pub fn start(_hwnd: isize, _dark: bool) -> Self { Self { _private: () } }
+        pub fn start_panel(_hwnd: isize, _dark: bool) -> Self { Self { _private: () } }
+        pub fn start_panel_thin_rim(_hwnd: isize, _dark: bool, _rim_cap: f32) -> Self { Self { _private: () } }
+        pub fn start_panel_shaped(_hwnd: isize, _dark: bool, _shape: [f32; 4], _radius_px: f32) -> Self { Self { _private: () } }
+        pub fn start_dock_panel(_hwnd: isize, _dark: bool) -> Self { Self { _private: () } }
+        pub fn start_dock_panel_thin_rim(_hwnd: isize, _dark: bool, _rim_cap: f32) -> Self { Self { _private: () } }
+        pub fn start_dock_panel_shaped(_hwnd: isize, _dark: bool, _shape: [f32; 4], _radius_px: f32) -> Self { Self { _private: () } }
         pub fn fallback(&self) -> bool { true }
         pub fn done(&self) -> bool { true }
         pub fn settled(&self) -> bool { false }
         pub fn tick(&mut self) -> bool { false }
         pub fn release(&mut self) {}
     }
+
     #[derive(Default)]
     pub struct WindowGlass;
     impl WindowGlass {
         pub fn notify_shown(&self) {}
         pub fn sync<T: 'static>(&mut self, _want: bool, _dark: bool, _base: WindowBackgroundAppearance, _window: &mut Window, _cx: &mut Context<T>, _field: fn(&mut T) -> &mut WindowGlass) {}
     }
+
     pub fn watch<T: 'static>(_cx: &mut Context<T>, _glass: fn(&mut T) -> Option<&mut PopupGlass>) -> Task<()> {
         Task::ready(())
     }
+
     pub fn panel_fill(dark: bool, fallback: bool) -> Hsla {
         rf_ui::glass::panel_fill(dark, fallback, false, None)
     }
-}
 
+    pub fn dock_panel_fill(dark: bool, fallback: bool) -> Hsla {
+        rf_ui::glass::panel_fill(dark, fallback, false, None)
+    }
+}
 pub mod picker {
     use std::cell::Cell;
     use std::path::PathBuf;
@@ -462,6 +572,7 @@ pub mod shell_view {
 
 pub mod shellless {
     pub fn op_failure_text(e: &anyhow::Error) -> String { e.to_string() }
+    pub fn start_failure_text(e: &anyhow::Error) -> String { format!("{} {e}", crate::t!("Ba?lat?lamad?:")) }
 }
 
 pub mod admin_helper {

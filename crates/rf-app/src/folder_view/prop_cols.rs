@@ -1257,6 +1257,7 @@ mod tests {
     use std::time::Instant;
 
     use rf_core::{SortDir, SortKey, SortSpec};
+    use rf_core::propcols::{PropCell, PropValue};
 
     // (not `use super::*`: that brings gpui's `test` attribute macro into scope and #[test] then loops)
     use super::{
@@ -1268,7 +1269,7 @@ mod tests {
     use {
         std::time::Duration,
         parking_lot::Mutex,
-        rf_core::propcols::{PropCache, PropCell, PropValue},
+        rf_core::propcols::PropCache,
         rf_core::{Entry, EntryKind},
         rf_win::propcols::{FakeSource, ReadFail},
         super::{Progress, RETRY_AFTER, backoff, gather, pc, wp},

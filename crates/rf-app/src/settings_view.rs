@@ -4320,7 +4320,6 @@ pub(crate) fn slider_for(spec: SliderSpec, p: &Palette, value: u8, focus: FocusH
 }
 
 /// A non-interactive visual-only slider (same track & thumb as [`slider_for`], dimmed and frozen so it cannot be dragged or focused).
-#[cfg(windows)]
 pub(crate) fn slider_frozen(p: &Palette, value: u8, max: u8) -> AnyElement {
     let frac = if max == 0 { 0.0 } else { (value.min(max) as f32) / (max as f32) };
     div()

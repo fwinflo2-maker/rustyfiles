@@ -14,13 +14,152 @@ pub mod app_icon {
     pub fn apply_to_windows(_wanted: Option<&str>) -> usize { 0 }
 }
 
-pub mod apps_direct {}
+pub mod apps_direct {
+    use std::path::{Path, PathBuf};
+    pub fn start_menu_roots() -> Vec<PathBuf> { Vec::new() }
+    /// Whether two paths name the same program (the Linux side compares them as written, ignoring case like Windows).
+    pub fn same_target(a: &Path, b: &Path) -> bool {
+        !a.as_os_str().is_empty() && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+    /// `System.Link.Arguments` of an AppsFolder item: none on Linux in stage 1.
+    pub fn arguments_of(_parsing: &str) -> Option<String> { None }
+}
 
 pub mod appvolume {
-    pub fn wheel_lines() -> u32 { 3 }
-    pub fn notches_of_lines(lines: f32, lines_per_notch: u32) -> f32 {
-        lines / lines_per_notch.max(1) as f32
+    use std::path::{Path, PathBuf};
+
+    pub const STEP: i32 = 5;
+
+    /// An app's level: 0.0 to 1.0, and whether it is muted.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Level {
+        pub volume: f32,
+        pub muted: bool,
     }
+
+    impl Level {
+        pub fn percent(&self) -> i32 {
+            (self.volume.clamp(0.0, 1.0) * 100.0).round() as i32
+        }
+    }
+
+    /// The level after `notches` of the wheel (up is positive), `step` hundredths each.
+    pub fn stepped(now: Level, notches: i32, step: i32) -> Level {
+        if notches == 0 {
+            return now;
+        }
+        let step = step.clamp(1, 100);
+        let cur = now.percent();
+        let grid = if notches > 0 { cur.div_euclid(step) } else { (cur + step - 1).div_euclid(step) };
+        let next = ((grid + notches) * step).clamp(0, 100);
+        Level { volume: next as f32 / 100.0, muted: now.muted && notches < 0 }
+    }
+
+    /// One level for an app with several sessions: the loudest of them, and muted only when all are.
+    pub fn combined(levels: &[Level]) -> Option<Level> {
+        let first = *levels.first()?;
+        Some(levels.iter().skip(1).fold(first, |a, l| Level { volume: a.volume.max(l.volume), muted: a.muted && l.muted }))
+    }
+
+    pub fn take_notches(rest: &mut f32, turned: f32) -> i32 {
+        if !turned.is_finite() {
+            return 0;
+        }
+        *rest += turned;
+        let whole = rest.trunc();
+        *rest -= whole;
+        whole.clamp(-20.0, 20.0) as i32
+    }
+
+    pub fn notch_lines_of_pages(pages: f32) -> f32 {
+        pages * 3.0
+    }
+
+    pub fn notches_of_lines(lines: f32, lines_per_notch: u32) -> f32 {
+        let per = if (1..=100).contains(&lines_per_notch) { lines_per_notch } else { 3 };
+        lines / per as f32
+    }
+
+    pub fn wheel_lines() -> u32 {
+        3
+    }
+
+    /// A program's sound as the mixer lists it.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MixerApp {
+        pub name: String,
+        pub exe: Option<PathBuf>,
+        pub package: Option<String>,
+        pub system: bool,
+        pub level: Level,
+    }
+
+    /// One output device in the mixer.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MixerDevice {
+        pub id: String,
+        pub name: String,
+        pub default: bool,
+        pub level: Level,
+        pub apps: Vec<MixerApp>,
+    }
+
+    pub fn mixer_name(exe: Option<&Path>, pid: u32) -> String {
+        exe.and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("#{pid}"))
+    }
+
+    pub fn mixer_rows(sessions: Vec<(String, MixerApp)>) -> Vec<(String, MixerApp)> {
+        let mut rows: Vec<(String, MixerApp, Vec<Level>)> = Vec::new();
+        for (device, app) in sessions {
+            match rows.iter_mut().find(|(d, a, _)| *d == device && a.name == app.name && a.system == app.system) {
+                Some((_, have, levels)) => {
+                    levels.push(app.level);
+                    if have.exe.is_none() {
+                        have.exe = app.exe;
+                    }
+                    if have.package.is_none() {
+                        have.package = app.package;
+                    }
+                }
+                None => {
+                    let level = app.level;
+                    rows.push((device, app, vec![level]));
+                }
+            }
+        }
+        let mut out: Vec<(String, MixerApp)> = rows
+            .into_iter()
+            .filter_map(|(device, mut app, levels)| {
+                app.level = combined(&levels)?;
+                Some((device, app))
+            })
+            .collect();
+        out.sort_by_key(|(_, a)| (!a.system, a.name.to_lowercase()));
+        out
+    }
+
+    pub fn mixer_devices(mut devices: Vec<MixerDevice>, rows: Vec<(String, MixerApp)>) -> Vec<MixerDevice> {
+        for (device, app) in rows {
+            if let Some(d) = devices.iter_mut().find(|d| d.id == device) {
+                d.apps.push(app);
+            }
+        }
+        devices.retain(|d| d.default || d.apps.iter().any(|a| !a.system));
+        devices.sort_by_key(|d| (!d.default, d.name.to_lowercase()));
+        devices
+    }
+
+    /// Every output device in use. None on Linux in stage 1.
+    pub fn mixer() -> Vec<MixerDevice> {
+        Vec::new()
+    }
+
+    pub fn nudge(_app_windows: &[isize], _all_windows: &[isize], _notches: i32, _step: i32) -> Option<Level> {
+        None
+    }
+
+    pub fn set_mixer_level(_device: &str, _name: &str, _volume: f32) {}
+    pub fn set_device_level(_device: &str, _volume: f32) {}
 }
 
 pub mod bench {
@@ -366,6 +505,9 @@ pub mod desktop {
     pub mod cover {
         pub fn is_cover(_hwnd: isize) -> bool { false }
         pub fn activate(_hwnd: isize) {}
+        pub fn is_raised(_hwnd: isize) -> bool { false }
+        pub fn set_raised(_hwnd: isize, _raised: bool) {}
+        pub fn reinsert_all() {}
     }
     pub mod binwatch {
         use std::path::PathBuf;
@@ -386,6 +528,12 @@ pub mod desktop {
     pub mod shared_delete {
         pub const ARG: &str = "--delete-shared-desktop";
         pub fn helper_main(_args: &[String]) -> i32 { 0 }
+    }
+    pub mod items {
+        use std::path::PathBuf;
+        pub fn profile_dir() -> Option<PathBuf> { dirs::home_dir() }
+        pub fn user_desktop_dir() -> Option<PathBuf> { dirs::home_dir().map(|h| h.join("Desktop")) }
+        pub fn public_desktop_dir() -> Option<PathBuf> { None }
     }
 }
 
@@ -593,7 +741,43 @@ pub mod engine_guard {
     pub fn not_run_without_shell(_name: &str) -> bool { false }
 }
 
-pub mod ethernet {}
+pub mod ethernet {
+    /// A wired network card.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Adapter {
+        pub name: String,
+        pub enabled: bool,
+    }
+
+    const IF_TYPE_ETHERNET: u32 = 6;
+    const NCF_PHYSICAL: u32 = 0x4;
+
+    pub fn is_wired_card(if_type: Option<u32>, characteristics: Option<u32>) -> bool {
+        if_type == Some(IF_TYPE_ETHERNET) && characteristics.is_some_and(|c| c & NCF_PHYSICAL != 0)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Outcome {
+        Done,
+        Declined,
+        Failed,
+    }
+
+    pub fn netsh_args(name: &str, on: bool) -> String {
+        let name: String = name.chars().filter(|c| *c != '"').collect();
+        format!("interface set interface name=\"{name}\" admin={}", if on { "enabled" } else { "disabled" })
+    }
+
+    /// The wired cards of this PC. None on Linux in stage 1.
+    pub fn adapters() -> Vec<Adapter> {
+        Vec::new()
+    }
+
+    /// Turns a card on or off. Not supported on Linux in stage 1.
+    pub fn set_enabled(_name: &str, _on: bool) -> Outcome {
+        Outcome::Failed
+    }
+}
 
 pub mod everything {
     use std::collections::HashMap;
@@ -684,7 +868,7 @@ pub mod glass {
     pub enum CaptureMode { #[default] Off, Affinity, Legacy }
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub enum GlassState { #[default] Off, Starting, Running, Failed(String) }
-    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[derive(Debug, Clone, Copy, PartialEq)] 
     pub struct LookParams {
         pub frost: f32,
         pub tint: f32,
@@ -694,20 +878,79 @@ pub mod glass {
     impl LookParams {
         pub const DEFAULT: Self = Self { frost: 0.0, tint: 0.0, refraction: 0.0, saturation: 1.0 };
     }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Shadow {
+        pub opacity: f32,
+        pub dy: f32,
+        pub blur: f32,
+    }
+    impl Shadow {
+        pub const SOFT: Shadow = Shadow { opacity: 0.26, dy: 4.0, blur: 22.0 };
+        pub fn sanitized(self) -> Option<Shadow> {
+            let ok = self.opacity.is_finite() && self.dy.is_finite() && self.blur.is_finite();
+            (ok && self.opacity > 0.0 && self.blur > 0.0).then_some(Shadow { opacity: self.opacity.min(1.0), ..self })
+        }
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct GlassOptions {
+        pub dark: bool,
+        pub radius_px: Option<f32>,
+        pub cut_corners: bool,
+        pub shape: Option<[f32; 4]>,
+        pub shadow: Option<Shadow>,
+        pub notch_ear: Option<[f32; 2]>,
+    }
+    impl GlassOptions {
+        pub const fn window(dark: bool) -> GlassOptions {
+            GlassOptions { dark, radius_px: None, cut_corners: false, shape: None, shadow: None, notch_ear: None }
+        }
+        pub fn sanitized(self) -> GlassOptions {
+            let radius_px = match self.radius_px {
+                Some(r) if !r.is_finite() => None,
+                Some(r) => Some(r.max(0.0)),
+                None => None,
+            };
+            let shape = self.shape.map(|s| if s.iter().all(|v| v.is_finite()) { [s[0], s[1], s[2].max(0.0), s[3].max(0.0)] } else { [0.0; 4] });
+            let shadow = self.shadow.and_then(Shadow::sanitized);
+            let notch_ear = self.notch_ear.and_then(|e| {
+                if e[0].is_finite() && e[1].is_finite() && e[0] > 1.0 { Some([e[0], e[1]]) } else { None }
+            });
+            GlassOptions { radius_px, shape, shadow, notch_ear, ..self }
+        }
+    }
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct GlassEffects {
+        pub rim_edges: [f32; 4],
+        pub clip_rect: Option<[f32; 4]>,
+        pub opacity: f32,
+        pub acrylic: f32,
+        pub blur_under: f32,
+        pub blur_under_dark: f32,
+    }
+    impl Default for GlassEffects {
+        fn default() -> Self {
+            Self { rim_edges: [1.0; 4], clip_rect: None, opacity: 1.0, acrylic: 0.0, blur_under: 0.0, blur_under_dark: 0.0 }
+        }
+    }
     pub fn capture_mode() -> CaptureMode { CaptureMode::Off }
     pub fn state(_hwnd: isize) -> GlassState { GlassState::Off }
     pub fn attach(_hwnd: isize, _dark: bool) -> bool { false }
+    pub fn attach_with(_hwnd: isize, opts: GlassOptions) -> bool { let _ = opts.sanitized(); false }
     pub fn detach(_hwnd: isize) {}
     pub fn set_opening(_hwnd: isize, _on: bool) {}
     pub fn set_dark(_hwnd: isize, _dark: bool) {}
+    pub fn set_options(_hwnd: isize, opts: GlassOptions) { let _ = opts.sanitized(); }
+    pub fn set_effects(_hwnd: isize, _effects: GlassEffects) {}
     pub fn set_look(_look: LookParams) {}
     pub fn set_freezable(_hwnd: isize, _on: bool) {}
     pub fn set_freeze_when_behind(_on: bool) {}
     pub fn set_flat_maximized(_on: bool) {}
     pub fn set_tint_opacity_override(_opacity: Option<f32>) {}
     pub fn pointer_over(_hwnd: isize) {}
+    pub fn present_seq(_hwnd: isize) -> u64 { 0 }
+    pub fn backdrop_luma(_hwnd: isize) -> Option<f32> { None }
+    pub fn exclude_from_capture(_hwnd: isize, _on: bool) {}
 }
-
 pub mod hotkey {
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum HotkeyError {
@@ -727,10 +970,90 @@ pub mod hotkey {
 }
 
 pub mod inputlang {
+    use std::path::PathBuf;
     pub const SETTINGS_ARG: &str = "--ime-settings";
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ImeMode {
+        Hiragana,
+        FullKatakana,
+        FullAlpha,
+        HalfKatakana,
+        HalfAlpha,
+        Direct,
+    }
+    impl ImeMode {
+        pub const ALL: [ImeMode; 6] = [ImeMode::Hiragana, ImeMode::FullKatakana, ImeMode::FullAlpha, ImeMode::HalfKatakana, ImeMode::HalfAlpha, ImeMode::Direct];
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct ImeTool {
+        pub name: String,
+        pub clsid: String,
+        pub profile: String,
+        pub lang: u16,
+        pub icon: Option<(PathBuf, i32)>,
+        pub layout: isize,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct Current {
+        pub layouts: usize,
+        pub methods: usize,
+        pub ime_layout: bool,
+        pub no_window: bool,
+        pub code: String,
+        pub has_ime: bool,
+        pub ime: String,
+        pub mode: Option<ImeMode>,
+        pub tool: Option<ImeTool>,
+    }
+    impl Current {
+        pub fn shown(&self) -> bool {
+            self.languages() || self.has_ime
+        }
+        pub fn languages(&self) -> bool {
+            self.methods >= 2
+        }
+    }
+    pub fn lang_id(layout: isize) -> u16 {
+        (layout as usize & 0xFFFF) as u16
+    }
+    pub fn is_ime_language(_layout: isize) -> bool { false }
+    pub fn ime_mode(open: bool, _conv: u32) -> ImeMode { if open { ImeMode::Hiragana } else { ImeMode::Direct } }
+    pub fn with_mode(conv: u32, _mode: ImeMode) -> Option<u32> { Some(conv) }
+    pub fn ime_symbol(_lang: u16, _open: bool, _conv: u32) -> &'static str { "" }
+    pub fn short_code(iso3: &str, locale_name: &str) -> String {
+        let iso = iso3.trim();
+        let text = if iso.is_empty() { locale_name.split(['-', '_']).next().unwrap_or("").trim() } else { iso };
+        text.chars().take(3).collect::<String>().to_uppercase()
+    }
+    pub fn methods_of(layouts: &[isize], _tools: &[ImeTool], name_of: impl Fn(isize) -> String) -> Vec<ImeTool> {
+        layouts.iter().map(|&layout| ImeTool { name: name_of(layout), layout, lang: lang_id(layout), ..Default::default() }).collect()
+    }
+    pub fn active_method(methods: &[ImeTool], layout: isize) -> Option<usize> {
+        methods.iter().position(|m| m.layout == layout)
+    }
+    pub fn language_name(lang: u16) -> String {
+        format!("{lang:04X}")
+    }
+    pub fn layout_name(_layout: isize) -> String { String::new() }
+    pub fn ime_tools() -> Vec<ImeTool> { Vec::new() }
+    pub fn ime_tools_cached() -> Vec<ImeTool> { Vec::new() }
+    pub fn active_tool(_tools: &[ImeTool]) -> Option<usize> { None }
+    pub fn tool_of_profile(_tools: &[ImeTool], _clsid: &str, _profile: &str) -> Option<usize> { None }
+    pub fn session_profile() -> Option<Option<(String, String)>> { None }
+    pub fn japanese_ime_of_foreground() -> Option<(isize, ImeMode)> { None }
+    pub fn set_ime_mode(_focus: isize, _mode: ImeMode) -> bool { false }
+    pub fn toggled(_lang: u16, _open: bool, conv: u32) -> (bool, u32) { (false, conv) }
+    pub fn toggle_foreground_ime() -> bool { false }
+    pub fn layouts() -> Vec<isize> { Vec::new() }
+    pub fn of_foreground() -> Option<(isize, isize)> { None }
+    pub fn code(_layout: isize) -> String { String::new() }
+    pub fn current() -> Current { Current::default() }
+    pub fn activate_tool(_tool: &ImeTool) -> bool { false }
+    pub fn settings_args(tool: &ImeTool) -> Vec<String> {
+        vec![SETTINGS_ARG.to_string(), tool.clsid.clone(), format!("{:04x}", tool.lang), tool.profile.clone()]
+    }
     pub fn settings_helper_main(_args: &[String]) -> i32 { 0 }
 }
-
 pub mod internet_shortcut {
     use std::path::Path;
     #[derive(Debug, Clone, Default)]
@@ -761,8 +1084,109 @@ pub mod jumplist {
     pub fn set(_exe: &Path, _tasks: &[(&str, &str)], _categories: &[Category]) -> anyhow::Result<()> { Ok(()) }
 }
 
-pub mod jumplists {}
+pub mod jumplists {
+    use std::path::PathBuf;
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct AppKey {
+        pub aumid: Option<String>,
+        pub exe: Option<PathBuf>,
+    }
+    impl AppKey {
+        pub fn from_aumid(aumid: impl Into<String>) -> Self {
+            AppKey { aumid: Some(aumid.into()), exe: None }
+        }
+        pub fn from_exe(exe: impl Into<PathBuf>) -> Self {
+            AppKey { aumid: None, exe: Some(exe.into()) }
+        }
+        pub fn from_pin(p: &crate::dock::model::PinnedApp) -> Self {
+            AppKey { aumid: p.aumid.clone(), exe: p.exe.as_ref().map(PathBuf::from) }
+        }
+        pub fn from_dock_app(a: &crate::dock::model::DockApp) -> Self {
+            use crate::dock::model::Launch;
+            let mut k = AppKey::default();
+            let key = a.key.trim();
+            if key.starts_with("pid:") || key.is_empty() {
+            } else if key.contains('\\') || key.contains('/') {
+                k.exe = Some(PathBuf::from(key));
+            } else {
+                k.aumid = Some(key.to_string());
+            }
+            if let Some(Launch::Exe { path, .. }) = &a.launch
+                && k.exe.as_ref().is_none_or(|e| e.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase())
+            {
+                k.exe = Some(path.clone());
+            }
+            k
+        }
+        pub fn is_empty(&self) -> bool {
+            self.aumid.is_none() && self.exe.is_none()
+        }
+    }
 
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum Which {
+        #[default]
+        Unknown,
+        Neither,
+        Recent,
+        Frequent,
+        Both,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum JumpTarget {
+        File(PathBuf),
+        Link { program: PathBuf, arguments: String, working_dir: Option<PathBuf>, aumid: Option<String> },
+        Separator,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct JumpItem {
+        pub title: String,
+        pub icon: Option<crate::dock::model::IconSource>,
+        pub target: JumpTarget,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct JumpCategory {
+        pub name: String,
+        pub items: Vec<JumpItem>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct JumpList {
+        pub tasks: Vec<JumpItem>,
+        pub custom: Vec<JumpCategory>,
+        pub pinned: Vec<JumpItem>,
+        pub recent: Vec<JumpItem>,
+        pub frequent: Vec<JumpItem>,
+        pub which: Which,
+    }
+
+    impl JumpList {
+        pub fn is_empty(&self) -> bool {
+            self.tasks.is_empty() && self.custom.iter().all(|c| c.items.is_empty()) && self.pinned.is_empty() && self.recent.is_empty() && self.frequent.is_empty()
+        }
+
+        pub fn automatic(&self) -> &[JumpItem] {
+            match self.which {
+                Which::Frequent => &self.frequent,
+                Which::Neither => &[],
+                Which::Unknown | Which::Recent | Which::Both => &self.recent,
+            }
+        }
+    }
+
+    /// Reads an app's jump list. None on Linux in stage 1: no jump-list files yet.
+    pub fn read(_app: &AppKey, _limit: usize) -> JumpList {
+        JumpList::default()
+    }
+
+    /// Opens a jump-list entry. Not supported on Linux yet.
+    pub fn open(_item: &JumpItem) -> anyhow::Result<()> {
+        anyhow::bail!("not supported on Linux yet")
+    }
+}
 pub mod keys {
     pub fn shift_down() -> bool { false }
     pub fn ctrl_down() -> bool { false }
@@ -822,6 +1246,7 @@ pub mod neighbours {
 pub mod netprobe {}
 
 pub mod network {
+    pub fn restore_remembered_drives() -> Vec<(char, u32)> { Vec::new() }
     use std::path::{Path, PathBuf};
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum LinkType { Wifi, Ethernet, Other }
@@ -1280,6 +1705,11 @@ pub mod shell_switch {
     pub fn set(_guard: &Path, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn guard_next_to(_exe: &Path) -> Option<PathBuf> { None }
     pub fn has_shell_app_runtime() -> bool { false }
+    pub fn explorer_is_shell() -> bool { false }
+    pub fn guard_running() -> bool { false }
+    pub fn allow_ctrl_c() {}
+    pub fn start_guard(_guard: &Path) -> std::io::Result<()> { Ok(()) }
+    pub fn undo_for_uninstall() -> bool { false }
 }
 
 pub mod shell_window {
@@ -1324,15 +1754,30 @@ pub mod shellfolder {
 pub mod shellhost {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ShellMode {
-        Explorer,
+        Beside,
         Shell,
     }
     pub mod mode {
-        use super::ShellMode;
-        pub fn detect() -> ShellMode { ShellMode::Explorer }
+        pub use super::ShellMode;
+        pub fn detect() -> ShellMode { ShellMode::Beside }
     }
     pub mod ready {
         pub const VAR: &str = "RUSTYFILES_SHELL_READY_EVENT";
+        pub fn signal_if_asked() -> Result<bool, String> { Ok(false) }
+    }
+    pub mod appcmd {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Shell {
+            Explorer,
+            Foreign,
+            Nobody,
+        }
+        /// Who owns the shell window now. On Linux stage 1 nobody does.
+        pub fn shell_now() -> Shell { Shell::Nobody }
+    }
+    pub mod shellhook {
+        /// Tells where each minimized window's icon is. No-op on Linux in stage 1.
+        pub fn set_min_targets(_island: u32, _targets: Vec<(isize, [i32; 4])>) {}
     }
 }
 
@@ -1365,6 +1810,9 @@ pub mod shortcut {
     pub fn create(link_path: &Path, target: &Path) -> anyhow::Result<()> {
         std::os::unix::fs::symlink(target, link_path)?;
         Ok(())
+    }
+    pub fn create_for_item(_link_path: &Path, _item: &str) -> anyhow::Result<()> {
+        anyhow::bail!("not supported on Linux yet")
     }
     pub fn details(_path: &Path) -> anyhow::Result<Details> { Ok(Details::default()) }
     pub fn save(_path: &Path, _d: &Details) -> anyhow::Result<()> { Ok(()) }
@@ -1415,9 +1863,23 @@ pub mod statepipe {
     pub fn ask(_wait: Duration) -> Option<String> { None }
 }
 
-pub mod stayup {}
+pub mod stayup {
+    /// Asks a minimized window to come back. False on Linux in stage 1.
+    pub fn bring_back(_hwnd: isize) -> bool { false }
+    pub fn forget(_hwnd: isize) {}
+}
 
 pub mod switcher {
+    pub mod layout {
+        pub fn fit_picture(src: (i32, i32), boxr: crate::dock::layout::Rect) -> crate::dock::layout::Rect {
+            if src.0 <= 0 || src.1 <= 0 {
+                return boxr;
+            }
+            let k = (boxr.width() as f32 / src.0 as f32).min(boxr.height() as f32 / src.1 as f32).min(1.0);
+            let (w, h) = (((src.0 as f32 * k).round() as i32).max(1), ((src.1 as f32 * k).round() as i32).max(1));
+            crate::dock::layout::Rect::from_xywh(boxr.left + (boxr.width() - w) / 2, boxr.top + (boxr.height() - h) / 2, w, h)
+        }
+    }
     pub mod activate {
         pub trait ActivateOps {}
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1430,6 +1892,61 @@ pub mod switcher {
         use std::path::PathBuf;
         pub fn exe_of(_pid: u32) -> Option<PathBuf> { None }
         pub fn is_on_current_virtual_desktop(_h: isize) -> bool { true }
+    }
+    pub mod thumbs {
+        use crate::dock::layout::Rect;
+        /// What the picture of a card is.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Picture {
+            Live(Rect),
+            Icon,
+        }
+        pub trait ThumbApi {
+            fn register(&mut self, dest: isize, source: isize) -> anyhow::Result<isize>;
+            fn source_size(&mut self, thumb: isize) -> Option<(i32, i32)>;
+            fn place(&mut self, thumb: isize, rect: Rect) -> anyhow::Result<()>;
+            fn unregister(&mut self, thumb: isize);
+        }
+        pub struct Dwm;
+        impl ThumbApi for Dwm {
+            fn register(&mut self, _dest: isize, _source: isize) -> anyhow::Result<isize> { anyhow::bail!("not supported on Linux yet") }
+            fn source_size(&mut self, _thumb: isize) -> Option<(i32, i32)> { None }
+            fn place(&mut self, _thumb: isize, _rect: Rect) -> anyhow::Result<()> { anyhow::bail!("not supported on Linux yet") }
+            fn unregister(&mut self, _thumb: isize) {}
+        }
+        pub const MIN_SOURCE: i32 = 64;
+        pub fn usable_size(size: Option<(i32, i32)>, minimized: bool) -> Option<(i32, i32)> {
+            let (w, h) = size?;
+            if w <= 0 || h <= 0 || (minimized && (w < MIN_SOURCE || h < MIN_SOURCE)) { None } else { Some((w, h)) }
+        }
+        pub fn probe_size<A: ThumbApi>(_api: &mut A, _dest: isize, _source: isize, _minimized: bool) -> Option<(i32, i32)> {
+            None
+        }
+        pub struct ThumbSet<A: ThumbApi> {
+            api: A,
+            _dest: isize,
+            origin: (i32, i32),
+            registered: Vec<isize>,
+        }
+        impl<A: ThumbApi> ThumbSet<A> {
+            pub fn new(api: A, dest: isize) -> ThumbSet<A> {
+                ThumbSet { api, _dest: dest, origin: (0, 0), registered: Vec::new() }
+            }
+            pub fn with_origin(mut self, origin: (i32, i32)) -> ThumbSet<A> {
+                self.origin = origin;
+                self
+            }
+            pub fn show(&mut self, cards: &[(isize, bool, Rect)]) -> Vec<Picture> {
+                let _ = &self.api;
+                let _ = self.origin;
+                cards.iter().map(|_| Picture::Icon).collect()
+            }
+            pub fn count(&self) -> usize { self.registered.len() }
+            pub fn clear(&mut self) { for t in self.registered.drain(..) { self.api.unregister(t); } }
+        }
+        impl<A: ThumbApi> Drop for ThumbSet<A> {
+            fn drop(&mut self) { self.clear(); }
+        }
     }
 }
 
@@ -1457,11 +1974,22 @@ pub mod sysparams {
     pub fn put_pointer_in(_hwnd: isize, _x: i32, _y: i32) -> bool { false }
 }
 
-pub mod sysstatus {}
+
 pub mod taskbar_autohide {
     pub const NOTE_FILE: &str = "taskbar-autohide-before";
 }
-pub mod taskbar_hide {}
+pub mod taskbar_hide {
+    use std::path::{Path, PathBuf};
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Fault {
+        GuardMissing,
+        GuardNotConfirmed,
+        GuardLost,
+        RecordNotSaved,
+    }
+    pub fn guard_next_to_exe() -> PathBuf { PathBuf::from("rustyfiles-shellguard") }
+    pub fn stale_record_present(_state_dir: &Path) -> bool { false }
+}
 
 pub mod taskbar_progress {
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1469,8 +1997,82 @@ pub mod taskbar_progress {
     pub fn set(_hwnd: isize, _state: State) {}
 }
 
-pub mod tasklist {}
-pub mod toasts {}
+pub mod tasklist {
+    use std::path::PathBuf;
+
+    /// One taskbar button's window, as the dock sees it.
+    #[derive(Clone, Debug)]
+    pub struct Task {
+        pub hwnd: isize,
+        pub title: String,
+        pub pid: u32,
+        pub exe: Option<PathBuf>,
+        pub app_id: Option<String>,
+        pub minimized: bool,
+        pub relaunch: Option<Relaunch>,
+    }
+
+    /// What a window asks the taskbar to start for it instead of its own program.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Relaunch {
+        pub program: PathBuf,
+        pub args: String,
+        pub name: Option<String>,
+        pub icon: Option<(PathBuf, i32)>,
+    }
+
+    impl Task {
+        pub fn group(&self) -> String {
+            match (&self.app_id, &self.exe) {
+                (Some(id), _) => id.to_lowercase(),
+                (None, Some(exe)) => exe.to_string_lossy().to_lowercase(),
+                (None, None) => format!("pid:{}", self.pid),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Changes {
+        pub list: bool,
+        pub titles: bool,
+        pub active: bool,
+    }
+
+    pub struct TaskWatch;
+
+    pub fn tasks() -> Vec<Task> { Vec::new() }
+    pub fn tasks_on(_all_desktops: bool) -> Vec<Task> { Vec::new() }
+    pub fn grouped(tasks: Vec<Task>) -> Vec<(String, Vec<Task>)> {
+        let mut out: Vec<(String, Vec<Task>)> = Vec::new();
+        for t in tasks {
+            let key = t.group();
+            match out.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, v)) => v.push(t),
+                None => out.push((key, vec![t])),
+            }
+        }
+        out
+    }
+    pub fn process_exe_path(_pid: u32) -> Option<PathBuf> { None }
+    pub fn icon_resource(_text: &str) -> Option<(PathBuf, i32)> { None }
+    pub fn style_is_task(has_owner: bool, ex_style: u32) -> bool {
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        let tool = ex_style & WS_EX_TOOLWINDOW != 0;
+        let no_activate = ex_style & WS_EX_NOACTIVATE != 0;
+        if tool && no_activate {
+            return false;
+        }
+        if ex_style & WS_EX_APPWINDOW != 0 {
+            return true;
+        }
+        !has_owner && !tool && !no_activate
+    }
+    pub fn relaunch_of(_command: &str, _name: Option<String>) -> Option<Relaunch> { None }
+    pub fn watch(_on_change: impl Fn(Changes) + Send + 'static) -> anyhow::Result<TaskWatch> { Ok(TaskWatch) }
+}
+
 
 pub mod tray {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1493,8 +2095,564 @@ pub mod tray {
     }
 }
 
-pub mod tray_wire {}
-pub mod trayhost {}
+pub mod tray_wire {
+    use std::fmt;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+    pub struct Point {
+        pub x: i32,
+        pub y: i32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct WireGuid(pub [u8; 16]);
+
+    impl WireGuid {
+        pub fn is_zero(&self) -> bool {
+            self.0 == [0u8; 16]
+        }
+        pub fn from_parts(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> WireGuid {
+            let mut b = [0u8; 16];
+            b[0..4].copy_from_slice(&d1.to_le_bytes());
+            b[4..6].copy_from_slice(&d2.to_le_bytes());
+            b[6..8].copy_from_slice(&d3.to_le_bytes());
+            b[8..16].copy_from_slice(&d4);
+            WireGuid(b)
+        }
+    }
+
+    impl Default for WireGuid {
+        fn default() -> Self {
+            WireGuid([0; 16])
+        }
+    }
+
+    impl fmt::Display for WireGuid {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            let b = &self.0;
+            write!(
+                f,
+                "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                u16::from_le_bytes([b[4], b[5]]),
+                u16::from_le_bytes([b[6], b[7]]),
+                b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+            )
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+    pub enum IconVersion {
+        #[default]
+        V0,
+        V3,
+        V4,
+    }
+
+    impl IconVersion {
+        pub fn from_raw(v: u32) -> Option<IconVersion> {
+            match v {
+                0 => Some(IconVersion::V0),
+                3 => Some(IconVersion::V3),
+                4 => Some(IconVersion::V4),
+                _ => None,
+            }
+        }
+        pub fn raw(self) -> u32 {
+            match self {
+                IconVersion::V0 => 0,
+                IconVersion::V3 => 3,
+                IconVersion::V4 => 4,
+            }
+        }
+        pub fn at_least_v3(self) -> bool {
+            !matches!(self, IconVersion::V0)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum IconKey {
+        Guid(WireGuid),
+        Wnd { hwnd: u32, uid: u32 },
+    }
+
+    pub fn sign_extend_handle(h: u32) -> isize {
+        h as i32 as isize
+    }
+
+    pub mod click {
+        use super::{IconVersion, Point};
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum HostEvent {
+            LeftClick,
+            DoubleClick,
+            RightClick,
+            MiddleClick,
+            HoverIn,
+            HoverMove,
+            HoverOut,
+            KeyboardSelect,
+            ContextMenuKey,
+            BalloonShown,
+            BalloonHidden,
+            BalloonTimedOut,
+            BalloonClicked,
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+        pub struct ClickOptions {
+            pub rich_popups: bool,
+        }
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct IconRef {
+            pub uid: u32,
+            pub version: IconVersion,
+        }
+    }
+}
+
+pub mod trayhost {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use super::tray_wire::{self, click::HostEvent, IconKey, IconVersion, Rect as WireRect, WireGuid};
+
+    pub const MAX_ICONS: usize = 256;
+    pub const MAX_ICON_PX: u32 = 64;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub struct IconId(pub u64);
+
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct IconBitmap {
+        pub width: u32,
+        pub height: u32,
+        pub bgra: Vec<u8>,
+    }
+    impl IconBitmap {
+        pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Option<IconBitmap> {
+            let ok = (1..=MAX_ICON_PX).contains(&width) && (1..=MAX_ICON_PX).contains(&height) && bgra.len() == (width * height * 4) as usize;
+            ok.then_some(IconBitmap { width, height, bgra })
+        }
+    }
+    impl std::fmt::Debug for IconBitmap {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "IconBitmap({}x{})", self.width, self.height)
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Changes(pub u8);
+    impl Changes {
+        pub const IMAGE: u8 = 1;
+        pub const TIP: u8 = 2;
+        pub const STATE: u8 = 4;
+        pub const VERSION: u8 = 8;
+        pub const CALLBACK: u8 = 16;
+        pub const OWNER: u8 = 32;
+        pub fn has(self, bit: u8) -> bool { self.0 & bit != 0 }
+        pub fn is_empty(self) -> bool { self.0 == 0 }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Balloon {
+        pub seq: u64,
+        pub title: String,
+        pub text: String,
+        pub at_ms: u64,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct TrayIcon {
+        pub id: IconId,
+        pub key: IconKey,
+        pub hwnd: u32,
+        pub uid: u32,
+        pub callback: Option<u32>,
+        pub version: IconVersion,
+        pub version_known: bool,
+        pub tip: String,
+        pub state: u32,
+        pub image: Option<Arc<IconBitmap>>,
+        pub owner_pid: u32,
+        pub owner_exe: String,
+        pub added_seq: u64,
+        pub generation: u64,
+        pub image_generation: u64,
+        pub balloon: Option<Balloon>,
+    }
+
+    impl TrayIcon {
+        pub fn hidden(&self) -> bool { self.state & 0x80 != 0 }
+        pub fn shared_icon(&self) -> bool { self.state & 0x8000 != 0 }
+        pub fn hwnd_handle(&self) -> isize { tray_wire::sign_extend_handle(self.hwnd) }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct Snapshot {
+        pub generation: u64,
+        pub icons: Vec<TrayIcon>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TrayEvent {
+        Added(IconId),
+        Changed(IconId, Changes),
+        Removed(IconId),
+        Balloon(IconId),
+    }
+
+    pub type OwnerRef = (isize, u32);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ClickRequest {
+        pub id: IconId,
+        pub event: HostEvent,
+        pub cursor: tray_wire::Point,
+        pub icon_top_left: tray_wire::Point,
+        pub opts: tray_wire::click::ClickOptions,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ClickOutcome {
+        Sent(usize),
+        UnknownIcon,
+        NoCallback,
+        OwnerGone,
+        OwnerChanged,
+        Failed { sent: usize },
+    }
+
+    #[derive(Default)]
+    pub(crate) struct ViewState {
+        pub icons: Vec<TrayIcon>,
+        pub next_id: u64,
+        pub generation: u64,
+        pub owners: HashMap<IconId, OwnerRef>,
+        pub rects: HashMap<IconId, WireRect>,
+        pub fallback: Option<WireRect>,
+        pub log_only: bool,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct TrayView {
+        pub(crate) state: Arc<Mutex<ViewState>>,
+    }
+
+    impl TrayView {
+        pub fn log_only(&self) -> bool {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).log_only
+        }
+        pub fn snapshot(&self) -> Snapshot {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Snapshot { generation: st.generation, icons: st.icons.clone() }
+        }
+        pub fn click_expecting(&self, req: &ClickRequest, expect: OwnerRef) -> ClickOutcome {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(icon) = st.icons.iter().find(|i| i.id == req.id) else { return ClickOutcome::UnknownIcon };
+            let owner = (icon.hwnd_handle(), icon.owner_pid);
+            if owner != expect {
+                return ClickOutcome::OwnerChanged;
+            }
+            if icon.callback.is_none() {
+                return ClickOutcome::NoCallback;
+            }
+            ClickOutcome::Sent(1)
+        }
+        pub fn set_icon_rects(&self, rects: &[(IconId, WireRect)]) {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            st.rects = rects.iter().copied().collect();
+        }
+        pub fn set_fallback_rect(&self, rect: Option<WireRect>) {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).fallback = rect;
+        }
+    }
+
+    pub mod own_icons {
+        use crate::tray_wire::WireGuid;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum SystemIcon {
+            Volume,
+            Network,
+            Power,
+        }
+
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub struct OwnButtons {
+            pub volume: bool,
+            pub network: bool,
+            pub power: bool,
+        }
+
+        pub const SECURITY_PROGRAM: &str = "SecurityHealthSystray.exe";
+
+        pub fn is_security_program(owner: Owner<'_>, windows_dir: &str) -> bool {
+            let named = |s: &str| s.replace('/', "\\").rsplit('\\').next().is_some_and(|f| f.trim().eq_ignore_ascii_case(SECURITY_PROGRAM));
+            match owner {
+                Owner::Path(p) => below_dir(p, windows_dir) && named(p),
+                Owner::Name(n) => named(n),
+                Owner::Unknown => false,
+            }
+        }
+
+        impl OwnButtons {
+            pub fn shows(self, icon: SystemIcon) -> bool {
+                match icon {
+                    SystemIcon::Volume => self.volume,
+                    SystemIcon::Network => self.network,
+                    SystemIcon::Power => self.power,
+                }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Owner<'a> {
+            Path(&'a str),
+            Name(&'a str),
+            Unknown,
+        }
+
+        pub fn system_guid(icon: SystemIcon) -> WireGuid {
+            let last = match icon {
+                SystemIcon::Volume => 0x73u32,
+                SystemIcon::Network => 0x74,
+                SystemIcon::Power => 0x75,
+            };
+            WireGuid::from_parts(0x7820_AE00 | last, 0x23E3, 0x4229, [0x82, 0xC1, 0xE4, 0x1C, 0xB6, 0x7D, 0x5B, 0x9C])
+        }
+
+        pub fn system_icon_of(guid: &WireGuid) -> Option<SystemIcon> {
+            [SystemIcon::Volume, SystemIcon::Network, SystemIcon::Power].into_iter().find(|&i| system_guid(i) == *guid)
+        }
+
+        pub fn below_dir(path: &str, windows_dir: &str) -> bool {
+            let norm = |s: &str| s.trim().replace('/', "\\").to_lowercase();
+            let (p, d) = (norm(path), norm(windows_dir).trim_end_matches('\\').to_string());
+            if d.is_empty() || p.split('\\').any(|part| part == "..") {
+                return false;
+            }
+            p.strip_prefix(&d).is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
+        }
+
+        pub fn is_windows_own(owner: Owner<'_>, windows_dir: &str) -> bool {
+            match owner {
+                Owner::Path(p) => below_dir(p, windows_dir),
+                Owner::Name(n) => n.trim().eq_ignore_ascii_case("explorer.exe"),
+                Owner::Unknown => false,
+            }
+        }
+
+        pub fn duplicate_of(owner: Owner<'_>, guid: Option<&WireGuid>, windows_dir: &str, buttons: OwnButtons) -> Option<SystemIcon> {
+            let icon = system_icon_of(guid?)?;
+            (buttons.shows(icon) && is_windows_own(owner, windows_dir)).then_some(icon)
+        }
+
+        pub fn needs_owner_check(guid: Option<&WireGuid>) -> bool {
+            guid.is_some_and(|g| system_icon_of(g).is_some())
+        }
+    }
+
+    pub mod testkit {
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::sync::{Arc, Mutex};
+
+        use crossbeam_channel::{Receiver, Sender, unbounded};
+
+        use super::{ClickOutcome, ClickRequest, IconBitmap, IconId, OwnerRef, Snapshot, TrayEvent, TrayIcon, TrayView, ViewState};
+        use crate::tray_wire::{IconKey, IconVersion, Point, WireGuid, click::HostEvent, sign_extend_handle};
+
+        #[derive(Clone, Copy, Debug)]
+        pub struct IconRef {
+            pub hwnd: u32,
+            pub uid: u32,
+            pub guid: Option<WireGuid>,
+        }
+
+        #[derive(Clone, Debug)]
+        pub struct IconSpec {
+            pub hwnd: u32,
+            pub uid: u32,
+            pub pid: u32,
+            pub exe: String,
+            pub tip: String,
+            pub guid: Option<WireGuid>,
+            pub picture: Option<(u32, u32, Vec<u8>)>,
+            pub version: IconVersion,
+        }
+
+        impl IconSpec {
+            pub fn new(hwnd: u32, uid: u32, pid: u32, exe: &str, tip: &str) -> IconSpec {
+                IconSpec { hwnd, uid, pid, exe: exe.to_string(), tip: tip.to_string(), guid: None, picture: None, version: IconVersion::V0 }
+            }
+            pub fn as_ref(&self) -> IconRef {
+                IconRef { hwnd: self.hwnd, uid: self.uid, guid: self.guid }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        pub struct FakeOwners {
+            state: Arc<Mutex<FakeOwnersState>>,
+        }
+
+        #[derive(Default)]
+        struct FakeOwnersState {
+            windows: HashMap<isize, u32>,
+            sent: Vec<(isize, u32, usize, isize)>,
+        }
+
+        impl FakeOwners {
+            pub fn add_window(&self, hwnd: isize, pid: u32) {
+                self.state.lock().unwrap_or_else(|p| p.into_inner()).windows.insert(hwnd, pid);
+            }
+            pub fn remove_window(&self, hwnd: isize) {
+                self.state.lock().unwrap_or_else(|p| p.into_inner()).windows.remove(&hwnd);
+            }
+            pub fn sent(&self) -> Vec<(isize, u32, usize, isize)> {
+                self.state.lock().unwrap_or_else(|p| p.into_inner()).sent.clone()
+            }
+        }
+
+        pub struct FakeHost {
+            pub owners: FakeOwners,
+            pub view: TrayView,
+            pub events: Receiver<TrayEvent>,
+            tx: Sender<TrayEvent>,
+            seq: Mutex<u64>,
+        }
+
+        impl FakeHost {
+            pub fn new(log_only: bool) -> FakeHost {
+                let (tx, rx) = unbounded();
+                let view = TrayView::default();
+                view.state.lock().unwrap_or_else(|p| p.into_inner()).log_only = log_only;
+                FakeHost { owners: FakeOwners::default(), view, events: rx, tx, seq: Mutex::new(0) }
+            }
+
+            pub fn add(&self, spec: &IconSpec) {
+                self.owners.add_window(spec.hwnd as isize, spec.pid);
+                let key = match spec.guid {
+                    Some(g) => IconKey::Guid(g),
+                    None => IconKey::Wnd { hwnd: spec.hwnd, uid: spec.uid },
+                };
+                let mut st = self.view.state.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(i) = st.icons.iter_mut().find(|i| i.key == key) {
+                    i.tip = spec.tip.clone();
+                    i.owner_pid = spec.pid;
+                    i.owner_exe = spec.exe.clone();
+                    i.version = spec.version;
+                    i.generation += 1;
+                    if let Some((w, h, bgra)) = &spec.picture {
+                        if let Some(bmp) = IconBitmap::new(*w, *h, bgra.clone()) {
+                            i.image = Some(Arc::new(bmp));
+                            i.image_generation += 1;
+                        }
+                    }
+                    let id = i.id;
+                    st.generation += 1;
+                    drop(st);
+                    let _ = self.tx.send(TrayEvent::Changed(id, super::Changes(super::Changes::TIP)));
+                    return;
+                }
+                let id = IconId(st.next_id + 1);
+                st.next_id += 1;
+                let mut seq = self.seq.lock().unwrap_or_else(|p| p.into_inner());
+                *seq += 1;
+                let image = spec.picture.as_ref().and_then(|(w, h, bgra)| IconBitmap::new(*w, *h, bgra.clone()).map(Arc::new));
+                st.icons.push(TrayIcon {
+                    id,
+                    key,
+                    hwnd: spec.hwnd,
+                    uid: spec.uid,
+                    callback: Some(0x8005),
+                    version: spec.version,
+                    version_known: true,
+                    tip: spec.tip.clone(),
+                    state: 0,
+                    image,
+                    owner_pid: spec.pid,
+                    owner_exe: spec.exe.clone(),
+                    added_seq: *seq,
+                    generation: *seq,
+                    image_generation: *seq,
+                    balloon: None,
+                });
+                st.owners.insert(id, (sign_extend_handle(spec.hwnd), spec.pid));
+                st.generation += 1;
+                drop(st);
+                let _ = self.tx.send(TrayEvent::Added(id));
+            }
+
+            fn with_icon(&self, r: IconRef, f: impl FnOnce(&mut TrayIcon)) {
+                let key = match r.guid {
+                    Some(g) => IconKey::Guid(g),
+                    None => IconKey::Wnd { hwnd: r.hwnd, uid: r.uid },
+                };
+                let mut st = self.view.state.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(i) = st.icons.iter_mut().find(|i| i.key == key) {
+                    i.generation += 1;
+                    let id = i.id;
+                    f(i);
+                    st.generation += 1;
+                    drop(st);
+                    let _ = self.tx.send(TrayEvent::Changed(id, super::Changes(super::Changes::IMAGE)));
+                }
+            }
+
+            pub fn set_tip(&self, r: IconRef, tip: &str) {
+                self.with_icon(r, |i| i.tip = tip.to_string());
+            }
+            pub fn set_picture(&self, r: IconRef, picture: &(u32, u32, Vec<u8>)) {
+                self.with_icon(r, |i| {
+                    if let Some(bmp) = IconBitmap::new(picture.0, picture.1, picture.2.clone()) {
+                        i.image = Some(Arc::new(bmp));
+                        i.image_generation += 1;
+                    }
+                });
+            }
+            pub fn balloon(&self, r: IconRef) {
+                self.with_icon(r, |i| i.balloon = Some(super::Balloon { seq: 1, title: "y".into(), text: "x".into(), at_ms: 0 }));
+            }
+            pub fn set_hidden(&self, r: IconRef, hidden: bool) {
+                self.with_icon(r, |i| {
+                    if hidden { i.state |= 0x80; } else { i.state &= !0x80; }
+                });
+            }
+            pub fn delete(&self, r: IconRef) {
+                let key = match r.guid {
+                    Some(g) => IconKey::Guid(g),
+                    None => IconKey::Wnd { hwnd: r.hwnd, uid: r.uid },
+                };
+                let mut st = self.view.state.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(pos) = st.icons.iter().position(|i| i.key == key) {
+                    let i = st.icons.remove(pos);
+                    st.owners.remove(&i.id);
+                    st.generation += 1;
+                    drop(st);
+                    let _ = self.tx.send(TrayEvent::Removed(i.id));
+                }
+            }
+            pub fn rects(&self) -> Vec<(i32, i32, i32, i32)> {
+                self.view.state.lock().unwrap_or_else(|p| p.into_inner()).rects.values().map(|r| (r.left, r.top, r.right, r.bottom)).collect()
+            }
+            pub fn sent(&self) -> Vec<(isize, u32, usize, isize)> {
+                self.owners.sent()
+            }
+        }
+    }
+}
 
 pub mod ui_watch {
     pub fn start(_what: &'static str) {}
@@ -1532,11 +2690,7 @@ pub mod vfiles {
     pub fn keep_dropped(paths: Vec<PathBuf>) -> Vec<PathBuf> { paths }
 }
 
-pub mod weather {}
 
-pub mod weather_location {
-    pub fn windows_permission_cached() -> bool { false }
-}
 
 pub mod winkey {}
 pub mod workfit {}

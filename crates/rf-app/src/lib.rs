@@ -12,7 +12,7 @@ mod linux_stubs;
 #[cfg(target_os = "linux")]
 mod xwayland;
 #[cfg(target_os = "linux")]
-pub use linux_stubs::{dock, shell, video_thumb};
+pub use linux_stubs::{shell, video_thumb};
 #[cfg(target_os = "linux")]
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
@@ -71,7 +71,6 @@ mod ctx_menu;
 mod nav_anim;
 mod disk_dupes;
 mod disk_usage;
-#[cfg(windows)]
 pub mod dock;
 #[cfg(windows)]
 mod desktop_page;
@@ -2256,4 +2255,13 @@ fn shell_restart_cli(rest: Vec<String>) -> i32 {
         }
     }
     if rf_win::single_instance::send_to(dock::control::APP, "restart") { 0 } else { 1 }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_host_arg_tests {
+    #[test]
+    fn is_host_arg_recognizes_dock() {
+        assert!(crate::shell::is_host_arg(Some(crate::dock::ARG)));
+        assert!(!crate::shell::is_host_arg(Some("--not-dock")));
+    }
 }

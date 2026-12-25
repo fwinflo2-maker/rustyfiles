@@ -67,6 +67,8 @@ windows-registry = "0.6"
 windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# from the tray feed, which the Linux dock compiles too
+crossbeam-channel.workspace = true
 rf-linux.workspace = true
 # Follow the desktop's reduced-motion setting through the same portal client as rf-gpui.
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings"] }

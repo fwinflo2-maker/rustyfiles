@@ -95,18 +95,23 @@ pub fn is_running() -> bool {
 
 /// Starts the process. It outlives this one (its own process group, no console).
 fn start_process() -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     let exe = std::env::current_exe()?;
-    std::process::Command::new(exe)
-        .arg(super::ARG)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map(|_| ())
+    let mut command = std::process::Command::new(exe);
+    command.arg(super::ARG).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // its own process group so closing the main app does not take the dock down
+        command.process_group(0);
+    }
+    command.spawn().map(|_| ())
 }
 
 /// One decision at a time (the start-up thread and the settings thread may both come here).

@@ -187,17 +187,25 @@ impl DragState {
 
 /// The primary mouse button is down now (as the user set it: the buttons may be swapped).
 fn primary_down() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
-    unsafe {
-        // (GetAsyncKeyState reads the PHYSICAL buttons: with the buttons swapped the one under the index finger is the right one)
-        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
-        (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+        unsafe {
+            // (GetAsyncKeyState reads the PHYSICAL buttons: with the buttons swapped the one under the index finger is the right one)
+            let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+            (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 
 /// The pointer for "this cannot be dropped here". The ordinary pointer needs nothing: the window sets it itself at every move.
 fn show_feedback(fb: Feedback) {
+    #[cfg(windows)]
     if fb == Feedback::NotAllowed {
         use windows::Win32::UI::WindowsAndMessaging::{IDC_NO, LoadCursorW, SetCursor};
         unsafe {
@@ -206,28 +214,46 @@ fn show_feedback(fb: Feedback) {
             }
         }
     }
+    #[cfg(not(windows))]
+    let _ = fb;
 }
 
 /// A window's outer rectangle, screen device px.
 fn window_rect(hwnd: isize) -> Option<rf_win::dock::layout::Rect> {
-    use windows::Win32::Foundation::{HWND, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-    let mut r = RECT::default();
-    unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r).ok()? };
-    Some(rf_win::dock::layout::Rect::new(r.left, r.top, r.right, r.bottom))
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r).ok()? };
+        Some(rf_win::dock::layout::Rect::new(r.left, r.top, r.right, r.bottom))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        None
+    }
 }
 
 /// The top-level window at a screen point (device px), if any.
 fn window_at(at: Option<(i32, i32)>) -> Option<isize> {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
-    let (x, y) = at?;
-    let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
-    if hwnd.0.is_null() {
-        return None;
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
+        let (x, y) = at?;
+        let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        Some(if root.0.is_null() { hwnd.0 as isize } else { root.0 as isize })
     }
-    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    Some(if root.0.is_null() { hwnd.0 as isize } else { root.0 as isize })
+    #[cfg(not(windows))]
+    {
+        let _ = at;
+        None
+    }
 }
 
 /// Whether a screen point is on the dock's middle island: inside its glass and the window there is the island's own.
@@ -716,7 +742,11 @@ impl StartView {
         self.drag.shortcut_task = None;
         self.drag.click.drag_ended();
         crate::dock::drop_hint::clear(cx);
+        #[cfg(windows)]
         let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        #[cfg(not(windows))]
+        let ui_thread = 0u32;
+        #[cfg(windows)]
         unsafe {
             // (the window holds the mouse from the press; the system's loop takes it itself)
             let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();

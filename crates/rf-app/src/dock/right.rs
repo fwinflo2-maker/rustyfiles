@@ -270,9 +270,16 @@ impl RightIsland {
         .detach();
     }
 
+    #[cfg(target_os = "linux")]
+    fn status_buttons(&self, _cx: &App) -> Vec<Status> {
+        // Stage 1 has no sound, network or security source on Linux: showing the default symbols would claim states nobody read.
+        Vec::new()
+    }
+
     /// The island's own buttons to draw now, in the user's order and without the ones the user hid (the settings `dock_status_order`
     /// and `dock_status_hidden`; `status_order::drawn`: the IME's mode with the input language). Safe removal is among them only while
     /// there is something to remove. They are the primary monitor's: a secondary monitor's island has none.
+    #[cfg(not(target_os = "linux"))]
     fn status_buttons(&self, cx: &App) -> Vec<Status> {
         if !self.mon.is_home() {
             return Vec::new();

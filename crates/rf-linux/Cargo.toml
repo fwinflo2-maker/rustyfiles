@@ -10,6 +10,7 @@ publish.workspace = true
 rf-core.workspace = true
 rf-convert.workspace = true
 anyhow.workspace = true
+crossbeam-channel.workspace = true
 log.workspace = true
 dirs.workspace = true
 parking_lot.workspace = true
@@ -23,10 +24,14 @@ crc32fast.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
+# X11 dock window properties, struts and monitor geometry (already in the tree through rf-gpui)
+x11rb = { version = "0.13", features = ["randr"] }
 # the document previews (docs), shared with rf-win
 zip.workspace = true
 roxmltree = "0.20"
 encoding_rs = "0.8"
+# freedesktop SVG icon packs and dock icons (already in the tree through rf-app/rf-win)
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 # SFTP (sftp.rs, issue 1379): the Windows build's own, pure Rust; the same crates and features as rf-win
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "4"

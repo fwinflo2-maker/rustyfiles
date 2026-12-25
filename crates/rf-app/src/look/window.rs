@@ -42,6 +42,10 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get() as isize,
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        Ok(RawWindowHandle::Xlib(h)) => h.window as isize,
         _ => 0,
     }
 }

@@ -7,6 +7,7 @@
 #![cfg(target_os = "linux")]
 
 mod ops;
+pub mod dock;
 pub mod collate;
 pub mod convert_documents;
 mod devices;
@@ -22,6 +23,10 @@ pub mod embedded_thumb;
 pub mod sftp;
 #[path = "../../rf-win/src/tr.rs"]
 pub mod tr;
+pub mod sysstatus;
+pub mod toasts;
+pub mod weather;
+pub mod weather_location;
 pub mod openwith;
 pub mod platform;
 pub mod recent;

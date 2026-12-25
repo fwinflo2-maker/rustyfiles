@@ -6791,6 +6791,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "crc32fast",
+ "crossbeam-channel",
  "dirs",
  "encoding_rs",
  "image",
@@ -6800,6 +6801,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "png 0.18.1",
  "rayon",
+ "resvg 0.46.0",
  "rf-convert",
  "rf-core",
  "roxmltree 0.20.0",
@@ -6810,6 +6812,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "tokio",
+ "x11rb",
  "zip",
 ]
 

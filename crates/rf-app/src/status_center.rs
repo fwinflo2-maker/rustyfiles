@@ -183,7 +183,6 @@ pub struct Glance {
 /// How far an operation is in percent: by its bytes when its engine counts them (a big file, a download), else by its items.
 /// (Discord, a HyperDownload torrent: the status bar said 0% at half way, as a download is one item until it ends; its card, which
 /// goes by the bytes, said 55%.)
-#[cfg(any(windows, test))]
 fn percent_of(done: u32, total: u32, (bytes_done, bytes_total): (u64, u64)) -> Option<u32> {
     if bytes_total > 0 {
         return Some((u128::from(bytes_done.min(bytes_total)) * 100 / u128::from(bytes_total)) as u32);
@@ -299,7 +298,6 @@ impl Ops {
     }
 
     /// The newest running operation for HyperIsland: its id, title and how far it is in percent (`None` before the first report).
-    #[cfg(windows)]
     pub fn newest_running(&self) -> Option<(u64, String, Option<u32>)> {
         self.ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.id, o.title.clone(), percent_of(o.done, o.total, o.bytes.get())))
     }

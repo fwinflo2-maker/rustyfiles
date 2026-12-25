@@ -4555,6 +4555,7 @@ pub mod organize {
 }
 
 pub mod osver {
+    pub const WIN11_BUILD: u32 = 22000;
     pub const SYSTEM_BACKDROP_BUILD: u32 = 22621;
     pub fn build() -> u32 { 0 }
     pub fn is_win11() -> bool { false }
@@ -5676,6 +5677,9 @@ pub mod sta {
         std::thread::spawn(move || { let _ = tx.send(f()); });
         rx.recv_timeout(limit).ok()
     }
+    pub fn call_first<R: Send + 'static>(limit: std::time::Duration, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+        call(limit, f)
+    }
 }
 
 pub mod thumbs {
@@ -6054,6 +6058,7 @@ pub mod window {
     pub fn rect(_hwnd: isize) -> Option<([i32; 4], bool)> { None }
     pub fn place(_hwnd: isize, _r: [i32; 4]) {}
     pub fn place_quietly(_hwnd: isize, _r: [i32; 4]) {}
+    pub fn place_behind(_hwnd: isize, _behind: isize) {}
     pub fn other_window_at_cursor(_own: isize) -> bool { false }
     pub fn root_window_at(_own: isize, _x: i32, _y: i32) -> Option<(isize, (i32, i32))> { None }
     pub fn is_minimized(_hwnd: isize) -> bool { false }
