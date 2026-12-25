@@ -1876,6 +1876,17 @@ fn home_tile_opens_on_single_click(pref: crate::settings::ClickPref) -> bool {
     !matches!(pref, crate::settings::ClickPref::Never)
 }
 
+/// Whether one click opens a folder's tile on Home: Home's own switch, or the choice above.
+fn home_folder_opens_on_single_click(s: &crate::settings::Settings) -> bool {
+    s.home_single_click || home_tile_opens_on_single_click(s.single_click)
+}
+
+/// Whether one click opens a recent item on Home: Home's own switch (`home_single_click`) opens it whatever "Open items with a single
+/// click" says; with that off it is a row of the list, as before.
+fn home_recent_opens_on_single_click(s: &crate::settings::Settings, is_dir: bool) -> bool {
+    s.home_single_click || hand_cursor(s.single_click, is_dir)
+}
+
 pub struct FolderView {
     pub history: History,
     /// Set by the workspace while this view is one of two panes.
@@ -12126,7 +12137,7 @@ impl FolderView {
     /// the recent files): with "Open items with a single click" at Never, a click selects the tile and a double click opens it.
     /// At Home only (issue 3544) the tile opens on one click while folder views stay double click.
     fn home_tile_click(&mut self, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
-        let single = home_tile_opens_on_single_click(cx.global::<crate::settings::Settings>().single_click);
+        let single = home_folder_opens_on_single_click(cx.global::<crate::settings::Settings>());
         self.home_reveal = None;
         self.home_tile = None;
         if !self.picking && !single && ev.click_count() < 2 {
@@ -12977,12 +12988,8 @@ impl FolderView {
                             return;
                         }
                         // as a row of the list (issue 440): a click selects, a double click opens, unless "Open items with a
-                        // single click" says otherwise; the Open dialog keeps its own rules below
-                        let single = match cx.global::<crate::settings::Settings>().single_click {
-                            crate::settings::ClickPref::Never | crate::settings::ClickPref::Home => false,
-                            crate::settings::ClickPref::Folders => is_dir,
-                            crate::settings::ClickPref::Always => true,
-                        };
+                        // single click" or Home's own switch says otherwise; the Open dialog keeps its own rules below
+                        let single = home_recent_opens_on_single_click(cx.global::<crate::settings::Settings>(), is_dir);
                         if !this.picking && !single && ev.click_count() < 2 {
                             this.home_selected = Some(target.clone());
                             this.home_tile = None;
@@ -15789,7 +15796,7 @@ mod rename_column_tests {
 
 #[cfg(test)]
 mod filter_enter_tests {
-    use super::{FilterEnter, filter_enter_target, hand_cursor, home_tile_opens_on_single_click};
+    use super::{FilterEnter, filter_enter_target, hand_cursor, home_folder_opens_on_single_click, home_recent_opens_on_single_click, home_tile_opens_on_single_click};
     use crate::settings::ClickPref;
     use std::collections::HashSet;
 
@@ -15840,6 +15847,24 @@ mod filter_enter_tests {
         assert_eq!(filter_enter_target(&visible, &HashSet::new(), false, |_| false), Some(FilterEnter::SelectFirst));
         // the workspace then treats the first result as chosen, as after the arrows
         assert_eq!(filter_enter_target(&visible, &HashSet::from([12]), true, |_| false), Some(FilterEnter::OpenSelected(12)));
+    }
+
+    #[test]
+    fn homes_own_switch_opens_with_one_click_whatever_the_lists_setting_is() {
+        use crate::settings::Settings;
+        for pref in [ClickPref::Never, ClickPref::Home, ClickPref::Folders, ClickPref::Always] {
+            let on = Settings { single_click: pref, home_single_click: true, ..Default::default() };
+            let off = Settings { single_click: pref, home_single_click: false, ..Default::default() };
+            assert!(home_folder_opens_on_single_click(&on));
+            assert_eq!(home_folder_opens_on_single_click(&off), home_tile_opens_on_single_click(pref), "off, a tile is as it was");
+            for is_dir in [true, false] {
+                assert!(home_recent_opens_on_single_click(&on, is_dir));
+                assert_eq!(home_recent_opens_on_single_click(&off, is_dir), hand_cursor(pref, is_dir), "off, a recent item is as it was");
+            }
+        }
+        assert!(!Settings::default().home_single_click);
+        let on = Settings { home_single_click: true, ..Default::default() };
+        assert!(Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap().home_single_click, "on survives a save and a load");
     }
 
     #[test]

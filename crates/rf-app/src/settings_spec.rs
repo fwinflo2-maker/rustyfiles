@@ -540,6 +540,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("columns", Some(FilesLayout), Child),
     // 1.4 files/behaviour
     p("single_click", Some(FilesBehaviour), Top),
+    p("home_single_click", Some(FilesBehaviour), Top),
     p("double_click_up", Some(FilesBehaviour), Top),
     p("middle_click_up", Some(FilesBehaviour), Top),
     p("ctrl_double_new_tab", Some(FilesBehaviour), Top),
@@ -1293,6 +1294,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("ctrl_double_new_tab", "Ctrl+çift tıklamayla klasörü yeni sekmede aç", Shown::Switch),
     ("double_click_up", "Boş alana çift tıklayınca üst klasöre çık", Shown::Switch),
     ("filter_arrow_navigation", "Klasörde yazınca", Shown::Name),
+    ("home_single_click", "Ana sayfadaki öğeleri tek tıklamayla aç", Shown::Switch),
     ("item_hover_details", "Üzerine gelince ayrıntıları göster", Shown::Switch),
     ("open_folders_in_new_tab", "Listeden açılan klasörler yeni sekmede açılsın", Shown::Switch),
     ("row_selection_box", "Satırın boş yerinden sürükleyince seçim kutusu çizilsin", Shown::Switch),

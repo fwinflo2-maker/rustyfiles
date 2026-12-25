@@ -6252,6 +6252,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             |s, v| s.single_click = v,
         ),
     ));
+    v.push(card(
+        p,
+        L::MousePointerClick,
+        t!("Ana sayfadaki öğeleri tek tıklamayla aç"),
+        Some(t!("Ana sayfada imlecin el işaretine dönüştüğü klasörler, sürücüler, ağ konumları ve son dosyalar tek tıklamayla açılır. \"Öğeleri tek tıklamayla aç\" ayarından bağımsızdır.")),
+        sw("home-single-click", p, s.home_single_click, |s, v| s.home_single_click = v),
+    ));
     v.push(card(p, L::ArrowUp, t!("Boş alana çift tıklayınca üst klasöre çık"), None, sw("dbl-up", p, s.double_click_up, |s, v| s.double_click_up = v)));
     v.push(card(
         p,

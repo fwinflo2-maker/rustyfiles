@@ -1496,6 +1496,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Seçerken onay kutularını göster", "Show checkboxes when selecting"),
     ("Davranışlar", "Behaviors"),
     ("Öğeleri tek tıklamayla aç", "Open items with a single click"),
+    ("Ana sayfadaki öğeleri tek tıklamayla aç", "Open items on Home with a single click"),
+    ("Ana sayfada imlecin el işaretine dönüştüğü klasörler, sürücüler, ağ konumları ve son dosyalar tek tıklamayla açılır. \"Öğeleri tek tıklamayla aç\" ayarından bağımsızdır.", "On Home, folders, drives, network places and recent files, where the pointer turns into a hand, open with a single click. Works independently of \"Open items with a single click\"."),
     ("Asla", "Never"),
     ("Yalnızca ana sayfa", "Home only"),
     ("Yalnızca klasörler", "Folders only"),

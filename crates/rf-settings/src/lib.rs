@@ -1829,6 +1829,9 @@ pub struct Settings {
     /// and selection (issue 690). Off by default.
     pub state_api: bool,
     pub single_click: ClickPref,
+    /// Home's folders, drives, network places and recent files open with a single click whatever `single_click` says: they show the
+    /// hand cursor in any case, which the rows of a folder do only when a click opens them.
+    pub home_single_click: bool,
     pub open_folders_in_new_tab: bool,
     /// A click on a folder in the bookmarks bar opens it in a new tab instead of the one in front (issues 4478 and 5232). A switch of
     /// its own, not `open_folders_in_new_tab`: some want every bookmark in a tab of its own and the folders inside it to open in place.
@@ -2902,6 +2905,7 @@ impl Default for Settings {
             show_checkboxes: false,
             state_api: false,
             single_click: ClickPref::Never,
+            home_single_click: false,
             open_folders_in_new_tab: false,
             bookmarks_in_new_tab: false,
             sidebar_in_new_tab: false,
