@@ -1510,6 +1510,8 @@ pub struct Settings {
     /// the desktop's icons clean, as Windows users get them with a registry tweak; the name's missing extension still tells a
     /// shortcut apart.
     pub hide_shortcut_arrows: bool,
+    /// A new shortcut is named after its target alone, "qwe" and not "qwe.exe - Shortcut" (issue 3058). Off: the names Explorer gives.
+    pub short_shortcut_names: bool,
     /// Custom shortcuts: keystroke → action, e.g. `"ctrl-k" = "NewFolder"` (names as in the
     /// command palette's actions; `rustyfiles::` prefix optional). Applied at startup.
     /// Several commands may hold the same keys, written as a list ([`keybindings`]).
@@ -2870,6 +2872,7 @@ impl Default for Settings {
             show_extensions: true,
             hide_shortcut_extensions: false,
             hide_shortcut_arrows: false,
+            short_shortcut_names: false,
             keybindings: Default::default(),
             dialog_folders: Default::default(),
             dialog_last_folders: Default::default(),
@@ -3326,6 +3329,8 @@ pub static THEME: AtomicU8 = AtomicU8::new(0);
 pub static WINDOWS_FILE_EXPLORER_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// `hide_shortcut_arrows`, read where an icon is drawn (folders and the desktop) without a `Settings` global at hand.
 pub static SHORTCUT_ARROWS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `Settings::short_shortcut_names` for the threads that make shortcuts.
+pub static SHORT_SHORTCUT_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Shortcuts are drawn without their arrow badge (`Settings::hide_shortcut_arrows`).
 pub fn shortcut_arrows_hidden() -> bool {

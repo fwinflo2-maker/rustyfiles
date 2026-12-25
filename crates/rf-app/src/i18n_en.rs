@@ -60,6 +60,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Daha kısa bir sözcük veya İngilizce deneyin.", "Try a shorter word or search in English."),
     ("Esc ile temizle", "Esc to clear"),
     ("Yapıştırılan resmin biçimi", "Format of the pasted picture"),
+    ("Yeni kısayollara kısa ad", "Short names for new shortcuts"),
+    ("Yeni bir kısayol yalnızca dosyanın adını alır: \"rapor.pdf - Kısayol\" yerine \"rapor\"", "A new shortcut takes only the file's name: \"report\" instead of \"report.pdf - Shortcut\""),
     ("Panodaki resim dosya olarak yapıştırıldığında kaydedileceği biçim. PNG kayıpsız; JPG ve WebP daha küçük dosya verir.", "The format a picture from the clipboard is saved in when it is pasted as a file. PNG is lossless; JPG and WebP give smaller files."),
     ("Sistem özniteliği", "System attribute"),
     ("Aranacak metin", "Text to find"),

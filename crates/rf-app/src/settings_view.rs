@@ -6635,6 +6635,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.paste_image_format = v,
             ),
         ));
+        v.push(card(
+            p,
+            L::Link,
+            t!("Yeni kısayollara kısa ad"),
+            Some(t!("Yeni bir kısayol yalnızca dosyanın adını alır: \"rapor.pdf - Kısayol\" yerine \"rapor\"")),
+            sw("short-shortcut-names", p, s.short_shortcut_names, |s, v| s.short_shortcut_names = v),
+        ));
         use crate::settings::QuickExtract as X;
         let options = vec![
             (X::Menu, t!("Yalnızca menüyü aç").to_string()),
