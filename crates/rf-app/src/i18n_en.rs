@@ -4275,6 +4275,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Kalın ayırıcılar", "Thick dividers"),
     ("İnce çerçeve", "Outlines"),
     ("Yumuşak dolgu", "Soft pills"),
+    // Colored weather icons and temperature in the Dock left island (Settings > Dock > Start and search)
+    ("Renkli hava durumu", "Colored weather"),
+    ("Sol adadaki hava durumu simgesini (güneş, ay, yağmur, kar) ve sıcaklık yazısını duruma ve sıcaklığa göre renklendirir.", "Colorize the left island's weather icon (sun, moon, rain, snow) and temperature readout by condition and temperature."),
 ];
 
 
