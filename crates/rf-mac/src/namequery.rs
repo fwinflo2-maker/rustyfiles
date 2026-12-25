@@ -93,6 +93,20 @@ impl NameQuery {
             None => self.words.iter().all(|w| contains_ignore_case(name, w)),
         }
     }
+
+    /// The plain words for a content search (Spotlight): none for a * / ? pattern or when no
+    /// words are left after ext:/kind: filters.
+    pub(crate) fn content_terms(&self) -> Option<Vec<String>> {
+        if self.pattern.is_some() || self.words.is_empty() {
+            return None;
+        }
+        Some(self.words.clone())
+    }
+
+    /// Only the extension filters (ext:, kind:, -ext:) for a hit found by content.
+    pub(crate) fn allows_extension(&self, name: &str) -> bool {
+        self.exts.ext_ok(name)
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +129,19 @@ mod tests {
         assert!(NameQuery::parse("نوع:فيديو").matches("عرض_تقديمي.mp4") && !NameQuery::parse("نوع:فيديو").matches("تقرير.pdf"));
         assert!(NameQuery::parse("نوع:صورة").matches("شعار.png") && NameQuery::parse("نوع:مستند").matches("تأمين.pdf"));
         assert!(NameQuery::parse("  ").is_empty() && NameQuery::parse("kind:unknownthing").matches("my kind:unknownthing file"));
+    }
+
+    #[test]
+    fn content_terms_are_plain_words_and_extension_filters_stay() {
+        let q = NameQuery::parse("ext:pdf,docx rapor 2024");
+        assert_eq!(q.content_terms(), Some(vec!["rapor".to_string(), "2024".to_string()]));
+        let q = NameQuery::parse("kind:video tatil");
+        assert_eq!(q.content_terms(), Some(vec!["tatil".to_string()]));
+        assert!(NameQuery::parse("kind:video tatil").allows_extension("x.mov"));
+        assert!(!NameQuery::parse("kind:video tatil").allows_extension("x.png"));
+        assert!(q.allows_extension("Tatil.MP4") && !q.allows_extension("tatil.jpg"));
+        for t in ["", "  ", "ext:pdf", "*.pdf", "rapor*", "ra?or"] {
+            assert_eq!(NameQuery::parse(t).content_terms(), None, "{t}");
+        }
     }
 }
