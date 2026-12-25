@@ -77,6 +77,17 @@ pub fn place_on_edge(glass: Rect, size: (f32, f32), scale: f32, side: Side, work
     }
 }
 
+/// Where a panel stands whose island is put away for an add-on: `GAP` under that add-on's own place, in its middle, inside the
+/// monitor's work area and above `middle`, the glass of the island that is still there.
+pub fn place_under(under: Rect, size: (f32, f32), scale: f32, work: Rect, middle: Option<Rect>) -> Rect {
+    let gap = px(GAP, scale);
+    let w = px(size.0, scale).clamp(1, work.width().max(1));
+    let left = ((under.left + under.right - w) / 2).clamp(work.left, (work.right - w).max(work.left));
+    let top = (under.bottom + gap).max(work.top);
+    let floor = middle.filter(|m| m.left < left + w && m.right > left).map_or(work.bottom, |m| (m.top - gap).min(work.bottom));
+    Rect::from_xywh(left, top, w, px(size.1, scale).clamp(1, (floor - top).max(1)))
+}
+
 /// The panel `rect` moved sideways to the middle of `work`, kept inside it. The Start panel on a bottom dock with "Start and search in
 /// the middle": Windows 11's Start opens in the middle of the screen, while the panel lined up with its island's left edge stood
 /// off to the left as soon as there were many apps beside Start (Discord, 2026-12-15).
@@ -572,6 +583,18 @@ mod tests {
     /// A 1920x1080 monitor at 100 % with the 48 px Windows taskbar: the left island's glass is 330x48 at (12, 974).
     fn left_glass() -> Rect {
         Rect::from_xywh(12, 1032 - 10 - 48, 330, 48)
+    }
+
+    #[test]
+    fn a_panel_under_an_add_on_is_in_its_middle_and_ends_above_the_middle_island() {
+        let (work, notch) = (Rect::new(0, 0, 1920, 1040), Rect::from_xywh(885, 0, 150, 30));
+        let r = place_under(notch, (400.0, 500.0), 1.0, work, None);
+        assert_eq!(((r.left + r.right) / 2, r.top > notch.bottom, r.height()), (960, true, 500));
+        let island = Rect::new(600, 980, 1300, 1040);
+        let tall = place_under(notch, (400.0, 2000.0), 1.0, work, Some(island));
+        assert!(tall.bottom < island.top && tall.top == r.top);
+        assert_eq!(place_under(notch, (400.0, 2000.0), 1.0, work, Some(Rect::new(0, 980, 300, 1040))).bottom, work.bottom, "an island beside it is not in the way");
+        assert!(place_under(Rect::from_xywh(0, 0, 100, 30), (400.0, 500.0), 1.0, work, None).left == 0, "never off the screen");
     }
 
     #[test]

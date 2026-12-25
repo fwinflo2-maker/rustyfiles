@@ -62,6 +62,11 @@ fn names_in_session(app: &str, session: u32) -> (String, String) {
     (format!("Local\\{app}-{user}{suffix}{session}"), format!(r"\\.\pipe\{app}-{user}{suffix}{session}"))
 }
 
+/// The pipe an application of the bundle listens on in this session (for an add-on that is told it).
+pub fn pipe_name(app: &str) -> String {
+    names_for(app).1
+}
+
 pub enum Role {
     /// We are the first instance. Keep the guard alive for the process lifetime.
     Primary(InstanceGuard),

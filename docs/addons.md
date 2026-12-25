@@ -125,6 +125,35 @@ rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "<a commit 
 values (`frost`, `tint`, `refraction`, `saturation`) for all of them; `surface` is the strength of your own wash over the glass, as rustyfiles' windows lay `colors.window` and `colors.content` over it. When the glass cannot start
 (no graphics card for it, an old Windows), fall back to Acrylic, as rustyfiles does.
 
+## The dock's row in an add-on
+
+An add-on that shows the dock's side islands' row itself (a notch at the top of the screen, say) can ask the dock for its panels and
+put the two side islands away while it runs, so the user does not see the same buttons twice. Do this only when the user turned it on
+in your settings.
+
+The dock writes `dock.json` in rustyfiles' settings folder (`%APPDATA%\rustyfiles`, or `RUSTYFILES_CONFIG_DIR`) when its row changes:
+
+```json
+{ "pipe": "\\\\.\\pipe\\rustyfiles-dock-...", "pid": 1234, "knows": ["start", "tray"], "buttons": ["network", "volume", "battery"], "notifications": 3 }
+```
+
+`buttons` are the right island's own, in the user's order; `notifications` is the number on the bell. The file stays when the dock ends:
+check that `pid` still runs. `knows` says which of the words below that are marked with it this dock understands. Write one line to
+`pipe` for each request:
+
+| Line | What it does |
+|---|---|
+| `open <what>` | A click on that symbol, with the user's settings about it: `start`, `search`, `tray`, `calendar`, `notifications` or one of `buttons`. |
+| `sides away <pid> <left> <top> <right> <bottom>` | Hides the side islands of the monitor that rectangle is on. `pid` is your process; the rectangle (device px) is your own window's place, and the panels open under it. Say it again when you move. |
+| `sides back` | Shows them again. |
+| `start away <pid>` (`start`) | The Windows key opens your own Start, so the dock's stays shut. |
+| `start back` (`start`) | The Windows key's Start is the dock's again. |
+| `tray tell` (`tray`) | Writes the tray icons to `dock-tray.json` beside `dock.json`: each one's `key`, `tip`, size and `rgba` picture (hex). |
+| `tray click <left\|right> <key>` (`tray`) | A click on that icon, at the pointer. |
+
+When your process ends, however it ended, the islands and Start come back by themselves. A dock without this file cannot do any of it:
+hide the choice from your settings then.
+
 ## The list entry
 
 The list is [`addons.json`](../addons.json) at the top of this repository. Add one entry at its end and change nothing else:

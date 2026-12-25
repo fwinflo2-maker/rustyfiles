@@ -304,8 +304,25 @@ pub fn is_above(above: isize, below: isize) -> bool {
     false
 }
 
+/// The islands that stay hidden whatever [`set_visible`] is told (an add-on shows their row itself: `rf-app`'s `dock/sides.rs`).
+static HELD: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps this island hidden from its next [`set_visible`] on, or lets it be shown again. It does not hide or show it.
+pub fn hold(hwnd: isize, held: bool) {
+    let mut all = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    all.retain(|h| *h != hwnd);
+    if held {
+        all.push(hwnd);
+    }
+}
+
+fn is_held(hwnd: isize) -> bool {
+    HELD.lock().unwrap_or_else(|p| p.into_inner()).contains(&hwnd)
+}
+
 /// Shows or hides the island without activating anything (a full-screen application is in front: hide; it left: show).
 pub fn set_visible(hwnd: isize, visible: bool) {
+    let visible = visible && !is_held(hwnd);
     unsafe {
         let was_visible = ShowWindow(hwnd_of(hwnd), if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         if visible && !was_visible.as_bool() {

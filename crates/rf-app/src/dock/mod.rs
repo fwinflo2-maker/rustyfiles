@@ -51,6 +51,8 @@ mod cc_model;
 pub mod control;
 mod control_centre;
 mod corners;
+mod door;
+mod door_tray;
 // the middle island's highlight while an app from the Start panel is dragged over it
 mod drop_hint;
 mod eject_view;
@@ -97,6 +99,7 @@ pub mod status_card;
 pub(crate) mod side_card;
 pub(crate) mod size_slider;
 mod search;
+mod sides;
 mod start;
 mod start_button;
 mod sys_menu;
@@ -158,6 +161,10 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 /// Opens the Start panel, or closes it when it is the open one: what a click on the logo does. The shell host's keyboard layer
 /// (`shell/keylayer.rs`) calls it for a tap of the Windows key. False: it could not open (see `panel::toggle_start_reported`).
 pub fn toggle_start(cx: &mut App) -> bool {
+    // (an add-on opens its own for this very tap; where it does not, over a full-screen program, it has said `start back`)
+    if sides::start_is_away(cx) {
+        return true;
+    }
     panel::toggle_start_reported(cx)
 }
 

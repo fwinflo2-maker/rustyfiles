@@ -168,7 +168,8 @@ impl TrayState {
 
     /// The strip's room now: the cap of the work area, or none while every icon is shown.
     fn limit_for(&self, work_width: Option<f32>) -> f32 {
-        if self.all_icons {
+        // (no width: the strip's island is not on the screen)
+        if self.all_icons && work_width != Some(0.0) {
             ts::UNCAPPED
         } else {
             ts::strip_limit(work_width.unwrap_or(1920.0))
@@ -366,8 +367,7 @@ pub fn apply_all_icons(on: bool, cx: &mut App) {
     }
     // (the strip's room is a quarter of the screen in side-island dock units, as `refresh` works it out: the switch off must put the
     // icons back where the SCREEN holds them, not at the 1920 px default)
-    let size = host::side_size_on(host::MonId::HOME, cx);
-    let work_width = host::home_work(cx).map(|(scale, work)| work.width() as f32 / (scale * size).max(0.01));
+    let work_width = strip_width(cx);
     let changed = cx.update_global::<TrayState, _>(|st, _| {
         if st.all_icons == on {
             false
@@ -388,6 +388,15 @@ pub fn layout_changed(cx: &mut App) {
     refresh(cx);
 }
 
+/// The width the strip's room is counted from; 0 while its island is put away for an add-on (`sides.rs`): every icon is in the panel then.
+fn strip_width(cx: &App) -> Option<f32> {
+    if super::sides::is_away(host::MonId::HOME, Kind::Right, cx) {
+        return Some(0.0);
+    }
+    let size = host::side_size_on(host::MonId::HOME, cx);
+    host::home_work(cx).map(|(scale, work)| work.width() as f32 / (scale * size).max(0.01))
+}
+
 fn refresh(cx: &mut App) {
     if !cx.has_global::<TrayState>() {
         return;
@@ -403,8 +412,7 @@ fn refresh(cx: &mut App) {
         RefreshPlan::Apply => {}
     }
     // (the strip's room is a quarter of the screen in side-island dock units: the cells are dock units wide)
-    let size = host::side_size_on(host::MonId::HOME, cx);
-    let work_width = host::home_work(cx).map(|(scale, work)| work.width() as f32 / (scale * size).max(0.01));
+    let work_width = strip_width(cx);
     // (the hidden-icons panel is drawn at the monitor's scale, not the dock's size: its limits are the work area in those px)
     let panel_limits = host::home_work(cx).map(|(scale, work)| ts::OvfLimits::for_work(work.width() as f32 / scale.max(0.01), work.height() as f32 / scale.max(0.01)));
     let retired = cx.update_global::<TrayState, _>(|st, _| {
@@ -748,6 +756,13 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
 }
 
 // ---------------------------------------------------------------- what the overflow panel needs
+
+/// Every icon, in the user's order: for an add-on that shows them itself (`door_tray`). None while the host is off.
+pub(super) fn in_order(cx: &App) -> Option<Vec<TrayIcon>> {
+    let st = cx.try_global::<TrayState>()?;
+    let icons = &st.snap.as_ref()?.icons;
+    Some(st.arr.all.iter().filter_map(|&i| icons.get(i).cloned()).collect())
+}
 
 /// The overflow panel's content: how many icons, which one is being dragged, whether a dragged icon is over the panel.
 pub struct OverflowData {
