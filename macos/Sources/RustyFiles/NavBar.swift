@@ -276,7 +276,7 @@ final class OmnibarView: FlippedView, NSTextFieldDelegate {
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
+        let path = NSBezierPath(roundedRect: r, xRadius: Metrics.radius, yRadius: Metrics.radius)
         p.contentBg.setFill()
         path.fill()
         (mode == .breadcrumb ? p.border : p.accent).setStroke()
@@ -383,6 +383,7 @@ final class NavBarView: FlippedView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        [sidebarToggle, back, forward, up, refresh, statusCenter].forEach { $0.background = true }
         [sidebarToggle, back, forward, up, refresh, omnibar, statusCenter].forEach(addSubview)
     }
 

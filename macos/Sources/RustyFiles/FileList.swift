@@ -46,6 +46,7 @@ final class CommandBarView: FlippedView {
         custom = QuickCommands.all.enumerated().map { i, c in
             let b = IconButton(icon: "zap", size: NSSize(width: 0, height: 32), tooltip: c.program)
             b.label = c.name
+            b.background = true
             b.action = { [weak self] _ in self?.onCustom?(i) }
             addSubview(b)
             return b
@@ -64,6 +65,8 @@ final class CommandBarView: FlippedView {
         [new, sepLeft, newFolder, cut, copy, paste, rename, share, ferry, airdrop, delete, properties, terminal, hiddenItems, refresh,
          undo, redo, selectAll, selectNone, invertSelection, extensions, dualPane, shelf, groups, filter, sort, view, sepRight, preview]
             .forEach(addSubview)
+        // Match the quick row's button look: a subtle background behind every button.
+        for case let b as IconButton in subviews { b.background = true }
     }
 
     @available(*, unavailable)

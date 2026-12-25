@@ -151,7 +151,7 @@ final class SidebarView: FlippedView {
     /// The scrolled content: the lens, and over it the items.
     private let document = FlippedView()
     /// A row's lens: 32 high, so rounded 14 (glass.rs `LENS_MAX_RADIUS`).
-    private let lens = LensView(cornerRadius: 14)
+    private let lens = LensView(cornerRadius: Metrics.radius)
     private let list = SidebarListView()
     private let divider = Divider()
     private let bottom = SidebarListView()
@@ -603,10 +603,10 @@ final class SidebarListView: HoverView {
                 Draw.roundedRect(r, radius: Metrics.radiusSmall, fill: p.selection)
                 Draw.selectionPill(in: r, accent: p.accent)
             } else if isSelected && !p.dark {
-                Draw.roundedRect(r, radius: 14, fill: p.tabActive.withAlphaComponent(0.60))
+                Draw.roundedRect(r, radius: Metrics.radius, fill: p.tabActive.withAlphaComponent(0.60))
             } else if !isSelected && hot == i {
                 // The hover has the corners of the selection it would become: the glass lens's 14, else 6.
-                Draw.roundedRect(r, radius: hasLens && AppSettings.isGlass ? 14 : Metrics.radiusSmall, fill: p.hover)
+                Draw.roundedRect(r, radius: hasLens && AppSettings.isGlass ? Metrics.radius : Metrics.radiusSmall, fill: p.hover)
             }
             // px_2, icon 16, gap_2, text_sm
             let iconColor: NSColor = (item.kind == .home || item.kind == .place || item.kind == .pinned || item.kind == .cloud) ? p.accent : p.textSecondary

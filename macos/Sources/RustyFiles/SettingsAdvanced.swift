@@ -367,8 +367,30 @@ extension SettingsContent {
         ]
     }
 
-    static func advancedRows() -> [SettingsRow] {
-        let login = SMAppService.mainApp.status == .enabled
+    /// `SMAppService.mainApp.status` asks launchd over XPC and blocked the main thread for
+    /// seconds on its first call (it made the first Settings search freeze). It is read on a
+    /// background task and the controls refresh when the answer arrives.
+    private static var loginEnabledValue: Bool?
+    private static var readingLogin = false
+    static func loginEnabled() -> Bool {
+        if let cached = loginEnabledValue { return cached }
+        if !readingLogin {
+            readingLogin = true
+            Task.detached(priority: .utility) {
+                let enabled = SMAppService.mainApp.status == .enabled
+                await MainActor.run {
+                    readingLogin = false
+                    loginEnabledValue = enabled
+                    NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "loginStatus"])
+                }
+            }
+        }
+        return false
+    }
+
+    static func setLoginEnabled(_ on: Bool) { loginEnabledValue = on }
+
+    static func advancedRowsImpl() -> [SettingsRow] {
         // (made here and not in the list below: the list is long, and each card in it makes the compiler's work on it longer)
         let barLook = SettingsRow.card(
             title: String(localized: "Bar look"),
@@ -382,9 +404,10 @@ extension SettingsContent {
             .section(String(localized: "Starting and closing")),
             .card(
                 title: String(localized: "Open rustyfiles when you log in"), detail: nil, icon: "power",
-                control: .toggle(get: { login }, set: { on in
+                control: .toggle(get: { SettingsContent.loginEnabled() }, set: { on in
                     do {
                         if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                        SettingsContent.setLoginEnabled(on)
                     } catch { NSAlert(error: error).runModal() }
                     NotificationCenter.default.post(name: .rfSettingsChanged, object: nil, userInfo: ["key": "login"])
                 })),
@@ -506,6 +529,14 @@ extension SettingsContent {
             // Developer tools live here now, as on Windows (cc774b1)
             .section(String(localized: "Developer tools")),
         ] + devRows()
+    }
+
+    private static var _advancedRows: [SettingsRow]?
+    static func advancedRows() -> [SettingsRow] {
+        if let c = _advancedRows { return c }
+        let c = advancedRowsImpl()
+        _advancedRows = c
+        return c
     }
 }
 

@@ -222,6 +222,8 @@ enum SettingsRow {
 enum SettingsControl {
     case toggle(get: () -> Bool, set: (Bool) -> Void)
     case choice(options: [(String, String)], get: () -> String, set: (String) -> Void, examples: ((String) -> String)? = nil)
+    /// A choice whose options are read only when its menu opens (the font list is slow).
+    case lazyChoice(options: () -> [(String, String)], label: (String) -> String, get: () -> String, set: (String) -> Void)
     case slider(get: () -> Int, set: (Int) -> Void)
     case accent
     case buttons([(String, () -> Void)])
@@ -233,7 +235,7 @@ enum SettingsControl {
 enum SettingsContent {
     /// The rows of a sub-page, taken by name from the groups below (each was one long page
     /// before the categories). The self-test checks that every row is on exactly one sub-page.
-    static func rows(_ page: SettingsPage) -> [SettingsRow] {
+    static func rows(_ page: SettingsPage, forSearch: Bool = false) -> [SettingsRow] {
         func L(_ key: String) -> String { Bundle.main.localizedString(forKey: key, value: nil, table: nil) }
         func pick(_ pool: [SettingsRow], _ keys: [String]) -> [SettingsRow] {
             keys.compactMap { k in let t = L(k); return pool.first { $0.title == t } }
@@ -316,7 +318,9 @@ enum SettingsContent {
         case .shortcuts:
             return shortcutRows()
         case .addons:
-            return AddonsPage.rows()
+            // A search must not start the add-ons' network fetch: it reads the list only
+            // when the Add-ons page is opened.
+            return AddonsPage.rows(load: !forSearch)
         case .ferry:
             return FerryPage.rows()
         case .organizer:
@@ -340,7 +344,22 @@ enum SettingsContent {
             + speedRows() + organizerRows() + FerryPage.rows() + AddonsPage.rows() + aboutRows()
     }
 
+    /// The pools are built once and kept until a setting that can add or remove rows changes.
+    static func invalidatePools() {
+        _generalPool = nil
+        _appearancePool = nil
+        _filesPool = nil
+    }
+
+    private static var _generalPool: [SettingsRow]?
     static func generalPool() -> [SettingsRow] {
+        if let cached = _generalPool { return cached }
+        let rows = generalPoolRows()
+        _generalPool = rows
+        return rows
+    }
+
+    private static func generalPoolRows() -> [SettingsRow] {
             return [
                 .card(
                     title: String(localized: "Language"),
@@ -362,7 +381,15 @@ enum SettingsContent {
             ] + startupRows() + tabRows() + menuRows()
     }
 
+    private static var _appearancePool: [SettingsRow]?
     static func appearancePool() -> [SettingsRow] {
+        if let cached = _appearancePool { return cached }
+        let rows = appearancePoolRows()
+        _appearancePool = rows
+        return rows
+    }
+
+    private static func appearancePoolRows() -> [SettingsRow] {
             return [
                 .card(
                     title: String(localized: "Theme"), detail: nil, icon: "sun-moon",
@@ -392,7 +419,15 @@ enum SettingsContent {
             ] + appearanceExtraRows()
     }
 
+    private static var _filesPool: [SettingsRow]?
     static func filesPool() -> [SettingsRow] {
+        if let cached = _filesPool { return cached }
+        let rows = filesPoolRows()
+        _filesPool = rows
+        return rows
+    }
+
+    private static func filesPoolRows() -> [SettingsRow] {
             return [
                 .section(String(localized: "View")),
                 .card(
@@ -779,7 +814,7 @@ final class LiquidSwitch: HoverView {
         let track = bounds
         let off = p.dark ? NSColor(white: 1, alpha: 0.16) : NSColor(white: 0, alpha: 0.20)
         let fill = off.blended(withFraction: progress, of: p.accent) ?? p.accent
-        Draw.roundedRect(track, radius: track.height / 2, fill: fill)
+        Draw.roundedRect(track, radius: Metrics.radiusSmall, fill: fill)
         let tw = track.width * 0.58, th = track.height * 0.9
         let x = 1 + (track.width - 2 - tw) * progress
         var thumb = NSRect(x: x, y: (track.height - th) / 2, width: tw, height: th)
@@ -790,11 +825,11 @@ final class LiquidSwitch: HoverView {
         shadow.shadowColor = NSColor(white: 0, alpha: held ? 0.28 : 0.18)
         NSGraphicsContext.saveGraphicsState()
         shadow.set()
-        Draw.roundedRect(thumb, radius: thumb.height / 2, fill: NSColor(white: 1, alpha: held ? 0.55 : 1))
+        Draw.roundedRect(thumb, radius: Metrics.radiusSmall, fill: NSColor(white: 1, alpha: held ? 0.55 : 1))
         NSGraphicsContext.restoreGraphicsState()
         if held {
             NSColor(white: 1, alpha: 0.9).setStroke()
-            let rim = NSBezierPath(roundedRect: thumb.insetBy(dx: 0.5, dy: 0.5), xRadius: thumb.height / 2, yRadius: thumb.height / 2)
+            let rim = NSBezierPath(roundedRect: thumb.insetBy(dx: 0.5, dy: 0.5), xRadius: Metrics.radiusSmall, yRadius: Metrics.radiusSmall)
             rim.lineWidth = 1
             rim.stroke()
         }
@@ -813,11 +848,17 @@ final class LiquidSwitch: HoverView {
 /// The dropdown: a capsule 32 high, 180…320 wide, label and ▾; the options in a menu.
 @MainActor
 final class LiquidDropdown: HoverView {
-    var options: [(String, String)]
+    var options: [(String, String)] {
+        didSet { invalidateIntrinsicContentSize(); needsDisplay = true }
+    }
     var value: String { didSet { needsDisplay = true } }
     var onChange: ((String) -> Void)?
     /// An example for each option, shown in the menu beside its name.
     var examples: ((String) -> String)?
+    /// Options read only when the menu opens: listing fonts touches every font on the Mac.
+    var optionsLoader: (() -> [(String, String)])?
+    /// Shows the current value when the options are not loaded yet.
+    var fallbackLabel: ((String) -> String)?
 
     init(options: [(String, String)], value: String) {
         self.options = options
@@ -830,7 +871,7 @@ final class LiquidDropdown: HoverView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    private var label: String { options.first { $0.0 == value }?.1 ?? value }
+    private var label: String { options.first { $0.0 == value }?.1 ?? fallbackLabel?(value) ?? value }
 
     override var intrinsicContentSize: NSSize {
         let widest = options.map { Draw.textWidth($0.1, font: Metrics.textSm) }.max() ?? 0
@@ -840,7 +881,7 @@ final class LiquidDropdown: HoverView {
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
-        let path = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
+        let path = NSBezierPath(roundedRect: r, xRadius: Metrics.radius, yRadius: Metrics.radius)
         let fill = p.dark ? NSColor(white: 1, alpha: hovered ? 0.15 : 0.10) : (hovered ? p.pressed : NSColor(white: 1, alpha: 0.78))
         fill.setFill()
         path.fill()
@@ -853,6 +894,10 @@ final class LiquidDropdown: HoverView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if let loader = optionsLoader {
+            optionsLoader = nil
+            options = loader()
+        }
         let m = NSMenu()
         for (key, title) in options {
             let i = ClosureMenuItem(title: title) { [weak self] in
@@ -915,11 +960,11 @@ final class LiquidSlider: HoverView {
         shadow.shadowColor = NSColor(white: 0, alpha: dragging ? 0.28 : 0.18)
         NSGraphicsContext.saveGraphicsState()
         shadow.set()
-        Draw.roundedRect(thumb, radius: size.height / 2, fill: NSColor(white: 1, alpha: dragging ? 0.55 : 1))
+        Draw.roundedRect(thumb, radius: Metrics.radiusSmall, fill: NSColor(white: 1, alpha: dragging ? 0.55 : 1))
         NSGraphicsContext.restoreGraphicsState()
         if dragging {
             NSColor(white: 1, alpha: 0.9).setStroke()
-            let rim = NSBezierPath(roundedRect: thumb.insetBy(dx: 0.5, dy: 0.5), xRadius: size.height / 2, yRadius: size.height / 2)
+            let rim = NSBezierPath(roundedRect: thumb.insetBy(dx: 0.5, dy: 0.5), xRadius: Metrics.radiusSmall, yRadius: Metrics.radiusSmall)
             rim.lineWidth = 1
             rim.stroke()
         }
@@ -1090,10 +1135,13 @@ final class AccentPicker: HoverView {
 @MainActor
 final class SettingsCardView: FlippedView {
     let title: String
-    var detail: String? { didSet { needsDisplay = true; superview?.superview?.superview?.needsLayout = true } }
+    var detail: String? { didSet { detailSize = nil; needsDisplay = true; superview?.superview?.superview?.needsLayout = true } }
     let icon: String?
     let control: NSView?
     private let drawsBackground: Bool
+    /// A card's height is asked for on every layout and its detail measured again on every
+    /// draw; the last answer is kept for the width it was measured at.
+    private var detailSize: (width: CGFloat, height: CGFloat)?
 
     init(title: String, detail: String?, icon: String?, control: NSView?, drawsBackground: Bool = true) {
         self.drawsBackground = drawsBackground
@@ -1129,9 +1177,12 @@ final class SettingsCardView: FlippedView {
 
     private func detailHeight(_ width: CGFloat) -> CGFloat {
         guard let detail else { return 0 }
+        if let c = detailSize, c.width == width { return c.height }
         let r = (detail as NSString).boundingRect(
             with: NSSize(width: textWidth(width), height: 1000), options: [.usesLineFragmentOrigin], attributes: [.font: Metrics.textXs])
-        return ceil(r.height)
+        let h = ceil(r.height)
+        detailSize = (width, h)
+        return h
     }
 
     func height(for width: CGFloat) -> CGFloat {
@@ -1245,6 +1296,31 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
     private let scroll = NSScrollView()
     private let content = FlippedView()
     private var query = ""
+    private struct CachedPageRows {
+        let page: SettingsPage
+        let rows: [SettingsRow]
+        let searchTexts: [String]
+    }
+    /// Rows are built once per page and kept until a setting that changes rows changes;
+    /// building them on every page switch or search keystroke was the lag.
+    private var cachedPages: [SettingsPage: CachedPageRows] = [:]
+    private var cachedSearchPages: [CachedPageRows]?
+    private var ferryCacheStale = false
+    /// A search result card has no controls, so it can be put back as it was when the next
+    /// query still matches it.
+    private var resultCards: [String: SettingsCardView] = [:]
+    private var resultHeaders: [String: SectionHeader] = [:]
+    private var searchShowsFerry = false
+    private var rebuilding = false
+    private var searchDebounce: DispatchWorkItem? = nil
+    /// Settings that can add, remove or rewrite rows. All other settings only refresh the
+    /// controls in place, so flipping a switch does not rebuild the page.
+    private static let rebuildKeys: Set<String> = [
+        "startup", "startupPages", "material", "listImage", "sidebarHidden", "sidebarTree",
+        "hiddenPlaces", "folderAliases", "appIcon", "toolbarCommands", "tagList", "shortcuts",
+        "openRules", "speedTest", "organizer", "addons", "updateState", "import", "packageExtensions",
+        "fontFamily", "textPercent", "interfacePercent",
+    ]
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1274,14 +1350,21 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
     /// Another window or the menu changed a setting: the controls show the new values and the
     /// cards redraw (the page is not rebuilt, so a slider being dragged stays in hand).
     @objc private func settingsChanged(_ note: Notification) {
-        // a setting can decide which rows a page has: rebuilt, unless a slider or the colour
-        // panel is being dragged
         let key = AppSettings.changedKey(note)
+        if rebuilding { return }
         if key == "sidebarSectionOrder" {
             for (_, view) in rows { (view as? SidebarSectionOrderView)?.reloadOrder() }
             return
         }
-        if !["surfaceWash", "accent", "listBackground", "listImageVisibility"].contains(key) {
+        // Only a setting that changes which rows exist needs a new page; the rest update their
+        // controls in place and redraw, so a switch or a slider does not rebuild everything.
+        if Self.rebuildKeys.contains(key) {
+            SettingsContent.invalidatePools()
+            cachedPages = [:]
+            cachedSearchPages = nil
+            resultCards = [:]
+            resultHeaders = [:]
+            ferryCacheStale = false
             let y = scroll.contentView.bounds.origin.y
             rebuild()
             layoutSubtreeIfNeeded()
@@ -1300,7 +1383,18 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
 
     /// Ferry's devices and state are rows of its page: the page is made again.
     @objc private func ferryChanged() {
-        if page == .ferry || !query.isEmpty { rebuild() }
+        cachedPages.removeValue(forKey: .ferry)
+        ferryCacheStale = true
+        if query.isEmpty {
+            if page == .ferry { rebuild() }
+            return
+        }
+        // While searching, only a result list that shows Ferry needs making again.
+        if searchShowsFerry {
+            cachedSearchPages = nil
+            ferryCacheStale = false
+            rebuild()
+        }
     }
 
     func show(_ p: SettingsPage) {
@@ -1354,10 +1448,19 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ note: Notification) {
-        query = search.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
+        let next = search.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
+        guard next != query else { return }
+        query = next
         nav.selected = query.isEmpty ? category : nil
-        rebuild()
-        reportFerryPage()
+        // Debounce the rebuild: typing used to rebuild every card on every keystroke.
+        searchDebounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.rebuild()
+            self.reportFerryPage()
+        }
+        searchDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
     }
 
     override func layout() {
@@ -1371,16 +1474,68 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
 
     private var rows: [(SettingsRow, NSView)] = []
 
+    /// The rows of one page, built once and kept.
+    private func pageRows(_ page: SettingsPage) -> CachedPageRows {
+        if let cached = cachedPages[page] { return cached }
+        let rows = SettingsContent.rows(page)
+        let entry = CachedPageRows(page: page, rows: rows, searchTexts: rows.map(\.searchText))
+        cachedPages[page] = entry
+        return entry
+    }
+
+    /// All pages' rows for a search, computed once and reused while typing. A Ferry change
+    /// only makes that one page's rows new.
+    private func allPageRows() -> [CachedPageRows] {
+        if var cached = cachedSearchPages {
+            if ferryCacheStale {
+                if let i = cached.firstIndex(where: { $0.page == .ferry }) {
+                    let rows = SettingsContent.rows(.ferry)
+                    cached[i] = CachedPageRows(page: .ferry, rows: rows, searchTexts: rows.map(\.searchText))
+                    cachedSearchPages = cached
+                }
+                ferryCacheStale = false
+            }
+            return cached
+        }
+        let computed = SettingsPage.allCases.map { page -> CachedPageRows in
+            if let cached = cachedPages[page] { return cached }
+            let rows = SettingsContent.rows(page, forSearch: true)
+            return CachedPageRows(page: page, rows: rows, searchTexts: rows.map(\.searchText))
+        }
+        cachedSearchPages = computed
+        ferryCacheStale = false
+        return computed
+    }
+
+    /// A search result card, reused while its text stays the same.
+    private func searchCard(_ title: String, _ detail: String?, _ icon: String?, on page: SettingsPage) -> SettingsCardView {
+        let key = "\(page.path)\u{1}\(title)\u{1}\(detail ?? "")\u{1}\(icon ?? "")"
+        if let cached = resultCards[key] { return cached }
+        let card = SettingsCardView(title: title, detail: detail, icon: icon, control: nil)
+        card.onOpen = { [weak self] in self?.reveal(title, on: page) }
+        resultCards[key] = card
+        return card
+    }
+
+    private func searchHeader(_ title: String) -> SectionHeader {
+        if let cached = resultHeaders[title] { return cached }
+        let header = SectionHeader(title)
+        resultHeaders[title] = header
+        return header
+    }
+
     /// Rebuilds the cards (a page change, a search, or a setting changed elsewhere).
     private func rebuild() {
+        rebuilding = true
         rows.forEach { $0.1.removeFromSuperview() }
         rows = []
         refreshers = []
+        searchShowsFerry = false
         var source: [SettingsRow] = []
         // in a search, which page each result is on (a click there opens it)
         var pages: [SettingsPage?] = []
         if query.isEmpty, let page {
-            source = SettingsContent.rows(page)
+            source = pageRows(page).rows
             pages = source.map { _ in nil }
         } else if query.isEmpty {
             // the category's cards: one per sub-page
@@ -1393,24 +1548,36 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
                 rows.append((.section(""), card))
             }
         } else {
-            for pg in SettingsPage.allCases {
-                let found = SettingsContent.rows(pg).filter { $0.searchText.contains(query) }
+            for cached in allPageRows() {
+                let found = cached.rows.indices.filter { cached.searchTexts[$0].contains(query) }
                 guard !found.isEmpty else { continue }
-                source.append(.section(pg.path))
+                if cached.page == .ferry { searchShowsFerry = true }
+                source.append(.section(cached.page.path))
                 pages.append(nil)
-                source += found
-                pages += found.map { _ in pg }
+                for i in found {
+                    source.append(cached.rows[i])
+                    pages.append(cached.page)
+                }
             }
         }
         for (row, resultPage) in zip(source, pages) {
             let v: NSView
             switch row {
-            case .section(let title): v = SectionHeader(title)
+            case .section(let title): v = query.isEmpty ? SectionHeader(title) : searchHeader(title)
             case .sidebarSectionOrder: v = SidebarSectionOrderView()
             case .card(let title, let detail, let icon, let control):
-                let card = SettingsCardView(title: title, detail: detail, icon: icon, control: make(control))
+                // Search results are for finding a setting, not editing it: skip building
+                // the controls there. A card is reused while a new query still matches it.
+                if !query.isEmpty, let resultPage {
+                    let card = searchCard(title, detail, icon, on: resultPage)
+                    content.addSubview(card)
+                    rows.append((row, card))
+                    continue
+                }
+                let cardControl = query.isEmpty ? make(control) : nil
+                let card = SettingsCardView(title: title, detail: detail, icon: icon, control: cardControl)
                 // a choice with examples says in its card what the chosen one looks like
-                if case .choice(_, let get, _, let examples?) = control {
+                if query.isEmpty, case .choice(_, let get, _, let examples?) = control {
                     let update: () -> Void = { [weak card] in card?.detail = String(localized: "Example: \(examples(get()))") }
                     update()
                     refreshers.append(update)
@@ -1421,11 +1588,11 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
                 v = SettingsListCard(
                     title: title, detail: detail, icon: icon, entries: entries.map { ($0.0, $0.1, nil) }, empty: empty,
                     rowActions: remove.map { r in [(String(localized: "Remove"), r)] } ?? [],
-                    control: buttons.isEmpty ? nil : ControlRow(buttons.map { PlainButton($0.0, action: $0.1) }))
+                    control: (query.isEmpty && !buttons.isEmpty) ? ControlRow(buttons.map { PlainButton($0.0, action: $0.1) }) : nil)
             case .table(let title, let detail, let icon, let entries, let empty, let rowActions, let buttons):
                 v = SettingsListCard(
                     title: title, detail: detail, icon: icon, entries: entries, empty: empty, rowActions: rowActions,
-                    control: buttons.isEmpty ? nil : ControlRow(buttons.map { PlainButton($0.0, action: $0.1) }))
+                    control: (query.isEmpty && !buttons.isEmpty) ? ControlRow(buttons.map { PlainButton($0.0, action: $0.1) }) : nil)
             }
             content.addSubview(v)
             rows.append((row, v))
@@ -1436,6 +1603,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
             rows.append((.section(""), none))
         }
         needsLayout = true
+        rebuilding = false
     }
 
     /// A picked search result: its page, scrolled so the setting stands near the top, marked
@@ -1462,6 +1630,14 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
         case .choice(let options, let get, let set, let examples):
             let d = LiquidDropdown(options: options, value: get())
             d.examples = examples
+            d.onChange = set
+            refreshers.append { [weak d] in d?.value = get() }
+            return d
+        case .lazyChoice(let options, let label, let get, let set):
+            let v = get()
+            let d = LiquidDropdown(options: [(v, label(v))], value: v)
+            d.optionsLoader = options
+            d.fallbackLabel = label
             d.onChange = set
             refreshers.append { [weak d] in d?.value = get() }
             return d
@@ -1611,7 +1787,7 @@ final class SettingsNavView: HoverView {
     var onSelect: ((SettingsCategory) -> Void)?
     /// The selected page's lens. It lies in the settings view *under* this one, so it never
     /// bends the text drawn here; the page list is at the settings view's origin.
-    let lens = LensView(cornerRadius: 14)
+    let lens = LensView(cornerRadius: Metrics.radius)
 
     private var searchBox: NSRect { NSRect(x: 12, y: 20 + 28 + 12, width: bounds.width - 24, height: 32) }
 
@@ -1650,10 +1826,10 @@ final class SettingsNavView: HoverView {
                 Draw.roundedRect(r, radius: Metrics.radiusSmall, fill: p.selection)
                 Draw.selectionPill(in: r, accent: p.accent)
             } else if isSelected && !p.dark {
-                Draw.roundedRect(r, radius: 14, fill: p.tabActive.withAlphaComponent(0.60))
+                Draw.roundedRect(r, radius: Metrics.radius, fill: p.tabActive.withAlphaComponent(0.60))
             } else if !isSelected && hot == i {
                 // The hover has the corners of the selection it would become: the glass lens's 14, else 6.
-                Draw.roundedRect(r, radius: AppSettings.isGlass ? 14 : Metrics.radiusSmall, fill: p.hover)
+                Draw.roundedRect(r, radius: AppSettings.isGlass ? Metrics.radius : Metrics.radiusSmall, fill: p.hover)
             }
             Draw.icon(page.icon, in: NSRect(x: r.minX + 12, y: r.minY, width: 16, height: r.height), size: 16, color: isSelected ? p.accent : p.textSecondary)
             Draw.text(page.title, in: NSRect(x: r.minX + 12 + 16 + 12, y: r.minY, width: r.width - 52, height: r.height), font: isSelected ? Metrics.textSmMedium : Metrics.textSm, color: p.text)

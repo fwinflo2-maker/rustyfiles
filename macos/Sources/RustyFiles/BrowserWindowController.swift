@@ -415,12 +415,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
         leftList.apply(settingKey: key)
         rightList.apply(settingKey: key)
-        func redraw(_ v: NSView) {
+        // Colour-only changes need a repaint, not a layout pass of the whole window: the
+        // surface wash and picture visibility sliders send these many times a second.
+        let paintsOnly: Set<String> = ["theme", "accent", "surfaceWash", "listBackground", "listImage", "listImageVisibility"]
+        func redraw(_ v: NSView, layout: Bool) {
             v.needsDisplay = true
-            v.needsLayout = true
-            v.subviews.forEach(redraw)
+            if layout { v.needsLayout = true }
+            v.subviews.forEach { redraw($0, layout: layout) }
         }
-        redraw(root)
+        redraw(root, layout: !paintsOnly.contains(key))
     }
 
     /// What the window is made of (Settings › Appearance › Window material).
@@ -572,6 +575,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         l.onShowInFolder = { [weak self] url in self?.openTab(url.deletingLastPathComponent(), activate: true, selecting: url.lastPathComponent) }
         l.onOpenInNewWindow = { url in AppDelegate.shared.openWindow(at: url) }
         l.onRefresh = pane { $0.refresh(nil) }
+        l.onEject = { [weak self] url in self?.eject(url) }
         l.onToggleDualPane = { [weak self] in self?.toggleDualPane(nil) }
         l.isDualPane = { [weak self] in self?.isDualPane ?? false }
         l.onGoUp = pane { $0.goUp(nil) }

@@ -157,7 +157,7 @@ enum AppSettings {
     // MARK: Layout
 
     static var defaultView: ViewMode {
-        get { get("viewMode", .details) }
+        get { get("viewMode", .tiles) }
         set { set(newValue.rawValue, "viewMode") }
     }
 

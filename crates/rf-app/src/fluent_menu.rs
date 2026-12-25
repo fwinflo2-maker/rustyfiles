@@ -1511,13 +1511,8 @@ impl MenuView {
 
     fn render_quick(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let m = liquid::metrics(self.surface.glass());
-        let explorer_toolbar = self.explorer_context && self.quick.len() >= 4;
-        let mut row = h_flex().h(px(quick_row_h())).px_1().items_center();
-        if explorer_toolbar {
-            row = row.w_full();
-        } else {
-            row = row.gap_1();
-        }
+        // The row takes the menu's full width; every button gets an equal auto margin on each side, so they spread out symmetrically across the whole row instead of clustering on the left (or stretching to fill it).
+        let mut row = h_flex().h(px(quick_row_h())).px_1().items_center().w_full().justify_between();
         for (i, q) in self.quick.iter().enumerate() {
             let run = q.run.clone();
             let tip = q.tip.clone();
@@ -1526,8 +1521,7 @@ impl MenuView {
             row = row.child(
                 div()
                     .id(("mq", i))
-                    .when(explorer_toolbar, |d| d.flex_1())
-                    .when(!explorer_toolbar, |d| d.w(px(sized(36.))))
+                    .w(px(sized(36.)))
                     .h(px(sized(if crate::settings::compact_menus() { 28. } else { 32. })))
                     .flex()
                     .items_center()
@@ -1548,9 +1542,6 @@ impl MenuView {
                         Icon::new(q.icon).size(icon_size()).into_any_element()
                     }),
             );
-            if explorer_toolbar && i + 1 < self.quick.len() {
-                row = row.child(div().w(px(1.)).h(px(sized(30.))).bg(p.divider));
-            }
         }
         v_flex()
             .child(row)

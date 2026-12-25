@@ -101,7 +101,7 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
 
     private static let minW: CGFloat = 72
     private static let maxW: CGFloat = 220
-    private static var height: CGFloat { Metrics.compact ? 28 : 32 }
+    static var height: CGFloat { Metrics.compact ? 28 : 32 }
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -155,7 +155,8 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
         let w = widths
         guard w.indices.contains(i) else { return .zero }
         let x = 4 + w[..<i].reduce(0) { $0 + $1 + 4 }
-        return NSRect(x: x, y: bounds.height - Self.height, width: w[i], height: Self.height)
+        // Tabs float as separate rounded rectangles instead of standing on the bar's bottom edge.
+        return NSRect(x: x, y: bounds.height - Self.height - 2, width: w[i], height: Self.height)
     }
 
     private func closeRect(_ i: Int) -> NSRect {
@@ -191,7 +192,7 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
         for (i, t) in tabs.enumerated() {
             let r = tabRect(i)
             let isActive = i == active
-            let path = NSBezierPath(roundedTopRect: r, radius: Metrics.radius)
+            let path = NSBezierPath(roundedRect: r, xRadius: Metrics.radius, yRadius: Metrics.radius)
             if dropTab == i {
                 // a drop target: the selection fill with an accent outline
                 Draw.roundedRect(r, radius: Metrics.radius, fill: p.selection)
@@ -203,7 +204,7 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
                 path.fill()
                 if !p.dark {
                     p.border.setStroke()
-                    NSBezierPath(roundedTopRect: r.insetBy(dx: 0.5, dy: 0.5), radius: Metrics.radius).stroke()
+                    NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: Metrics.radius, yRadius: Metrics.radius).stroke()
                 }
             } else if isActive && !p.dark {
                 // over light glass, give the active tab a bright frosted veil over the lens so its
@@ -212,9 +213,13 @@ final class TabStripView: HoverView, NSViewToolTipOwner {
                 p.tabActive.withAlphaComponent(0.65).setFill()
                 path.fill()
                 p.border.setStroke()
-                NSBezierPath(roundedTopRect: r.insetBy(dx: 0.5, dy: 0.5), radius: Metrics.radius).stroke()
+                NSBezierPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), xRadius: Metrics.radius, yRadius: Metrics.radius).stroke()
             } else if !isActive && hoveredTab == i {
                 p.hover.setFill()
+                path.fill()
+            } else if !isActive {
+                // inactive tabs are their own rounded rectangles, not joined to the bar
+                p.tabActive.withAlphaComponent(p.dark ? 0.12 : 0.35).setFill()
                 path.fill()
             }
             // pl_3, icon 14, gap_2, title, gap_2, close 22, pr_1
@@ -381,13 +386,13 @@ extension NSBezierPath {
 @MainActor
 final class TitleBarView: FlippedView {
     let strip = TabStripView()
-    let plus = IconButton(icon: "plus", size: NSSize(width: 28, height: 28), iconSize: 14, tooltip: String(localized: "New tab"))
+    let plus = IconButton(icon: "plus", size: NSSize(width: TabStripView.height, height: TabStripView.height), iconSize: 14, tooltip: String(localized: "New tab"))
     /// The active tab's glass: as wide as the tab and 8 px taller downwards, cut by the strip's
     /// box, so its top corners are round and its bottom is flat (glass.rs `LensShape::Tab`).
     private let tabClip = FlippedView()
     private let tabLens = LensView(cornerRadius: Metrics.radius)
     /// The round glass behind "+" (`LensShape::Circle`).
-    private let plusLens = LensView(cornerRadius: 14)
+    private let plusLens = LensView(cornerRadius: Metrics.radius)
     /// A saved session's name, beside the "+".
     var sessionName: String? { didSet { sessionLabel.stringValue = sessionName ?? ""; sessionLabel.isHidden = sessionName == nil } }
     private let sessionLabel = NSTextField(labelWithString: "")
@@ -420,11 +425,11 @@ final class TitleBarView: FlippedView {
         // The tabs start right after the window buttons (the sidebar toggle is in the nav row).
         // (in the window's own points: the window buttons do not grow with the interface scale)
         let stripX = Metrics.trafficLightsWidth / max(convert(NSSize(width: 1, height: 0), to: nil).width, 0.1)
-        let room = max(bounds.width - stripX - 4 - 28 - 12, 120)
+        let room = max(bounds.width - stripX - 4 - TabStripView.height - 12, 120)
         strip.frame = NSRect(x: stripX, y: 0, width: room, height: bounds.height)
         // the "+" follows the last tab: ml_1 and 2 px off the bottom
         let plusX = stripX + min(strip.usedWidth, room)
-        plus.frame = NSRect(x: plusX, y: bounds.height - 2 - 28, width: 28, height: 28)
+        plus.frame = NSRect(x: plusX, y: bounds.height - 2 - TabStripView.height, width: TabStripView.height, height: TabStripView.height)
         plusLens.frame = plus.frame
         plusLens.isHidden = !AppSettings.isGlass
         if !sessionLabel.isHidden {
@@ -434,8 +439,7 @@ final class TitleBarView: FlippedView {
         }
 
         tabClip.frame = strip.frame
-        var lens = strip.activeTabRect
-        lens.size.height += Metrics.radius
+        let lens = strip.activeTabRect
         tabLens.move(to: lens, animated: !inLiveResize)
     }
 

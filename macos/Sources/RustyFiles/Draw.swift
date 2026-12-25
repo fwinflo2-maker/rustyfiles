@@ -173,6 +173,8 @@ final class IconButton: HoverView {
     /// A progress ring round the button (0…1), as Safari's downloads button has; nil: none.
     var ring: Double? { didSet { if ring != oldValue { needsDisplay = true } } }
     var tint: (Palette) -> NSColor = { $0.text }
+    /// Draws a subtle macOS-like background behind the button.
+    var background = false
     var action: ((IconButton) -> Void)?
     private var pressed = false { didSet { needsDisplay = true } }
     private let fixedSize: NSSize
@@ -228,13 +230,18 @@ final class IconButton: HoverView {
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
         let box = bounds
+        if background && !hovered {
+            Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.dark ? NSColor(white: 1, alpha: 0.06) : NSColor(white: 0, alpha: 0.05))
+        }
+        if hovered {
+            // Hover in the app's accent colour, like the system's menu highlight, for every quick button.
+            Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.accent.withAlphaComponent(0.22))
+        }
         if isEnabled {
             if pressed || isOpen {
                 Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.pressed)
             } else if isOn {
-                Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.selection)
-            } else if hovered && !AppSettings.isGlass {
-                Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.hover)
+                Draw.roundedRect(box, radius: Metrics.radiusSmall, fill: p.accent.withAlphaComponent(0.22))
             }
             // on glass, hover is the lens under the button (`updateLens`)
         }

@@ -2035,6 +2035,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
     var onOpenInNewWindow: ((URL) -> Void)?
     var onRefresh: (() -> Void)?
+    var onEject: ((URL) -> Void)?
     /// The command bar's dual pane button: the window splits or joins, and says whether it is split.
     var onToggleDualPane: (() -> Void)?
     var isDualPane: (() -> Bool)?
@@ -2462,6 +2463,11 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             // Developer tools › “Open in editor”
             if Editors.offered(for: dir) { b.add(String(localized: "Open in \(Editors.name)"), "code") { Editors.open([dir]) } }
             if archive == nil, !isGathered { gitBackgroundMenu(b, dir: dir) }
+        }
+        if let dir = url, dir.isFileURL, SidebarView.isEjectable(dir) {
+            b.separator()
+            let busy = SidebarView.isEjecting(dir)
+            b.add(busy ? String(localized: "Ejecting…") : String(localized: "Eject"), "eject", enabled: !busy) { [weak self] in self?.onEject?(dir) }
         }
         return Self.pruned(b.done())
     }
@@ -3515,7 +3521,7 @@ extension FileListController {
                                   "mp4", "mov", "m4v", "avi", "mkv", "webm"]
         var count = 0
         for r in 0..<n where media.contains(folder.item(row: r)?.ext ?? "") { count += 1 }
-        let want: ViewMode = Double(count) / Double(n) >= 0.6 ? .tiles : .details
+        let want: ViewMode = .tiles
         // a folder the user put in another grid style keeps it
         if want == .tiles && viewMode.isGrid { return }
         if want != viewMode {
@@ -3587,7 +3593,7 @@ final class ProgressCard {
         p.backgroundColor = .clear
         p.hasShadow = true
         let glass = NSGlassEffectView(frame: p.contentView!.bounds)
-        glass.cornerRadius = 14
+        glass.cornerRadius = Metrics.radius
         glass.autoresizingMask = [.width, .height]
         let content = NSView(frame: glass.bounds)
         label.frame = NSRect(x: 14, y: 26, width: 272, height: 38)

@@ -314,6 +314,17 @@ extension AppSettings {
 }
 
 extension SettingsContent {
+    /// The font families are listed once: reading them touches every font on the Mac, and
+    /// the Appearance page (and every settings search) used to do it again each time it was built.
+    private static var fontChoices: [(String, String)]?
+    static func fontOptions() -> [(String, String)] {
+        if let cached = fontChoices { return cached }
+        let choices = [("", String(localized: "System"))]
+            + NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.map { ($0, $0) }
+        fontChoices = choices
+        return choices
+    }
+
     static func appearanceExtraRows() -> [SettingsRow] {
         var rows: [SettingsRow] = [
             .card(
@@ -370,8 +381,9 @@ extension SettingsContent {
                     get: { "\(AppSettings.textPercent)" }, set: { AppSettings.textPercent = Int($0) ?? 100 })),
             .card(
                 title: String(localized: "Font"), detail: nil, icon: "type",
-                control: .choice(
-                    options: [("", String(localized: "System"))] + NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.map { ($0, $0) },
+                control: .lazyChoice(
+                    options: { fontOptions() },
+                    label: { $0.isEmpty ? String(localized: "System") : $0 },
                     get: { AppSettings.fontFamily }, set: { AppSettings.fontFamily = $0 })),
             .section(String(localized: "File list background")),
             .card(

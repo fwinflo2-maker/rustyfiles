@@ -400,7 +400,7 @@ final class PaletteBackground: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        glass.cornerRadius = 14
+        glass.cornerRadius = Metrics.radius
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
         wantsLayer = true
@@ -415,7 +415,7 @@ final class PaletteBackground: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let p = Palette.of(self)
-        let r = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 14, yRadius: 14)
+        let r = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: Metrics.radius, yRadius: Metrics.radius)
         if !p.dark {
             p.cardBg.withAlphaComponent(0.78).setFill()
             r.fill()

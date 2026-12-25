@@ -13,7 +13,7 @@ extension Notification.Name {
 struct MenuBuilder {
     let menu = NSMenu()
 
-    init() { menu.autoenablesItems = false }
+    init() { menu.autoenablesItems = false; menu.font = Metrics.textSm }
 
     /// The row of icon buttons at the top (Cut, Copy, Paste, Rename, Share, Delete…); the
     /// shortcut is in each button's tooltip.
@@ -58,6 +58,10 @@ struct MenuBuilder {
 
     func done() -> NSMenu {
         while menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
+        // The quick row is laid out to the menu's full width once that width is known.
+        if menu.items.contains(where: { $0.view is QuickRowView }) {
+            menu.delegate = QuickRowMenuDelegate.shared
+        }
         return menu
     }
 
@@ -70,23 +74,85 @@ struct MenuBuilder {
 /// The quick row: 36×32 icon buttons, 8 in from the menu's edges.
 @MainActor
 final class QuickRowView: NSView {
+    private var buttonViews: [IconButton] = []
+
     init(_ buttons: [(icon: String, tip: String, enabled: Bool, action: () -> Void)]) {
         super.init(frame: NSRect(x: 0, y: 0, width: CGFloat(buttons.count) * 38 + 14, height: 40))
-        for (i, b) in buttons.enumerated() {
+        // Let the menu stretch this row to its full width; the buttons are laid out again in layout().
+        autoresizingMask = [.width]
+        for b in buttons {
             let button = IconButton(icon: b.icon, size: NSSize(width: 36, height: 32), tooltip: b.tip)
+            button.background = true
             button.isEnabled = b.enabled
             let action = b.action
             button.action = { [weak self] _ in
                 self?.enclosingMenuItem?.menu?.cancelTracking()
                 DispatchQueue.main.async { action() }
             }
-            button.frame = NSRect(x: 8 + CGFloat(i) * 38, y: 4, width: 36, height: 32)
+            buttonViews.append(button)
             addSubview(button)
+        }
+        layoutButtons()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutButtons()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        if let superview {
+            frame.size.width = superview.bounds.width
+            autoresizingMask = [.width]
+        }
+        layoutButtons()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutButtons()
+    }
+
+    func layoutButtons() {
+        // NSMenu sizes the view to its own width only after layout; grow to it when possible.
+        if let menu = enclosingMenuItem?.menu, menu.size.width > bounds.width {
+            frame.size.width = menu.size.width
+            return
+        }
+        let count = buttonViews.count
+        guard count > 0 else { return }
+        let side: CGFloat = 8
+        let buttonWidth: CGFloat = 36
+        let buttonHeight: CGFloat = 32
+        let buttonY: CGFloat = 4
+        let available = bounds.width - side * 2 - buttonWidth * CGFloat(count)
+        let gap = count > 1 ? max(0, available / CGFloat(count - 1)) : 0
+        for (i, button) in buttonViews.enumerated() {
+            button.frame = NSRect(x: side + (buttonWidth + gap) * CGFloat(i), y: buttonY, width: buttonWidth, height: buttonHeight)
         }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+}
+
+/// Stretches the quick row to the menu's width just before it opens.
+@MainActor
+private final class QuickRowMenuDelegate: NSObject, NSMenuDelegate {
+    static let shared = QuickRowMenuDelegate()
+
+    func menuWillOpen(_ menu: NSMenu) {
+        for item in menu.items {
+            if let view = item.view as? QuickRowView {
+                let width = menu.size.width
+                if width > 0, abs(view.bounds.width - width) > 0.5 {
+                    view.frame.size.width = width
+                    view.layoutButtons()
+                }
+            }
+        }
+    }
 }
 
 // MARK: - what the menus do

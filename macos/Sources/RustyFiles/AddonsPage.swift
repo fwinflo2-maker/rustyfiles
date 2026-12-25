@@ -47,8 +47,8 @@ enum AddonsPage {
         }
     }
 
-    static func rows() -> [SettingsRow] {
-        if listed == nil && problem == nil { read() }
+    static func rows(load: Bool = true) -> [SettingsRow] {
+        if load && listed == nil && problem == nil { read() }
         var rows: [SettingsRow] = [.section(String(localized: "Add-ons"))]
         rows.append(.card(
             title: String(localized: "Programs of their own that rustyfiles installs when you ask"),
