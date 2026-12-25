@@ -269,15 +269,47 @@ pub(crate) fn entries() -> Vec<Entry> {
             Some(t!("Her ekranda bir Dock varken Geri Dönüşüm Kutusu ve İndirilenler yalnızca ana ekranın Dock'unda gösterilir.")),
             Control::Switch(|s| s.dock_places_main_only, |s, v| s.dock_places_main_only = v),
         ),
+        // (what the docks on the other monitors show besides the apps, issue 912: the old "Start on the main screen only" is the first
+        // one turned off, `dock_start_main_only` is migrated to it on load)
         e(
-            "dock-start-main-only",
-            "dock_start_main_only",
+            "dock-start-all-monitors",
+            "dock_start_all_monitors",
             Dock,
             dock,
-            L::Monitor,
-            t!("Başlat yalnızca ana ekranda"),
-            Some(t!("Her ekranda bir Dock varken Başlat düğmesi yalnızca ana ekranın Dock'unda durur ve Başlat her zaman orada açılır.")),
-            Control::Switch(|s| s.dock_start_main_only, |s, v| s.dock_start_main_only = v),
+            L::Search,
+            t!("Başlat ve arama her ekranda"),
+            Some(t!("Her ekranda bir Dock varken Başlat düğmesi ve arama öteki ekranların Dock'larında da durur. Kapalıyken yalnızca ana ekrandadırlar ve Başlat her zaman orada açılır.")),
+            Control::Switch(|s| s.dock_start_all_monitors, |s, v| s.dock_start_all_monitors = v),
+        ),
+        e(
+            "dock-weather-all-monitors",
+            "dock_weather_all_monitors",
+            Dock,
+            dock,
+            L::CloudSun,
+            t!("Hava durumu her ekranda"),
+            Some(t!("Her ekranda bir Dock varken hava durumu öteki ekranların Dock'larında da gösterilir. Kapalıyken yalnızca ana ekrandadır.")),
+            Control::Switch(|s| s.dock_weather_all_monitors, |s, v| s.dock_weather_all_monitors = v),
+        ),
+        e(
+            "dock-tray-all-monitors",
+            "dock_tray_all_monitors",
+            Dock,
+            dock,
+            L::LayoutGrid,
+            t!("Tepsi simgeleri her ekranda"),
+            Some(t!("Her ekranda bir Dock varken tepsi simgeleri öteki ekranların Dock'larında da gösterilir; sıraları ve gizlenenler her ekranda aynıdır, dar bir ekrana daha az simge sığar. Kapalıyken yalnızca ana ekrandadırlar.")),
+            Control::Switch(|s| s.dock_tray_all_monitors, |s, v| s.dock_tray_all_monitors = v),
+        ),
+        e(
+            "dock-status-all-monitors",
+            "dock_status_all_monitors",
+            Dock,
+            dock,
+            L::Volume2,
+            t!("Durum simgeleri her ekranda"),
+            Some(t!("Her ekranda bir Dock varken ağ, ses, pil ve dil simgeleri öteki ekranların Dock'larında da gösterilir; panelleri tıklandıkları ekranda açılır. Kapalıyken yalnızca ana ekrandadırlar.")),
+            Control::Switch(|s| s.dock_status_all_monitors, |s, v| s.dock_status_all_monitors = v),
         ),
         e(
             "dock-autohide",
@@ -2275,7 +2307,7 @@ mod tests {
                     assert!(uses_field(include_str!("settings_view.rs"), name));
                     return None;
                 }
-                let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && name != Part::Desktop.field() && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places";
+                let ours = (name.starts_with("dock_") || name.starts_with("shell_")) && name != "shell_submenu" && name != Part::Desktop.field() && !own_cards.contains(&name) && name != "dock_one_switch" && name != "dock_hide_places" && name != "dock_start_main_only";
                 (ours && rest.contains(':') && !rest.contains('(')).then(|| name.to_string())
             })
             .collect()
@@ -2447,7 +2479,7 @@ mod tests {
         assert_eq!(secs, Section::ALL.to_vec(), "an empty section would be a heading with nothing under it");
         // the sections hold what the page promises
         let ids = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_start_main_only", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu"]);
+        assert_eq!(ids(Section::Dock), ["dock_enabled", "dock_size", "dock_side_tall", "dock_position", "dock_edge_gap", "dock_all_monitors", "dock_apps_where", "dock_pins_main_only", "dock_places_main_only", "dock_start_all_monitors", "dock_weather_all_monitors", "dock_tray_all_monitors", "dock_status_all_monitors", "dock_autohide", "dock_autohide_windows", "dock_autohide_delay", "dock_autohide_slide", "dock_reveal_delay", "dock_autohide_search", "dock_reserve", "dock_fullscreen_ignored_apps", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", "dock_gap_menu"]);
         assert_eq!(ids(Section::Look), ["dock_backdrop_always", "dock_maximized_backdrop", "dock_bar_app_theme", "dock_window_titles", "dock_window_title_size", "dock_backdrop_hide_maximized", "dock_corner_radius", "dock_labels", "dock_text_color", "dock_magnify", "dock_lively", "dock_animation_speed", "dock_start_grow", "dock_lock_icons", "dock_thin_when_maximized", "dock_keep_thin_on_hover", "dock_thin_when_idle", "dock_compact_when_thin", "dock_middle_low"]);
         assert_eq!(ids(Section::Glass), ["dock_opaque", "dock_opacity", "dock_adaptive_tone", "dock_icon_shadow", "dock_performance"]);
         assert_eq!(ids(Section::Start), ["dock_apps_left", "dock_left_centre_space", "dock_own_start", "dock_start_icon", "dock_start_logo_round", "dock_start_app_overview", "dock_start_recommended", "dock_start_size", "dock_power_skip_confirmation", "shell_win_key", "dock_win_search", "dock_leave_digits", "dock_search", "dock_search_hypersearch", "dock_weather_city"]);

@@ -167,6 +167,12 @@ pub struct Keys {
     pub tray_two_rows: bool,
     /// Every tray icon in the strip: the running dock lays its tray strip out again (no cap, no hidden-icons panel).
     pub tray_all_icons: bool,
+    /// The tray icons on every monitor: the other docks' strips come or go at once.
+    pub tray_all_monitors: bool,
+    /// The right island's own symbols on every monitor.
+    pub status_all_monitors: bool,
+    /// What the left island holds on every monitor: Start and the search, the weather.
+    pub left_all_monitors: [bool; 2],
     /// The "Show desktop" strip and the names under the icons: the islands are drawn again.
     pub show_desktop: bool,
     /// The clock's seconds: the right island's clock changes its text and its pace.
@@ -288,6 +294,9 @@ impl Keys {
             tray_compact: s.dock_tray_compact,
             tray_two_rows: s.dock_tray_two_rows,
             tray_all_icons: s.dock_tray_all_icons,
+            tray_all_monitors: s.dock_tray_all_monitors,
+            status_all_monitors: s.dock_status_all_monitors,
+            left_all_monitors: [s.dock_start_all_monitors, s.dock_weather_all_monitors],
             show_desktop: s.dock_show_desktop,
             clock_seconds: s.dock_clock_seconds,
             start_logo_round: s.dock_start_logo_round,
@@ -704,7 +713,7 @@ mod tests {
     }
 
     fn keys(reserve: bool, city: &str) -> Keys {
-        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, emoji_panel: false, emoji_panel_stay_open: false, emoji_look: None, shell_clip_panel: false, own_control_centre: true, volume_mixer: false, own_calendar: true, calendar_weeks: false, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, start_logo_round: false, battery_level: false, battery_block: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, app_menu_hidden: Vec::new(), middle_click_close: false, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, power_skip_confirmation: false, start_app_overview: false, start_grow: true, start_size: 100, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false, false, false), shell: [false; 6], corner_radius: 24, edge_gap: 4, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, thin_when_idle: false, middle_low: false, window_title_size: crate::settings::DOCK_WINDOW_TITLE_SIZE, clock_hide_date: false, text_color: String::new(), pins_main_only: false, app_icon: None, all_desktops: false }
+        Keys { reserve, position: crate::settings::DockPosition::Bottom, city: city.into(), weather_location: false, look: [52, 50, 67, 62], magnify: crate::settings::DockMagnify::Full, animations: crate::settings::AnimPref::System, own_start: true, emoji_panel: false, emoji_panel_stay_open: false, emoji_look: None, shell_clip_panel: false, own_control_centre: true, volume_mixer: false, own_calendar: true, calendar_weeks: false, own_notifications: true, status: Default::default(), side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, tray_compact: false, tray_two_rows: false, tray_all_icons: false, show_desktop: false, clock_seconds: false, start_logo_round: false, battery_level: false, battery_block: false, labels: false, pins_left: false, apps_left: false, left_centre: None, seasonal: false, hover_previews: true, hyperisland: false, app_menu: true, app_menu_hidden: Vec::new(), middle_click_close: false, gap_menu: false, thin_when_maximized: true, compact_when_thin: false, window_titles: false, maximized_backdrop: crate::settings::DockMaximizedBackdrop::Off, backdrop_always: false, app_theme: None, start_recommended: true, power_skip_confirmation: false, start_app_overview: false, start_grow: true, start_size: 100, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, middle_shape: (false, false, false, String::new(), false, false, false), shell: [false; 6], corner_radius: 24, edge_gap: 4, preview_size: 100, desktop_live_wallpaper: false, cursor_blur: (false, rf_win::cursor_blur::Params::default().opacity, rf_win::cursor_blur::Params::default().length, rf_win::cursor_blur::Params::default().min_speed, rf_win::cursor_blur::Params::default().hide, false), icon_shadow: false, keep_thin_on_hover: false, thin_when_idle: false, middle_low: false, window_title_size: crate::settings::DOCK_WINDOW_TITLE_SIZE, clock_hide_date: false, text_color: String::new(), pins_main_only: false, app_icon: None, all_desktops: false, tray_all_monitors: false, status_all_monitors: false, left_all_monitors: [true, false] }
     }
 
     #[test]
@@ -767,6 +776,10 @@ mod tests {
             Settings { dock_weather_location: true, ..base.clone() },
             // a dock on every monitor, and which dock shows which app
             Settings { dock_all_monitors: false, ..base.clone() },
+            Settings { dock_tray_all_monitors: true, ..base.clone() },
+            Settings { dock_status_all_monitors: true, ..base.clone() },
+            Settings { dock_start_all_monitors: false, ..base.clone() },
+            Settings { dock_weather_all_monitors: true, ..base.clone() },
             Settings { dock_apps_where: crate::settings::DockAppsWhere::Window, ..base.clone() },
             Settings { dock_pins_main_only: true, ..base.clone() },
             Settings { dock_all_desktops: true, ..base.clone() },

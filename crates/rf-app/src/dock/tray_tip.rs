@@ -255,8 +255,8 @@ fn show_now(key: IconKey, started: Instant, cx: &mut App) {
     let (width, lines) = handle.update(cx, |_, window, _| measure(&anchor.text, window)).ok().flatten()
         .unwrap_or_else(|| (rules::MAX_TEXT_W, anchor.text.lines().count().max(4)));
     let size = rules::size(width, lines);
-    let rect = if host::vertical(cx) && let Some(glass) = host::current_glass_rect_on(host::MonId::HOME, host::Kind::Right, cx).filter(|g| g.covers(&anchor.rect)) {
-        rf_win::dock::preview::beside_icon((anchor.rect.top + anchor.rect.bottom) / 2, glass.left, size, scale, host::side_size_on(host::MonId::HOME, cx), work)
+    let rect = if host::vertical(cx) && let Some(glass) = host::current_glass_rect_on(host::active(cx), host::Kind::Right, cx).filter(|g| g.covers(&anchor.rect)) {
+        rf_win::dock::preview::beside_icon((anchor.rect.top + anchor.rect.bottom) / 2, glass.left, size, scale, host::side_size_on(host::active(cx), cx), work)
     } else {
         rules::rect((anchor.rect.left + anchor.rect.right) / 2, anchor.clear_top.min(anchor.rect.top), anchor.rect.bottom, size, scale, work)
     };

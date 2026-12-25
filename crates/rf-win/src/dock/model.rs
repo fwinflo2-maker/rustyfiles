@@ -450,6 +450,21 @@ fn apply_own_app_icon(items: &mut [DockItem], own: Option<Option<IconSource>>) {
     }
 }
 
+/// Which of `pins` have a window among `groups`, in the pins' order and by the rule of [`merge`]: a group is taken by the first pin
+/// that matches it and by no other.
+pub fn pins_with_windows(pins: &[PinnedApp], groups: &[(String, Vec<Task>)]) -> Vec<bool> {
+    let mut groups: Vec<&(String, Vec<Task>)> = groups.iter().filter(|(_, t)| !t.is_empty()).collect();
+    pins.iter()
+        .map(|pin| match groups.iter().position(|(k, t)| pin_matches(pin, k, t)) {
+            Some(i) => {
+                groups.remove(i);
+                true
+            }
+            None => false,
+        })
+        .collect()
+}
+
 fn use_start_menu_icons(items: &mut [DockItem], start_menu_icon: impl Fn(&Path) -> Option<IconSource>) {
     for item in items {
         let DockItem::App(app) = item else { continue };

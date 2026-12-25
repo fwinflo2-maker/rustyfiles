@@ -215,6 +215,9 @@ pub struct MiddleIsland {
     /// The task list as the last refresh saw it, with the window in front: what the island is rebuilt from at once when a drop changes
     /// the order.
     last_groups: Vec<(String, Vec<Task>)>,
+    /// The windows of every monitor, when this dock lists only its own monitor's (empty otherwise: `last_groups` is then all of them).
+    /// A pinned app that is open on another monitor is not one to start from the left island ([`drop_pins_open_elsewhere`]).
+    last_everywhere: Vec<(String, Vec<Task>)>,
     /// The Settings › Dock choices the items were last shaped with (see `model::shape`).
     last_shape: Option<(model::HiddenPlaces, bool, String, bool, bool)>,
     /// The keys of every running app, on whichever monitor (this island may show only its own monitor's): what the recent apps
@@ -325,6 +328,7 @@ impl MiddleIsland {
             feedback: feedback::Feedback::default(),
             feel_keys: Vec::new(),
             last_groups: Vec::new(),
+            last_everywhere: Vec::new(),
             last_shape: None,
             running_everywhere: Vec::new(),
             last_foreground: 0,
@@ -413,7 +417,7 @@ impl MiddleIsland {
                     .unwrap_or((rf_win::dock::monitors::AppsWhere::Everywhere, 0, false, false));
                 // the windows of a packaged app are given their process's package id first, so they meet the app's pin; the listing is the
                 // docks' one (`task_feed.rs`), this island only applies its own monitor's rule to it
-                let (groups, everywhere) = cx
+                let (groups, everywhere, windows_everywhere) = cx
                     .background_executor()
                     .spawn(async move {
                         let groups = super::task_feed::running_groups(shared);
@@ -425,12 +429,15 @@ impl MiddleIsland {
                         } else {
                             Vec::new()
                         };
-                        (rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd)), everywhere)
+                        let windows_everywhere = if rule == rf_win::dock::monitors::AppsWhere::WindowMonitor { groups.clone() } else { Vec::new() };
+                        let here = rf_win::dock::monitors::filter_groups(rule, this_monitor, groups, |t: &Task| rf_win::dock::monitors::monitor_of_window(t.hwnd));
+                        (here, everywhere, windows_everywhere)
                     })
                     .await;
                 let foreground = rf_win::dock::foreground_root();
                 let again = this.update(cx, |me, cx| {
                     me.running_everywhere = everywhere;
+                    me.last_everywhere = windows_everywhere;
                     me.apply(groups, foreground, cx);
                     let again = me.dirty;
                     me.dirty = false;
@@ -463,6 +470,12 @@ impl MiddleIsland {
             let all: Vec<PinnedApp> = self.left_own.iter().chain(&self.pins).cloned().collect();
             split_own_left(model::merge(&all, groups, foreground), own_n)
         };
+        // (a pinned app that is open on another monitor is not one to start from this monitor's left island; the left island's own
+        // launchers take their windows first, as in the merge above, and stay)
+        if pins_left {
+            let all: Vec<PinnedApp> = self.left_own[..own_n].iter().chain(&self.pins).cloned().collect();
+            drop_pins_open_elsewhere(&mut items, &model::pins_with_windows(&all, &self.last_everywhere)[own_n..]);
+        }
         // what the user left out of the island or wants a line in (Settings › Dock)
         if let Some(s) = cx.try_global::<Settings>() {
             let hidden = hidden_places(s, self.mon.is_home());
@@ -2384,6 +2397,18 @@ fn nth_app(items: &[DockItem], n: usize) -> Option<usize> {
     items.iter().enumerate().filter(|(_, i)| matches!(i, DockItem::App(_))).nth(n).map(|(ix, _)| ix)
 }
 
+/// Takes out the pinned apps that have no window on this dock's monitor but have one on another: the left island starts apps that are not
+/// running, and a click there would bring up (or add) a window on the other monitor instead. `open` says for each pin, in the pins'
+/// order, whether it has a window anywhere; `items` is a fresh [`model::merge`], whose first items are the pins in that order.
+fn drop_pins_open_elsewhere(items: &mut Vec<DockItem>, open: &[bool]) {
+    let mut ix = 0;
+    items.retain(|i| {
+        let elsewhere = open.get(ix).copied().unwrap_or(false) && matches!(i, DockItem::App(a) if a.pinned && !a.running());
+        ix += 1;
+        !elsewhere
+    });
+}
+
 /// Takes the pinned apps that are not running out of `items` (in their order), for the left island; the rest stay as they were.
 fn take_idle_pins(items: &mut Vec<DockItem>) -> Vec<rf_win::dock::DockApp> {
     let mut out = Vec::new();
@@ -2616,6 +2641,32 @@ mod tests {
         assert!(left.is_empty());
         assert_eq!(items, model::merge(&pins, running(), 0));
     }
+
+    #[test]
+    fn a_pinned_app_open_on_another_monitor_is_in_neither_island_of_this_one() {
+        use super::drop_pins_open_elsewhere;
+        use rf_win::dock::{IconSource, Launch, PinnedApp};
+        let pin = |id: &str| PinnedApp { name: id.into(), aumid: Some(id.into()), exe: None, launch: Launch::Packaged(id.into()), icon: IconSource::Packaged(id.into()) };
+        let run = |id: &str, hwnd: isize| (id.to_string(), vec![Task { hwnd, title: id.into(), pid: hwnd as u32, exe: None, app_id: Some(id.into()), minimized: false, relaunch: None }]);
+        let pins = vec![pin("here"), pin("there"), pin("closed")];
+        let keys = |items: &[DockItem]| items.iter().filter_map(|i| match i { DockItem::App(a) => Some(a.key.clone()), _ => None }).collect::<Vec<_>>();
+        // "here" has its window on this monitor, "there" on the other one: each dock lists its own monitor's windows
+        let everywhere = vec![run("here", 1), run("there", 2)];
+        let dock = |mine: Vec<(String, Vec<Task>)>, everywhere: &[(String, Vec<Task>)]| {
+            let mut items = model::merge(&pins, mine, 0);
+            drop_pins_open_elsewhere(&mut items, &model::pins_with_windows(&pins, everywhere));
+            let left = take_idle_pins(&mut items);
+            (left.into_iter().map(|a| a.key).collect::<Vec<_>>(), keys(&items))
+        };
+        assert_eq!(dock(vec![run("here", 1)], &everywhere), (vec!["closed".to_string()], vec!["here".to_string()]));
+        assert_eq!(dock(vec![run("there", 2)], &everywhere), (vec!["closed".to_string()], vec!["there".to_string()]));
+        // a dock that lists every window gets no second list, and has nothing to take out
+        assert_eq!(dock(everywhere.clone(), &[]), (vec!["closed".to_string()], vec!["here".to_string(), "there".to_string()]));
+        // two pins of one program: its window belongs to the first of them, the other one can still be started
+        let twins = vec![pin("a"), pin("a")];
+        assert_eq!(model::pins_with_windows(&twins, &[run("a", 1)]), [true, false]);
+    }
+
     use super::{BASELINE, L, vol_hud_look, DOT_DROP, DockItem, ICON_REST, MIN_MOVE, Place, Slot, Task, icon_count, icon_shape, icon_sources, item_icons, look, magnify, model, move_needs_frame, plan};
 
     #[test]

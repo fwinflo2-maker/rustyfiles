@@ -768,6 +768,18 @@ mod tests {
     use super::{ArchiveOpen, Settings, SidebarRecyclePlace, ThemePref};
 
     #[test]
+    fn start_on_the_main_screen_only_becomes_start_on_every_monitor_off() {
+        assert!(Settings::parse_migrated("").unwrap().dock_start_all_monitors, "a file that says nothing: on every monitor, as before");
+        assert!(Settings::parse_migrated("dock_start_main_only = false\n").unwrap().dock_start_all_monitors);
+        let migrated = Settings::parse_migrated("dock_start_main_only = true\n").unwrap();
+        assert!(!migrated.dock_start_all_monitors && !migrated.dock_start_main_only);
+        // the old key is no longer written, so turning the new switch on again stays on
+        let text = toml::to_string(&Settings { dock_start_all_monitors: true, ..migrated }).unwrap();
+        assert!(!text.contains("dock_start_main_only"));
+        assert!(Settings::parse_migrated(&text).unwrap().dock_start_all_monitors);
+    }
+
+    #[test]
     fn dock_hide_places_migrates_and_independent_switches_roundtrip() {
         let def = Settings::parse_migrated("").unwrap();
         assert!(!def.dock_hide_places && !def.dock_hide_recycle_bin && !def.dock_hide_downloads);

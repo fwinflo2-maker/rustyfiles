@@ -502,8 +502,9 @@ while there is a secondary dock or a second monitor in the list); the list of do
   through `WM_DISPLAYCHANGE` and the 2 s tick of the system window, which looks at every monitor's rectangle, work area and scale only while
   the switch is on (`system::watch_all_monitors`).
 * WHAT A SECONDARY MONITOR'S DOCK HOLDS (the product owner's choices): the same three islands. Left: the Start logo and the search field, no
-  weather. Middle: the apps. Right: the clock and the bell, no tray strip, no network and volume buttons, no separator (they stay on the
-  primary monitor's, as on Windows' secondary taskbars). On a monitor too narrow for it (`monitors::content`: the three islands with the middle
+  weather (each is the user's choice, see "The left island on the other monitors" below). Middle: the apps. Right: the clock and the bell, no tray strip (unless the user asks for it: `dock_tray_all_monitors`, see "On
+  every monitor" under "The tray strip"), no network and volume buttons, no separator (they stay on the
+  primary monitor's, as on Windows' secondary taskbars, unless the user asks for them: `dock_status_all_monitors`, below). On a monitor too narrow for it (`monitors::content`: the three islands with the middle
   island at the width it wants must fit) things give way in this order: the search field becomes a button as big as the
   logo (`Search::Button`), then the bell goes, then the middle island squeezes as it always did (`layout::islands`) - the middle island is
   not asked to squeeze while either of the others can still give room, so the search field turns into a button as the apps fill the dock
@@ -522,7 +523,24 @@ while there is a secondary dock or a second monitor in the list); the list of do
   pressed and grow out of that island (the grown glass knows its monitor, `grow_host::island_fade(mon, ..)`); one panel at a time over all
   monitors: the same panel's button on the other monitor moves it (it shrinks into one island and grows out of the other), another panel is
   the ordinary hand-over. The Windows key opens Start on the monitor that has the pointer (`host::monitor_at_pointer`). The control centre
-  (the network and volume buttons), the tray strip and its overflow panel are the home dock's.
+  (the network and volume buttons), the removal panel and the overflow panel open above the island whose button was pressed too: the home
+  dock's, unless `dock_status_all_monitors` or `dock_tray_all_monitors` puts the buttons on the others.
+* THE SYMBOLS ON EVERY MONITOR (`dock_status_all_monitors`, off by default): every secondary right island has the home island's own buttons
+  (input language, IME mode, network, volume, battery, Windows Security, safe removal) in the same order and with the same ones hidden,
+  between the tray strip (if any) and the clock. The network, the sound and the battery are one state for the process already
+  (`sysstate.rs`); the input language and the removable drives are read by the HOME island alone, which hands them to the others
+  (`right::share_status`), so a second monitor adds no reading. Their width counts in what fits on a narrow monitor, as the tray
+  strip's does (`host::set_right_room`): the search field gives way, then the bell. The "Show desktop" strip stays on the primary monitor.
+* THE LEFT ISLAND ON THE OTHER MONITORS. Two switches on the Dock page, under "Dock'u her ekranda göster" / Show the dock on every monitor:
+  Start and the search (`dock_start_all_monitors`, on by default) and the weather (`dock_weather_all_monitors`, off). The pinned apps that
+  are not running have no switch of their own here: they stand on the left of every monitor with `dock_pins_left`, and on the main one
+  only with `dock_pins_main_only`. Not running means on no monitor: where a dock lists only its own monitor's windows, a pinned app that is open on another one is in neither island
+  here (`middle::drop_pins_open_elsewhere`), as a click would bring up its window there. With Start off
+  it always opens on the primary monitor, whoever asked (the Windows key, the corner): this is the former "Start on the main screen only"
+  (`dock_start_main_only`, issue 907), which a file that has it on is migrated from; it left the search there, now the two go together.
+  The weather is asked for by the home island alone, which hands it to the others (`left::share_weather`): no request more. An island with
+  nothing in it is 0 wide and its window is hidden (`host::Dock::shows`); the gaps, the merged bar and the thin dock's span then leave it
+  out. What is added counts in what fits on a narrow monitor (`host::set_left_room`).
 * EACH MONITOR ON ITS OWN. Its scale and size (`host::env_on`: the system's look with that monitor's scale and the size fitted to that
   monitor's width), its icons asked for at that monitor's pixels, its pointer and magnification (the island's own state), its thin state
   (`thin.rs` keeps a `MonThin` for each dock: thin while a maximised window is on THAT monitor, near its own glass; one walk over the windows
@@ -1367,6 +1385,23 @@ Cost with the host off: one small global, an order-file read that finds no file,
 * **Where the icons are** is reported to the tray host (`tray_source::report_icon_rects`): the cells of the strip, and for an icon in the
   overflow its cell while the panel is open and the chevron's rectangle otherwise, for `Shell_NotifyIconGetRect`.
 
+### On every monitor (`dock_tray_all_monitors`, off by default)
+
+With a dock on every monitor and this switch on, every secondary dock's right island has the strip too, before its clock. The programs' icons,
+their pictures, the user's order and the hidden ones are ONE for all the strips (an icon moved or hidden on one is moved on every one).
+Each strip has its own layout (`TrayState::sides`): its room is a quarter of ITS monitor's work area, so a narrow monitor shows fewer
+icons and has the rest in the panel, and the primary monitor's strip never loses a cell to it. With "show all tray icons" on
+(`dock_tray_all_icons`) no strip has a cap, the other monitors' as the primary one's (`side_strips`).
+
+* Every place (`tray_strip::Source`) names its monitor: a press, a drop and a tip are worked out from that monitor's glass, scale and dock
+  unit. A drag may end on another monitor's strip than the one it began on.
+* The overflow panel is one window, as every panel: it opens above the island whose chevron was pressed, and the chevron of another
+  monitor moves it there.
+* Windows asks for ONE place per icon (`Shell_NotifyIconGetRect`): the tray host is told the cells of the strip that was pressed last, before
+  the click is delivered, so a program that opens its window beside its icon opens it on the screen the user clicked.
+* The strip counts in what fits on a narrow monitor (`monitors::content`): the search field, then the bell, give way to it.
+* The keyboard's walk stays on the primary monitor's strip.
+
 ### The made-up source (`RUSTYFILES_TRAY_FAKE=1`)
 
 Six invented icons (coloured 16 px squares): "Posta" (a GUID; a left click or Enter on it counts a message, which changes its tip and its
@@ -1474,6 +1509,14 @@ dock floats over Explorer's).
 * **Adalar arasındaki boşlukta Dock menüsü** / Dock menu in the gap between islands. Off by default (`dock_gap_menu`). On: a right
   click between two islands, or between the dock and the edge it stands at, opens the Dock's menu instead of the desktop's (see "A
   right click between the islands").
+* **Tepsi simgeleri her ekranda** / Tray icons on every monitor. Off by default (`dock_tray_all_monitors`). On: the other monitors'
+  docks have the tray strip and its overflow panel too (see "On every monitor" under "The tray strip and its overflow panel"). Changes
+  nothing without a dock on every monitor.
+* **Başlat ve arama**, **Hava durumu her ekranda** / Start and search, Weather on every monitor: the left
+  island's two, see "The left island on the other monitors" under "A dock on every monitor".
+* **Durum simgeleri her ekranda** / Status icons on every monitor. Off by default (`dock_status_all_monitors`). On: the other monitors'
+  right islands have the symbols too (see "The symbols on every monitor" under "A dock on every monitor"). Both switches are rows of
+  the Dock page, under "Dock'u her ekranda göster" / Show the dock on every monitor.
 * **Pencere büyütüldüğünde dock'u incelt** / Make the dock thin when a window is maximized. On by default (`dock_thin_when_maximized`).
   Off: the dock of before, and nothing of the feature runs. What it does: "The thin dock" above.
 * **Başlat'ta önerilenler** / Recommended in Start. On by default (`dock_start_recommended`). The Start panel's "Önerilenler" section

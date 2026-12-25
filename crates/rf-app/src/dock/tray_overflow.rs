@@ -251,7 +251,7 @@ impl Render for OverflowView {
                 .when(data.pressed == Some(k), |d| d.bg(press_bg))
                 .when(data.dragged == Some(k), |d| d.opacity(0.35))
                 .child(tray_strip::overflow_picture(k, ts::OVF_ICON, pal, cx));
-            body = body.child(tray_strip::wire(cell, Source::Overflow(k)));
+            body = body.child(tray_strip::wire(cell, Source::Overflow(data.mon, k)));
         }
         // a dragged icon over the panel: the panel is the place to let it go
         if data.drop_into {

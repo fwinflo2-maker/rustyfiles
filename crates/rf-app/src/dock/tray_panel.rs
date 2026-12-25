@@ -12,7 +12,7 @@ use gpui::*;
 use rf_win::dock::layout::Rect;
 
 use super::{Hooks, PanelId, Side, Slot, host, host_global, open_hidden, panel};
-use crate::dock::host::Kind;
+use crate::dock::host::{Kind, MonId};
 use crate::dock::tray_overflow::OverflowView;
 
 /// The overflow panel.
@@ -75,10 +75,9 @@ pub(super) fn create(cx: &mut App) -> bool {
     true
 }
 
-/// The chevron's click: opens the overflow panel, closes it when it is the open one.
-pub fn toggle_overflow(cx: &mut App) {
-    // (the tray strip is the home dock's)
-    super::more::toggle_made(OVERFLOW, crate::dock::host::MonId::HOME, cx);
+/// The chevron's click on this monitor: opens the overflow panel there, closes it when it is the open one.
+pub fn toggle_overflow(mon: MonId, cx: &mut App) {
+    super::more::toggle_made(OVERFLOW, mon, cx);
 }
 
 /// [`toggle_overflow`] for the keyboard walk in the tray strip: the foreground is the right island then (the strip took the keyboard for
@@ -89,7 +88,8 @@ pub fn toggle_overflow_from_keyboard(previous: isize, cx: &mut App) {
     if panel(cx).and_then(|p| p.open) != Some(OVERFLOW) {
         host_global(cx).previous_hint = Some((previous, std::time::Instant::now()));
     }
-    toggle_overflow(cx);
+    // (the keyboard walks the home dock's strip)
+    toggle_overflow(MonId::HOME, cx);
 }
 
 /// Where the overflow panel's own content is on the screen (device px, the client area) while it is open; `None` while it is closed or

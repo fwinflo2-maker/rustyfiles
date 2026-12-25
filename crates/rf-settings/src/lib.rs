@@ -2300,9 +2300,15 @@ pub struct Settings {
     /// default since 2026-12-24 (the owner: with auto-hide on, the motion should be there). Pa.One1 on Discord, 2026-12-05:
     /// "Transitions (slide down) in autohide".
     pub dock_autohide_slide: bool,
-    /// With a dock on every monitor: the Start button is on the main screen's dock only, and Start (its button, the Windows key, the
-    /// corner, a search) always opens there (off; issue 907, as Windows' taskbar can be set).
+    /// Legacy switch (issue 907), the other way round: migrated into `dock_start_all_monitors` on load; kept so older files still read
+    /// cleanly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dock_start_main_only: bool,
+    /// With a dock on every monitor: the Start button and the search are in every one (on). Off: in the main screen's only, and Start
+    /// (its button, the Windows key, the corner) always opens there.
+    pub dock_start_all_monitors: bool,
+    /// The weather also in the other monitors' docks (off).
+    pub dock_weather_all_monitors: bool,
     /// The Start logo's four outer corners clearly rounded, as the newer Windows logos have, instead of barely (off).
     pub dock_start_logo_round: bool,
     /// Published calendar addresses (iCal: Google Calendar's "secret address in iCal format", Outlook's or Apple's published link),
@@ -2455,6 +2461,12 @@ pub struct Settings {
     /// panel. The strip grows to the left as far as its icons need, and the island's width follows. A dock that is off by default
     /// (a new setting) and has its own switch on the Dock page and in the island's menu.
     pub dock_tray_all_icons: bool,
+    /// The tray icons also in the other monitors' docks (off: they are the primary monitor's, as on Windows' secondary taskbars). Only
+    /// with a dock on every monitor (`dock_all_monitors`).
+    pub dock_tray_all_monitors: bool,
+    /// The right island's own symbols (input language, network, volume, battery, ...) also in the other monitors' docks (off). Only with a
+    /// dock on every monitor, as the tray icons.
+    pub dock_status_all_monitors: bool,
     /// Turning the mouse wheel over a running app's icon in the dock turns that app's own sound level up or down (on; issue 21).
     pub dock_scroll_volume: bool,
     /// With `dock_scroll_volume`, the wheel over a dock app's icon turns the system's overall volume instead of the app's own level,
@@ -3170,6 +3182,8 @@ impl Default for Settings {
             dock_autohide_delay: 9,
             dock_autohide_slide: true,
             dock_start_main_only: false,
+            dock_start_all_monitors: true,
+            dock_weather_all_monitors: false,
             dock_start_logo_round: false,
             dock_calendar_url: String::new(),
             dock_reveal_delay: 0,
@@ -3223,6 +3237,8 @@ impl Default for Settings {
             dock_tray_compact: false,
             dock_tray_two_rows: false,
             dock_tray_all_icons: false,
+            dock_tray_all_monitors: false,
+            dock_status_all_monitors: false,
             dock_scroll_volume: true,
             dock_scroll_volume_overall: false,
             dock_scroll_volume_step: 0,
@@ -3764,6 +3780,11 @@ impl Settings {
                 self.dock_hide_downloads = true;
             }
             self.dock_hide_places = false;
+        }
+        // older files: "Start on the main screen only" is the switch for Start and the search on every monitor turned off
+        if self.dock_start_main_only {
+            self.dock_start_all_monitors = false;
+            self.dock_start_main_only = false;
         }
         // older files: "sidebar_bin_in_list = true" moves into the single placement choice (PR 847)
         if self.sidebar_bin_in_list {
