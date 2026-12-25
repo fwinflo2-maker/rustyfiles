@@ -433,11 +433,6 @@ impl DayCtx {
 ///
 /// (Discussion 1095: "when grouping by date, there are no these groups: in the future, last week, last month, last year", as
 /// Directory Opus has them; File Explorer has last week and last month too.)
-#[cfg(test)]
-fn relative_day(ms: i64, now: chrono::DateTime<chrono::Local>) -> (u32, &'static str) {
-    relative_day_in(ms, &DayCtx::new(now))
-}
-
 fn relative_day_in(ms: i64, ctx: &DayCtx) -> (u32, &'static str) {
     use chrono::Datelike;
     let Some(t) = ctx.local(ms) else {
@@ -900,53 +895,8 @@ fn marquee_pitch(contents_h: Option<f32>, lines: usize, nominal: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod marquee_ctrl_tests {
-    use super::{marquee_pitch, marquee_selection, tail_lines};
-    use std::collections::HashSet;
-
-    #[test]
-    fn a_box_with_no_initial_selection_keeps_just_the_items_it_touches() {
-        let base = HashSet::new();
-        for band in [HashSet::new(), [4, 17, 99, u32::MAX].into(), (0..10_000).map(|i| i * 3).collect()] {
-            assert_eq!(marquee_selection(&base, band.clone(), false), band);
-            assert_eq!(marquee_selection(&base, band.clone(), true), band);
-        }
-        assert!(base.is_empty());
-    }
-
-    #[test]
-    fn a_ctrl_box_over_selected_items_takes_them_off() {
-        let base: HashSet<u32> = [1, 2, 3, 4].into();
-        let band: HashSet<u32> = [3, 4, 5].into();
-        assert_eq!(marquee_selection(&base, band.clone(), true), [1, 2, 5].into());
-        assert_eq!(marquee_selection(&base, band, false), [1, 2, 3, 4, 5].into(), "without Ctrl the box adds");
-        assert_eq!(marquee_selection(&base, HashSet::new(), true), base, "a box over nothing changes nothing");
-    }
-
-    #[test]
-    fn the_grid_box_uses_the_list_pitch_at_125_percent() {
-        // 3000 tiles in 4 columns at 125 %: 750 rows of a nominal 210 px stand 262 device px apart, 209.6 px here
-        let pitch = marquee_pitch(Some(750.0 * 209.6), 750, 210.0);
-        assert!((pitch - 209.6).abs() < 0.01);
-        assert_eq!((749.0 * pitch / pitch) as usize, 749, "a box over the last row names the last row");
-        assert_eq!(marquee_pitch(None, 750, 210.0), 210.0, "no measure yet: the nominal height");
-        assert_eq!(marquee_pitch(Some(750.0 * 30.0), 750, 210.0), 210.0, "a stale measure from Details is refused");
-    }
-
-    #[test]
-    fn a_long_list_scrolls_until_its_last_item_is_at_the_top() {
-        // 100 rows of 30 px in a view of 600: scrolled all the way, only the last row is left in it
-        let tail = tail_lines(100, 30., 30., 600.);
-        assert_eq!(tail, 19);
-        assert_eq!((100 + tail) as f32 * 30. - 600., 99. * 30., "the last row's top is the view's top");
-        // a grouped grid: the last row of tiles is seven lines of 30 px and stays in view whole
-        assert_eq!(tail_lines(100, 30., 210., 600.), 13);
-        assert_eq!(tail_lines(20, 30., 30., 600.), 0, "a list that just fits does not scroll");
-        assert_eq!(tail_lines(3, 30., 30., 600.), 0);
-        assert_eq!(tail_lines(100, 30., 30., 0.), 0, "before the first layout");
-        assert_eq!(tail_lines(100, 210., 210., 150.), 0, "a view lower than one tile");
-    }
-}
+#[path = "folder_view/tests/marquee_ctrl_tests.rs"]
+mod marquee_ctrl_tests;
 
 pub enum FolderEvent {
     OpenInNewTab(Location),
@@ -1249,143 +1199,20 @@ fn in_col_order(order: &[ColPlace], cells: Vec<(ColKey, AnyElement)>, props: Vec
 }
 
 #[cfg(test)]
-mod photo_wash_tests {
-    use super::photo_wash;
-    use gpui::Hsla;
-
-    #[test]
-    fn a_solid_theme_selection_lets_the_picture_show_and_a_light_one_is_kept() {
-        let solid = Hsla { h: 0.6, s: 0.2, l: 0.2, a: 1.0 };
-        assert_eq!(photo_wash(solid), Hsla { a: 0.45, ..solid });
-        let light = Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.085 };
-        assert_eq!(photo_wash(light), light);
-    }
-}
+#[path = "folder_view/tests/photo_wash_tests.rs"]
+mod photo_wash_tests;
 
 #[cfg(test)]
-mod name_group_tests {
-    use super::name_initial;
-
-    /// Issue 1372: grouped by name, "india.vhdx" went under "İ" in every language. The dotted capital is Turkish only; the dotless
-    /// "ı" is a Turkish letter whose capital is "I".
-    #[test]
-    fn the_dotted_capital_i_is_turkish_only() {
-        assert_eq!(name_initial('i', false), "I");
-        assert_eq!(name_initial('I', false), "I");
-        assert_eq!(name_initial('i', true), "İ");
-        assert_eq!(name_initial('ı', true), "I");
-        assert_eq!(name_initial('ñ', false), "Ñ");
-    }
-}
+#[path = "folder_view/tests/name_group_tests.rs"]
+mod name_group_tests;
 
 #[cfg(test)]
-mod size_group_tests {
-    use super::size_group;
-
-    /// Issue 1372: Explorer keeps 1 MB, 128 MB and 1 GB exactly in the group below, and has a
-    /// "Gigantic (> 4 GB)" group after "Huge"; 16 KB exactly is already "Small" in both.
-    #[test]
-    fn the_exact_limits_stay_in_the_group_below() {
-        const KB: u64 = 1024;
-        const MB: u64 = 1024 * KB;
-        const GB: u64 = 1024 * MB;
-        assert_eq!(size_group(0).0, 1);
-        assert_eq!(size_group(16 * KB - 1).0, 2);
-        assert_eq!(size_group(16 * KB).0, 3);
-        assert_eq!(size_group(MB).0, 3);
-        assert_eq!(size_group(MB + 1).0, 4);
-        assert_eq!(size_group(128 * MB).0, 4);
-        assert_eq!(size_group(128 * MB + 1).0, 5);
-        assert_eq!(size_group(GB).0, 5);
-        assert_eq!(size_group(GB + 1).0, 6);
-        assert_eq!(size_group(4 * GB).0, 6);
-        assert_eq!(size_group(4 * GB + 1).0, 7);
-    }
-}
+#[path = "folder_view/tests/size_group_tests.rs"]
+mod size_group_tests;
 
 #[cfg(test)]
-mod col_order_tests {
-    use super::{ColKey, ColPlace, col_moved, col_order, col_places};
-
-    #[test]
-    fn the_saved_order_comes_first_and_the_rest_keep_their_places() {
-        assert_eq!(col_order(&[]), ColKey::DEFAULT.to_vec());
-        let saved: Vec<String> = ["size", "type", "nonsense", "size"].iter().map(|s| s.to_string()).collect();
-        let o = col_order(&saved);
-        assert_eq!(&o[..2], &[ColKey::Size, ColKey::Kind]);
-        assert_eq!(o.len(), ColKey::DEFAULT.len(), "every column once");
-        assert_eq!(o[2], ColKey::Tags, "then the default order");
-    }
-
-    #[test]
-    fn a_saved_layout_without_age_puts_it_before_the_modified_date() {
-        let saved = ["type".to_string(), "modified".to_string(), "size".to_string()];
-        let order = col_order(&saved);
-        assert_eq!(&order[..4], &[ColKey::Kind, ColKey::ModifiedAge, ColKey::Modified, ColKey::Size]);
-    }
-
-    #[test]
-    fn the_duration_column_has_its_name_and_takes_part_in_order_and_drag() {
-        assert!(ColKey::DEFAULT.contains(&ColKey::Duration));
-        assert_eq!(ColKey::Duration.name(), "duration");
-        assert_eq!(ColKey::of_name("duration"), Some(ColKey::Duration));
-        let saved = vec!["duration".to_string(), "size".to_string()];
-        let o = col_order(&saved);
-        assert_eq!(&o[..2], &[ColKey::Duration, ColKey::Size]);
-        assert_eq!(o.len(), ColKey::DEFAULT.len(), "every column once");
-        let moved = col_moved(&ColKey::DEFAULT, ColKey::Duration, ColKey::Modified);
-        assert_eq!(moved.iter().position(|k| *k == ColKey::Duration), ColKey::DEFAULT.iter().position(|k| *k == ColKey::Modified));
-        assert_eq!(moved.len(), ColKey::DEFAULT.len());
-    }
-
-    #[test]
-    fn a_dropped_header_takes_the_place_of_the_one_it_was_dropped_on() {
-        let o = [ColKey::Modified, ColKey::Created, ColKey::Kind, ColKey::Size];
-        // Name, Size, Type, Date modified (the Discord wish)
-        assert_eq!(col_moved(&o, ColKey::Size, ColKey::Modified), vec![ColKey::Size, ColKey::Modified, ColKey::Created, ColKey::Kind]);
-        assert_eq!(col_moved(&o, ColKey::Modified, ColKey::Size), vec![ColKey::Created, ColKey::Kind, ColKey::Size, ColKey::Modified]);
-        assert_eq!(col_moved(&o, ColKey::Kind, ColKey::Kind), o.to_vec(), "on itself: nothing");
-    }
-
-    /// Issue 3781: an added column (File extension) could only stand after the built-in ones.
-    #[test]
-    fn an_added_column_can_stand_among_the_built_in_ones() {
-        let props = ["System.FileExtension", "System.Author"];
-        let fixed = |o: &[ColPlace]| o.iter().filter_map(|p| if let ColPlace::Fixed(k) = p { Some(*k) } else { None }).collect::<Vec<_>>();
-        let names = |o: &[ColPlace]| -> Vec<String> {
-            o.iter().map(|p| match *p { ColPlace::Fixed(k) => k.name().to_string(), ColPlace::Prop(i) => props[i].to_string() }).collect()
-        };
-        let at = |o: &[ColPlace], p: ColPlace| o.iter().position(|x| *x == p).unwrap();
-        // a layout saved before: the added columns at the end, in their own order
-        let old = col_places(&["size".to_string(), "type".to_string()], &props);
-        assert_eq!(fixed(&old), col_order(&["size".to_string(), "type".to_string()]));
-        assert_eq!(&old[old.len() - 2..], &[ColPlace::Prop(0), ColPlace::Prop(1)]);
-        // dropped on Size, saved and read again
-        let moved = col_moved(&col_places(&[], &props), ColPlace::Prop(0), ColPlace::Fixed(ColKey::Size));
-        assert_eq!(at(&moved, ColPlace::Prop(0)) + 1, at(&moved, ColPlace::Fixed(ColKey::Size)));
-        assert_eq!(col_places(&names(&moved), &props), moved);
-        // side by side in front of a built-in one, and a built-in one dropped behind the added ones
-        let both = col_moved(&moved, ColPlace::Prop(1), ColPlace::Prop(0));
-        assert_eq!(col_places(&names(&both), &props), both);
-        let behind = col_moved(&col_places(&[], &props), ColPlace::Fixed(ColKey::Modified), ColPlace::Prop(1));
-        assert_eq!(behind.last(), Some(&ColPlace::Fixed(ColKey::Modified)));
-        assert_eq!(col_places(&names(&behind), &props), behind);
-        // an added column taken away leaves the others as they were
-        assert_eq!(col_places(&names(&both), &[]), fixed(&both).into_iter().map(ColPlace::Fixed).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn a_column_the_edge_cuts_through_is_drawn_as_wide_as_what_shows_of_it() {
-        // Date modified 150, Type 120, Size 100; the pane shows 200 px of them: Type is cut 50 px in, Size not reached
-        assert_eq!(super::cut_at(&[150., 120., 100.], 200.), vec![150., 50., 100.]);
-        // scrolled 60 px to the right: the edge is 260 px in
-        assert_eq!(super::cut_at(&[150., 120., 100.], 260.), vec![150., 110., 100.]);
-        // on a column's end, or past them all: nothing is cut
-        assert_eq!(super::cut_at(&[150., 120., 100.], 270.), vec![150., 120., 100.]);
-        assert_eq!(super::cut_at(&[150., 120., 100.], 500.), vec![150., 120., 100.]);
-        assert_eq!(super::cut_at(&[], 100.), Vec::<f32>::new());
-    }
-}
+#[path = "folder_view/tests/col_order_tests.rs"]
+mod col_order_tests;
 /// The Details list's sideways scrollbar thumb in the hand.
 struct SidewaysDrag;
 impl Render for ColumnGhost {
@@ -1728,59 +1555,8 @@ impl DirSize {
 }
 
 #[cfg(test)]
-mod folder_tooltip_size_tests {
-    use super::{DirSize, hover_wants_size, tip_size_text};
-    use rf_core::format;
-
-    fn done(bytes: u64, allocated: u64) -> DirSize {
-        DirSize::Done(rf_win::foldersize::FolderSize { bytes, allocated: Some(allocated), ..Default::default() })
-    }
-
-    #[test]
-    fn hover_card_without_hover_sizes_shows_finished_sizes_only() {
-        assert_eq!(tip_size_text(None, false, false), None);
-        assert_eq!(tip_size_text(Some(DirSize::Partial(0)), false, false), None);
-        assert_eq!(tip_size_text(Some(DirSize::Partial(5000)), false, false), None);
-        assert_eq!(tip_size_text(Some(DirSize::Unknown), false, false), None);
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), false, false), Some(format::size(1000)));
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), true, false), Some(format::size(4096)));
-    }
-
-    #[test]
-    fn hover_card_with_hover_sizes_always_has_a_size_line() {
-        let calculating = Some(crate::i18n::t("Boyut hesaplanıyor…").to_string());
-        // the card just opened, the walk just started, or Everything did not know it: "Calculating size…"
-        assert_eq!(tip_size_text(None, false, true), calculating);
-        assert_eq!(tip_size_text(Some(DirSize::Partial(0)), false, true), calculating);
-        assert_eq!(tip_size_text(Some(DirSize::Unknown), false, true), calculating);
-        // the running total, as the Size column shows it
-        assert_eq!(tip_size_text(Some(DirSize::Partial(5000)), false, true), Some(format!("{}…", format::size(5000))));
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), false, true), Some(format::size(1000)));
-        assert_eq!(tip_size_text(Some(done(1000, 4096)), true, true), Some(format::size(4096)));
-    }
-
-    #[test]
-    fn hover_measures_folders_the_link_would() {
-        assert!(hover_wants_size(None));
-        assert!(hover_wants_size(Some(DirSize::Unknown)));
-        assert!(!hover_wants_size(Some(DirSize::Partial(0))));
-        assert!(!hover_wants_size(Some(DirSize::Partial(5000))));
-        assert!(!hover_wants_size(Some(done(1000, 4096))));
-    }
-
-    #[test]
-    fn hover_measuring_is_off_until_asked_for() {
-        assert!(!crate::settings::Settings::default().folder_size_on_hover);
-    }
-
-    #[test]
-    fn folder_tooltip_uses_completed_sizes_only() {
-        assert_eq!(DirSize::Partial(1024).measured_text(false), None);
-        let known = DirSize::Done(rf_win::foldersize::FolderSize { bytes: 1000, allocated: Some(4096), ..Default::default() });
-        assert_eq!(known.measured_text(false), Some(format::size(1000)));
-        assert_eq!(known.measured_text(true), Some(format::size(4096)));
-    }
-}
+#[path = "folder_view/tests/folder_tooltip_size_tests.rs"]
+mod folder_tooltip_size_tests;
 
 /// The visible indices an extending move selects, anchor to the item it stopped on (either way round).
 fn extend_range(anchor: usize, to: usize) -> std::ops::RangeInclusive<usize> {
@@ -1857,48 +1633,8 @@ fn retain_visible_selection(selected: &mut HashSet<u32>, visible: &[u32]) {
 }
 
 #[cfg(test)]
-mod visible_selection_tests {
-    use super::retain_visible_selection;
-    use std::collections::HashSet;
-
-    #[test]
-    fn a_single_selected_entry_is_kept_only_when_visible() {
-        for visible in [&[][..], &[1, 3, 9][..], &[9, 5, 3, 5][..], &[5][..]] {
-            let mut selected = HashSet::from([5]);
-            retain_visible_selection(&mut selected, visible);
-            assert_eq!(selected, visible.iter().copied().filter(|&i| i == 5).collect());
-        }
-        let mut selected = HashSet::from([u32::MAX]);
-        retain_visible_selection(&mut selected, &[0, 5, 7]);
-        assert!(selected.is_empty());
-    }
-
-    #[test]
-    fn no_selection_and_multiple_selections_keep_the_old_intersection() {
-        let mut selected = HashSet::new();
-        retain_visible_selection(&mut selected, &[1, 2]);
-        assert!(selected.is_empty());
-        let mut selected = HashSet::from([1, 5, 7, u32::MAX]);
-        retain_visible_selection(&mut selected, &[9, 5, 1, 5]);
-        assert_eq!(selected, HashSet::from([1, 5]));
-    }
-
-    #[test]
-    fn a_large_selection_keeps_only_what_is_visible() {
-        let visible: Vec<u32> = (0..20_000).map(|i| i * 2).collect();
-        let mut selected: HashSet<u32> = (0..30_000).filter(|i| i % 3 == 0).collect();
-        let expected: HashSet<u32> = selected.iter().copied().filter(|e| visible.contains(e)).collect();
-        retain_visible_selection(&mut selected, &visible);
-        assert_eq!(selected, expected);
-        // an out-of-range index (and u32::MAX) is dropped without growing a huge buffer
-        let mut selected = HashSet::from([1, 2, 3, 4, 5, 6, 7, 8, 9, u32::MAX]);
-        retain_visible_selection(&mut selected, &[1, 3, 5, 7, 9]);
-        assert_eq!(selected, HashSet::from([1, 3, 5, 7, 9]));
-        let mut selected: HashSet<u32> = (0..20).collect();
-        retain_visible_selection(&mut selected, &[]);
-        assert!(selected.is_empty());
-    }
-}
+#[path = "folder_view/tests/visible_selection_tests.rs"]
+mod visible_selection_tests;
 
 /// Where a place in the old shown order stands in the new one: with its file when that file is still shown and at the same
 /// place when it is not. Issue 2130: a sort or a filter moved the selected file and left the keyboard at its old place. When
@@ -2492,38 +2228,8 @@ impl Drop for RunningScan {
 }
 
 #[cfg(test)]
-mod running_scan_tests {
-    use super::RunningScan;
-    use std::path::Path;
-    use std::sync::Arc;
-
-    #[test]
-    fn concurrent_views_share_a_scan_and_a_later_refresh_starts_another() {
-        let root = Path::new("scan-test-a");
-        let first = RunningScan::join(root).ok().unwrap();
-        let mut other = RunningScan::join(root).err().unwrap();
-        let independent = RunningScan::join(Path::new("scan-test-b")).ok().unwrap();
-        let result = Arc::new(rf_win::git::GitStatus::default());
-        first.finish(Some(result.clone()));
-        assert!(Arc::ptr_eq(&other.try_recv().unwrap().unwrap().unwrap(), &result));
-        assert!(RunningScan::join(root).is_ok());
-        drop(independent);
-    }
-
-    #[test]
-    fn failed_or_abandoned_scans_release_waiters() {
-        let root = Path::new("scan-test-c");
-        let first = RunningScan::join(root).ok().unwrap();
-        let mut other = RunningScan::join(root).err().unwrap();
-        first.finish(None);
-        assert!(other.try_recv().unwrap().unwrap().is_none());
-        let next = RunningScan::join(root).ok().unwrap();
-        let mut last = RunningScan::join(root).err().unwrap();
-        drop(next);
-        assert!(last.try_recv().is_err());
-        assert!(RunningScan::join(root).is_ok());
-    }
-}
+#[path = "folder_view/tests/running_scan_tests.rs"]
+mod running_scan_tests;
 
 /// Whether F5 can list the place again through the soft swap (`swap_in`) and keep the selection, the
 /// cursor and the scroll place (issue 3908). Only a plain folder: a search, a tag, a library, Home, the
@@ -13713,520 +13419,8 @@ fn home_step(groups: &[(usize, usize)], at: Option<(usize, usize)>, step: HomeMo
 }
 
 #[cfg(test)]
-mod tile_tests {
-    use std::collections::HashSet;
-    use std::path::{Path, PathBuf};
-
-    fn recent_entry(target: &str, is_dir: bool) -> crate::places::Recent {
-        crate::places::Recent {
-            name: target.to_string(),
-            target: PathBuf::from(target),
-            used_ms: 0,
-            is_dir,
-            size: None,
-            created_ms: None,
-        }
-    }
-
-    #[test]
-    fn sorted_recent_paths_is_deterministic() {
-        let mut selected = HashSet::new();
-        selected.insert(PathBuf::from("c.txt"));
-        selected.insert(PathBuf::from("a.txt"));
-        selected.insert(PathBuf::from("b.txt"));
-        assert_eq!(
-            super::sorted_recent_paths(&selected),
-            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt"), PathBuf::from("c.txt")]
-        );
-    }
-
-    #[test]
-    fn recent_drag_paths_uses_checked_group_only_when_pressed_is_checked() {
-        let shown = vec![
-            (PathBuf::from("1.txt"), false),
-            (PathBuf::from("2.txt"), false),
-            (PathBuf::from("3.txt"), false),
-            (PathBuf::from("2.txt"), false),
-            (PathBuf::from("10.txt"), false),
-            (PathBuf::from("11.txt"), false),
-        ];
-        let selected: HashSet<PathBuf> = ["1.txt", "2.txt", "3.txt", "10.txt", "11.txt"]
-            .into_iter()
-            .map(PathBuf::from)
-            .collect();
-
-        assert_eq!(
-            super::recent_drag_paths(Path::new("1.txt"), &selected, &shown),
-            vec![
-                PathBuf::from("1.txt"),
-                PathBuf::from("2.txt"),
-                PathBuf::from("3.txt"),
-                PathBuf::from("10.txt"),
-                PathBuf::from("11.txt"),
-            ]
-        );
-        assert_eq!(
-            super::recent_drag_paths(Path::new("3.txt"), &selected, &shown),
-            vec![
-                PathBuf::from("3.txt"),
-                PathBuf::from("10.txt"),
-                PathBuf::from("11.txt"),
-                PathBuf::from("1.txt"),
-                PathBuf::from("2.txt"),
-            ]
-        );
-        assert_eq!(
-            super::recent_drag_paths(Path::new("c.txt"), &selected, &shown),
-            vec![PathBuf::from("c.txt")]
-        );
-        assert_eq!(
-            super::recent_drag_paths(Path::new("a.txt"), &HashSet::new(), &shown),
-            vec![PathBuf::from("a.txt")]
-        );
-        let mut with_hidden = selected;
-        with_hidden.insert(PathBuf::from("99.txt"));
-        assert_eq!(
-            super::recent_drag_paths(Path::new("1.txt"), &with_hidden, &shown),
-            vec![
-                PathBuf::from("1.txt"),
-                PathBuf::from("2.txt"),
-                PathBuf::from("3.txt"),
-                PathBuf::from("10.txt"),
-                PathBuf::from("11.txt"),
-                PathBuf::from("99.txt"),
-            ]
-        );
-    }
-
-    #[test]
-    fn recent_items_with_kind_preserves_order_and_deduplicates() {
-        let recent = vec![
-            recent_entry("b.txt", false),
-            recent_entry("folder", true),
-            recent_entry("b.txt", false),
-            recent_entry("skip.txt", false),
-            recent_entry("a.txt", false),
-        ];
-        let selected: HashSet<PathBuf> = [PathBuf::from("a.txt"), PathBuf::from("b.txt"), PathBuf::from("folder")]
-            .into_iter()
-            .collect();
-
-        assert_eq!(
-            super::recent_items_with_kind(&recent, &selected),
-            vec![
-                (PathBuf::from("b.txt"), false),
-                (PathBuf::from("folder"), true),
-                (PathBuf::from("a.txt"), false),
-            ]
-        );
-    }
-
-    /// An arrow key must bring the selected tile fully into view with the least scrolling.
-    #[test]
-    fn reveal_shift_scrolls_the_least() {
-        use super::reveal_shift as shift;
-        assert_eq!(shift(100., 500., 200., 250., 8.), 0., "already inside: stays");
-        assert_eq!(shift(100., 500., 440., 498., 8.), -6., "below the edge: its bottom comes to the margin");
-        assert_eq!(shift(100., 500., 520., 570., 8.), -78., "below the view");
-        assert_eq!(shift(100., 500., 90., 140., 8.), 18., "above the edge: its top comes to the margin");
-        assert_eq!(shift(100., 500., 20., 70., 8.), 88., "above the view");
-        assert_eq!(shift(100., 500., 108., 160., 8.), 0., "exactly on the margin");
-        assert_eq!(shift(100., 150., 300., 400., 8.), -192., "taller than the view: lined up by its top");
-    }
-
-    /// The arrow keys on Home (issue 2072): pinned folders in 3 columns (5 tiles), drives in 2 (3 tiles), the recent list (2 rows).
-    #[test]
-    fn the_arrow_keys_walk_homes_tiles() {
-        use super::{HomeMove::*, home_step as step};
-        let g = [(3, 5), (2, 3), (1, 2)];
-        assert_eq!(step(&g, None, Down), Some((0, 0)), "nothing selected yet: the first tile");
-        assert_eq!(step(&g, None, Up), Some((2, 1)), "or the last");
-        assert_eq!(step(&g, Some((0, 0)), Right), Some((0, 1)));
-        assert_eq!(step(&g, Some((0, 4)), Right), Some((1, 0)), "past a group's last tile: the next group's first");
-        assert_eq!(step(&g, Some((1, 0)), Left), Some((0, 4)));
-        assert_eq!(step(&g, Some((0, 0)), Left), Some((0, 0)), "the first tile stays");
-        assert_eq!(step(&g, Some((2, 1)), Right), Some((2, 1)), "the last too");
-        assert_eq!(step(&g, Some((0, 1)), Down), Some((0, 4)), "the same column of the row below");
-        assert_eq!(step(&g, Some((0, 2)), Down), Some((0, 4)), "or its last tile when it is shorter");
-        assert_eq!(step(&g, Some((0, 4)), Down), Some((1, 1)), "across a group's title");
-        assert_eq!(step(&g, Some((0, 3)), Down), Some((1, 0)));
-        assert_eq!(step(&g, Some((1, 2)), Up), Some((1, 0)));
-        assert_eq!(step(&g, Some((1, 1)), Up), Some((0, 4)), "into the previous group's last row");
-        assert_eq!(step(&g, Some((1, 0)), Up), Some((0, 3)));
-        assert_eq!(step(&g, Some((1, 2)), Down), Some((2, 0)), "the recent list is one column");
-        assert_eq!(step(&g, Some((2, 0)), Down), Some((2, 1)));
-        assert_eq!(step(&g, Some((2, 0)), Up), Some((1, 2)));
-        assert_eq!(step(&g, Some((0, 1)), Up), Some((0, 1)), "the top row stays");
-        assert_eq!(step(&[(3, 0), (1, 2)], None, Down), Some((1, 0)), "an empty group is passed over");
-        assert_eq!(step(&[], None, Down), None, "Home without tiles");
-    }
-
-    /// Home, End, Page Up and Page Down on Home.
-    #[test]
-    fn home_end_and_the_pages_on_home() {
-        use super::{HomeMove::*, home_jump as jump, home_page_rows};
-        let g = [(3, 5), (2, 3), (1, 2)];
-        assert_eq!(jump(&g, Some((1, 1)), First, 4), Some((0, 0)));
-        assert_eq!(jump(&g, Some((0, 0)), Last, 4), Some((2, 1)));
-        assert_eq!(jump(&[(3, 0), (1, 2), (1, 0)], None, Last, 4), Some((1, 1)), "empty groups are passed over");
-        assert_eq!(jump(&[(3, 0)], None, First, 4), None, "no tiles");
-        // a page is `rows` steps of the arrow key: the column is kept where the row has it
-        assert_eq!(jump(&g, Some((0, 0)), PageDown, 2), Some((1, 0)), "(0,0) down is (0,3), then the next group");
-        assert_eq!(jump(&g, Some((0, 1)), PageDown, 1), Some((0, 4)));
-        assert_eq!(jump(&g, Some((0, 0)), PageDown, 99), Some((2, 1)), "stops on the last row");
-        assert_eq!(jump(&g, Some((2, 1)), PageDown, 3), Some((2, 1)), "and stays there");
-        assert_eq!(jump(&g, Some((2, 1)), PageUp, 3), Some((1, 0)));
-        assert_eq!(jump(&g, Some((0, 4)), PageUp, 99), Some((0, 1)), "the first row, in its column");
-        assert_eq!(jump(&g, None, PageDown, 1), Some((0, 0)), "nothing selected: the first tile");
-        assert_eq!(jump(&g, Some((0, 0)), Down, 5), Some((0, 3)), "the plain moves are the arrows'");
-        assert_eq!(home_page_rows(345., 56.), 4);
-        assert_eq!(home_page_rows(345., 0.), 4, "a tile not drawn yet: the usual height");
-        assert_eq!(home_page_rows(40., 56.), 1, "never less than a row");
-    }
-
-    /// Letters typed on Home look a tile up by its name.
-    #[test]
-    fn typed_letters_find_a_tile_on_home() {
-        use super::home_find;
-        let names: Vec<Vec<String>> = [vec!["desktop", "downloads", "documents"], vec!["windows (c:)", "data (d:)"], vec!["draft.txt"]]
-            .iter()
-            .map(|g| g.iter().map(|s| s.to_string()).collect())
-            .collect();
-        assert_eq!(home_find(&names, None, "d", true), Some((0, 0)), "nothing selected: the first");
-        assert_eq!(home_find(&names, Some((0, 0)), "d", true), Some((0, 1)), "a new search goes on after the selected tile");
-        assert_eq!(home_find(&names, Some((0, 0)), "do", false), Some((0, 1)), "typing on narrows from the selected one");
-        assert_eq!(home_find(&names, Some((0, 1)), "dd", true), Some((0, 2)), "one letter again: the next with it");
-        assert_eq!(home_find(&names, Some((2, 0)), "d", true), Some((0, 0)), "wraps round the end");
-        assert_eq!(home_find(&names, Some((0, 0)), "w", true), Some((1, 0)));
-        assert_eq!(home_find(&names, Some((0, 0)), "x", true), None);
-        assert_eq!(home_find(&[], None, "d", true), None);
-    }
-
-    #[test]
-    fn a_cut_name_keeps_its_extension() {
-        use super::split_for_ellipsis as split;
-        assert_eq!(split("model v1.2 final.safetensors", false), ("model v1.2 final", ".safetensors"));
-        assert_eq!(split("README", false), ("README", ""));
-        assert_eq!(split(".gitignore", false), (".gitignore", ""));
-        assert_eq!(split("backup.2024", true), ("backup.2024", ""), "a folder");
-        assert_eq!(split("Notes. And more words here", false), ("Notes. And more words here", ""), "a dot in a sentence");
-    }
-
-    /// A tile's picture is asked for at the pixels its box has on the screen when that is more than the size step's own, and at
-    /// those pixels exactly (issue 253).
-    #[test]
-    fn a_tiles_picture_is_asked_for_at_the_boxs_own_pixels() {
-        use super::picture_px;
-        use gpui::px;
-        assert_eq!(picture_px(128, px(96.), 1.0), 128, "100 %: the step's own");
-        assert_eq!(picture_px(128, px(96.), 1.25), 128, "125 %: the box is 120 px, the step's 128 cover it");
-        assert_eq!(picture_px(128, px(96.), 1.5), 144);
-        assert_eq!(picture_px(128, px(96.), 1.75), 168, "175 %: 168, not 176");
-        assert_eq!(picture_px(96, px(60.), 1.75), 105, "a card");
-        assert_eq!(picture_px(32, px(20.), 1.75), 35, "the List layout");
-    }
-
-    /// A card with all four lines (a file: name, type, size, date) keeps them inside itself, and two cards' texts stand further
-    /// apart than two lines of one card: the eye has to see which lines belong together (issue 366).
-    #[test]
-    fn a_cards_four_lines_fit_and_stand_apart_from_the_next_cards() {
-        use super::{CARD_LINE_GAP, GRID_GAP, card_text_margin};
-        let margin = card_text_margin();
-        assert!(margin >= 4., "{margin} px above and below a card's text");
-        let between_cards = 2. * margin + f32::from(GRID_GAP);
-        assert!(between_cards >= 4. * CARD_LINE_GAP, "{between_cards} px between two cards' texts, {CARD_LINE_GAP} between two lines");
-    }
-
-    /// Issue 3845: three cards in a window that has no room for a fourth take a third of the row each.
-    #[test]
-    fn tiles_that_fill_the_row_share_it_and_never_get_smaller() {
-        use super::filled_tile_w;
-        assert_eq!(filled_tile_w(300., 1208., 3, 4.), 400.);
-        assert_eq!(filled_tile_w(300., 912., 3, 4.), 301., "three just fit: nearly the size chosen");
-        assert_eq!(filled_tile_w(300., 200., 1, 4.), 300., "a list narrower than one tile: as before");
-        for cols in 1..20usize {
-            let avail = 104. * cols as f32 + 77.;
-            let row = (filled_tile_w(100., avail, cols, 4.) + 4.) * cols as f32 - 4.;
-            assert!(row <= avail && avail - row < cols as f32, "{cols} tiles: {row} of {avail} px");
-        }
-    }
-
-    #[test]
-    fn a_tiles_name_is_as_large_as_the_lists_and_the_tile_grows_with_it() {
-        use super::{TILE_NAME_LINE, tile_name_line, tile_row_h};
-        assert_eq!(tile_name_line(12.), TILE_NAME_LINE, "File Explorer's measures: as before");
-        assert_eq!(tile_name_line(14.), 19., "the list's 14 px");
-        assert_eq!(tile_name_line(15.68), 21., "the larger text size");
-        assert_eq!(tile_name_line(10.5), TILE_NAME_LINE, "never lower than before");
-        assert_eq!(tile_row_h(150., 0, TILE_NAME_LINE), 150., "lines of 16 px: the row as measured");
-        assert_eq!(tile_row_h(150., 0, 19.), 156., "two lines 3 px higher each");
-        assert_eq!(tile_row_h(150., 1, 19.), 175., "and a third line of 19 px");
-    }
-
-    #[test]
-    fn a_tile_has_room_for_two_whole_lines_of_its_name_at_every_size() {
-        use super::{GRID_SIZES, TILE_NAME_LINE, tile_name_room};
-        for size in 0..GRID_SIZES.len() {
-            for compact in [false, true] {
-                let room = tile_name_room(size, compact);
-                assert!(room >= 2. * TILE_NAME_LINE, "size {size}, compact {compact}: {room} px for the name");
-            }
-        }
-    }
-
-    use super::{grid_hover_step, tile_cols};
-
-    #[test]
-    fn a_sliced_tile_stays_lit_whichever_order_its_slices_are_told_in() {
-        // the pointer moves from the tile's first slice to its second: told "on" before "off", or "off" before "on"
-        let one = grid_hover_step(None, 3, true);
-        assert_eq!(grid_hover_step(grid_hover_step(one, 3, true), 3, false), Some((3, 1)));
-        assert_eq!(grid_hover_step(grid_hover_step(one, 3, false), 3, true), Some((3, 1)));
-        // onto another tile: the old one's late "off" does not put the new one out
-        assert_eq!(grid_hover_step(grid_hover_step(one, 4, true), 3, false), Some((4, 1)));
-        // off its last slice: nothing lit
-        assert_eq!(grid_hover_step(one, 3, false), None);
-    }
-
-    #[test]
-    fn cards_stay_between_min_and_max_and_equal() {
-        for avail in [300f32, 600., 893., 1000., 1400., 2000.] {
-            for (min, max) in [(140f32, 220f32), (240., 340.)] {
-                let n = tile_cols(avail, min, max, 12.) as f32;
-                let w = (avail - 12. * (n - 1.)) / n;
-                assert!(w <= max + 0.01 || n == 1., "{avail}: {n} cols of {w}");
-                assert!(w >= min - 0.01 || n == 1., "{avail}: {n} cols of {w}");
-            }
-        }
-        assert_eq!(tile_cols(100., 140., 220., 12.), 1); // narrow: one column
-    }
-
-    /// Grouping by year / month puts the newest first; a key the entry can't give (tag, folder)
-    /// comes from the caller, and without it everything is one group.
-    #[test]
-    fn calendar_and_extra_groups() {
-        use super::{GroupBy, Row, compute_view};
-        use chrono::TimeZone;
-        use rf_core::{Entry, EntryKind, entry::Filter, sort::SortSpec};
-        let at = |y: i32, m: u32, d: u32| chrono::Local.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap().timestamp_millis();
-        let entries = vec![
-            Entry::new("eski.txt", EntryKind::File, 1, at(2024, 3, 5), 0, 0),
-            Entry::new("yeni.txt", EntryKind::File, 1, at(2026, 11, 11), 0, 0),
-            Entry::new("ekim.txt", EntryKind::File, 1, at(2026, 10, 2), 0, 0),
-        ];
-        let headers = |g: GroupBy, extra: super::Extra| -> Vec<(String, usize)> {
-            compute_view(&entries, &Filter::default(), SortSpec::default(), rf_core::SortThen::NONE, g, extra)
-                .rows
-                .iter()
-                .filter_map(|r| match r {
-                    Row::Header(l, n) => Some((l.to_string(), *n)),
-                    Row::Item(_) => None,
-                })
-                .collect()
-        };
-        assert_eq!(headers(GroupBy::Year, None), vec![("2026".to_string(), 2), ("2024".to_string(), 1)]);
-        let months = headers(GroupBy::Month, None);
-        assert_eq!(months.len(), 3);
-        assert!(months[0].0.ends_with("2026") && months[1].0.ends_with("2026") && months[2].0.ends_with("2024"), "{months:?}");
-        assert_ne!(months[0].0, months[1].0);
-        assert_eq!(headers(GroupBy::Day, None).len(), 3);
-        // the first entry has a tag, the others none
-        let tag = |i: u32| if i == 0 { (0, "Kırmızı".to_string()) } else { (u32::MAX, "Etiketsiz".to_string()) };
-        assert_eq!(headers(GroupBy::Tag, Some(&tag)), vec![("Kırmızı".to_string(), 1), ("Etiketsiz".to_string(), 2)]);
-        assert_eq!(headers(GroupBy::Tag, None).len(), 1);
-        // every group has an index of its own, kept in folder layouts
-        for (i, (g, _)) in GroupBy::ALL.iter().enumerate() {
-            assert_eq!((g.index() as usize, GroupBy::from_index(i as u8)), (i, *g));
-        }
-        assert_eq!(GroupBy::from_index(200), GroupBy::None);
-    }
-
-    /// Filtering the cached sort order gives exactly what sorting the filtered entries gives.
-    #[test]
-    fn filtering_the_sorted_order_matches_a_full_sort() {
-        use super::{GroupBy, compute_view, view_from_sorted};
-        use rf_core::{Entry, EntryKind, entry::Filter, sort::{SortKey, SortSpec}};
-        let names = ["Rapor 10.pdf", "rapor 2.pdf", "Çizim.png", "notlar.txt", ".gizli", "Proje", "ışık.svg", "RAPOR eski.docx", "a", "b10", "b9"];
-        let entries: Vec<Entry> = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| Entry::new(n, if *n == "Proje" { EntryKind::Dir } else { EntryKind::File }, (i as u64 * 37) % 11, i as i64, 0, 0))
-            .collect();
-        for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
-            let sort = SortSpec { key, ..Default::default() };
-            let base = compute_view(&entries, &Filter::default(), sort, rf_core::SortThen::NONE, GroupBy::None, None);
-            for q in ["", "rapor", "R", "ı", "zzz"] {
-                for dot_hidden in [false, true] {
-                    let f = Filter { query: q.into(), dot_hidden, ..Default::default() };
-                    let full = compute_view(&entries, &f, sort, rf_core::SortThen::NONE, GroupBy::None, None);
-                    let fast = view_from_sorted(&entries, base.sorted.clone(), &f, sort, rf_core::SortThen::NONE, GroupBy::None, None);
-                    assert_eq!(full.visible, fast.visible, "{key:?} {q:?}");
-                }
-            }
-        }
-    }
-
-    /// Shell items (a connected phone, issue 1084) sort, group and filter on all five entry keys, including Date created when the
-    /// device supplies `PKEY_DateCreated` and undated fallback when it does not.
-    #[test]
-    fn shell_entries_sort_group_and_filter_with_creation_dates() {
-        use super::{GroupBy, Row, compute_view};
-        use chrono::TimeZone;
-        use rf_core::{Entry, EntryKind, entry::Filter, sort::{SortDir, SortKey, SortSpec}};
-        let at = |y: i32, m: u32, d: u32| chrono::Local.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap().timestamp_millis();
-        let today = chrono::Local::now().timestamp_millis();
-        let entries = vec![
-            Entry::new("Camera", EntryKind::Dir, 0, at(2025, 1, 10), 0, 0),
-            Entry::new("IMG_0002.jpg", EntryKind::File, 4_200_000, at(2026, 5, 2), today, 0),
-            Entry::new("IMG_0001.jpg", EntryKind::File, 1_800_000, at(2026, 6, 1), at(2024, 2, 1), 0),
-            Entry::new("VID_0003.mp4", EntryKind::File, 9_500_000, at(2026, 4, 1), 0, 0),
-        ];
-        // Ungrouped sort by Date created newest first: folders first, then newest created, then undated
-        let by_created = SortSpec { key: SortKey::Created, dir: SortDir::Desc, ..Default::default() };
-        let ungrouped = compute_view(&entries, &Filter::default(), by_created, rf_core::SortThen::NONE, GroupBy::None, None);
-        let ungrouped_names: Vec<&str> = ungrouped.visible.iter().map(|&i| &*entries[i as usize].name).collect();
-        assert_eq!(ungrouped_names, ["Camera", "IMG_0002.jpg", "IMG_0001.jpg", "VID_0003.mp4"]);
-
-        // Grouped by Date created: Today (IMG_0002), Older (IMG_0001), Undated (Camera before VID_0003)
-        let view = compute_view(&entries, &Filter::default(), by_created, rf_core::SortThen::NONE, GroupBy::Created, None);
-        let ordered: Vec<&str> = view.visible.iter().map(|&i| &*entries[i as usize].name).collect();
-        assert_eq!(ordered, ["IMG_0002.jpg", "IMG_0001.jpg", "Camera", "VID_0003.mp4"]);
-        let groups: Vec<(String, usize)> = view
-            .rows
-            .iter()
-            .filter_map(|r| match r {
-                Row::Header(l, n) => Some((l.to_string(), *n)),
-                Row::Item(_) => None,
-            })
-            .collect();
-        // Today (IMG_0002), Older (IMG_0001), Undated (Camera + VID_0003 whose created_ms is 0)
-        assert_eq!(groups.len(), 3, "{groups:?}");
-        assert_eq!(groups[0].1, 1);
-        assert_eq!(groups[1].1, 1);
-        assert_eq!(groups[2].1, 2);
-
-        // Name filter on top of Modified sort
-        let filter = Filter { query: "img".into(), ..Default::default() };
-        let by_mod = SortSpec { key: SortKey::Modified, dir: SortDir::Desc, ..Default::default() };
-        let filtered = compute_view(&entries, &filter, by_mod, rf_core::SortThen::NONE, GroupBy::None, None);
-        let names: Vec<&str> = filtered.visible.iter().map(|&i| &*entries[i as usize].name).collect();
-        assert_eq!(names, ["IMG_0001.jpg", "IMG_0002.jpg"]);
-    }
-
-    #[test]
-    fn the_location_column_keeps_the_width_it_was_dragged_to() {
-        use super::{location_fit_width, location_width_now};
-        // issue 2417: no drag yet, so the automatic share of the free width holds
-        assert_eq!(location_width_now(None, 0, 300.), 300.);
-        // a width the user dragged it to holds over the automatic share
-        assert_eq!(location_width_now(None, 420, 300.), 420.);
-        // while the divider is in the hand the live width wins over both
-        assert_eq!(location_width_now(Some(250.), 420, 300.), 250.);
-        // issue 3738: fitting adds the cell padding and a little air to the widest path shown
-        assert_eq!(location_fit_width(200.), 228);
-        // and stays inside the range the divider can be dragged to
-        assert_eq!(location_fit_width(0.), 70);
-        assert_eq!(location_fit_width(2000.), 1000);
-    }
-
-    #[test]
-    fn a_phone_item_under_the_cursor_is_acted_on_when_nothing_is_marked() {
-        // a phone's item has no path: Delete, F8 and Shift+Del reach it through its place in the shell list (`selection_shell`)
-        use std::collections::HashSet;
-        let none: HashSet<u32> = HashSet::new();
-        let marked: HashSet<u32> = [5, 2].into_iter().collect();
-        let shown = [5, 3, 2];
-        assert_eq!(super::acted_on_of(&none, true, Some(3), &shown), vec![3]);
-        assert_eq!(super::acted_on_of(&none, false, Some(3), &shown), Vec::<u32>::new());
-        assert_eq!(super::acted_on_of(&none, true, None, &shown), Vec::<u32>::new());
-        assert_eq!(super::acted_on_of(&marked, true, Some(3), &shown), vec![5, 2], "in the list's order");
-        assert_eq!(super::acted_on_of(&marked, false, Some(3), &shown), vec![5, 2]);
-        // (issue 4444) numbered files read as 1, 10, 100, 11, 2 and shown as 1, 2, 10, 11, 100: a rename takes the shown order
-        let read_order: HashSet<u32> = [0, 1, 2, 3, 4].into_iter().collect();
-        assert_eq!(super::acted_on_of(&read_order, false, None, &[0, 4, 1, 3, 2]), vec![0, 4, 1, 3, 2]);
-        // a marked entry the filter hides comes after the shown ones
-        let with_hidden: HashSet<u32> = [7, 2, 9].into_iter().collect();
-        assert_eq!(super::acted_on_of(&with_hidden, false, None, &[9, 1, 2]), vec![9, 2, 7]);
-    }
-
-    #[test]
-    fn numbered_files_drag_in_view_order_and_rotate_from_grabbed() {
-        // (issue 5139) entries in NTFS read order [1, 10, 11, 2, 3], shown in natural order [1, 2, 3, 10, 11]
-        use std::collections::HashSet;
-        let read_names = ["1.txt", "10.txt", "11.txt", "2.txt", "3.txt"];
-        let selected: HashSet<u32> = (0..5).collect();
-        let visible = [0, 3, 4, 1, 2];
-        let paths = |order: Vec<u32>| -> Vec<&'static str> { order.into_iter().map(|i| read_names[i as usize]).collect() };
-
-        let base = super::acted_on_of(&selected, false, None, &visible);
-        assert_eq!(paths(crate::ops::from_grabbed(base.clone(), Some(&0))), vec!["1.txt", "2.txt", "3.txt", "10.txt", "11.txt"]);
-        assert_eq!(paths(crate::ops::from_grabbed(base, Some(&4))), vec!["3.txt", "10.txt", "11.txt", "1.txt", "2.txt"]);
-    }
-
-    #[test]
-    fn shell_layout_keys_and_item_paths() {
-        use super::{Location, columns_walk_continues, own_layout_key, shell_items_have_paths, tags_col_shown, typing_starts_search, up_reselect_name};
-        use rf_win::shellfolder::ShellChild;
-        use std::path::PathBuf;
-
-        let dcim = Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#phone\SID-1\{0009}".into(), name: "DCIM".into() };
-        let cam = Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#phone\SID-1\{0009}\{003B}".into(), name: "Camera".into() };
-        assert_eq!(own_layout_key(&cam), Some(PathBuf::from(r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#phone\SID-1\{0009}\{003B}")));
-        assert_eq!(own_layout_key(&Location::Shell { parsing: String::new(), name: String::new() }), None);
-        assert_eq!(own_layout_key(&Location::Path(PathBuf::from(r"C:\Photos"))), Some(PathBuf::from(r"C:\Photos")));
-        assert_eq!(own_layout_key(&Location::Home), None);
-        let library = PathBuf::from(r"C:\Libraries\Pictures.library-ms");
-        assert_eq!(own_layout_key(&Location::Library { file: library.clone(), name: "Pictures".into() }), Some(library));
-        assert_eq!(own_layout_key(&Location::Search { root: PathBuf::from(r"C:\Photos"), query: "jpg".into() }), None);
-
-        // Columns view stays on while walking down and up a phone's folder tree, and ends when jumping elsewhere
-        let (dcim_k, cam_k) = (own_layout_key(&dcim), own_layout_key(&cam));
-        assert!(columns_walk_continues(dcim_k.as_deref(), cam_k.as_deref()));
-        assert!(columns_walk_continues(cam_k.as_deref(), dcim_k.as_deref()));
-        assert!(!columns_walk_continues(cam_k.as_deref(), Some(std::path::Path::new(r"C:\Photos"))));
-        assert!(!columns_walk_continues(cam_k.as_deref(), None));
-
-        // Going up in a shell tree reselects the folder left behind (from its resolved shell title or its location name)
-        let unnamed_dcim = Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#phone\SID-1\{0009}".into(), name: String::new() };
-        let storage = Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#phone\SID-1".into(), name: String::new() };
-        assert_eq!(up_reselect_name(&cam, &unnamed_dcim, Some("Camera")), Some("Camera".into()));
-        assert_eq!(up_reselect_name(&cam, &unnamed_dcim, None), Some("Camera".into()));
-        assert_eq!(up_reselect_name(&unnamed_dcim, &storage, Some("DCIM")), Some("DCIM".into()));
-        assert_eq!(up_reselect_name(&storage, &Location::Home, Some("Internal shared storage")), None);
-
-        // Both typing modes ("search box" and "filter bar") open the filter strip in shell folders
-        assert_eq!(typing_starts_search(true, false, true, false, false), Some(true));
-        assert_eq!(typing_starts_search(false, true, true, false, false), Some(false));
-        assert_eq!(typing_starts_search(true, false, false, true, false), Some(false));
-        assert_eq!(typing_starts_search(false, true, false, true, false), Some(false));
-        assert_eq!(typing_starts_search(false, false, false, true, false), None);
-        assert_eq!(typing_starts_search(true, true, false, true, true), None);
-        assert_eq!(typing_starts_search(true, true, false, false, false), None);
-
-        let mtp_item = ShellChild { name: "IMG_1.jpg".into(), parsing: "::{x}\\1".into(), is_folder: false, fs_path: None, size: Some(1), modified_ms: Some(1), created_ms: None };
-        assert!(!shell_items_have_paths(&[]));
-        assert!(!shell_items_have_paths(std::slice::from_ref(&mtp_item)));
-        let disk_backed = ShellChild { fs_path: Some(PathBuf::from(r"C:\Users\me\Pictures\IMG_1.jpg")), ..mtp_item.clone() };
-        assert!(shell_items_have_paths(&[mtp_item, disk_backed]));
-
-        // `auto_cols` sets `tags_any = true` when `location().path()` is `None`; shell folders still hide the File tag column
-        assert!(!tags_col_shown(true, false, cam.path().is_some(), true));
-        assert!(tags_col_shown(true, false, true, true));
-        assert!(!tags_col_shown(true, false, true, false));
-        assert!(!tags_col_shown(true, true, true, true));
-    }
-
-    #[test]
-    fn escape_in_the_list_clears_a_filter_once_nothing_is_selected() {
-        use super::escape_clears_filter;
-
-        // issue 5204: the filter box is out of reach once a click put the keyboard in the list
-        assert!(escape_clears_filter(0, "AB"));
-        // a selection goes first, as before; the next press finds nothing selected
-        assert!(!escape_clears_filter(2, "AB"));
-        assert!(!escape_clears_filter(0, ""));
-    }
-}
+#[path = "folder_view/tests/tile_tests.rs"]
+mod tile_tests;
 
 /// Key under which a folder keeps its own layout and Details columns (`layouts.json`, `folder-columns.json`; issue 1084).
 fn own_layout_key(loc: &Location) -> Option<PathBuf> {
@@ -14315,41 +13509,12 @@ fn tags_col_shown(pref_on: bool, is_search: bool, has_path: bool, tags_any: bool
 }
 
 #[cfg(test)]
-mod this_pc_home_tests {
-    use super::this_pc_to_home;
-    use rf_core::Location;
-
-    #[test]
-    fn only_this_pc_itself_goes_home_and_only_when_asked() {
-        assert!(this_pc_to_home(true, &Location::this_pc()));
-        assert!(!this_pc_to_home(false, &Location::this_pc()), "off by default");
-        let phone = Location::Shell { parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#phone".into(), name: "Phone".into() };
-        assert!(!this_pc_to_home(true, &phone), "a phone under This PC stays");
-        assert!(!this_pc_to_home(true, &Location::Home), "Home is not redirected: no loop");
-        assert!(!this_pc_to_home(true, &Location::Path(r"C:\".into())));
-    }
-
-    #[test]
-    fn up_from_a_drive_root_is_a_redirect_to_home_that_ends_there() {
-        let up = Location::Path(r"C:\".into()).parent().unwrap();
-        assert!(this_pc_to_home(true, &up));
-        assert_eq!(Location::Home.parent(), None, "Up on Home goes nowhere");
-    }
-}
+#[path = "folder_view/tests/this_pc_home_tests.rs"]
+mod this_pc_home_tests;
 
 #[cfg(test)]
-mod hyperdownload_name_tests {
-    use super::is_hyperdownload_part;
-
-    #[test]
-    fn unicode_names_are_safe_and_hyperdownload_suffix_is_case_insensitive() {
-        assert!(!is_hyperdownload_part("شارع 28"));
-        assert!(!is_hyperdownload_part("الصالون"));
-        assert!(is_hyperdownload_part("segment.hdpart"));
-        assert!(is_hyperdownload_part("الصالون.HDPART"));
-        assert!(!is_hyperdownload_part("x"));
-    }
-}
+#[path = "folder_view/tests/hyperdownload_name_tests.rs"]
+mod hyperdownload_name_tests;
 
 /// Files' "Git status" column text.
 fn git_label(s: rf_win::git::FileState) -> &'static str {
@@ -14581,20 +13746,8 @@ fn is_earlier_column(current: Option<&Path>, dir: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod earlier_column_tests {
-    use super::is_earlier_column;
-    use std::path::Path;
-
-    /// Issue 3573: only a column before the list's own has columns after it to keep open.
-    #[test]
-    fn a_column_before_the_lists_own_is_an_earlier_one() {
-        let current = Some(Path::new("/a/b/c"));
-        assert!(is_earlier_column(current, Path::new("/a/b")) && is_earlier_column(current, Path::new("/")));
-        assert!(!is_earlier_column(current, Path::new("/a/b/c")), "the list's own");
-        assert!(!is_earlier_column(current, Path::new("/a/b/c/d")), "the selected folder's, after it");
-        assert!(!is_earlier_column(current, Path::new("/a/bb")) && !is_earlier_column(None, Path::new("/a")));
-    }
-}
+#[path = "folder_view/tests/earlier_column_tests.rs"]
+mod earlier_column_tests;
 
 /// A read-only column (ancestor or next folder) in the columns view.
 fn static_column(
@@ -14875,26 +14028,9 @@ const CARD_LINE_GAP: f32 = 2.;
 /// The height of a row of cards, with the gap between rows.
 const CARD_ROW_H: f32 = 88.;
 
-/// The room a card leaves above and below its text when it has all four lines (a file's): what keeps one card's text apart from
-/// the next card's.
-#[cfg(test)]
-fn card_text_margin() -> f32 {
-    (CARD_ROW_H - f32::from(GRID_GAP) - (CARD_NAME_LINE + 3. * CARD_FACT_LINE + 3. * CARD_LINE_GAP)) / 2.
-}
-
 /// How much of a tile the picture's side is, of the thumbnail's pixels.
 const TILE_VISUAL: f32 = 0.75;
 
-/// The room a tile has for its name, in px, at a grid size: the row without the gap between rows, the cell's outline and padding,
-/// the picture with its frame and the gap under it. The same with "Compact items" on or off: what compact takes off the row
-/// (`COMPACT_TILE_SAVE`) it takes off the frame, the gap and the padding.
-#[cfg(test)]
-fn tile_name_room(size: usize, compact: bool) -> f32 {
-    let (_, row, thumb) = GRID_SIZES[size];
-    let visual = thumb as f32 * TILE_VISUAL;
-    let (row, padding, frame, gap) = if compact { (row - COMPACT_TILE_SAVE, 4., 0., 0.) } else { (row, 8., 4., 4.) };
-    row - f32::from(GRID_GAP) - 2. - padding - (visual + frame) - gap
-}
 const DEFAULT_GRID_SIZE: u8 = 2;
 /// Details row heights for the "Size" slider (30 = the classic one; 22 = as tight as File Explorer's compact rows, asked for on Threads).
 pub(crate) const ROW_SIZES: [f32; 5] = [22., 30., 36., 44., 52.];
@@ -14973,30 +14109,8 @@ pub(crate) fn details_gutter(list_width: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod gutter_tests {
-    use super::details_gutter;
-
-    #[test]
-    fn the_strip_grows_with_the_list_between_its_two_ends() {
-        assert_eq!(details_gutter(0.), 20.);
-        assert_eq!(details_gutter(740.), 20., "a 1300 px window with the sidebar and the preview pane");
-        assert_eq!(details_gutter(1000.), 20.);
-        assert_eq!(details_gutter(1200.), 24.);
-        assert_eq!(details_gutter(1600.), 32., "the list of the picture in issue 25 (a 2560 px window)");
-        assert_eq!(details_gutter(1800.), 36.);
-        assert_eq!(details_gutter(4000.), 36.);
-    }
-
-    #[test]
-    fn it_never_shrinks_while_the_list_widens() {
-        let mut last = 0.;
-        for w in (0..4000).step_by(10) {
-            let g = details_gutter(w as f32);
-            assert!(g >= last, "{w}");
-            last = g;
-        }
-    }
-}
+#[path = "folder_view/tests/gutter_tests.rs"]
+mod gutter_tests;
 
 /// Whether `path` names a `.lnk` shortcut (by its name only).
 fn is_lnk(path: &std::path::Path) -> bool {
@@ -15778,18 +14892,8 @@ fn shared_sizes_after(shared: (u8, u8), before: (u8, u8), now: (u8, u8)) -> (u8,
 }
 
 #[cfg(test)]
-mod shared_size_tests {
-    use super::shared_sizes_after;
-
-    #[test]
-    fn the_default_size_that_changed_becomes_the_shared_layouts_and_the_other_stays() {
-        // (issue 878, with the same layout in all folders) the row default goes from 1 to 4: the shared grid size, chosen in a tab, stays
-        assert_eq!(shared_sizes_after((1, 3), (1, 2), (4, 2)), (4, 3));
-        assert_eq!(shared_sizes_after((2, 3), (1, 2), (1, 0)), (2, 0));
-        assert_eq!(shared_sizes_after((2, 3), (1, 2), (4, 0)), (4, 0));
-        assert_eq!(shared_sizes_after((2, 3), (1, 2), (1, 2)), (2, 3));
-    }
-}
+#[path = "folder_view/tests/shared_size_tests.rs"]
+mod shared_size_tests;
 
 /// The key in the layouts file under which "the same layout in all folders" keeps its one layout (`<` cannot start a real path).
 const SHARED_LAYOUT: &str = "<all folders>";
@@ -15842,65 +14946,12 @@ fn hover_select_action(already_selected: bool, busy: bool, ctrl: bool, shift: bo
 }
 
 #[cfg(test)]
-mod hover_media_tests {
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-
-    /// Issue 3413: details read for a file are not shown for another file written under its name.
-    #[test]
-    fn details_of_a_replaced_file_are_not_kept() {
-        let mut map = super::HoverMediaMap::new();
-        let path = PathBuf::from(r"C:\x\icon.png");
-        map.insert(path.clone(), ((1000, 300), Arc::new(vec![("Boyutlar", "16 x 16".to_string())])));
-        assert_eq!(super::hover_media_kept(&map, &path, (1000, 300)).unwrap()[0].1, "16 x 16");
-        assert!(super::hover_media_kept(&map, &path, (2000, 300)).is_none(), "written again: another date");
-        assert!(super::hover_media_kept(&map, &path, (1000, 9000)).is_none(), "the same date and another size");
-        assert!(super::hover_media_kept(&map, Path::new(r"C:\x\other.png"), (1000, 300)).is_none());
-    }
-
-    /// Issue 5490: a program's hover card has its file version, and a file that only has a program's name has no such line.
-    #[cfg(windows)]
-    #[test]
-    fn a_program_shows_its_file_version() {
-        let rows = super::read_hover_media(Path::new(r"C:\Windows\System32\cmd.exe"));
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].0, "Dosya sürümü");
-        assert_eq!(rows[0].1.split('.').filter(|n| n.parse::<u16>().is_ok()).count(), 4, "{rows:?}");
-
-        let fake = std::env::temp_dir().join(format!("rf-hover-version-{}.exe", std::process::id()));
-        std::fs::write(&fake, b"not a program").unwrap();
-        let rows = super::read_hover_media(&fake);
-        let _ = std::fs::remove_file(&fake);
-        assert!(rows.is_empty(), "{rows:?}");
-    }
-}
+#[path = "folder_view/tests/hover_media_tests.rs"]
+mod hover_media_tests;
 
 #[cfg(test)]
-mod hover_select_tests {
-    use super::{HoverSelect, hover_select_action};
-
-    #[test]
-    fn hovering_an_already_selected_item_preserves_selection() {
-        assert_eq!(hover_select_action(true, false, false, false), HoverSelect::None);
-        assert_eq!(hover_select_action(true, false, true, false), HoverSelect::None);
-    }
-
-    #[test]
-    fn hovering_an_unselected_item_selects_or_extends_according_to_modifiers() {
-        assert_eq!(hover_select_action(false, false, false, false), HoverSelect::SelectOnly);
-        assert_eq!(hover_select_action(false, false, true, false), HoverSelect::Add);
-        assert_eq!(hover_select_action(false, false, false, true), HoverSelect::Range);
-        // Shift+hover over an already-selected item still adjusts the range from the anchor.
-        assert_eq!(hover_select_action(true, false, false, true), HoverSelect::Range);
-    }
-
-    #[test]
-    fn busy_states_suppress_hover_selection() {
-        assert_eq!(hover_select_action(false, true, false, false), HoverSelect::None);
-        assert_eq!(hover_select_action(false, true, true, false), HoverSelect::None);
-        assert_eq!(hover_select_action(false, true, false, true), HoverSelect::None);
-    }
-}
+#[path = "folder_view/tests/hover_select_tests.rs"]
+mod hover_select_tests;
 
 /// Whether a press is the second of a pair of quick clicks (2nd, 4th, 6th...): Windows' own pairing, where a third quick click is
 /// the first of the next pair.
@@ -15935,298 +14986,20 @@ fn details_middle_click_goes_up(names_only: bool, hit_name: bool, middle_click_u
 }
 
 #[cfg(test)]
-mod row_press_tests {
-    #[test]
-    fn details_blank_right_click_follows_names_only() {
-        use super::details_right_click_hits_item;
-        for renaming in [false, true] {
-            for hits_name in [false, true] {
-                assert!(
-                    details_right_click_hits_item(false, renaming, hits_name),
-                    "with full-row selection the whole row opens the item menu",
-                );
-            }
-        }
-        assert!(!details_right_click_hits_item(true, false, false));
-        assert!(details_right_click_hits_item(true, false, true));
-        assert!(details_right_click_hits_item(true, true, false));
-        assert!(details_right_click_hits_item(true, true, true));
-    }
-
-    #[test]
-    fn details_middle_click_up_only_outside_name_when_enabled() {
-        use super::details_middle_click_goes_up;
-        for names_only in [false, true] {
-            for hit_name in [false, true] {
-                assert!(
-                    !details_middle_click_goes_up(names_only, hit_name, false),
-                    "off by default: middle click never goes up when the setting is off",
-                );
-            }
-        }
-        assert!(!details_middle_click_goes_up(false, false, true), "full-row selection targets the item");
-        assert!(!details_middle_click_goes_up(false, true, true), "full-row selection targets the item");
-        assert!(!details_middle_click_goes_up(true, true, true), "middle-click on the name still opens the item");
-        assert!(details_middle_click_goes_up(true, false, true), "outside the name in name-only Details mode goes up");
-    }
-
-    #[test]
-    fn details_box_must_reach_the_icon_or_the_visible_label() {
-        use super::{Bounds, NameTargets, point, px};
-        let rect = |x, y, r, b| Bounds::from_corners(point(px(x), px(y)), point(px(r), px(b)));
-        let targets = NameTargets { icon: Some(rect(18., 7., 34., 23.)), label: Some(rect(42., 5., 93., 25.)) };
-        assert!(targets.touches(rect(20., 10., 20., 10.)));
-        assert!(targets.touches(rect(92., 0., 120., 90.)));
-        assert!(!targets.touches(rect(35., 0., 41., 90.)));
-        assert!(!targets.touches(rect(94., 0., 400., 90.)));
-        assert!(!targets.touches(rect(0., 0., 400., 4.)));
-    }
-
-    use super::{ViewMode, row_press_band};
-
-    #[test]
-    fn a_row_is_dragged_by_its_item_and_starts_a_box_from_its_empty_space() {
-        for mode in [ViewMode::Details, ViewMode::Columns] {
-            assert_eq!(row_press_band(mode, true, false, true, true), None, "a press on the name, the icon or a cell's text drags the item");
-            assert_eq!(row_press_band(mode, false, false, true, true), Some(false), "a press on an unselected row's empty space starts a box");
-            assert_eq!(row_press_band(mode, false, false, true, false), Some(true), "with Ctrl or Shift the box adds to the selection");
-            assert_eq!(row_press_band(mode, false, false, false, true), None, "with the setting off the whole row drags");
-            assert_eq!(row_press_band(mode, false, false, false, false), None);
-            // issue 393: a selected row is dragged from anywhere on it, as in Explorer
-            assert_eq!(row_press_band(mode, false, true, true, true), None, "a selected row's empty space drags the selection");
-            assert_eq!(row_press_band(mode, false, true, true, false), None, "with Ctrl too: a Ctrl drag of the selection copies it");
-        }
-        // (a tile has empty space around it: a press on the tile always takes the item)
-        assert_eq!(row_press_band(ViewMode::Grid, false, false, true, true), None);
-    }
-}
+#[path = "folder_view/tests/row_press_tests.rs"]
+mod row_press_tests;
 
 #[cfg(test)]
-mod rename_column_tests {
-    use super::{LIST_COL_MAX, LIST_COL_MIN, rename_column_width};
-
-    #[test]
-    fn folders_follow_the_direction_only_when_asked() {
-        use super::{folder_order, folders_follow};
-        use rf_core::{SortDir, SortKey, SortSpec};
-        let mut s = crate::settings::Settings::default();
-        let (up, down) = (SortSpec::default(), SortSpec { dir: SortDir::Desc, ..SortSpec::default() });
-        assert_eq!(folders_follow(down, &s), down, "off by default: the folders stay at the top");
-        s.folders_follow_sort = true;
-        let turned = folders_follow(down, &s);
-        assert!(turned.files_first && !turned.dirs_first, "Z to A: at the end");
-        assert_eq!(folders_follow(SortSpec { dir: SortDir::Asc, ..turned }, &s), up, "and back at the top");
-        // File Explorer goes by the direction alone: the newest first has the folders at the end too
-        assert!(folders_follow(up.with_key(SortKey::Modified), &s).files_first);
-        let mixed = SortSpec { dirs_first: false, files_first: false, ..down };
-        assert_eq!(folders_follow(mixed, &s), mixed, "a folder that mixes them stays mixed");
-        (s.folders_first, s.files_first) = (false, true);
-        assert_eq!((folder_order(&s, false), folder_order(&s, true)), ((false, true), (true, false)), "files first: the other way round");
-        s.files_first = false;
-        assert_eq!(folder_order(&s, true), (false, false));
-        assert!(folders_follow(down, &s).files_first, "mixed in Settings, folders first in this folder");
-    }
-
-    /// Issue 4639: renaming a short name in the List kept the narrow column, so the longer new name was cut off.
-    #[test]
-    fn the_arrows_in_the_rename_box_stop_at_the_ends_and_leave_grids_alone() {
-        let to = |vi, step, forward| super::arrow_has_neighbour(vi, 3, step, forward);
-        assert!(to(0, 1, true) && to(1, 1, true) && to(1, 1, false) && to(2, 1, false));
-        assert!(!to(2, 1, true), "no item below the last");
-        assert!(!to(0, 1, false), "none above the first");
-        assert!(!to(0, 4, true), "in a grid the next item is beside this one");
-    }
-
-    #[test]
-    fn the_rename_column_grows_with_the_typed_name() {
-        let chrome = 56.;
-        // a short name in the narrowest column: typing past it widens the column to the typed name
-        assert_eq!(rename_column_width(LIST_COL_MIN, 200., chrome), 256.);
-        // a typed name that still fits leaves the column as its names made it
-        assert_eq!(rename_column_width(300., 100., chrome), 300.);
-        // and the widest a column stands is still the limit, however long the typed name gets
-        assert_eq!(rename_column_width(LIST_COL_MIN, 900., chrome), LIST_COL_MAX);
-    }
-}
+#[path = "folder_view/tests/rename_column_tests.rs"]
+mod rename_column_tests;
 
 #[cfg(test)]
-mod filter_enter_tests {
-    use super::{FilterEnter, filter_enter_target, hand_cursor, home_tile_opens_on_single_click};
-    use crate::settings::ClickPref;
-    use std::collections::HashSet;
-
-    #[test]
-    fn enter_without_arrows_selects_first_result_not_old_selection() {
-        let visible = [12, 4, 9];
-        for selected in [HashSet::new(), HashSet::from([4]), HashSet::from([99])] {
-            assert_eq!(filter_enter_target(&visible, &selected, false, |_| false), Some(FilterEnter::SelectFirst));
-        }
-    }
-
-    #[test]
-    fn enter_after_arrows_opens_the_single_visible_selection() {
-        let visible = [12, 4, 9];
-        assert_eq!(filter_enter_target(&visible, &HashSet::from([4]), true, |_| false), Some(FilterEnter::OpenSelected(4)));
-        assert_eq!(filter_enter_target(&visible, &HashSet::from([12]), true, |_| false), Some(FilterEnter::OpenSelected(12)));
-    }
-
-    #[test]
-    fn enter_after_arrows_falls_back_if_selection_is_not_single_and_visible() {
-        let visible = [12, 4, 9];
-        for selected in [HashSet::new(), HashSet::from([99]), HashSet::from([4, 9])] {
-            assert_eq!(filter_enter_target(&visible, &selected, true, |_| false), Some(FilterEnter::SelectFirst));
-            assert_eq!(filter_enter_target(&visible, &selected, true, |_| true), Some(FilterEnter::OpenFirst(12)));
-        }
-    }
-
-    #[test]
-    fn enter_with_no_results_does_nothing_even_after_arrows() {
-        for arrow_used in [false, true] {
-            assert_eq!(filter_enter_target(&[], &HashSet::new(), arrow_used, |_| panic!("no result")), None);
-            assert_eq!(filter_enter_target(&[], &HashSet::from([4]), arrow_used, |_| panic!("no result")), None);
-        }
-    }
-
-    #[test]
-    fn enter_without_arrows_respects_single_click_for_the_first_item() {
-        let visible = [12, 4, 9];
-        let selected = HashSet::from([4]);
-        // The predicate is the existing single-click policy for this entry.
-        assert_eq!(filter_enter_target(&visible, &selected, false, |ei| ei == 12), Some(FilterEnter::OpenFirst(12)));
-        assert_eq!(filter_enter_target(&visible, &selected, false, |ei| ei == 4), Some(FilterEnter::SelectFirst));
-    }
-
-    #[test]
-    fn second_enter_opens_the_first_result_the_first_enter_selected() {
-        let visible = [12, 4, 9];
-        assert_eq!(filter_enter_target(&visible, &HashSet::new(), false, |_| false), Some(FilterEnter::SelectFirst));
-        // the workspace then treats the first result as chosen, as after the arrows
-        assert_eq!(filter_enter_target(&visible, &HashSet::from([12]), true, |_| false), Some(FilterEnter::OpenSelected(12)));
-    }
-
-    #[test]
-    fn the_hand_shows_only_where_one_click_opens() {
-        assert!(!hand_cursor(ClickPref::Never, true));
-        assert!(!hand_cursor(ClickPref::Never, false));
-        assert!(hand_cursor(ClickPref::Folders, true));
-        assert!(!hand_cursor(ClickPref::Folders, false));
-        assert!(hand_cursor(ClickPref::Always, true));
-        assert!(hand_cursor(ClickPref::Always, false));
-        // Home only (issue 3544): folder views stay double click, Home tiles open on one click.
-        assert!(!hand_cursor(ClickPref::Home, true));
-        assert!(!hand_cursor(ClickPref::Home, false));
-        assert!(home_tile_opens_on_single_click(ClickPref::Home));
-        assert!(home_tile_opens_on_single_click(ClickPref::Folders));
-        assert!(home_tile_opens_on_single_click(ClickPref::Always));
-        assert!(!home_tile_opens_on_single_click(ClickPref::Never));
-    }
-
-    #[test]
-    fn only_an_open_ends_the_filter_session() {
-        assert!(!FilterEnter::SelectFirst.opens());
-        assert!(FilterEnter::OpenFirst(12).opens());
-        assert!(FilterEnter::OpenSelected(4).opens());
-    }
-}
+#[path = "folder_view/tests/filter_enter_tests.rs"]
+mod filter_enter_tests;
 
 #[cfg(test)]
-mod extend_selection_tests {
-    use std::collections::HashSet;
-
-    use super::{Entry, add_between, extend_range, patch_entries, remapped_place, restored_place, select_between};
-
-    #[test]
-    fn ctrl_shift_adds_a_second_run_to_the_first() {
-        let visible: Vec<u32> = (0..20).collect();
-        let mut sel = HashSet::new();
-        select_between(&mut sel, &visible, 1, 3);
-        sel.insert(8); // a Ctrl click, the anchor goes there
-        let cursor = add_between(&mut sel, &visible, 8, 11);
-        let mut out: Vec<u32> = sel.into_iter().collect();
-        out.sort_unstable();
-        assert_eq!(out, [1, 2, 3, 8, 9, 10, 11]);
-        assert_eq!(cursor, 11);
-    }
-
-    fn selected(from: usize, to: usize, n: u32) -> (Vec<u32>, usize) {
-        let visible: Vec<u32> = (0..n).collect();
-        let mut sel = HashSet::new();
-        let cursor = select_between(&mut sel, &visible, from, to);
-        let mut out: Vec<u32> = sel.into_iter().collect();
-        out.sort_unstable();
-        (out, cursor)
-    }
-
-    #[test]
-    fn shift_home_and_shift_end_take_the_anchor_to_the_start_or_the_end() {
-        assert_eq!(selected(5, 0, 20), ((0..=5).collect(), 0), "the selection runs up to the current item, which keeps the keyboard");
-        assert_eq!(selected(5, 19, 20), ((5..20).collect(), 19));
-        assert_eq!(selected(0, 19, 20), ((0..20).collect(), 19), "everything, from the first item");
-    }
-
-    #[test]
-    fn an_extending_move_with_nothing_selected_takes_the_whole_list_or_only_the_end_it_reaches() {
-        // (no anchor and no item under the keyboard: the edge the move comes from is the side it stops on)
-        assert_eq!(selected(0, 0, 20), ((0..=0).collect(), 0));
-        assert_eq!(selected(19, 19, 20), ((19..=19).collect(), 19));
-        // one item in the list
-        assert_eq!(selected(0, 0, 1), ((0..=0).collect(), 0));
-        // nothing to select at all
-        assert_eq!(selected(0, 0, 0), (vec![], 0));
-    }
-
-    #[test]
-    fn a_range_given_either_way_round_is_the_same_selection() {
-        assert_eq!(extend_range(2, 6), extend_range(6, 2));
-        assert_eq!(extend_range(2, 6).collect::<Vec<_>>(), vec![2, 3, 4, 5, 6]);
-        assert_eq!(extend_range(3, 3).collect::<Vec<_>>(), vec![3]);
-    }
-
-    #[test]
-    fn the_keyboard_place_follows_its_file_when_the_shown_order_changes() {
-        // Issue 2130: the selected file stood last and a new order put it first. The old place stayed last so Down did nothing.
-        assert_eq!(remapped_place(Some((2, Some(2))), &[2, 1, 0]), Some(0));
-        assert_eq!(remapped_place(Some((0, Some(0))), &[2, 1, 0]), Some(2));
-        assert_eq!(remapped_place(Some((2, Some(2))), &[0, 1]), Some(1));
-        assert_eq!(remapped_place(Some((2, Some(2))), &[]), None);
-        assert_eq!(remapped_place(None, &[0, 1]), None);
-    }
-
-    #[test]
-    fn deleting_a_focused_file_keeps_the_pre_swap_row_instead_of_following_the_reused_entry_index() {
-        // Issue 3659: `old_entries` is in disk order ("a.txt" at 0, "z.txt" at 1, "b.txt" at 2, "c.txt" at 3),
-        // sorted by name as visible = [0 ("a.txt"), 2 ("b.txt"), 3 ("c.txt"), 1 ("z.txt")].
-        // Removing "a.txt" shifts "z.txt" into entry index 0, which stands at the END of `new_visible`.
-        let file = |name| Entry::new(name, rf_core::EntryKind::File, 1, 1, 0, 0);
-        let old_entries = vec![file("a.txt"), file("z.txt"), file("b.txt"), file("c.txt")];
-        let patch = patch_entries(&old_entries, vec![("a.txt".into(), None)], None);
-        // Sorted by name after patch: "b.txt" (1), "c.txt" (2), "z.txt" (0).
-        let new_visible = [1u32, 2, 0];
-        // Looking up the old entry index (0) in `new_visible` via `remapped_place` jumps to the end (row 2, "z.txt").
-        assert_eq!(remapped_place(Some((0, Some(0))), &new_visible), Some(2));
-        // Restoring from the pre-swap row stays at row 0 ("b.txt").
-        assert_eq!(restored_place(Some("a.txt"), Some(0), &patch.fresh, &new_visible), Some(0));
-        // Deleting the last visible item clamps to the new last row.
-        assert_eq!(restored_place(Some("removed.txt"), Some(3), &patch.fresh, &new_visible), Some(2));
-        // A surviving item follows its name even when its row shifts.
-        assert_eq!(restored_place(Some("z.txt"), Some(3), &patch.fresh, &new_visible), Some(2));
-        assert_eq!(restored_place(Some("b.txt"), Some(1), &patch.fresh, &new_visible), Some(0));
-        // Empty new list or absent prior cursor yields None.
-        assert_eq!(restored_place(Some("a.txt"), Some(0), &patch.fresh, &[]), None);
-        assert_eq!(restored_place(None, None, &patch.fresh, &new_visible), None);
-    }
-
-    #[test]
-    fn shift_page_down_and_shift_page_up_take_a_page_of_items() {
-        use super::PAGE_STEP;
-        // (a page is what PageUp / PageDown move without Shift: 20 items)
-        assert_eq!(PAGE_STEP, 20);
-        assert_eq!(selected(5, 5 + PAGE_STEP as usize, 100), ((5..=25).collect(), 25), "the anchor and a page down, 21 items");
-        assert_eq!(selected(50, 50 - PAGE_STEP as usize, 100), ((30..=50).collect(), 30));
-        // near the end it stops at the last item rather than past it
-        assert_eq!(selected(95, 99, 100), ((95..100).collect(), 99));
-    }
-}
+#[path = "folder_view/tests/extend_selection_tests.rs"]
+mod extend_selection_tests;
 
 fn is_second_click(click_count: usize) -> bool {
     click_count >= 2 && click_count % 2 == 0
@@ -16327,132 +15100,20 @@ fn cursor_outline(is_cursor: bool, marked: bool, marks: usize, walking: bool, tc
 }
 
 #[cfg(test)]
-mod tc_marks_tests {
-    use super::{cursor_outline, space_target, toggle_all, toggle_mark};
-    use std::collections::HashSet;
-
-    #[test]
-    fn star_marks_all_then_all_off() {
-        let visible = [3u32, 5, 8];
-        let mut s: HashSet<u32> = HashSet::new();
-        toggle_all(&visible, &mut s);
-        assert_eq!(s.len(), 3, "nothing marked: all");
-        toggle_all(&visible, &mut s);
-        assert!(s.is_empty(), "all marked: none");
-        s.insert(5);
-        toggle_all(&visible, &mut s);
-        assert_eq!(s.len(), 3, "some marked: all");
-        // a mark of an item the filter hides does not count; the result is the shown ones
-        let mut s: HashSet<u32> = [3, 5, 8, 99].into_iter().collect();
-        toggle_all(&visible, &mut s);
-        assert!(s.is_empty());
-        let mut s: HashSet<u32> = HashSet::new();
-        toggle_all(&[], &mut s);
-        assert!(s.is_empty(), "an empty list stays empty");
-    }
-
-    #[test]
-    fn space_toggles_only_the_item_under_the_cursor() {
-        let mut s: HashSet<u32> = [1, 2].into_iter().collect();
-        toggle_mark(&mut s, 2);
-        assert_eq!(s, [1].into_iter().collect(), "the one is unmarked, the other stays");
-        toggle_mark(&mut s, 4);
-        assert_eq!(s.len(), 2);
-        assert_eq!(space_target(Some(2), 5), Some(2));
-        assert_eq!(space_target(None, 5), Some(0), "nothing under the keyboard: the first");
-        assert_eq!(space_target(Some(9), 3), Some(2));
-        assert_eq!(space_target(None, 0), None);
-    }
-
-    #[test]
-    fn the_cursor_has_an_outline_on_a_marked_row_only_in_total_commanders_keys() {
-        assert!(cursor_outline(true, true, 1, true, true), "TC: the cursor on the one marked item");
-        assert!(!cursor_outline(true, true, 1, true, false), "upstream: one item selected, no outline");
-        assert!(cursor_outline(true, true, 3, false, false), "several marked: as always");
-        assert!(cursor_outline(true, false, 2, true, false), "a walk onto an unmarked item");
-        assert!(!cursor_outline(false, true, 3, true, true), "not the cursor's row");
-    }
-}
+#[path = "folder_view/tests/tc_marks_tests.rs"]
+mod tc_marks_tests;
 
 #[cfg(test)]
-mod look_delete_tests {
-    use super::{file_after_delete, look_delete_plan, row_of_path};
-    use std::path::PathBuf;
-
-    #[test]
-    fn after_a_delete_from_the_preview_the_next_file_shows() {
-        // folder, file, file, folder, file
-        let files = [false, true, true, false, true];
-        assert_eq!(file_after_delete(&files, 1), Some(2), "the next file");
-        assert_eq!(file_after_delete(&files, 2), Some(4), "a folder between is passed over");
-        assert_eq!(file_after_delete(&files, 4), Some(2), "the last file: the one before it");
-        assert_eq!(file_after_delete(&[false, true, false], 1), None, "no other file: the preview closes");
-        assert_eq!(file_after_delete(&[true], 0), None);
-        assert_eq!(file_after_delete(&[], 0), None);
-    }
-
-    #[test]
-    fn same_named_files_in_search_results_are_told_apart_by_their_path() {
-        // search results: two files named a.jpg in different folders, then another file
-        let a1 = PathBuf::from(r"C:\one\a.jpg");
-        let a2 = PathBuf::from(r"C:\two\a.jpg");
-        let b = PathBuf::from(r"C:\two\b.jpg");
-        let rows = vec![(Some(a1.clone()), false), (Some(a2.clone()), false), (Some(b.clone()), false)];
-        // Delete on the second a.jpg acts on it (the cursor is on it) and DirectLook goes on to the row after it
-        assert_eq!(look_delete_plan(&rows, 1, &a2), Some(Some(b.clone())));
-        // ... and not when the cursor is on the first a.jpg: that is another file of the same name
-        assert_eq!(look_delete_plan(&rows, 0, &a2), None);
-        // the path is compared as Windows does: case and slashes do not matter
-        #[cfg(windows)]
-        assert_eq!(look_delete_plan(&rows, 1, std::path::Path::new("c:/TWO/A.jpg")), Some(Some(b.clone())));
-        // the last row: the file before it is shown, the second a.jpg's own row, not the first a.jpg
-        assert_eq!(look_delete_plan(&rows, 2, &b), Some(Some(a2.clone())));
-        // after the delete the cursor goes to the row of that path, not to the first row of that name
-        assert_eq!(row_of_path(&a2, rows.iter().map(|r| r.0.clone())), Some(1));
-        assert_eq!(row_of_path(&a1, rows.iter().map(|r| r.0.clone())), Some(0));
-        assert_eq!(row_of_path(std::path::Path::new(r"C:\three\a.jpg"), rows.iter().map(|r| r.0.clone())), None);
-        // a folder under the cursor is never deleted from the preview
-        assert_eq!(look_delete_plan(&[(Some(a1.clone()), true)], 0, &a1), None);
-    }
-}
+#[path = "folder_view/tests/look_delete_tests.rs"]
+mod look_delete_tests;
 
 #[cfg(test)]
-mod move_selection_tests {
-    use super::{MoveSelection, insert_step, move_selection};
-
-    #[test]
-    fn a_plain_move_takes_the_marks_off_only_with_the_setting() {
-        assert_eq!(move_selection(false, false, false), MoveSelection::Follow, "upstream keys: the selection follows the cursor");
-        assert_eq!(move_selection(false, false, true), MoveSelection::Follow, "the setting alone changes nothing without the keys");
-        assert_eq!(move_selection(false, true, false), MoveSelection::Keep, "Total Commander: the marks stay");
-        assert_eq!(move_selection(false, true, true), MoveSelection::Clear, "Total Commander with the setting: the marks go");
-    }
-
-    #[test]
-    fn ctrl_moves_the_cursor_and_keeps_the_marks() {
-        for (tc, unmark) in [(false, false), (true, false), (true, true), (false, true)] {
-            assert_eq!(move_selection(true, tc, unmark), MoveSelection::Keep);
-        }
-        // Insert's own step is no move of this kind: it marks and steps, the other marks stay
-        assert_eq!(insert_step(Some(1), 4), Some((Some(1), 2)));
-    }
-}
+#[path = "folder_view/tests/move_selection_tests.rs"]
+mod move_selection_tests;
 
 #[cfg(test)]
-mod insert_key_tests {
-    use super::insert_step;
-
-    #[test]
-    fn insert_marks_the_item_under_the_cursor_and_steps_on() {
-        assert_eq!(insert_step(Some(2), 5), Some((Some(2), 3)));
-        assert_eq!(insert_step(Some(4), 5), Some((Some(4), 4)), "the last item keeps the cursor");
-        assert_eq!(insert_step(None, 5), Some((None, 0)), "nothing under the keyboard yet: it comes onto the first item, unmarked");
-        // a cursor left past the end by a shorter listing is taken as the last item
-        assert_eq!(insert_step(Some(9), 3), Some((Some(2), 2)));
-        assert_eq!(insert_step(Some(0), 1), Some((Some(0), 0)));
-        assert_eq!(insert_step(None, 0), None, "an empty list has nothing to mark");
-    }
-}
+#[path = "folder_view/tests/insert_key_tests.rs"]
+mod insert_key_tests;
 
 /// What a press does under Ctrl, decided before any state changes (discussion 3256).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16479,292 +15140,20 @@ fn ctrl_double_action(enabled: bool, control: bool, double: bool, picking: bool,
 }
 
 #[cfg(test)]
-mod marquee_tests {
-    use super::{can_marquee, marquee_reach, marquee_scroll_speed};
-
-    #[test]
-    fn an_empty_or_failed_listing_has_no_selection_box() {
-        assert!(!can_marquee(false, 0));
-        assert!(!can_marquee(true, 0));
-        assert!(!can_marquee(true, 3));
-        assert!(can_marquee(false, 1));
-    }
-
-    const AREA: (f32, f32, f32, f32) = (240., 130., 1000., 650.);
-
-    #[test]
-    fn inside_the_list_the_box_reaches_the_pointer_and_nothing_scrolls() {
-        assert_eq!(marquee_reach((500., 300.), AREA), ((500., 300.), 0.));
-        assert_eq!(marquee_scroll_speed(0.), 0.);
-    }
-
-    #[test]
-    fn beside_the_list_the_box_stops_at_its_edge() {
-        // over the sidebar, and right of the window
-        assert_eq!(marquee_reach((40., 300.), AREA), ((240., 300.), 0.));
-        assert_eq!(marquee_reach((1900., 300.), AREA), ((1000., 300.), 0.));
-    }
-
-    #[test]
-    fn above_and_below_the_list_it_stops_at_the_edge_and_the_list_scrolls_that_way() {
-        let (at, over) = marquee_reach((500., 100.), AREA);
-        assert_eq!((at, over), ((500., 130.), -30.));
-        assert!(marquee_scroll_speed(over) < 0., "up");
-        let (at, over) = marquee_reach((-20., 900.), AREA);
-        assert_eq!((at, over), ((240., 650.), 250.));
-        assert!(marquee_scroll_speed(over) > 0., "down");
-        // quicker the further out, within limits
-        assert!(marquee_scroll_speed(200.) > marquee_scroll_speed(30.));
-        assert_eq!(marquee_scroll_speed(1.), 240.);
-        assert_eq!(marquee_scroll_speed(-5000.), -3000.);
-    }
-}
+#[path = "folder_view/tests/marquee_tests.rs"]
+mod marquee_tests;
 
 #[cfg(test)]
-mod column_tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{ColumnsStart, column_ancestors};
-
-    #[test]
-    fn divider_width_is_bounded() {
-        use super::{folder_width, px};
-        assert_eq!(folder_width(px(-100.)), px(140.));
-        assert_eq!(folder_width(px(412.)), px(412.));
-        assert_eq!(folder_width(px(4000.)), px(1200.));
-    }
-
-    fn dirs(cur: &str, root: Option<&str>) -> Vec<PathBuf> {
-        column_ancestors(Path::new(cur), root.map(Path::new))
-    }
-
-    fn paths(names: &[&str]) -> Vec<PathBuf> {
-        names.iter().map(PathBuf::from).collect()
-    }
-
-    #[test]
-    fn refresh_discards_a_side_column_read_from_before_an_external_rename() {
-        let dir = std::env::temp_dir().join(format!("rf-column-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        let old = dir.join("培训");
-        let new = dir.join("公众号推文");
-        let child = "20261209 思考深度和上下文怎么选";
-        let names = |path: &Path| {
-            let mut names = Vec::new();
-            rf_win::list_dir(path, 4096, &|| false, &mut |batch| {
-                names.extend(batch.into_iter().map(|e| e.name.to_string()));
-            }).unwrap();
-            names
-        };
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::create_dir(&old).unwrap();
-        let mut reads = super::ColumnReads::default();
-        let before = reads.start(&dir).unwrap();
-        let stale = names(&dir);
-        std::fs::rename(&old, &new).unwrap();
-        std::fs::create_dir(new.join(child)).unwrap();
-
-        // F5 while the old result is still on its way to the UI.
-        reads.invalidate();
-        let after = reads.start(&dir).unwrap();
-        assert_eq!(stale, ["培训"]);
-        assert!(!reads.finish(&dir, before));
-        assert!(reads.start(&dir).is_none(), "the new read is still pending");
-        assert!(reads.finish(&dir, after));
-        assert_eq!(names(&dir), ["公众号推文"]);
-        assert_eq!(names(&new), [child]);
-        std::fs::remove_dir(new.join(child)).unwrap();
-        std::fs::remove_dir(new).unwrap();
-        std::fs::remove_dir(dir).unwrap();
-    }
-
-    #[test]
-    fn column_reads_forget_only_the_updated_folder() {
-        let mut reads = super::ColumnReads::default();
-        let a = PathBuf::from("a");
-        let b = PathBuf::from("b");
-        let stale_a = reads.start(&a).unwrap();
-        let keep_b = reads.start(&b).unwrap();
-
-        reads.forget(&a);
-        assert!(!reads.finish(&a, stale_a));
-        let fresh_a = reads.start(&a).unwrap();
-        assert!(reads.finish(&b, keep_b));
-        assert!(reads.finish(&a, fresh_a));
-    }
-
-    #[test]
-    fn two_folders_above_the_lists_own_where_no_column_stands_yet() {
-        assert_eq!(dirs("C:/a/b/c/d", None), paths(&["C:/a/b", "C:/a/b/c"]));
-        assert_eq!(dirs("C:/a", None), paths(&["C:/"]));
-        assert_eq!(dirs("C:/", None), paths(&[]));
-        assert_eq!(dirs("C:/a/b/c/d", Some("D:/x")), paths(&["C:/a/b", "C:/a/b/c"]), "another place");
-    }
-
-    #[test]
-    fn the_leftmost_column_stays_while_the_list_is_in_it_or_under_it() {
-        // a click in the first column: its folder is the list's now, and it is still the first column
-        assert_eq!(dirs("C:/a/b", Some("C:/a/b")), paths(&[]));
-        // a click in the second one
-        assert_eq!(dirs("C:/a/b/c", Some("C:/a/b")), paths(&["C:/a/b"]));
-        // going deeper adds columns on the right
-        assert_eq!(dirs("C:/a/b/c/d/e", Some("C:/a/b")), paths(&["C:/a/b", "C:/a/b/c", "C:/a/b/c/d"]));
-        // going up past it starts again
-        assert_eq!(dirs("C:/a", Some("C:/a/b")), paths(&["C:/"]));
-    }
-
-    #[test]
-    fn far_under_the_leftmost_column_the_columns_start_again() {
-        assert_eq!(dirs("C:/1/2/3/4/5/6", Some("C:/")).len(), 6);
-        assert_eq!(dirs("C:/1/2/3/4/5/6/7", Some("C:/")), paths(&["C:/1/2/3/4/5", "C:/1/2/3/4/5/6"]));
-    }
-
-    /// The columns left of `cur`'s with Settings → `column_view_start_at_folder` on (issue 5478).
-    fn at_folder(start: &mut ColumnsStart, cur: &str) -> Vec<PathBuf> {
-        start.ancestors(Path::new(cur), true)
-    }
-
-    #[test]
-    fn the_columns_can_start_at_the_opened_folder() {
-        let mut s = ColumnsStart::default();
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads"), paths(&[]), "no parents before it");
-        // folders opened from there keep the columns they came from, and a click in the first column goes back to it alone
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads/a"), paths(&["C:/u/me/Downloads"]));
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads/a/b"), paths(&["C:/u/me/Downloads", "C:/u/me/Downloads/a"]));
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads"), paths(&[]));
-        // Up from the first column: the folder above is the first one now
-        assert_eq!(at_folder(&mut s, "C:/u/me"), paths(&[]));
-    }
-
-    #[test]
-    fn a_folder_opened_from_outside_is_the_first_column_also_under_the_one_that_was() {
-        // the tab stood at the drive: Downloads from the sidebar came after C:, u and me
-        let mut s = ColumnsStart::default();
-        at_folder(&mut s, "C:/");
-        s.opened();
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads"), paths(&[]));
-    }
-
-    #[test]
-    fn back_and_forward_show_a_folder_with_the_columns_it_had() {
-        let mut s = ColumnsStart::default();
-        at_folder(&mut s, "C:/u/me/Downloads");
-        at_folder(&mut s, "C:/u/me/Downloads/a");
-        s.opened();
-        at_folder(&mut s, "C:/u/me/Documents");
-        s.went_back_to(Some(Path::new("C:/u/me/Downloads/a")));
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads/a"), paths(&["C:/u/me/Downloads"]));
-        // Home has no columns: a folder opened there is the first one
-        s.went_back_to(None);
-        assert_eq!(at_folder(&mut s, "C:/u/me/Downloads/a"), paths(&[]));
-    }
-
-    #[test]
-    fn far_under_the_opened_folder_the_nearest_columns_stay() {
-        let mut s = ColumnsStart::default();
-        let mut shown = Vec::new();
-        for cur in ["C:/1", "C:/1/2", "C:/1/2/3", "C:/1/2/3/4", "C:/1/2/3/4/5", "C:/1/2/3/4/5/6", "C:/1/2/3/4/5/6/7", "C:/1/2/3/4/5/6/7/8"] {
-            shown = at_folder(&mut s, cur);
-        }
-        assert_eq!((shown.len(), shown.first()), (6, Some(&PathBuf::from("C:/1/2"))));
-    }
-
-    #[test]
-    fn switching_the_setting_starts_the_columns_again_and_off_is_as_it_was() {
-        let mut s = ColumnsStart::default();
-        let downloads = Path::new("C:/u/me/Downloads");
-        assert_eq!(s.ancestors(downloads, false), paths(&["C:/u", "C:/u/me"]));
-        assert_eq!(s.ancestors(downloads, true), paths(&[]), "switched on");
-        assert_eq!(s.ancestors(downloads, false), paths(&["C:/u", "C:/u/me"]), "switched off");
-        // off, a folder under the leftmost column keeps the columns wherever it was opened from
-        s.ancestors(Path::new("C:/"), false);
-        s.opened();
-        assert_eq!(s.ancestors(downloads, false), paths(&["C:/", "C:/u", "C:/u/me"]));
-    }
-}
+#[path = "folder_view/tests/column_tests.rs"]
+mod column_tests;
 
 #[cfg(test)]
-mod double_click_tests {
-    use super::{CtrlDouble, FirstClick, completes_double, ctrl_double_action, is_second_click};
-
-    #[test]
-    fn quick_clicks_pair_up_as_windows_counts_them() {
-        assert_eq!((1..=6).map(is_second_click).collect::<Vec<_>>(), [false, true, false, true, false, true]);
-    }
-
-    fn first(load: u64, name: Option<&str>) -> FirstClick {
-        FirstClick { load, name: name.map(Into::into) }
-    }
-
-    #[test]
-    fn a_double_click_is_two_clicks_on_the_same_thing_in_the_same_listing() {
-        let on_msi = first(7, Some("MSI"));
-        assert!(completes_double(Some(&on_msi), 7, Some("MSI")));
-        // the first click was made before this listing was shown (it opened the drive from the Home page)
-        assert!(!completes_double(Some(&on_msi), 8, Some("MSI")));
-        assert!(!completes_double(None, 8, Some("MSI")), "no first click here at all");
-        // the same listing, another entry (the list moved under the pointer between the clicks)
-        assert!(!completes_double(Some(&on_msi), 7, Some("Program Files")));
-        // the empty area: both clicks on it, in this listing
-        let on_empty = first(7, None);
-        assert!(completes_double(Some(&on_empty), 7, None));
-        assert!(!completes_double(Some(&on_empty), 8, None), "the folder was just opened: it is not left again");
-        assert!(!completes_double(Some(&on_msi), 7, None) && !completes_double(Some(&on_empty), 7, Some("MSI")), "a row and the empty area are not the same thing");
-    }
-
-    #[test]
-    fn ctrl_double_on_a_folder_opens_a_new_tab_discussion_3256() {
-        assert_eq!(ctrl_double_action(true, true, true, false, true), CtrlDouble::NewTab, "discussion 3256: Ctrl+double-click on a folder opens a new tab");
-    }
-
-    #[test]
-    fn ctrl_double_on_a_file_falls_through_to_the_ordinary_open_discussion_3256() {
-        assert_eq!(ctrl_double_action(true, true, true, false, false), CtrlDouble::OpenEntry, "discussion 3256: Ctrl+double-click on a file is the ordinary open");
-    }
-
-    #[test]
-    fn ctrl_double_in_a_picker_is_not_intercepted_discussion_3256() {
-        assert_eq!(ctrl_double_action(true, true, true, true, true), CtrlDouble::Ordinary, "discussion 3256: an Open/Save picker keeps its ordinary behaviour");
-        assert_eq!(ctrl_double_action(true, true, true, true, false), CtrlDouble::Ordinary, "discussion 3256: an Open/Save picker keeps its ordinary behaviour");
-    }
-
-    #[test]
-    fn without_ctrl_there_is_no_ctrl_double_gesture_discussion_3256() {
-        assert_eq!(ctrl_double_action(true, false, true, false, true), CtrlDouble::Ordinary, "discussion 3256: a plain double-click is not a Ctrl gesture");
-        assert_eq!(ctrl_double_action(true, false, true, false, false), CtrlDouble::Ordinary, "discussion 3256: a plain double-click is not a Ctrl gesture");
-    }
-
-    #[test]
-    fn ctrl_double_needs_the_second_click_a_single_ctrl_click_only_picks_discussion_3256() {
-        assert_eq!(ctrl_double_action(true, true, false, false, true), CtrlDouble::Ordinary, "discussion 3256: Ctrl alone only picks items, as in Explorer");
-        assert_eq!(ctrl_double_action(true, true, false, false, false), CtrlDouble::Ordinary, "discussion 3256: Ctrl alone only picks items, as in Explorer");
-    }
-
-    #[test]
-    fn ctrl_double_turned_off_in_settings_is_no_gesture_discussion_3256() {
-        assert_eq!(ctrl_double_action(false, true, true, false, true), CtrlDouble::Ordinary, "discussion 3256: with the gesture off, Ctrl+double-click on a folder only picks, as in Explorer");
-        assert_eq!(ctrl_double_action(false, true, true, false, false), CtrlDouble::Ordinary, "discussion 3256: with the gesture off, Ctrl+double-click on a file is not intercepted either");
-    }
-}
+#[path = "folder_view/tests/double_click_tests.rs"]
+mod double_click_tests;
 
 #[cfg(test)]
-mod known_kind_tests {
-    use super::{KnownKind, known_kind};
-    use rf_win::known::KnownFolder;
-
-    #[test]
-    fn pictures_and_downloads_are_recognised() {
-        let (Some(pics), Some(dl)) = (KnownFolder::Pictures.path(), KnownFolder::Downloads.path()) else { return };
-        assert_eq!(known_kind(&pics), Some(KnownKind::Pictures));
-        assert_eq!(known_kind(&pics.join("Screenshots")), Some(KnownKind::Pictures));
-        assert_eq!(known_kind(&dl), Some(KnownKind::Downloads));
-        // only Downloads itself gets date groups, not the folders inside it
-        assert_eq!(known_kind(&dl.join("project")), None);
-        // a sibling whose name starts the same is not inside Pictures
-        let sibling = std::path::PathBuf::from(format!("{} old", pics.display()));
-        assert_eq!(known_kind(&sibling), None);
-    }
-}
+#[path = "folder_view/tests/known_kind_tests.rs"]
+mod known_kind_tests;
 
 fn tagged_hit(
     path: &Path,
@@ -16793,37 +15182,8 @@ fn tagged_hit(
 }
 
 #[cfg(test)]
-mod tagged_hit_tests {
-    use super::{Path, tagged_hit};
-    use rf_core::EntryKind;
-
-    #[test]
-    fn unc_share_roots_show_the_share_without_adding_a_path_component() {
-        for path in [
-            r"\\server\share",
-            r"\\server\share\",
-            r"\\?\UNC\server\share",
-            r"\\?\UNC\server\share\",
-        ] {
-            let path = Path::new(path);
-            let (entry, parent) = tagged_hit(path, EntryKind::Dir, 0, 0, 0, 0);
-            assert_eq!(entry.shown(), "share", "{path:?}");
-            assert!(entry.name.is_empty(), "{path:?}");
-            assert_eq!(parent.as_os_str(), path.as_os_str());
-        }
-    }
-
-    #[test]
-    fn tagged_items_with_a_filename_keep_it() {
-        for (path, name) in [(r"\\server\share\reports", "reports"), (r"D:\reports", "reports")] {
-            let path = Path::new(path);
-            let (entry, parent) = tagged_hit(path, EntryKind::Dir, 0, 0, 0, 0);
-            assert_eq!(entry.shown(), name);
-            assert!(entry.label.is_none());
-            assert_eq!(parent.join(&*entry.name), path);
-        }
-    }
-}
+#[path = "folder_view/tests/tagged_hit_tests.rs"]
+mod tagged_hit_tests;
 
 /// Name-index hits to rows: each path is looked up (size, dates, attributes) on 8 threads, 2 000
 /// at a time, and sent in order; paths gone since they were indexed are left out. Returns how
@@ -16873,66 +15233,8 @@ fn send_index_hits(paths: &[PathBuf], tx: &mpsc::UnboundedSender<Msg>, cancel: &
 }
 
 #[cfg(test)]
-mod rename_name_tests {
-    use super::{ExtDisplay, row_name, shown_name, shown_new_name};
-    use rf_core::{Entry, EntryKind};
-    use std::sync::Arc;
-
-    fn file(name: &str) -> Entry {
-        Entry::new(name, EntryKind::File, 0, 0, 0, 0)
-    }
-
-    fn dir(name: &str) -> Entry {
-        Entry::new(name, EntryKind::Dir, 0, 0, 0, 0)
-    }
-
-    /// The name a row shows while its rename is under way is what an entry of that name would show: whole, or without its
-    /// extension when extensions are hidden (a folder and a name that is all extension keep theirs).
-    #[test]
-    fn the_new_name_of_a_rename_is_shown_as_an_entry_of_that_name_would_be() {
-        let all = ExtDisplay { show: true, hide_shortcuts: false };
-        let none = ExtDisplay { show: false, hide_shortcuts: false };
-        let no_links = ExtDisplay { show: true, hide_shortcuts: true };
-
-        assert_eq!(shown_new_name("report.pdf", false, all), "report.pdf");
-        assert_eq!(shown_new_name("report.pdf", false, none), "report");
-        assert_eq!(shown_new_name("archive.tar.gz", false, none), "archive.tar");
-        assert_eq!(shown_new_name(".gitignore", false, none), ".gitignore");
-        assert_eq!(shown_new_name("folder.v2", true, none), "folder.v2");
-        assert_eq!(shown_new_name("noext", false, none), "noext");
-        assert_eq!(shown_new_name("ends.", false, none), "ends.");
-
-        assert_eq!(shown_new_name("4-Media.lnk", false, all), "4-Media.lnk");
-        assert_eq!(shown_new_name("4-Media.lnk", false, no_links), "4-Media");
-        assert_eq!(shown_new_name("Site.URL", false, no_links), "Site");
-        assert_eq!(shown_new_name("Tool.appref-ms", false, no_links), "Tool");
-        assert_eq!(shown_new_name("My.App.lnk", false, no_links), "My.App");
-        assert_eq!(shown_new_name("report.pdf", false, no_links), "report.pdf");
-        assert_eq!(shown_new_name("folder.lnk", true, no_links), "folder.lnk");
-        assert_eq!(shown_new_name(".lnk", false, no_links), ".lnk");
-    }
-
-    #[test]
-    fn shortcut_extensions_hide_only_when_opted_in() {
-        let all = ExtDisplay { show: true, hide_shortcuts: false };
-        let no_links = ExtDisplay { show: true, hide_shortcuts: true };
-        let none = ExtDisplay { show: false, hide_shortcuts: true };
-
-        assert_eq!(shown_name(&file("4-Media.lnk"), all), "4-Media.lnk");
-        assert_eq!(shown_name(&file("4-Media.lnk"), no_links), "4-Media");
-        assert_eq!(shown_name(&file("Site.URL"), no_links), "Site");
-        assert_eq!(shown_name(&file("Old.pif"), no_links), "Old");
-        assert_eq!(shown_name(&file("Tool.appref-ms"), no_links), "Tool");
-        assert_eq!(shown_name(&file("report.pdf"), no_links), "report.pdf");
-        assert_eq!(shown_name(&dir("dir.lnk"), no_links), "dir.lnk");
-        assert_eq!(shown_name(&file(".lnk"), no_links), ".lnk");
-        assert_eq!(shown_name(&file("report.pdf"), none), "report");
-        assert_eq!(shown_name(&file("4-Media.lnk"), none), "4-Media");
-
-        let renamed: (Arc<str>, Arc<str>) = ("4-Media.lnk".into(), "5-Media.lnk".into());
-        assert_eq!(row_name(&file("4-Media.lnk"), no_links, Some(&renamed)), "5-Media");
-    }
-}
+#[path = "folder_view/tests/rename_name_tests.rs"]
+mod rename_name_tests;
 
 /// An item's icon with Explorer's link arrow at its lower left when the item is a symbolic link or a junction (issue 50): a small
 /// light square with a blue arrow, as Explorer draws it, so it reads the same in a light and a dark list. The icon keeps its place
@@ -17066,18 +15368,8 @@ fn same_type_key(name: &str, is_dir: bool) -> Option<String> {
 }
 
 #[cfg(test)]
-mod same_type_tests {
-    use super::same_type_key;
-
-    #[test]
-    fn the_same_type_is_the_extension_in_any_case_and_folders_are_one_kind() {
-        assert_eq!(same_type_key("a.JPG", false), same_type_key("b.jpg", false));
-        assert_ne!(same_type_key("a.jpg", false), same_type_key("a.jpeg", false));
-        assert_eq!(same_type_key("Makefile", false), Some(String::new()));
-        assert_eq!(same_type_key("photos.2024", true), None, "a folder's dot is no extension");
-        assert_eq!(same_type_key("archive.tar.gz", false), Some("gz".into()));
-    }
-}
+#[path = "folder_view/tests/same_type_tests.rs"]
+mod same_type_tests;
 
 /// Use the rendered path, so a refresh during a drag cannot retarget it by shifting row indices.
 ///
@@ -17171,57 +15463,12 @@ fn shows_parent_row(on: bool, loc: &Location) -> bool {
 }
 
 #[cfg(test)]
-mod parent_row_tests {
-    use super::{parent_row_holds_keyboard, shows_parent_row};
-    use rf_core::Location;
-    use std::path::PathBuf;
-
-    #[test]
-    fn the_parent_row_is_shown_only_in_a_folder_with_somewhere_to_go_up_to() {
-        let folder = Location::Path(PathBuf::from(r"C:\Users\me\Documents"));
-        assert!(shows_parent_row(true, &folder));
-        assert!(!shows_parent_row(false, &folder), "off by default: the setting decides");
-        // a drive's root goes up to This PC, as the Up button does
-        assert!(shows_parent_row(true, &Location::Path(PathBuf::from(r"C:\"))));
-        assert!(!shows_parent_row(true, &Location::Home));
-        assert!(!shows_parent_row(true, &Location::RecycleBin));
-        let search = Location::Search { root: PathBuf::from(r"C:\Users"), query: "x".into() };
-        assert!(!shows_parent_row(true, &search), "search results are no folder");
-    }
-
-    /// With Total Commander's keys, Up from the first item puts the keyboard on ".." although items are marked (the marks stay);
-    /// without them a selection still means the keyboard is on items.
-    #[test]
-    fn the_parent_row_keeps_the_keyboard_over_marks_only_in_total_commanders_keys() {
-        // put there, no cursor, nothing marked: held with or without the keys
-        assert!(parent_row_holds_keyboard(true, true, true, false, true));
-        assert!(parent_row_holds_keyboard(true, true, true, true, true));
-        // items marked: held in Total Commander's keys, not otherwise
-        assert!(parent_row_holds_keyboard(true, true, false, true, true));
-        assert!(!parent_row_holds_keyboard(true, true, false, false, true));
-        // an item with the cursor, a rename, or never put there: not held
-        assert!(!parent_row_holds_keyboard(true, false, false, true, true));
-        assert!(!parent_row_holds_keyboard(true, true, true, true, false));
-        assert!(!parent_row_holds_keyboard(false, true, true, true, true));
-    }
-}
+#[path = "folder_view/tests/parent_row_tests.rs"]
+mod parent_row_tests;
 
 #[cfg(test)]
-mod file_drop_tests {
-    use super::valid_item_drop;
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn a_child_folder_or_program_accepts_a_file_but_never_itself() {
-        let file = PathBuf::from(r"C:\files\report.txt");
-        let folder = Path::new(r"C:\files\sub");
-        let program = Path::new(r"C:\files\sign.EXE");
-        assert!(valid_item_drop(std::slice::from_ref(&file), folder, true));
-        assert!(valid_item_drop(&[file], program, false));
-        assert!(!valid_item_drop(&[folder.to_path_buf()], folder, true));
-        assert!(!valid_item_drop(&[PathBuf::from(r"c:\files\SIGN.exe")], program, false));
-    }
-}
+#[path = "folder_view/tests/file_drop_tests.rs"]
+mod file_drop_tests;
 
 /// Tells Windows which effect to show under the pointer ("Move to", "Copy to") for files dragged over a drop target whose folder is
 /// `dir`: what the drop will do there (`rf_win::dnd::default_transfer`: the same drive moves, another drive copies). Every drop target
@@ -17277,48 +15524,8 @@ fn pinch_steps(acc: f32, delta: f32) -> (Vec<i32>, f32) {
 }
 
 #[cfg(test)]
-mod pinch_tests {
-    use super::{PINCH_STEP, pinch_steps};
-
-    /// Issue 2858: a pinch that spreads by a step's worth or more zooms in by that many sizes; a small one banks.
-    #[test]
-    fn a_spread_of_one_step_makes_one_size_step_and_a_small_one_banks() {
-        let (steps, rest) = pinch_steps(0.0, PINCH_STEP);
-        assert_eq!(steps, vec![1]);
-        assert!(rest.abs() < 1e-6, "{rest}");
-        let (steps, rest) = pinch_steps(0.0, PINCH_STEP / 2.0);
-        assert!(steps.is_empty(), "{steps:?}");
-        assert!((rest - PINCH_STEP / 2.0).abs() < 1e-6, "{rest}");
-        // and the banked half plus another half makes the step
-        let (steps, rest) = pinch_steps(rest, PINCH_STEP / 2.0);
-        assert_eq!(steps, vec![1]);
-        assert!(rest.abs() < 1e-6, "{rest}");
-    }
-
-    /// Issue 2858: pinching in (toward a smaller size) is the mirror image.
-    #[test]
-    fn a_pinch_in_is_the_mirror_image() {
-        let (steps, rest) = pinch_steps(0.0, -PINCH_STEP * 2.5);
-        assert_eq!(steps, vec![-1, -1]);
-        assert!((rest + PINCH_STEP / 2.0).abs() < 1e-6, "{rest}");
-    }
-
-    /// Issue 2858: the remainder is always under one step, so a pinch that runs past the largest size banks no credit
-    /// the next pinch back has to work off: one step back in undoes one size step.
-    #[test]
-    fn the_remainder_stays_under_one_step() {
-        let (steps, rest) = pinch_steps(0.0, PINCH_STEP * 2.5);
-        assert_eq!(steps, vec![1, 1]);
-        assert!(rest.abs() < PINCH_STEP, "{rest}");
-        // +2.5 steps banked 0.06; pinching back by 0.6 of a step only crosses zero, so no size step yet --
-        // and one more step back crosses the threshold the other way.
-        let (steps, rest) = pinch_steps(rest, -PINCH_STEP * 0.6);
-        assert!(steps.is_empty(), "{steps:?}");
-        assert!((rest + PINCH_STEP * 0.1).abs() < 1e-6, "{rest}");
-        let (steps, _) = pinch_steps(rest, -PINCH_STEP);
-        assert_eq!(steps, vec![-1]);
-    }
-}
+#[path = "folder_view/tests/pinch_tests.rs"]
+mod pinch_tests;
 
 /// The step the Up and Down keys take in the Photos layout, where a row holds any number of items: no other step (a page is 20 or
 /// so) is as big, so `next_index` knows it for "the picture below / above".
@@ -17339,241 +15546,28 @@ fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'st
 }
 
 #[cfg(test)]
-mod selected_picture_tests {
-    use super::selected_picture_row;
-    use rf_core::{Entry, EntryKind};
-
-    #[test]
-    fn directlook_steps_from_the_displayed_row_even_in_reverse_order() {
-        let entries = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"]
-            .map(|name| Entry::new(name, EntryKind::File, 1, 1, 1, 0));
-        let visible = [4, 3, 2, 1, 0];
-        let row = selected_picture_row(&visible, &[0, 3].into_iter().collect(), &entries).unwrap();
-        assert_eq!(visible[row], 3);
-        assert_eq!((visible[row - 1], visible[row + 1]), (4, 2));
-    }
-
-    #[test]
-    fn a_selection_without_a_cursor_previews_the_first_visible_picture() {
-        let entries = ["first.jpg", "note.txt", "last.JPG", "hidden.jpg"].map(|name| {
-            Entry::new(name, EntryKind::File, 1, 1, 1, 0)
-        });
-        let selected = [0, 1, 2, 3].into_iter().collect();
-        assert_eq!(selected_picture_row(&[1, 2, 0], &selected, &entries), Some(1));
-        assert_eq!(selected_picture_row(&[0, 2], &selected, &entries), Some(0));
-        assert_eq!(selected_picture_row(&[1], &selected, &entries), None);
-        assert_eq!(selected_picture_row(&[0, 2], &[0, 3].into_iter().collect(), &entries), Some(0));
-        assert_eq!(selected_picture_row(&[0, 2], &Default::default(), &entries), None);
-    }
-}
+#[path = "folder_view/tests/selected_picture_tests.rs"]
+mod selected_picture_tests;
 
 #[cfg(test)]
-mod grid_units_tests {
-    use super::{GridUnit, Row, grid_units};
-
-    fn rows(groups: &[(&str, usize)]) -> Vec<Row> {
-        let mut out = Vec::new();
-        let mut vi = 0;
-        for (label, n) in groups {
-            out.push(Row::Header((*label).to_string().into(), *n));
-            for _ in 0..*n {
-                out.push(Row::Item(vi));
-                vi += 1;
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn a_group_heading_selects_only_its_visible_files() {
-        let mut r = rows(&[("Today", 2)]);
-        r.push(Row::Header("Folded".to_string().into(), 5));
-        r.extend([Row::Header("Yesterday".to_string().into(), 2), Row::Item(2), Row::Item(3)]);
-        r.extend([Row::Header("Earlier".to_string().into(), 1), Row::Item(4)]);
-        assert_eq!(super::group_span(&r, "Today"), Some((0, 1)));
-        assert_eq!(super::group_span(&r, "Folded"), None);
-        assert_eq!(super::group_span(&r, "Yesterday"), Some((2, 3)));
-        assert_eq!(super::group_span(&r, "Earlier"), Some((4, 4)));
-        assert_eq!(super::group_span(&r, "Missing"), None);
-    }
-
-    #[test]
-    fn each_group_starts_a_row_and_a_row_spans_its_slices() {
-        // 5 items then 2, three tiles a row, two slices a row
-        let (units, first) = grid_units(&rows(&[("Today", 5), ("Earlier", 2)]), 3, 2);
-        let tiles = |start, len, part| GridUnit::Tiles { start, len, part };
-        assert_eq!(
-            units,
-            vec![
-                GridUnit::Header("Today".into(), 5),
-                tiles(0, 3, 0),
-                tiles(0, 3, 1),
-                tiles(3, 2, 0),
-                tiles(3, 2, 1),
-                GridUnit::Header("Earlier".into(), 2),
-                tiles(5, 2, 0),
-                tiles(5, 2, 1),
-            ]
-        );
-        assert_eq!(first, [1, 1, 1, 3, 3, 6, 6], "each item's row starts at its first slice");
-    }
-
-    #[test]
-    fn a_folded_group_keeps_its_header_alone() {
-        let mut r = rows(&[("A", 2)]);
-        r.push(Row::Header("Folded".to_string().into(), 4));
-        let (units, first) = grid_units(&r, 4, 3);
-        assert_eq!(units.len(), 1 + 3 + 1);
-        assert_eq!(units[4], GridUnit::Header("Folded".into(), 4));
-        assert_eq!(first, [1, 1]);
-    }
-}
+#[path = "folder_view/tests/grid_units_tests.rs"]
+mod grid_units_tests;
 
 #[cfg(test)]
-mod selection_run_tests {
-    use super::{Row, display_row_selected};
-
-    #[test]
-    fn a_header_breaks_a_run_of_selected_rows() {
-        // "Today": two items, then "Earlier": one item (all three selected)
-        let rows = vec![
-            Row::Header("Today".into(), 2),
-            Row::Item(0),
-            Row::Item(1),
-            Row::Header("Earlier".into(), 1),
-            Row::Item(2),
-        ];
-        let visible = [10, 11, 12];
-        let selected: std::collections::HashSet<u32> = [10, 11, 12].into_iter().collect();
-        assert!(!display_row_selected(&rows, &visible, &selected, true, 0), "the heading is not a selected item");
-        assert!(display_row_selected(&rows, &visible, &selected, true, 1));
-        assert!(display_row_selected(&rows, &visible, &selected, true, 2));
-        assert!(!display_row_selected(&rows, &visible, &selected, true, 3), "the next group's heading breaks the run");
-        assert!(display_row_selected(&rows, &visible, &selected, true, 4));
-    }
-
-    #[test]
-    fn ungrouped_rows_are_adjacent_by_visible_index() {
-        let visible = [3, 7, 9];
-        let selected: std::collections::HashSet<u32> = [3, 7].into_iter().collect();
-        assert!(display_row_selected(&[], &visible, &selected, false, 0));
-        assert!(display_row_selected(&[], &visible, &selected, false, 1));
-        assert!(!display_row_selected(&[], &visible, &selected, false, 2));
-        assert!(!display_row_selected(&[], &visible, &selected, false, 3));
-    }
-}
+#[path = "folder_view/tests/selection_run_tests.rs"]
+mod selection_run_tests;
 
 #[cfg(test)]
-mod recent_time_width_tests {
-    use super::recent_time_width;
-
-    #[test]
-    fn keeps_stock_minimum_for_short_or_empty_timestamps() {
-        assert_eq!(recent_time_width(0.), 130.);
-        assert_eq!(recent_time_width(95.4), 130.);
-        assert_eq!(recent_time_width(126.), 130.);
-        assert_eq!(recent_time_width(f32::NAN), 130.);
-    }
-
-    #[test]
-    fn grows_for_wider_locale_timestamps_with_rounding_margin() {
-        assert_eq!(recent_time_width(126.1), 131.);
-        assert_eq!(recent_time_width(148.2), 153.);
-        assert_eq!(recent_time_width(195.0), 199.);
-    }
-
-    #[test]
-    fn caps_extreme_timestamps() {
-        assert_eq!(recent_time_width(256.0), 260.);
-        assert_eq!(recent_time_width(400.0), 260.);
-    }
-}
+#[path = "folder_view/tests/recent_time_width_tests.rs"]
+mod recent_time_width_tests;
 
 #[cfg(test)]
-mod autoscroll_tests {
-    #[test]
-    fn the_list_stands_still_near_the_spot_and_runs_faster_farther_away() {
-        assert_eq!(super::autoscroll_speed(0.), 0.);
-        assert_eq!(super::autoscroll_speed(10.), 0.);
-        assert_eq!(super::autoscroll_speed(-10.), 0.);
-        assert_eq!(super::autoscroll_speed(15.), 0., "the edge of the circle");
-        let (near, far) = (super::autoscroll_speed(40.), super::autoscroll_speed(200.));
-        assert!(near > 0. && far > near, "{near} {far}");
-        assert_eq!(super::autoscroll_speed(-200.), -far, "above: the same speed upwards");
-        // no ceiling: the window's edge has to fly, as it does in a browser
-        assert!(super::autoscroll_speed(5000.) > super::autoscroll_speed(500.) * 10.);
-    }
-
-    /// 2026-12-07: the wheel click's scroll was not smooth - it stepped on a timer instead of a frame. A frame's step is the same
-    /// number of pixels a second at any refresh rate, and a late frame is still one step of that speed, not a jump.
-    #[test]
-    fn the_auto_scroll_keeps_its_speed_whatever_the_frame_rate() {
-        use std::time::Duration;
-        let speed = |dt: Duration| super::autoscroll_frame_step(200., dt) / dt.as_secs_f32();
-        let (at_60, at_144) = (speed(Duration::from_secs_f32(1. / 60.)), speed(Duration::from_secs_f32(1. / 144.)));
-        assert!((at_60 - at_144).abs() < 1., "{at_60} {at_144} pixels a second");
-        // a frame that took half a second waits no longer than a 50 ms one
-        assert_eq!(super::autoscroll_frame_step(200., Duration::from_millis(50)), super::autoscroll_frame_step(200., Duration::from_millis(500)));
-    }
-
-    #[test]
-    fn downloads_are_kept_only_on_their_own_page() {
-        use std::path::PathBuf;
-        assert!(super::downloads_kept(&super::Location::Downloads));
-        assert!(!super::downloads_kept(&super::Location::DiskUsage(PathBuf::from("C:\\"))));
-        assert!(!super::downloads_kept(&super::Location::Home));
-        assert!(!super::downloads_kept(&super::Location::Path(PathBuf::from("C:\\"))));
-    }
-
-    /// Discord, 2026-12-04: a drag near the list's top or bottom edge scrolls it, faster nearer the edge; the middle stays still.
-    #[test]
-    fn a_drag_near_an_edge_scrolls_the_list_and_the_middle_does_not() {
-        let h = 600.;
-        assert_eq!(super::drag_edge_speed(300., h), 0., "the middle");
-        assert!(super::drag_edge_speed(2., h) < 0., "the top edge scrolls up");
-        assert!(super::drag_edge_speed(598., h) > 0., "the bottom edge scrolls down");
-        assert!(super::drag_edge_speed(2., h).abs() > super::drag_edge_speed(40., h).abs(), "faster nearer the edge");
-        assert_eq!(super::drag_edge_speed(60., h), 0., "outside the band");
-        // a short list keeps a middle that takes a drop
-        assert_eq!(super::drag_edge_speed(50., 100.), 0.);
-    }
-}
+#[path = "folder_view/tests/autoscroll_tests.rs"]
+mod autoscroll_tests;
 
 #[cfg(test)]
-mod date_group_tests {
-    use chrono::TimeZone;
-
-    fn at(y: i32, m: u32, d: u32) -> chrono::DateTime<chrono::Local> {
-        chrono::Local.with_ymd_and_hms(y, m, d, 12, 0, 0).single().unwrap()
-    }
-
-    /// Discussion 1095: the future, last week, last month and last year have groups of their own, in time order.
-    #[test]
-    fn dates_fall_into_their_groups_newest_first() {
-        // Saturday 5 December 2026
-        let now = at(2026, 12, 5);
-        let group = |t: chrono::DateTime<chrono::Local>| super::relative_day(t.timestamp_millis(), now).1;
-        assert_eq!(group(at(2026, 12, 9)), "Gelecekte");
-        assert_eq!(group(at(2026, 12, 5)), "Bugün");
-        assert_eq!(group(at(2026, 12, 4)), "Dün");
-        assert_eq!(group(at(2026, 12, 1)), "Bu hafta", "Tuesday of the same week");
-        assert_eq!(group(at(2026, 11, 26)), "Geçen hafta");
-        assert_eq!(group(at(2026, 11, 20)), "Geçen ay");
-        assert_eq!(group(at(2026, 6, 1)), "Bu yıl");
-        assert_eq!(group(at(2025, 3, 1)), "Geçen yıl");
-        assert_eq!(group(at(2020, 3, 1)), "Daha eski");
-        // before 1970 is a real date (issue 2615), not unknown; 0 still is
-        assert_eq!(group(at(1965, 6, 15)), "Daha eski");
-        assert_eq!(super::relative_day(0, now).1, "Bilinmiyor");
-        // a January: last month is December of the year before
-        assert_eq!(super::relative_day(at(2026, 12, 20).timestamp_millis(), at(2027, 1, 20)).1, "Geçen ay");
-        let order: Vec<u32> = [at(2026, 12, 9), at(2026, 12, 5), at(2026, 12, 4), at(2026, 12, 1), at(2026, 11, 26), at(2026, 11, 20), at(2026, 6, 1), at(2025, 3, 1), at(2020, 3, 1)]
-            .iter()
-            .map(|t| super::relative_day(t.timestamp_millis(), now).0)
-            .collect();
-        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    }
-}
+#[path = "folder_view/tests/date_group_tests.rs"]
+mod date_group_tests;
 
 /// Where "Open file location" shows its folder.
 #[derive(Debug, PartialEq, Eq)]
@@ -17613,608 +15607,60 @@ fn key_held(_vk: u16) -> bool {
 }
 
 #[cfg(test)]
-mod location_way_tests {
-    use super::{LocationWay, location_way};
-
-    #[test]
-    fn ctrl_opens_a_new_tab_shift_a_new_window_and_nothing_here() {
-        assert_eq!(location_way(false, false), LocationWay::Here);
-        assert_eq!(location_way(true, false), LocationWay::NewTab);
-        assert_eq!(location_way(false, true), LocationWay::NewWindow);
-        assert_eq!(location_way(true, true), LocationWay::NewWindow, "Shift wins");
-    }
-}
+#[path = "folder_view/tests/location_way_tests.rs"]
+mod location_way_tests;
 
 #[cfg(test)]
-mod recent_filter_tests {
-    use super::{RecentSize, RecentWhen};
-
-    #[test]
-    fn the_created_filter_keeps_the_window_and_unknown_stamps() {
-        let now = 1_000_000_000_000;
-        assert!(RecentWhen::Any.keeps(Some(0), now));
-        assert!(RecentWhen::Day.keeps(None, now), "no stamp: kept");
-        assert!(RecentWhen::Day.keeps(Some(now - 3_600_000), now));
-        assert!(!RecentWhen::Day.keeps(Some(now - 25 * 3_600_000), now));
-        assert!(RecentWhen::Week.keeps(Some(now - 6 * 86_400_000), now));
-        assert!(!RecentWhen::Week.keeps(Some(now - 8 * 86_400_000), now));
-        assert!(RecentWhen::Month.keeps(Some(now - 29 * 86_400_000), now));
-        assert!(!RecentWhen::Month.keeps(Some(now - 31 * 86_400_000), now));
-    }
-
-    #[test]
-    fn the_size_filter_buckets_files_and_keeps_folders_and_unknown_sizes() {
-        let mb = RecentSize::MB;
-        assert!(RecentSize::Any.keeps(Some(10), false));
-        assert!(RecentSize::Small.keeps(Some(mb - 1), false));
-        assert!(!RecentSize::Small.keeps(Some(mb), false));
-        assert!(RecentSize::Medium.keeps(Some(mb), false));
-        assert!(RecentSize::Medium.keeps(Some(10 * mb), false));
-        assert!(!RecentSize::Medium.keeps(Some(101 * mb), false));
-        assert!(RecentSize::Large.keeps(Some(101 * mb), false));
-        assert!(RecentSize::Small.keeps(Some(10 * mb), true), "a folder has no size to judge");
-        assert!(RecentSize::Small.keeps(None, false), "unknown: kept");
-    }
-}
+#[path = "folder_view/tests/recent_filter_tests.rs"]
+mod recent_filter_tests;
 
 #[cfg(test)]
-mod drive_title_tests {
-    use super::same_root;
-    use std::path::Path;
-
-    /// Issue 1432: a tab at a drive's root takes the drive's name; only the root itself, not a folder on it.
-    #[test]
-    fn only_a_drive_root_is_named_after_its_drive() {
-        assert!(same_root(Path::new(r"D:\"), Path::new(r"D:\")));
-        assert!(same_root(Path::new(r"D:\"), Path::new("d:")));
-        assert!(!same_root(Path::new(r"D:\"), Path::new(r"D:\Backup")));
-        assert!(!same_root(Path::new(r"D:\"), Path::new(r"E:\")));
-    }
-}
+#[path = "folder_view/tests/drive_title_tests.rs"]
+mod drive_title_tests;
 
 #[cfg(test)]
-mod a11y_description_tests {
-    use super::join_description;
-
-    #[test]
-    fn leaves_out_what_is_missing_or_empty() {
-        let d = join_description(&[Some("JPEG image".into()), Some("2 MB".into()), Some(String::new())]);
-        assert_eq!(d, "JPEG image, 2 MB");
-        // a folder whose size is not measured says nothing of size
-        let d = join_description(&[Some("File folder".into()), None, Some("1/2/2026".into())]);
-        assert_eq!(d, "File folder, 1/2/2026");
-        assert_eq!(join_description(&[None, Some(String::new())]), "");
-    }
-}
+#[path = "folder_view/tests/a11y_description_tests.rs"]
+mod a11y_description_tests;
 
 #[cfg(test)]
-mod heatmap_tests {
-    use super::{heat_badge, heat_color, heat_fill};
-
-    /// The heatmap follows One Commander's badges as measured: red now, yellow at a day, green by three weeks, turquoise at a
-    /// month, blue at six months, lilac at a year and paler after; the same strength of tint for every age, none for an unknown
-    /// date.
-    #[test]
-    fn the_colours_follow_one_commanders_badges() {
-        let day = 1440.;
-        let hue = |m: f32| heat_color(m).0;
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        assert!(near(hue(0.), 0.));
-        assert!(near(hue(day), 52.));
-        assert!(near(hue(3. * day), 70.));
-        assert!(near(hue(20. * day), 162.));
-        assert!(near(hue(180. * day), 225.));
-        assert!(near(hue(365. * day), 254.));
-        assert!(near(hue(50. * 365. * day), 275.));
-        // two days and three weeks are told apart (the first scale had them 18° apart)
-        assert!(hue(20. * day) - hue(2. * day) > 80.);
-        // older is always further along, and from a year on paler
-        let ages = [1., 5., 30., 100., 300., 600., day, 1.5 * day, 5. * day, 60. * day, 300. * day, 3. * 365. * day, 8. * 365. * day];
-        assert!(ages.windows(2).all(|w| hue(w[0]) < hue(w[1])));
-        assert!(heat_color(3. * 365. * day).1 < heat_color(180. * day).1);
-        let now = 1_800_000_000_000;
-        let (fresh, old) = (heat_fill(now - 60_000, now, false).unwrap(), heat_fill(now - 400 * 24 * 3_600_000, now, false).unwrap());
-        assert_eq!(fresh.a, old.a);
-        assert_eq!(heat_fill(0, now, false), None);
-        assert_eq!(heat_badge(0, now, false, false), None);
-        // the badge keeps its hue in every theme; it is opaque but on glass, where it has an edge
-        let day_old = now - 24 * 3_600_000;
-        let (light, dark, glass) = (heat_badge(day_old, now, false, false).unwrap(), heat_badge(day_old, now, true, false).unwrap(), heat_badge(day_old, now, true, true).unwrap());
-        assert_eq!((light.fill.h, light.fill.a, light.edge), (dark.fill.h, 1., None));
-        assert!(dark.fill.l < 0.5 && light.fill.l > 0.7 && dark.text.l > light.text.l);
-        assert!(glass.fill.a < 1. && glass.edge.is_some());
-        // a date in the future (a clock that was ahead) counts as just now
-        assert_eq!(heat_fill(now + 3_600_000, now, true).map(|c| c.h), heat_fill(now, now, true).map(|c| c.h));
-    }
-}
+#[path = "folder_view/tests/heatmap_tests.rs"]
+mod heatmap_tests;
 
 #[cfg(test)]
-mod recent_sort_tests {
-    use super::{RecentSort, sort_recent};
-    use crate::places::Recent;
-    use std::path::PathBuf;
-
-    fn r(name: &str, size: Option<u64>) -> Recent {
-        Recent { name: name.into(), target: PathBuf::from(name), used_ms: 0, is_dir: size.is_none(), size, created_ms: None }
-    }
-
-    #[test]
-    fn the_size_orders_put_the_folders_with_the_smallest_files() {
-        let mut v = vec![r("big", Some(100)), r("folder", None), r("small", Some(1))];
-        sort_recent(&mut v, RecentSort::SizeAsc);
-        assert_eq!(v.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["folder", "small", "big"]);
-        sort_recent(&mut v, RecentSort::SizeDesc);
-        assert_eq!(v.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["big", "small", "folder"]);
-    }
-
-    #[test]
-    fn the_feeds_own_order_is_left_alone() {
-        let mut v = vec![r("b", Some(5)), r("a", Some(1))];
-        sort_recent(&mut v, RecentSort::Opened);
-        assert_eq!(v.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["b", "a"]);
-    }
-}
+#[path = "folder_view/tests/recent_sort_tests.rs"]
+mod recent_sort_tests;
 #[cfg(test)]
-mod remote_open_dir_tests {
-    use super::remote_open_dir;
-    use std::path::Path;
-
-    #[test]
-    fn two_folders_of_a_server_keep_their_opened_files_apart() {
-        let a = remote_open_dir(Path::new("sftp://me@h/srv/a/notes.txt"));
-        assert_eq!(a, remote_open_dir(Path::new("sftp://me@h/srv/a/other.txt")), "one folder, one place");
-        assert_ne!(a, remote_open_dir(Path::new("sftp://me@h/srv/b/notes.txt")), "another folder");
-        assert_ne!(a, remote_open_dir(Path::new("sftp://me@other/srv/a/notes.txt")), "another server");
-        assert_ne!(remote_open_dir(Path::new("sftp://me@h/x.txt")), remote_open_dir(Path::new("sftp://me@g/x.txt")), "two servers' roots");
-        assert!(a.starts_with(std::env::temp_dir().join("rustyfiles-ftp")));
-        let ftp = remote_open_dir(Path::new("ftp://user:secret@h/a/notes.txt"));
-        assert!(!ftp.to_string_lossy().contains("secret"), "a password in the address is not written out");
-    }
-}
+#[path = "folder_view/tests/remote_open_dir_tests.rs"]
+mod remote_open_dir_tests;
 #[cfg(test)]
-mod grid_rename_tests {
-    use super::{archive_destination, grid_rename_max_rows_for, grid_rename_rows_at, strip_rename_newlines};
-
-    #[test]
-    fn grid_rename_grows_to_at_least_three_lines_or_tile_setting() {
-        // a view too low for more (or not laid out yet) still gives the box its old rows
-        assert_eq!(grid_rename_max_rows_for(0, 0., 17.), 3);
-        assert_eq!(grid_rename_max_rows_for(1, 40., 17.), 3);
-        assert_eq!(grid_rename_max_rows_for(2, 40., 17.), 4);
-    }
-
-    #[test]
-    fn grid_rename_box_grows_to_the_room_under_the_name() {
-        // issue 4857: a long name stopped at three lines and had to be scrolled inside the box; the box now takes as many lines
-        // as the room under the name holds, less one for its border and padding
-        assert_eq!(grid_rename_max_rows_for(0, 600., 17.), 34);
-        assert_eq!(grid_rename_max_rows_for(2, 340., 20.), 16);
-        assert_eq!(grid_rename_max_rows_for(0, 600., 0.), 3, "no line height: the old rows");
-        assert_eq!(grid_rename_max_rows_for(0, -30., 17.), 3, "no room: the old rows");
-    }
-
-    #[test]
-    fn grid_rename_box_stops_at_the_bottom_of_the_list() {
-        // the box grows down from the tile's name: only the room under the name to the list's bottom edge counts, or the end of a
-        // long name was cut off below the list (a list from y 100 to 700, lines of 17 px)
-        assert_eq!(grid_rename_rows_at(0, 120., 700., 17.), 33, "a tile at the top has the whole list");
-        assert_eq!(grid_rename_rows_at(0, 400., 700., 17.), 16, "a tile in the middle has the half below it");
-        assert_eq!(grid_rename_rows_at(0, 640., 700., 17.), 3, "a tile at the bottom keeps the old three rows and scrolls");
-        assert_eq!(grid_rename_rows_at(1, 720., 700., 17.), 3, "a name under the edge: the old rows");
-    }
-
-    #[test]
-    fn strip_rename_newlines_removes_cr_and_lf() {
-        assert_eq!(strip_rename_newlines("hello\nworld"), "helloworld");
-        assert_eq!(strip_rename_newlines("a\r\nb\nc\r"), "abc");
-        assert_eq!(strip_rename_newlines("plain.txt"), "plain.txt");
-    }
-
-    #[test]
-    fn archives_follow_the_setting_and_folders_stay_here() {
-        use crate::settings::ArchiveOpen as A;
-        for choice in [A::Here, A::NewTab, A::NewWindow, A::OtherPane] {
-            assert_eq!(archive_destination(choice, false), choice);
-            assert_eq!(archive_destination(choice, true), A::Here);
-        }
-    }
-}
+#[path = "folder_view/tests/grid_rename_tests.rs"]
+mod grid_rename_tests;
 
 /// Timing of the 100,000-entry paths of the list (perf review 2026-12-16). Machine-dependent, so they are ignored by default and
 /// only print: run one alone with `cargo test -p rf-app --lib view_cost -- --ignored --nocapture`.
 #[cfg(test)]
-mod view_cost_tests {
-    // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::{Entry, Filter, GroupBy, Instant, SortKey, SortSpec, SortThen, a11y_item_description, compute_view, sort_click_off_thread, sort_reads_size, sorts_off_thread, view_from_sorted};
-    use rf_core::EntryKind;
-
-    fn big(n: usize) -> Vec<Entry> {
-        let now = 1_800_000_000_000i64;
-        (0..n)
-            .map(|i| {
-                let name = match i % 5 {
-                    0 => format!("Rapor Şubat {i}.PDF"),
-                    1 => format!("IMG_{i:06}.JPG"),
-                    2 => format!("notes-{}-{i}.txt", i * 7 % 997),
-                    3 => format!("Çalışma_{i}.docx"),
-                    _ => format!("Photo {i}.png"),
-                };
-                let kind = if i % 400 == 0 { EntryKind::Dir } else { EntryKind::File };
-                Entry::new(&name, kind, (i as u64 * 2654435761) % 5_000_000, now - ((i as i64 * 40_503_977) % (5 * 365 * 86_400_000)), now - (i as i64 * 1_000_003 % 900_000_000), 0)
-            })
-            .collect()
-    }
-
-    /// What a view shows, as one number: the visible order and the headers with their counts.
-    fn fingerprint(v: &super::View) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        v.visible.hash(&mut h);
-        v.row_of_vi.hash(&mut h);
-        for r in &v.rows {
-            match r {
-                super::Row::Header(l, n) => (l.as_ref(), n).hash(&mut h),
-                super::Row::Item(i) => i.hash(&mut h),
-            }
-        }
-        h.finish()
-    }
-
-    fn time<R>(what: &str, f: impl FnOnce() -> R) -> R {
-        let t = Instant::now();
-        let r = f();
-        println!("{what}: {:?}", t.elapsed());
-        r
-    }
-
-    #[test]
-    #[ignore]
-    fn view_cost_sorts_and_groupings() {
-        let es = big(100_000);
-        let f = Filter { show_hidden: true, show_system: true, ..Filter::default() };
-        for key in [SortKey::Name, SortKey::Size, SortKey::Modified] {
-            let spec = SortSpec { key, ..SortSpec::default() };
-            time(&format!("sort {key:?}"), || compute_view(&es, &f, spec, SortThen::NONE, GroupBy::None, None));
-        }
-        // what a screen reader's description costs a row, which a frame of 40 rows paid whether or not one was connected
-        time("a11y description of 40,000 rows", || es.iter().take(40_000).map(|e| a11y_item_description(e, None).len()).sum::<usize>());
-        // what the click handler still pays on the interface thread when the sort runs in the background
-        time("clone of the entries", || es.clone());
-        let spec = SortSpec::default();
-        let sorted = compute_view(&es, &f, spec, SortThen::NONE, GroupBy::None, None).sorted;
-        for g in [GroupBy::Modified, GroupBy::Created, GroupBy::Day, GroupBy::Month, GroupBy::Year, GroupBy::Type, GroupBy::Size, GroupBy::Name] {
-            let v = time(&format!("group {g:?}"), || view_from_sorted(&es, sorted.clone(), &f, spec, SortThen::NONE, g, None));
-            println!("   rows {} fingerprint {}", v.rows.len(), fingerprint(&v));
-        }
-        for q in ["ş", "rapor", "çalış", "IMG_00"] {
-            let fq = Filter { query: q.into(), ..f.clone() };
-            let v = time(&format!("filter {q:?}"), || view_from_sorted(&es, sorted.clone(), &fq, spec, SortThen::NONE, GroupBy::None, None));
-            println!("   kept {}", v.visible.len());
-        }
-    }
-
-    #[test]
-    fn only_big_folders_sort_off_the_thread_and_only_when_the_entries_alone_decide_the_order() {
-        let by = |key| SortSpec { key, ..SortSpec::default() };
-        assert!(!sorts_off_thread(19_999, GroupBy::None, by(SortKey::Name)));
-        assert!(sorts_off_thread(20_000, GroupBy::None, by(SortKey::Name)));
-        assert!(sorts_off_thread(100_000, GroupBy::Modified, by(SortKey::Size)));
-        // a grouping that asks the tag store or the parents, and the sorts by rank, are made where that state is
-        assert!(!sorts_off_thread(100_000, GroupBy::Tag, by(SortKey::Name)));
-        assert!(!sorts_off_thread(100_000, GroupBy::Folder, by(SortKey::Name)));
-        assert!(!sorts_off_thread(100_000, GroupBy::None, by(SortKey::Tag)));
-        // while the listing streams in the sort is made once, on this thread (the background one could never be installed)
-        assert!(sort_click_off_thread(false, 100_000, GroupBy::None, by(SortKey::Name)));
-        assert!(!sort_click_off_thread(true, 100_000, GroupBy::None, by(SortKey::Name)));
-    }
-
-    #[test]
-    fn a_sort_that_reads_sizes_is_the_one_a_measured_folder_size_spoils() {
-        let by = |key| SortSpec { key, ..SortSpec::default() };
-        assert!(!sort_reads_size(by(SortKey::Name), SortThen::NONE, GroupBy::Modified));
-        assert!(sort_reads_size(by(SortKey::Size), SortThen::NONE, GroupBy::None));
-        assert!(sort_reads_size(by(SortKey::Name), SortThen::NONE, GroupBy::Size));
-        let then = SortThen::from_list(SortKey::Name, &[(SortKey::Size, rf_core::SortDir::Asc)]);
-        assert!(sort_reads_size(by(SortKey::Name), then, GroupBy::None));
-    }
-
-    /// The headers of a grouped view, in order, with how many items each holds.
-    fn headers(v: &super::View) -> Vec<(String, usize)> {
-        v.rows.iter().filter_map(|r| if let super::Row::Header(l, n) = r { Some((l.to_string(), *n)) } else { None }).collect()
-    }
-
-    #[test]
-    fn grouping_by_size_orders_the_groups_and_keeps_the_sort_inside_each() {
-        let f = Filter { show_hidden: true, show_system: true, ..Filter::default() };
-        let es = vec![
-            Entry::new("big.bin", EntryKind::File, 5_000_000, 1, 0, 0),
-            Entry::new("a-dir", EntryKind::Dir, 0, 1, 0, 0),
-            Entry::new("empty.txt", EntryKind::File, 0, 1, 0, 0),
-            Entry::new("big2.bin", EntryKind::File, 6_000_000, 1, 0, 0),
-            Entry::new("tiny.txt", EntryKind::File, 10, 1, 0, 0),
-        ];
-        let v = compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::Size, None);
-        assert_eq!(headers(&v), [("Klasörler".into(), 1), ("Boş".into(), 1), ("Çok küçük (< 16 KB)".into(), 1), ("Orta (≤ 128 MB)".into(), 2)]);
-        let names: Vec<&str> = v.visible.iter().map(|&i| &*es[i as usize].name).collect();
-        assert_eq!(names, ["a-dir", "empty.txt", "tiny.txt", "big.bin", "big2.bin"]);
-        // every item row points at its place in the visible list, after its header
-        assert_eq!(v.row_of_vi, [1, 3, 5, 7, 8]);
-    }
-
-    #[test]
-    fn grouping_by_year_puts_the_newest_first_and_unknown_dates_last() {
-        let f = Filter { show_hidden: true, show_system: true, ..Filter::default() };
-        let ms = |y: i32| chrono::TimeZone::with_ymd_and_hms(&chrono::Local, y, 6, 15, 12, 0, 0).unwrap().timestamp_millis();
-        let es = vec![
-            Entry::new("old.txt", EntryKind::File, 1, ms(2019), 0, 0),
-            Entry::new("none.txt", EntryKind::File, 1, 0, 0, 0),
-            Entry::new("new.txt", EntryKind::File, 1, ms(2024), 0, 0),
-            Entry::new("new2.txt", EntryKind::File, 1, ms(2024), 0, 0),
-        ];
-        let v = compute_view(&es, &f, SortSpec::default(), SortThen::NONE, GroupBy::Year, None);
-        assert_eq!(headers(&v), [("2024".into(), 2), ("2019".into(), 1), ("Bilinmiyor".into(), 1)]);
-    }
-
-    /// The patch as it was made before `patch_entries` took the allocations out (kept to compare with, and to time).
-    fn patch_before(old: &[Entry], found: &[(String, Option<Entry>)], old_ranks: Option<&[u32]>) -> (Vec<Entry>, Vec<u32>, usize, std::collections::HashMap<String, u32>) {
-        use std::collections::{HashMap, HashSet};
-        fn fold(s: &str) -> std::borrow::Cow<'_, str> {
-            if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) { s.into() } else { s.to_lowercase().into() }
-        }
-        let mut gone: HashSet<String> = found.iter().map(|(n, _)| fold(n).into_owned()).collect();
-        gone.extend(found.iter().filter_map(|(_, e)| e.as_ref()).map(|e| fold(&e.name).into_owned()));
-        let mut gone_ranks: HashMap<String, u32> = HashMap::new();
-        let mut remap = vec![u32::MAX; old.len()];
-        let mut fresh = Vec::with_capacity(old.len() + found.len());
-        for (i, e) in old.iter().enumerate() {
-            if gone.contains(fold(&e.name).as_ref()) {
-                if let Some(r) = old_ranks {
-                    gone_ranks.insert(fold(&e.name).into_owned(), r[i]);
-                }
-                continue;
-            }
-            remap[i] = fresh.len() as u32;
-            fresh.push(e.clone());
-        }
-        let kept = fresh.len();
-        let mut added = HashSet::new();
-        for e in found.iter().filter_map(|(_, e)| e.clone()) {
-            if added.insert(e.name.clone()) {
-                fresh.push(e);
-            }
-        }
-        (fresh, remap, kept, gone_ranks)
-    }
-
-    fn file(name: &str) -> Entry {
-        Entry::new(name, EntryKind::File, 1, 1, 0, 0)
-    }
-
-    #[test]
-    fn a_patch_keeps_the_rest_in_order_and_follows_names_without_case() {
-        let old: Vec<Entry> = ["a.txt", "B.TXT", "İşlem.doc", "ΟΔΥΣΣΕΑΣ.txt", "keep.me", "gone.txt"].iter().map(|n| file(n)).collect();
-        let ranks: Vec<u32> = (10..16).collect();
-        let found = vec![
-            // a rename that only changes case reports the old spelling
-            ("A.TXT".to_string(), Some(file("A.txt"))),
-            ("b.txt".to_string(), None),
-            ("i̇şlem.doc".to_string(), Some(file("İşlem.doc"))),
-            ("οδυσσεασ.txt".to_string(), Some(file("οδυσσεας.txt"))),
-            ("gone.txt".to_string(), None),
-            // the Kelvin sign folds to an ASCII k
-            ("\u{212A}eep.me".to_string(), None),
-            ("new.txt".to_string(), Some(file("new.txt"))),
-            ("new.txt".to_string(), Some(file("new.txt"))),
-        ];
-        let p = super::patch_entries(&old, found.clone(), Some(&ranks));
-        let (fresh, remap, kept, gone_ranks) = patch_before(&old, &found, Some(&ranks));
-        let names = |v: &[Entry]| v.iter().map(|e| e.name.to_string()).collect::<Vec<_>>();
-        assert_eq!(names(&p.fresh), names(&fresh));
-        assert_eq!((p.remap.clone(), p.kept, p.gone_ranks.clone()), (remap, kept, gone_ranks));
-        assert_eq!(names(&p.fresh)[..p.kept], [] as [&str; 0]);
-        assert_eq!(p.remap, [u32::MAX; 6]);
-        assert_eq!(p.gone_ranks.get("a.txt"), Some(&10));
-        assert_eq!(p.fresh.len(), 4, "A.txt, İşlem.doc, οδυσσεας.txt and new.txt once");
-        // with more changed names than a few the lookup is a hash set: the same result
-        let many: Vec<(String, Option<Entry>)> = (0..20).map(|i| (format!("x{i}.dat"), None)).chain(found.clone()).collect();
-        let q = super::patch_entries(&old, many.clone(), Some(&ranks));
-        let (fresh, remap, kept, gone_ranks) = patch_before(&old, &many, Some(&ranks));
-        assert_eq!((names(&q.fresh), q.remap, q.kept, q.gone_ranks), (names(&fresh), remap, kept, gone_ranks));
-    }
-
-    #[test]
-    #[ignore]
-    fn view_cost_a_patch_of_100000_entries() {
-        let es = big(100_000);
-        let found = vec![("IMG_000001.JPG".to_string(), Some(file("IMG_000001.JPG"))), ("Photo 4.png".to_string(), None)];
-        time("clone loop alone", || es.iter().cloned().collect::<Vec<_>>());
-        for _ in 0..3 {
-            time("patch before", || patch_before(&es, &found, None));
-            time("patch after", || super::patch_entries(&es, found.clone(), None));
-        }
-        let before = patch_before(&es, &found, None);
-        let after = super::patch_entries(&es, found.clone(), None);
-        assert_eq!(before.2, after.kept);
-        assert_eq!(before.1, after.remap);
-    }
-}
+#[path = "folder_view/tests/view_cost_tests.rs"]
+mod view_cost_tests;
 
 #[cfg(test)]
-mod library_file_tests {
-    // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::is_library_file;
-    use std::path::Path;
-
-    #[cfg(windows)]
-    #[test]
-    fn shortcut_to_a_saved_search_opens_the_shell_folder() {
-        let dir = std::env::temp_dir().join(format!("rf-saved-search-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        // (the temp folder can be given in its short form, C:\Users\RUNNER~1, while a shortcut's target comes back long: CI's runner)
-        let dir = rf_win::wide::long_names(&[dir]).remove(0);
-        let search = dir.join("Pictures.search-ms");
-        let text = dir.join("note.txt");
-        let link = dir.join("target.lnk");
-        std::fs::write(&search, b"<persistedQuery version=\"1.0\"><query/></persistedQuery>").unwrap();
-        std::fs::write(&text, b"note").unwrap();
-        rf_win::shortcut::create(&link, &search).unwrap();
-        assert_eq!(super::shortcut_navigation(&link), rf_core::Location::from_saved_search_file(&search));
-        rf_win::shortcut::create(&link, &dir).unwrap();
-        assert_eq!(super::shortcut_navigation(&link), Some(rf_core::Location::Path(dir.clone())));
-        rf_win::shortcut::create(&link, &text).unwrap();
-        assert_eq!(super::shortcut_navigation(&link), None);
-        for f in [&search, &text, &link] {
-            std::fs::remove_file(f).unwrap();
-        }
-        std::fs::remove_dir(dir).unwrap();
-    }
-
-    /// Issue 3280: a library file opens as the library, whatever the case of its name; other files do not.
-    #[test]
-    fn a_library_file_is_known_by_its_extension() {
-        assert!(is_library_file(Path::new(r"C:\Users\x\AppData\Roaming\Microsoft\Windows\Libraries\Documents.library-ms")));
-        assert!(is_library_file(Path::new("Pictures.LIBRARY-MS")));
-        assert!(!is_library_file(Path::new("Documents.library-ms.txt")));
-        assert!(!is_library_file(Path::new("library-ms")));
-    }
-}
+#[path = "folder_view/tests/library_file_tests.rs"]
+mod library_file_tests;
 
 #[cfg(test)]
-mod rtl_lines_tests {
-    // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::rtl_lines;
-    use gpui::px;
-
-    /// Issue 3315: a right-to-left name takes as many lines as the grid gives a name, not two whatever the setting says.
-    #[test]
-    fn a_right_to_left_name_uses_every_line_the_grid_gives() {
-        // every character 10 px wide, a tile 100 px wide: ten characters a line
-        let width = |s: &str| px(10. * s.chars().count() as f32);
-        let name = "اب جد هوز حطي كلمن سعفص قرشت ثخذ ضظغ";
-        let two = rtl_lines(name, px(100.), 2, &width);
-        assert_eq!(two.len(), 2, "{two:?}");
-        assert_eq!(two[0], "اب جد هوز");
-        assert!(two[1].contains('…'), "what is left does not fit the second line: {two:?}");
-        let four = rtl_lines(name, px(100.), 4, &width);
-        assert_eq!(four, ["اب جد هوز", "حطي كلمن", "سعفص قرشت", "ثخذ ضظغ"]);
-        assert!(four.iter().all(|l| width(l) <= px(100.)));
-        // a name that fits is one line, and so is one with no space to split at (cut)
-        assert_eq!(rtl_lines("اب جد", px(100.), 4, &width), ["اب جد"]);
-        let unbroken = rtl_lines("ابجدهوزحطيكلمنسعفص", px(100.), 4, &width);
-        assert_eq!(unbroken.len(), 1);
-        assert!(unbroken[0].contains('…'));
-        // a word wider than the tile in the middle ends the splitting there: it and the rest are the last line
-        let stuck = rtl_lines("اب ابجدهوزحطيكلمنسعفص جد", px(100.), 4, &width);
-        assert_eq!(stuck.len(), 2, "{stuck:?}");
-        assert_eq!(stuck[0], "اب");
-    }
-
-    /// Issue 3462: the hover card gives a long right-to-left name three lines, in reading order, the
-    /// beginning of the name on the first row (GPUI's own wrapping put the end there).
-    #[test]
-    fn a_hover_card_name_keeps_its_lines_in_reading_order() {
-        let width = |s: &str| px(10. * s.chars().count() as f32);
-        let name = "اب جد هوز حطي كلمن سعفص قرشت";
-        assert_eq!(rtl_lines(name, px(100.), 3, &width), ["اب جد هوز", "حطي كلمن", "سعفص قرشت"]);
-    }
-}
+#[path = "folder_view/tests/rtl_lines_tests.rs"]
+mod rtl_lines_tests;
 
 #[cfg(test)]
-mod refresh_keeps_place_tests {
-    // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::{refresh_keeps_place, reread_is_hard};
-    use rf_core::Location;
-    use std::path::PathBuf;
-
-    /// Issue 3908: F5 in a plain folder keeps the selection, the cursor and the scroll place. The other
-    /// pages, a listing under way and a place showing an error keep the hard load.
-    #[test]
-    fn only_a_plain_folder_keeps_its_place_on_refresh() {
-        let folder = Location::Path(PathBuf::from(r"C:\Users\x\Documents"));
-        assert!(refresh_keeps_place(&folder, false, false));
-        assert!(!refresh_keeps_place(&folder, true, false));
-        assert!(!refresh_keeps_place(&folder, false, true));
-        assert!(!refresh_keeps_place(&Location::Home, false, false));
-        assert!(!refresh_keeps_place(&Location::RecycleBin, false, false));
-    }
-
-    /// Issue 3412: a server's folder is read again softly after an upload, so the selection stays, unless it shows an error, which
-    /// only the hard load takes away. Folders on this PC are read again as before.
-    #[test]
-    fn only_a_servers_error_makes_the_reread_after_a_transfer_a_hard_one() {
-        for server in ["ftp://h:2121/in", r"sftp://me@h\srv"] {
-            let server = Location::Path(PathBuf::from(server));
-            assert!(!reread_is_hard(&server, false));
-            assert!(reread_is_hard(&server, true));
-        }
-        assert!(!reread_is_hard(&Location::Path(PathBuf::from(r"\\nas\share")), true));
-        assert!(!reread_is_hard(&Location::Home, true));
-    }
-}
+#[path = "folder_view/tests/refresh_keeps_place_tests.rs"]
+mod refresh_keeps_place_tests;
 
 #[cfg(test)]
-mod column_scroll_tests {
-    // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::restrict_column_scroll;
-    use gpui::{Styled, div, uniform_list};
-
-    /// Issue 4914: a column list inside the horizontal Columns strip must stay on its vertical
-    /// axis so sideways wheel / touchpad scrolling moves only the strip.
-    #[test]
-    fn column_lists_restrict_scrolling_to_their_vertical_axis() {
-        let mut list = restrict_column_scroll(uniform_list("col-test", 10, |range, _, _| {
-            range.map(|_| div()).collect::<Vec<_>>()
-        }));
-        assert_eq!(list.style().restrict_scroll_to_axis, Some(true));
-    }
-}
+#[path = "folder_view/tests/column_scroll_tests.rs"]
+mod column_scroll_tests;
 
 #[cfg(test)]
-mod selection_summary_cache_tests {
-    // (no `use super::*`: it brings gpui's own `test` attribute in and `#[test]` then recurses)
-    use super::SelectionSummaryCache;
-    use rf_core::entry::{Entry, EntryKind};
-    use std::collections::HashSet;
-
-    fn fake_entry(name: &str, size: u64, is_dir: bool) -> Entry {
-        let kind = if is_dir { EntryKind::Dir } else { EntryKind::File };
-        Entry::new(name, kind, size, 0, 0, 0)
-    }
-
-    #[test]
-    fn selection_summary_cache_reuses_and_invalidates_on_gen_changes() {
-        let mut entries = vec![
-            fake_entry("a.txt", 100, false),
-            fake_entry("b.txt", 250, false),
-            fake_entry("dir", 0, true),
-        ];
-        let cache = SelectionSummaryCache::default();
-        let mut selected = HashSet::new();
-
-        // Empty selection returns zeroed summary without touching entries.
-        assert_eq!(cache.get_or_compute(0, 0, &selected, &entries), (0, 0, false));
-
-        // Initial selection computes exact totals and caches them.
-        selected.insert(0);
-        assert_eq!(cache.get_or_compute(1, 0, &selected, &entries), (1, 100, false));
-
-        // Same (selection_gen, entries_gen) returns cached value without rescanning entries.
-        entries[0].size = 999;
-        assert_eq!(cache.get_or_compute(1, 0, &selected, &entries), (1, 100, false));
-
-        // Bumping entries_gen invalidates cache (e.g. after apply_dir_sizes updates sizes).
-        assert_eq!(cache.get_or_compute(1, 1, &selected, &entries), (1, 999, false));
-
-        // 1-for-1 replacement keeps selected.len() == 1; bumping selection_gen must invalidate.
-        selected.remove(&0);
-        selected.insert(2);
-        assert_eq!(cache.get_or_compute(2, 1, &selected, &entries), (1, 0, true));
-
-        // Multi-item selection sums sizes and reports has_dir accurately.
-        selected.insert(1);
-        assert_eq!(cache.get_or_compute(3, 1, &selected, &entries), (2, 250, true));
-    }
-}
+#[path = "folder_view/tests/selection_summary_cache_tests.rs"]
+mod selection_summary_cache_tests;
 
 #[cfg(test)]
 #[path = "folder_view/tests/group_cache_tests.rs"]

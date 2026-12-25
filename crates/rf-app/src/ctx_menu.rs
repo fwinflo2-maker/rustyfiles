@@ -1791,28 +1791,8 @@ fn audio_options(bitrate: usize, rate: usize, channels: usize, bits: usize, tags
 }
 
 #[cfg(test)]
-mod audio_convert_tests {
-    use super::{audio_convert_targets, audio_options};
-    use rf_convert::AudioFormat;
-    use std::path::PathBuf;
-
-    #[test]
-    fn audio_selections_are_offered_the_other_audio_formats() {
-        let p = |s: &str| PathBuf::from(s);
-        assert_eq!(audio_convert_targets(&[p("a.WAV"), p("b.wav")]), [AudioFormat::Mp3, AudioFormat::Flac, AudioFormat::M4a]);
-        assert_eq!(audio_convert_targets(&[p("a.opus")]), AudioFormat::ALL);
-        assert!(audio_convert_targets(&[p("a.mp3"), p("b.png")]).is_empty());
-        assert!(audio_convert_targets(&[]).is_empty());
-    }
-
-    #[test]
-    fn the_audio_options_rows_stand_for_options() {
-        assert_eq!(audio_options(3, 0, 0, 0, 0), rf_convert::AudioOptions::default(), "the rows as the dialog opens: what a plain click does");
-        let o = audio_options(1, 2, 2, 2, 1);
-        assert_eq!((o.bitrate_kbps, o.sample_rate, o.channels, o.bits, o.keep_tags), (128, Some(44_100), Some(1), Some(24), false));
-        assert_eq!(audio_options(99, 99, 99, 99, 99).bitrate_kbps, 192);
-    }
-}
+#[path = "ctx_menu/tests/audio_convert_tests.rs"]
+mod audio_convert_tests;
 
 /// Shift+click on a target of "Dönüştür" for audio: the bitrate, sample rate, channels, bit depth and tags, then the conversion.
 fn audio_options_dialog(items: Vec<PathBuf>, format: rf_convert::AudioFormat, window: &mut Window, cx: &mut App) {
@@ -2061,43 +2041,8 @@ fn convert_options(format: rf_convert::PictureFormat, quality: usize, side: usiz
 }
 
 #[cfg(test)]
-mod convert_tests {
-    use super::{archive_convert_targets, convert_options, convert_sides};
-
-    #[test]
-    fn archives_are_offered_the_other_archive_formats() {
-        use rf_archive::Format;
-        use std::path::PathBuf;
-        let p = |s: &str| PathBuf::from(s);
-        assert_eq!(archive_convert_targets(&[p("a.zip")]), [Format::SevenZ, Format::TarZst]);
-        assert_eq!(archive_convert_targets(&[p("a.RAR"), p("b.tar.gz")]), [Format::Zip, Format::SevenZ, Format::TarZst]);
-        assert_eq!(archive_convert_targets(&[p("a.zip"), p("b.7z")]), [Format::Zip, Format::SevenZ, Format::TarZst], "a mixed selection");
-        assert!(archive_convert_targets(&[p("a.zip"), p("b.txt")]).is_empty(), "not all archives");
-        assert!(archive_convert_targets(&[]).is_empty());
-    }
-
-    #[test]
-    fn the_options_rows_stand_for_a_quality_and_a_longest_side() {
-        use rf_convert::PictureFormat as F;
-        let plain = convert_options(F::Png, 3, 0, 0, 0);
-        assert_eq!((plain.quality, plain.max_side), (90, None), "the rows as the dialog opens: what a plain click does");
-        assert_eq!(plain, rf_convert::PictureOptions::default());
-        let small = convert_options(F::Png, 0, 3, 0, 0);
-        assert_eq!((small.quality, small.max_side), (60, Some(1920)));
-        assert_eq!(convert_options(F::Png, 5, 5, 0, 0).max_side, Some(800));
-        // an ICO is offered only the sizes an icon file can hold, never 4000 (issue 2947)
-        assert_eq!(convert_sides(F::Ico), [256, 128, 64, 48, 32, 24, 16]);
-        assert_eq!(convert_options(F::Ico, 3, 1, 0, 0).max_side, Some(256));
-        assert_eq!(convert_options(F::Ico, 3, 7, 0, 0).max_side, Some(16));
-        // (a row out of range: the usual quality, the picture's own size, no notes)
-        let odd = convert_options(F::Png, 99, 99, 99, 0);
-        assert_eq!((odd.quality, odd.max_side, odd.metadata), (90, None, rf_convert::Metadata::Remove));
-        // the notes and the frames
-        assert_eq!(convert_options(F::Png, 3, 0, 1, 0).metadata, rf_convert::Metadata::KeepWithoutLocation);
-        assert_eq!(convert_options(F::Png, 3, 0, 2, 1).metadata, rf_convert::Metadata::Keep);
-        assert!(convert_options(F::Png, 3, 0, 0, 1).first_frame_only && !convert_options(F::Png, 3, 0, 0, 0).first_frame_only);
-    }
-}
+#[path = "ctx_menu/tests/convert_tests.rs"]
+mod convert_tests;
 
 /// Shift+click on a target of "Dönüştür": the quality (for a format that has one) and the longest side, then the conversion.
 fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat, window: &mut Window, cx: &mut App) {
@@ -2726,163 +2671,16 @@ fn tidy_separators(items: Vec<Item>) -> Vec<Item> {
 }
 
 #[cfg(test)]
-mod terminal_tests {
-    use super::can_open_terminal;
-    use std::path::Path;
-
-    #[test]
-    fn a_terminal_only_where_one_can_start() {
-        let root = std::env::temp_dir().join(format!("rf-can-terminal-{}", std::process::id()));
-        let named_like_an_archive = root.join("folder.zip");
-        std::fs::create_dir_all(&named_like_an_archive).unwrap();
-        let archive = root.join("real.zip");
-        std::fs::write(&archive, b"PK").unwrap();
-        assert!(can_open_terminal(&root));
-        assert!(can_open_terminal(&named_like_an_archive));
-        assert!(can_open_terminal(Path::new(r"C:\")));
-        assert!(can_open_terminal(Path::new(r"\\server\share")));
-        assert!(!can_open_terminal(&archive), "an archive's top level");
-        assert!(!can_open_terminal(&archive.join("inside")), "a folder inside it");
-        assert!(!can_open_terminal(Path::new("ftp://example.com/pub")));
-        assert!(!can_open_terminal(Path::new(r"\\server")), "a server's list of shares");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn inalterm_gets_the_folder_theme_and_language() {
-        let dir = Path::new(r"C:\Users\x\a folder");
-        let args = super::inalterm_args(dir, "ru-RU", crate::settings::ThemePref::Black);
-        let want: Vec<std::ffi::OsString> = ["--cwd", r"C:\Users\x\a folder", "--theme", "black", "--lang", "ru-RU"].iter().map(Into::into).collect();
-        assert_eq!(args, want, "the folder stays one argument, spaces and all");
-    }
-
-    #[test]
-    fn only_ctrl_shift_click_opens_the_terminal_as_administrator() {
-        use gpui::Modifiers;
-        let held = |control, shift, alt| Modifiers { control, shift, alt, ..Default::default() };
-        assert_eq!(super::wants_admin_terminal(&held(true, true, false)), !cfg!(target_os = "linux"));
-        assert_eq!(super::wants_admin_terminal(&held(true, true, true)), !cfg!(target_os = "linux"));
-        assert!(!super::wants_admin_terminal(&held(false, false, false)));
-        assert!(!super::wants_admin_terminal(&held(true, false, false)), "Ctrl alone");
-        assert!(!super::wants_admin_terminal(&held(false, true, false)), "Shift alone");
-        assert!(!super::wants_admin_terminal(&held(false, false, true)));
-    }
-}
+#[path = "ctx_menu/tests/terminal_tests.rs"]
+mod terminal_tests;
 
 #[cfg(test)]
-mod program_commands_tests {
-    use super::{Packaged, command_key, hides, item_title, plain_title, with_packaged, without_hidden_commands};
-    use crate::fluent_menu::{Item, MenuIcon, Pending};
-    use crate::settings::{MenuPrefs, ProgramCommands};
-    use std::rc::Rc;
-
-    fn titles(p: &Pending) -> Vec<String> {
-        match p {
-            Pending::Ready(v) => v.iter().map(|it| item_title(it).unwrap_or_else(|| "-".into())).collect(),
-            _ => vec!["(not ready)".into()],
-        }
-    }
-
-    #[test]
-    fn a_command_hidden_under_its_damaged_name_stays_hidden() {
-        // issue 5498: the menu listed "�� EmEditor... ��" and Settings saved that; the row now reads "EmEditor..."
-        let saved = command_key("\u{FFFD}\u{FFFD} EmEditor... \u{FFFD}\u{FFFD}", &[]).0;
-        let prefs = MenuPrefs { hidden_commands: vec![saved.clone()], ..Default::default() };
-        let rows = vec![Item::action("EmEditor...", MenuIcon::None, |_, _| {}), Item::action("Hashes", MenuIcon::None, |_, _| {})];
-        assert_eq!(titles(&Pending::Ready(Rc::new(without_hidden_commands(rows, &prefs, &[])))), ["Hashes"]);
-        // Settings tells it is the same command, so a click on it shows it again
-        assert!(hides(&saved, "emeditor"));
-        assert!(!hides(&saved, "hashes"));
-        // damage inside a name is part of it, as before
-        assert!(!hides("em\u{FFFD}editor", "emeditor"));
-    }
-
-    #[test]
-    fn the_menu_lists_the_programs_commands_settings_asks_for() {
-        let new = || vec![Packaged { id: 0, title: "Bandizip".into(), mnemonic: None, icon: None, enabled: true, sub: Vec::new(), family: String::new() }];
-        let classic = || Pending::Ready(Rc::new(vec![Item::action("&Hashes", MenuIcon::None, |_, _| {}), Item::action("Extract here...", MenuIcon::None, |_, _| {})]));
-        let mut prefs = MenuPrefs::default();
-        assert_eq!(titles(&with_packaged(new(), classic(), &prefs, &[])), ["Bandizip", "-", "&Hashes", "Extract here..."]);
-        prefs.program_commands = ProgramCommands::NewMenu;
-        assert_eq!(titles(&with_packaged(new(), classic(), &prefs, &[])), ["Bandizip"]);
-        prefs.program_commands = ProgramCommands::Classic;
-        assert_eq!(titles(&with_packaged(new(), classic(), &prefs, &[])), ["&Hashes", "Extract here..."]);
-        // hidden one by one, whatever their access keys and ellipsis
-        prefs.program_commands = ProgramCommands::Both;
-        prefs.hidden_commands = vec![plain_title("Hashes"), plain_title("bandizip")];
-        assert_eq!(titles(&with_packaged(new(), classic(), &prefs, &[])), ["Extract here..."]);
-        assert_eq!(plain_title("E&xtract here…"), "extract here");
-        // the sidebar's menu leaves them out too, and no separator is left hanging where one was
-        let rows = vec![Item::action("&Hashes", MenuIcon::None, |_, _| {}), Item::Separator, Item::action("Extract here...", MenuIcon::None, |_, _| {})];
-        assert_eq!(titles(&Pending::Ready(Rc::new(without_hidden_commands(rows, &prefs, &[])))), ["Extract here..."]);
-    }
-
-    #[test]
-    fn a_command_is_the_same_whatever_file_it_names() {
-        use super::{command_key, variable_names};
-        use std::path::{Path, PathBuf};
-        let song = variable_names(&[PathBuf::from(r"E:\Music\03. Dragon Valley.flac")], Path::new(r"E:\Music"));
-        let other = variable_names(&[PathBuf::from(r"C:\x\notes.txt")], Path::new(r"C:\x"));
-        assert_eq!(command_key("Comprimir a \"03. Dragon Valley.zip\"", &song), command_key("Comprimir a \"notes.zip\"", &other));
-        assert_eq!(command_key("Comprimir a \"03. Dragon Valley.zip\"", &song).1, "Comprimir a \"….zip\"");
-        // .zip and .7z stay two commands
-        assert_ne!(command_key("Comprimir a \"notes.zip\"", &other).0, command_key("Comprimir a \"notes.7z\"", &other).0);
-        // a name the program cut short
-        let long = variable_names(&[PathBuf::from(r"E:\strata-engine-0.1.58-windows-x86_64.tar.gz")], Path::new(r"E:\"));
-        assert_eq!(command_key("Extraer en strata-engine-0.1.58-win...\\", &long).1, "Extraer en …\\");
-        // a command without the item's name is left as it is
-        assert_eq!(command_key("&Hashes", &song), ("hashes".to_string(), "Hashes".to_string()));
-    }
-}
+#[path = "ctx_menu/tests/program_commands_tests.rs"]
+mod program_commands_tests;
 
 #[cfg(test)]
-mod twin_tests {
-    use super::twins;
-
-    fn t(names: &[&str]) -> Vec<Option<String>> {
-        names.iter().map(|n| (!n.is_empty()).then(|| n.to_string())).collect()
-    }
-
-    #[test]
-    fn a_command_in_both_menus_is_listed_once() {
-        let new = t(&["NanaZip", "Edit with Notepad++"]);
-        let classic = t(&["&NanaZip", "", "Git Sync...", "TortoiseGit"]);
-        // by default the new menu's entry stays, as in Windows' own first menu
-        assert_eq!(twins(&new, &classic, false), (vec![true, true], vec![false, true, true, true]));
-        // the setting keeps the classic one
-        assert_eq!(twins(&new, &classic, true), (vec![false, true], vec![true, true, true, true]));
-        // names that only look alike are two commands
-        assert_eq!(twins(&t(&["Open"]), &t(&["Open with Code"]), false), (vec![true], vec![true]));
-        // an ellipsis and the case are not a difference; separators never count as twins
-        assert_eq!(twins(&t(&["Share…", ""]), &t(&["share...", ""]), false), (vec![true, true], vec![false, true]));
-        // issue 902: an East Asian menu writes the access key after the title
-        assert_eq!(twins(&t(&["Bandizip"]), &t(&["Bandizip(&B)"]), false), (vec![true], vec![false]));
-        assert_eq!(twins(&t(&["Bandizip"]), &t(&["Bandizip (&B)"]), false), (vec![true], vec![false]));
-        // (a real word in brackets is no access key)
-        assert_eq!(twins(&t(&["Open"]), &t(&["Open (new)"]), false), (vec![true], vec![true]));
-    }
-
-    /// Issue 902 again (Bandizip 7.47): the new menu groups its commands under one "Bandizip" submenu while the classic menu lists the
-    /// same commands one by one; they were both shown. The submenu stays and its commands leave the classic part, or with the setting
-    /// the classic rows stay and the submenu goes (only when every one of its commands is there).
-    #[test]
-    fn a_submenu_whose_commands_the_classic_menu_lists_is_shown_once() {
-        use super::group_twins;
-        let classic = t(&["Extract Here(&E)", "Extract to \"a\\\"(&X)", "Open with Bandizip(&O)", "", "TortoiseGit"]);
-        let children = vec![Vec::new(), t(&["Extract Here", "Extract to \"a\\\"", "Open with Bandizip"])];
-        let (mut keep_new, mut keep_classic) = (vec![true, true], vec![true; 5]);
-        group_twins(&children, &classic, false, &mut keep_new, &mut keep_classic);
-        assert_eq!((keep_new, keep_classic), (vec![true, true], vec![false, false, false, true, true]));
-        let (mut keep_new, mut keep_classic) = (vec![true, true], vec![true; 5]);
-        group_twins(&children, &classic, true, &mut keep_new, &mut keep_classic);
-        assert_eq!((keep_new, keep_classic), (vec![true, false], vec![true; 5]));
-        // a submenu with a command the classic menu lacks stays with the setting too; only its twins leave the classic part
-        let children = vec![t(&["Extract Here", "Compress"])];
-        let (mut keep_new, mut keep_classic) = (vec![true], vec![true; 5]);
-        group_twins(&children, &classic, true, &mut keep_new, &mut keep_classic);
-        assert_eq!((keep_new, keep_classic), (vec![true], vec![false, true, true, true, true]));
-    }
-}
+#[path = "ctx_menu/tests/twin_tests.rs"]
+mod twin_tests;
 
 /// An entry of the SendTo folder with its icon (read on the shell's worker thread).
 type SendTarget = (rf_win::sendto::Target, Option<rf_win::thumbs::Bgra>);
@@ -3025,26 +2823,8 @@ fn is_shells_send_to(it: &ShellItem, ours: &[String]) -> bool {
 }
 
 #[cfg(test)]
-mod send_to_tests {
-    use super::{ShellItem, is_shells_send_to};
-
-    fn item(label: &str, verb: &str, children: Vec<ShellItem>) -> ShellItem {
-        ShellItem { id: 0, label: label.into(), hint: None, mnemonic: None, verb: verb.into(), icon: None, enabled: true, checked: false, separator: false, children, deferred: None }
-    }
-
-    #[test]
-    fn the_shells_send_to_is_told_by_its_entries_whatever_its_language() {
-        let ours = vec!["Mail recipient".to_string(), "Desktop (create shortcut)".to_string(), "Documents".to_string()];
-        let kids = |names: &[&str]| names.iter().map(|n| item(n, "", vec![])).collect::<Vec<_>>();
-        let send_to = item("Wy&ślij do", "", kids(&["&Mail recipient", "Desktop (create shortcut)", "Documents", "USB (E:)"]));
-        assert!(is_shells_send_to(&send_to, &ours));
-        let other = item("Bandizip", "", kids(&["Extract here", "Documents"]));
-        assert!(!is_shells_send_to(&other, &ours), "one name in common is not enough");
-        assert!(!is_shells_send_to(&send_to, &[]), "no menu of our own: the shell's stays");
-        let verb = item("Something", "openas", kids(&["Mail recipient", "Documents"]));
-        assert!(!is_shells_send_to(&verb, &ours));
-    }
-}
+#[path = "ctx_menu/tests/send_to_tests.rs"]
+mod send_to_tests;
 
 fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: bool, send_to_names: &[String], cx: &mut App) -> (Pending, Pending, Pending) {
     let is_hidden = |it: &ShellItem| !it.verb.is_empty() && HIDDEN_VERBS.contains(&it.verb.to_ascii_lowercase().as_str());
@@ -3334,19 +3114,8 @@ fn wallpaper_file(p: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(test)]
-mod new_menu_tests {
-    /// The New menu's kinds of file go by their names, ours among the shell's (issue 369).
-    #[test]
-    fn the_new_menu_lists_kinds_of_file_by_name() {
-        use super::new_menu_order;
-        // as the shell gives them: by extension
-        let shell = ["Bit eşlem resmi", "CorelDRAW 2026 Graphic", "Google Docs", "Sıkıştırılmış Klasör", "akıllı not"];
-        let order = new_menu_order(&shell, "Metin belgesi");
-        let names: Vec<&str> = order.iter().map(|o| o.map_or("Metin belgesi", |i| shell[i])).collect();
-        assert_eq!(names, ["akıllı not", "Bit eşlem resmi", "CorelDRAW 2026 Graphic", "Google Docs", "Metin belgesi", "Sıkıştırılmış Klasör"]);
-        assert_eq!(new_menu_order(&[], "Text document"), [None], "no templates: ours alone");
-    }
-}
+#[path = "ctx_menu/tests/new_menu_tests.rs"]
+mod new_menu_tests;
 
 /// The More menu's commands, by the keys the toolbar knows them by (`MORE_EXIT` is the menu's own Exit).
 pub const MORE_KEYS: [&str; 9] = ["undo", "redo", "selectall", "selectnone", "invertsel", "selectsame", "props", "settings", MORE_EXIT];
@@ -3382,11 +3151,6 @@ pub(crate) fn pair_fits(left: &str, right: &str) -> bool {
     width(left) <= 11 && width(right) <= 11
 }
 
-#[cfg(test)]
-pub fn more_is_empty(st: &crate::settings::Settings) -> bool {
-    MORE_KEYS.iter().all(|k| more_left_out(st, k))
-}
-
 /// Whether nothing the More menu holds right now can be used: then the toolbar leaves its button out as well (issue 406: with Select
 /// all and Invert selection on the bar, the menu held only a greyed "Select none"). Only Undo, Redo and Select none are ever unavailable.
 pub fn more_all_disabled(st: &crate::settings::Settings, can_undo: bool, can_redo: bool, any_selected: bool) -> bool {
@@ -3399,215 +3163,29 @@ pub fn more_all_disabled(st: &crate::settings::Settings, can_undo: bool, can_red
 }
 
 #[cfg(test)]
-mod more_tests {
-    use super::{MORE_EXIT, more_is_empty, more_left_out};
-
-    #[test]
-    fn the_more_button_goes_when_all_it_holds_is_unavailable() {
-        let mut s = crate::settings::Settings::default();
-        assert!(!super::more_all_disabled(&s, false, false, false), "Settings and the rest are always there");
-        // everything but Undo, Redo and Select none elsewhere
-        // (Properties stands on the bar by default; Exit is turned off; the others are put on the bar)
-        for k in ["selectall", "invertsel", "settings"] {
-            s.toolbar_extra.push(k.into());
-        }
-        s.toolbar_hidden.push(MORE_EXIT.into());
-        assert!(super::more_all_disabled(&s, false, false, false), "nothing to undo or redo, nothing selected");
-        assert!(!super::more_all_disabled(&s, true, false, false), "something to undo");
-        assert!(!super::more_all_disabled(&s, false, false, true), "something to deselect");
-    }
-
-    #[test]
-    fn the_more_menu_is_empty_only_when_everything_is_elsewhere() {
-        let mut s = crate::settings::Settings::default();
-        assert!(!more_is_empty(&s));
-        assert!(!more_left_out(&s, MORE_EXIT), "Exit is there unless turned off");
-        s.toolbar_hidden.push(MORE_EXIT.into());
-        assert!(more_left_out(&s, MORE_EXIT));
-        for k in ["undo", "redo", "selectall", "selectnone", "invertsel", "selectsame", "settings"] {
-            s.toolbar_extra.push(k.into());
-        }
-        s.toolbar_hidden.retain(|h| h != "props");
-        assert!(more_is_empty(&s), "every command on the bar and Exit off");
-        s.show_toolbar = false;
-        assert!(!more_is_empty(&s), "with the bar hidden the menu has them all");
-    }
-
-    /// A command hidden from the More menu by name stays out of it whether or not it is on the bar (issue 406).
-    #[test]
-    fn a_command_hidden_from_more_is_left_out_even_off_the_bar() {
-        let mut s = crate::settings::Settings::default();
-        assert!(!more_left_out(&s, "selectnone"), "off the bar: in More, as before");
-        s.toolbar_hidden.push(format!("{}selectnone", super::MORE_HIDE_PREFIX));
-        assert!(more_left_out(&s, "selectnone"));
-        assert!(!more_left_out(&s, "selectall"), "only the one named");
-        s.show_toolbar = false;
-        assert!(more_left_out(&s, "selectnone"), "with the bar hidden too");
-    }
-
-    #[test]
-    fn packaged_twins_inherit_classic_mnemonic_when_missing() {
-        use super::{Item, MenuIcon, inherit_twin_mnemonics};
-        let mut packaged = vec![
-            Item::action("Edit with Notepad++", MenuIcon::None, |_, _| {}),
-            Item::sub("NanaZip", MenuIcon::None, vec![]).mnemonic(Some('n')),
-        ];
-        let classic = vec![
-            Item::action("Edit with Notepad++", MenuIcon::None, |_, _| {}).mnemonic(Some('e')),
-            Item::sub("NanaZip", MenuIcon::None, vec![]).mnemonic(Some('z')),
-        ];
-        inherit_twin_mnemonics(&mut packaged, &classic);
-        assert_eq!(packaged[0].mnemonic_char(), Some('e'));
-        assert_eq!(packaged[1].mnemonic_char(), Some('n'), "existing mnemonic is kept");
-    }
-}
+#[path = "ctx_menu/tests/more_tests.rs"]
+mod more_tests;
 
 #[cfg(test)]
-mod access_key_tests {
-    use super::own_access_keys;
-    use crate::fluent_menu::{Item, MenuIcon};
-
-    #[test]
-    fn our_rows_get_explorers_letters_and_windows_ones_stay() {
-        let mut items = vec![
-            Item::action(crate::t!("Aç"), MenuIcon::None, |_, _| {}),
-            Item::sub(crate::t!("Yeni"), MenuIcon::None, vec![]),
-            Item::action(format!("{}: Silme", crate::t!("Geri al")), MenuIcon::None, |_, _| {}),
-            Item::action(crate::t!("Özellikler"), MenuIcon::None, |_, _| {}).mnemonic(Some('x')),
-            Item::action("Edit with Notepad++", MenuIcon::None, |_, _| {}),
-        ];
-        own_access_keys(&mut items);
-        let keys: Vec<Option<char>> = items.iter().map(|i| i.mnemonic_char()).collect();
-        assert_eq!(keys, [Some('o'), Some('w'), Some('u'), Some('x'), None]);
-    }
-}
+#[path = "ctx_menu/tests/access_key_tests.rs"]
+mod access_key_tests;
 
 #[cfg(test)]
-mod pair_tests {
-    /// Issue 1145: two halves of one row only while both names are short enough.
-    #[test]
-    fn rotate_left_and_right_share_a_row_only_when_their_names_are_short() {
-        assert!(super::pair_fits("Sola döndür", "Sağa döndür"), "Turkish fits");
-        assert!(super::pair_fits("向左旋转", "向右旋转"), "Chinese fits");
-        assert!(!super::pair_fits("Obróć w lewo", "Obróć w prawo"), "Polish goes on two rows");
-        assert!(!super::pair_fits("Rotate left", "Rotate right"), "a 12-character name too");
-        assert!(!super::pair_fits("左に回転させる操作です", "右"), "wide characters count double");
-    }
-}
+#[path = "ctx_menu/tests/pair_tests.rs"]
+mod pair_tests;
 
 #[cfg(test)]
-mod pin_tests {
-    use super::pin_kind;
-    use std::path::PathBuf;
-
-    /// Issue 1325: a shortcut on the desktop to a folder could not be pinned to the sidebar (the row was only there for folders). A
-    /// single `.lnk` gets the row too; its folder is read when it is pressed (off the UI thread).
-    #[test]
-    fn a_folder_or_a_single_shortcut_can_be_pinned() {
-        let p = |s: &str| vec![PathBuf::from(s)];
-        assert_eq!(pin_kind(&p(r"C:\Users\me\Music"), true), Some(false));
-        assert_eq!(pin_kind(&p(r"C:\Users\me\Desktop\Projects.lnk"), false), Some(true));
-        assert_eq!(pin_kind(&p(r"C:\Users\me\Desktop\Projects.LNK"), false), Some(true));
-        assert_eq!(pin_kind(&p(r"C:\Users\me\Desktop\notes.txt"), false), None);
-        assert_eq!(pin_kind(&[PathBuf::from("a.lnk"), PathBuf::from("b.lnk")], false), None);
-    }
-}
+#[path = "ctx_menu/tests/pin_tests.rs"]
+mod pin_tests;
 
 #[cfg(test)]
-mod move_to_tests {
-    use super::{MOVE_TO_MAX, move_targets};
-    use std::path::PathBuf;
-
-    #[test]
-    fn folders_in_name_order_without_the_selected_ones() {
-        let shown = ["photos 10", "Archive", "photos 2", "Work", "beta"];
-        let selected = [PathBuf::from(r"C:\x\work"), PathBuf::from(r"C:\x\notes.txt")];
-        // "work" is selected (in other letter case: Windows' names ignore it), and numbers sort by their value
-        assert_eq!(move_targets(shown.into_iter(), &selected), ["Archive", "beta", "photos 2", "photos 10"]);
-    }
-
-    #[test]
-    fn no_folders_no_rows() {
-        assert!(move_targets(std::iter::empty(), &[PathBuf::from(r"C:\x\a.txt")]).is_empty());
-    }
-
-    #[test]
-    fn a_huge_folder_lists_its_first_folders_by_name() {
-        let names: Vec<String> = (0..MOVE_TO_MAX + 50).rev().map(|i| format!("dir {i}")).collect();
-        let got = move_targets(names.iter().map(String::as_str), &[]);
-        assert_eq!(got.len(), MOVE_TO_MAX);
-        assert_eq!(got.first().map(String::as_str), Some("dir 0"));
-        assert_eq!(got.last(), Some(&format!("dir {}", MOVE_TO_MAX - 1)));
-    }
-}
+#[path = "ctx_menu/tests/move_to_tests.rs"]
+mod move_to_tests;
 
 #[cfg(test)]
-mod first_wait_tests {
-    use super::{ready_first, MenuFirst, SHELL_WAIT_STEP, SHELL_WAIT_STEPS};
-    use futures::channel::oneshot;
-
-    /// Issues 4146, 4058: the menu waits for the shell's answer at most `SHELL_WAIT`, and what it took out to look at is still there for
-    /// the code that fills the menu.
-    #[test]
-    fn the_shell_answer_taken_out_is_handed_on() {
-        let mut rx = ready_first((Err("none".into()), Vec::new()));
-        let got = rx.try_recv().expect("open").expect("sent");
-        assert!(got.0.is_err());
-        let mut again = ready_first(got);
-        assert!(matches!(again.try_recv(), Ok(Some(_))));
-        let (tx, mut waiting) = oneshot::channel::<MenuFirst>();
-        assert!(matches!(waiting.try_recv(), Ok(None)));
-        drop(tx);
-        assert!(waiting.try_recv().is_err());
-    }
-
-    #[test]
-    fn the_wait_is_bounded() {
-        assert!(SHELL_WAIT_STEPS >= 10);
-        assert!(SHELL_WAIT_STEP * SHELL_WAIT_STEPS <= std::time::Duration::from_millis(150));
-    }
-}
+#[path = "ctx_menu/tests/first_wait_tests.rs"]
+mod first_wait_tests;
 
 #[cfg(test)]
-mod shell_group_menu_tests {
-    #[test]
-    fn inalterm_gets_a_row_of_its_own_only_when_it_is_not_the_terminal() {
-        // (when it is the terminal chosen, the terminal row already is inalterm's: a second one doubled it, the user 2026-12-23)
-        assert!(super::inalterm_row_wanted(true, false));
-        assert!(!super::inalterm_row_wanted(true, true));
-        assert!(!super::inalterm_row_wanted(false, false));
-    }
-
-    #[test]
-    fn several_items_at_a_root_get_a_real_archive_name() {
-        // issue 5380: the root has no folder name, so the stem must not be the root itself
-        let items = [std::path::PathBuf::from("/1"), std::path::PathBuf::from("/2.txt")];
-        let (dir, stem) = super::archive_stem(&items).unwrap();
-        assert_eq!(dir, std::path::PathBuf::from("/"));
-        assert!(!stem.is_empty() && !stem.contains(['\\', '/', ':']), "{stem}");
-        let items = [std::path::PathBuf::from("/x/1"), std::path::PathBuf::from("/x/2.txt")];
-        assert_eq!(super::archive_stem(&items).unwrap().1, "x");
-    }
-
-    use super::group_keys;
-    use crate::folder_view::GroupBy;
-
-    /// Issue 1084: shell items without a file-system path leave out Tag and Folder grouping unless already active.
-    #[test]
-    fn group_menu_hides_path_only_keys_without_paths() {
-        let shell = group_keys(GroupBy::None, false);
-        assert!(shell.contains(&GroupBy::Modified));
-        assert!(shell.contains(&GroupBy::Created));
-        assert!(!shell.contains(&GroupBy::Tag));
-        assert!(!shell.contains(&GroupBy::Folder));
-
-        let local = group_keys(GroupBy::None, true);
-        assert!(local.contains(&GroupBy::Tag));
-        assert!(local.contains(&GroupBy::Folder));
-
-        // an active grouping stays visible so its check mark shows and the user can switch off it
-        assert!(group_keys(GroupBy::Tag, false).contains(&GroupBy::Tag));
-        assert!(!group_keys(GroupBy::Tag, false).contains(&GroupBy::Folder));
-        assert!(group_keys(GroupBy::Folder, false).contains(&GroupBy::Folder));
-    }
-}
+#[path = "ctx_menu/tests/shell_group_menu_tests.rs"]
+mod shell_group_menu_tests;
