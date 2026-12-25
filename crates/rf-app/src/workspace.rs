@@ -6072,8 +6072,8 @@ impl Workspace {
             };
             let accent = p.accent;
             let drop_bg = p.selection;
-            // Over glass the selected tab is a lens the engine draws behind the scene (the tab's rectangle made taller downwards by its
-            // corner, cut flat by the strip) instead of the Fluent fill. A stable key per tab, so another selection slides the lens.
+            // Over glass the selected tab is a lens the engine draws behind the scene (the tab's rectangle, with all four corners
+            // round) instead of the Fluent fill. A stable key per tab, so another selection slides the lens.
             let tab_lens = (active && self.tab_lens && !tab_claimed).then(|| crate::glass::key_of(&tab.left.entity_id().as_u64()));
             tab_claimed |= tab_lens.is_some();
             let lens_tab = tab_lens.is_some();
@@ -6097,9 +6097,10 @@ impl Workspace {
                     .when(named_pin, |d| d.px_2())
                     // A closed shape that stands a little above the strip's bottom (issue 168: "since the base of the tab shape doesn't
                     // rest on anything, it looks strange"): nothing under the strip continues the tab, so a tab open at the bottom
-                    // looked cut off. Over glass the selected tab is the engine's lens, whose shape is drawn standing on the strip.
-                    .when(self.tab_lens, |d| d.rounded_t(theme::RADIUS))
-                    .when(!self.tab_lens, |d| d.rounded(theme::RADIUS).mb(px(2.)))
+                    // looked cut off. Over glass the selected tab is the engine's lens; the tab is rounded at the bottom too, so it
+                    // does not look cut off at the toolbar.
+                    .rounded(theme::RADIUS)
+                    .when(!self.tab_lens, |d| d.mb(px(2.)))
                     .text_sm()
                     // while the tab moves (tabs open or close beside it, the window is resized) the scene paints the fill itself: the
                     // engine's lens would trail the tab (see glass::LensPhase)

@@ -127,9 +127,8 @@ pub fn key_of<T: Hash + ?Sized>(what: &T) -> u64 {
 pub enum LensShape {
     /// The selected row of a list: a capsule for a low row, `LENS_MAX_RADIUS` for a tall one.
     Row,
-    /// The selected tab. The glass takes the tab's own rectangle, made taller downwards by the corner radius, and the clip (the tab
-    /// strip) cuts the extra part off: the top corners are round and the bottom is flat, where the tab meets the toolbar. `radius` is the
-    /// tab's corner radius in logical px.
+    /// The selected tab. The glass takes the tab's own rectangle and rounds all four corners; `radius` is the tab's corner radius in
+    /// logical px.
     Tab { radius: f32 },
     /// A circle as high as the box, centred on it (the round glass behind the "+" button).
     Circle,
@@ -159,7 +158,7 @@ pub(crate) fn shape_spec(shape: LensShape, key: u64, rect: [f32; 4], clip: [f32;
                 return None;
             }
             let r = radius.clamp(0.0, TAB_MAX_RADIUS).min(rect[2] / 2.0);
-            ([rect[0], rect[1], rect[2], rect[3] + r], r)
+            (rect, r)
         }
         LensShape::Circle => {
             let d = rect[3];
@@ -698,18 +697,17 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_lens_is_the_tab_made_taller_by_its_corner_and_clipped_by_the_strip() {
+    fn a_tab_lens_is_the_tab_itself_with_all_four_corners_round() {
         use super::{LensShape, shape_spec};
         // a 140 x 32 tab at (50, 8) in a strip that is 40 high (so the tab ends at the strip's bottom edge)
         let strip = [0.0, 0.0, 600.0, 40.0];
         let l = shape_spec(LensShape::Tab { radius: 8.0 }, 5, [50.0, 8.0, 140.0, 32.0], strip, 1.0).unwrap();
-        assert_eq!(l.rect, [50.0, 8.0, 140.0, 40.0], "taller by the radius, downwards");
+        assert_eq!(l.rect, [50.0, 8.0, 140.0, 32.0], "the tab's own rectangle");
         assert_eq!(l.clip, strip, "the clip is the strip, not the tab");
-        assert_eq!(l.radius, 8.0);
-        assert_eq!(l.rect[1] + l.rect[3] - (strip[1] + strip[3]), 8.0, "the extra part is below the strip's bottom edge, so it is cut flat");
+        assert_eq!(l.radius, 8.0, "all four corners round");
         // device px
         let l = shape_spec(LensShape::Tab { radius: 8.0 }, 5, [50.0, 8.0, 140.0, 32.0], strip, 1.5).unwrap();
-        assert_eq!((l.rect, l.clip[3], l.radius), ([75.0, 12.0, 210.0, 60.0], 60.0, 12.0));
+        assert_eq!((l.rect, l.clip[3], l.radius), ([75.0, 12.0, 210.0, 48.0], 60.0, 12.0));
         // the tab's own radius, at most 12
         assert_eq!(shape_spec(LensShape::Tab { radius: 20.0 }, 5, [0.0, 0.0, 100.0, 32.0], strip, 1.0).unwrap().radius, 12.0);
         assert_eq!(shape_spec(LensShape::Tab { radius: 0.0 }, 5, [0.0, 0.0, 100.0, 32.0], strip, 1.0).unwrap().rect[3], 32.0);
