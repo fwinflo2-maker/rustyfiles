@@ -207,7 +207,7 @@ pub fn write_document_with_template(doc: &Document, to: DocFormat, docx_template
             None => crate::doc_write::docx(doc, notes),
         },
         DocFormat::Pdf => {
-            let fonts = crate::pdf::system_fonts().context("no font was found to write the PDF with (Segoe UI or Arial in the Windows fonts folder)")?;
+            let fonts = crate::pdf::system_fonts_for(doc).context("no font was found to write the PDF with (Segoe UI or Arial in the Windows fonts folder)")?;
             crate::pdf::document_pdf(doc, &fonts, notes)
         }
         DocFormat::Epub | DocFormat::Odt => anyhow::bail!("{} cannot be written by the converter", to.label()),

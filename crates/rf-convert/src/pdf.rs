@@ -2,6 +2,7 @@
 //! blocks, quotes, tables that run over pages, rules, pictures, page numbers) and pictures one to a page. Nothing outside the tree
 //! writes the file: the fonts are TrueType files of the system (Segoe UI, Consolas, with Arial and DejaVu as stand-ins), each cut down
 //! to the glyphs used and embedded as a composite font, so Turkish and all of Latin, Greek and Cyrillic read and copy as they are.
+//! Chinese, Japanese and Korean come from the fonts Windows has for them, read only for a document that has such text (issue 5739).
 //!
 //! Left out on purpose, and said in the result when it happens: characters the fonts have no glyph for (shown as the font's empty
 //! box), right-to-left scripts (not shaped), and the page layout of the source (the text flows in one column on A4).
@@ -28,11 +29,16 @@ pub struct FontFiles {
     pub mono: Option<Vec<u8>>,
     /// Arrows, check marks and the like, for what the main font lacks.
     pub symbols: Option<Vec<u8>>,
+    /// For Chinese, Japanese and Korean, the font the text is drawn with first; the others have what it lacks.
+    pub east_asian: Vec<EastAsianFont>,
 }
 
-/// The fonts the system has: Segoe UI with Consolas on Windows, else Arial or DejaVu where they are. `None` when no usable regular
-/// font was found.
-pub fn system_fonts() -> Option<FontFiles> {
+pub struct EastAsianFont {
+    pub regular: Vec<u8>,
+    pub bold: Option<Vec<u8>>,
+}
+
+fn font_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     for var in ["WINDIR", "SystemRoot"] {
         if let Some(w) = std::env::var_os(var) {
@@ -42,9 +48,18 @@ pub fn system_fonts() -> Option<FontFiles> {
     dirs.extend(
         ["C:/Windows/Fonts", "/Library/Fonts", "/System/Library/Fonts/Supplemental", "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/dejavu"].iter().map(std::path::PathBuf::from),
     );
-    let read = |name: &str| -> Option<Vec<u8>> {
-        dirs.iter().find_map(|d| std::fs::read(d.join(name)).ok()).filter(|b| is_truetype(b))
-    };
+    dirs
+}
+
+fn read_font(dirs: &[std::path::PathBuf], name: &str) -> Option<Vec<u8>> {
+    dirs.iter().find_map(|d| std::fs::read(d.join(name)).ok()).filter(|b| is_truetype(b))
+}
+
+/// The fonts the system has: Segoe UI with Consolas on Windows, else Arial or DejaVu where they are. `None` when no usable regular
+/// font was found.
+pub fn system_fonts() -> Option<FontFiles> {
+    let dirs = font_dirs();
+    let read = |name: &str| read_font(&dirs, name);
     const FAMILIES: [[&str; 4]; 3] = [
         ["segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"],
         ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"],
@@ -59,14 +74,130 @@ pub fn system_fonts() -> Option<FontFiles> {
                 bold_italic: read(fam[3]),
                 mono: ["consola.ttf", "cour.ttf", "DejaVuSansMono.ttf"].iter().find_map(|n| read(n)),
                 symbols: ["seguisym.ttf", "DejaVuSans.ttf"].iter().find_map(|n| read(n)),
+                east_asian: Vec::new(),
             });
         }
     }
     None
 }
 
+/// [`system_fonts`] with the ones the Chinese, Japanese and Korean text of `doc` needs. Those are 10 to 20 MB each, so a document
+/// without such text reads none of them.
+pub fn system_fonts_for(doc: &Document) -> Option<FontFiles> {
+    let mut fonts = system_fonts()?;
+    let mut text = String::new();
+    east_asian_text(&doc.blocks, &mut text);
+    let mut left: BTreeSet<char> = text.chars().collect();
+    let dirs = font_dirs();
+    for script in east_asian_order(&text) {
+        if left.is_empty() {
+            break;
+        }
+        let (regular, bold) = script.files();
+        let Some(regular) = read_font(&dirs, regular) else { continue };
+        let before = left.len();
+        if let Ok(face) = ttf_parser::Face::parse(&regular, 0) {
+            left.retain(|c| face.glyph_index(*c).is_none());
+        }
+        if left.len() < before {
+            fonts.east_asian.push(EastAsianFont { regular, bold: read_font(&dirs, bold) });
+        }
+    }
+    Some(fonts)
+}
+
+/// The Chinese, Japanese and Korean characters of the blocks, in their order.
+fn east_asian_text(blocks: &[Block], out: &mut String) {
+    fn add(out: &mut String, s: &str) {
+        out.extend(s.chars().filter(|c| is_east_asian(*c)));
+    }
+    for b in blocks {
+        match b {
+            Block::Heading(_, spans) | Block::Para(spans) => spans.iter().for_each(|s| add(out, &s.text)),
+            Block::Code(code) => add(out, code),
+            Block::Table { rows, .. } => rows.iter().flatten().flatten().for_each(|s| add(out, &s.text)),
+            Block::List { items, .. } => items.iter().for_each(|i| east_asian_text(i, out)),
+            Block::Quote(inner) => east_asian_text(inner, out),
+            Block::Rule | Block::Image(_) => {}
+        }
+    }
+}
+
+fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0x3130..=0x318F | 0xAC00..=0xD7A3)
+}
+
+fn is_kana(c: char) -> bool {
+    matches!(c as u32, 0x3041..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F)
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+
+/// Letters, signs and full-width forms of Chinese, Japanese and Korean.
+fn is_east_asian(c: char) -> bool {
+    is_han(c) || is_hangul(c) || matches!(c as u32, 0x2E80..=0x2FDF | 0x3001..=0x33FF | 0xFE30..=0xFE4F | 0xFF01..=0xFFEF)
+}
+
+/// Whether a line may end between two characters that have no space between them: beside a Chinese or Japanese one, but not before a
+/// closing sign nor after an opening one. (Korean has spaces between its words.)
+fn breaks_between(before: char, after: char) -> bool {
+    const NOT_FIRST: &str = "、。，．：；！？）］｝」』】〕〉》〗〙”’…‥・·ー々〻ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ％,.:;!?)]}%";
+    const NOT_LAST: &str = "（［｛「『【〔〈《〖〘“‘([{";
+    let free = |c: char| is_east_asian(c) && !is_hangul(c);
+    (free(before) || free(after)) && !NOT_FIRST.contains(after) && !NOT_LAST.contains(before)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EastAsian {
+    Simplified,
+    Traditional,
+    Japanese,
+    Korean,
+}
+
+impl EastAsian {
+    /// The regular and the bold file: the fonts every Windows 10 and 11 has, whatever its language.
+    fn files(self) -> (&'static str, &'static str) {
+        match self {
+            EastAsian::Simplified => ("msyh.ttc", "msyhbd.ttc"),
+            EastAsian::Traditional => ("msjh.ttc", "msjhbd.ttc"),
+            EastAsian::Japanese => ("YuGothR.ttc", "YuGothB.ttc"),
+            EastAsian::Korean => ("malgun.ttf", "malgunbd.ttf"),
+        }
+    }
+}
+
+/// The fonts in the order to try them. One character has one code in all these languages but is drawn a little differently in each,
+/// so the text says whose form is wanted: Japanese and Korean by their own letters (a few of them in a Chinese text do not count),
+/// Traditional Chinese by common characters that Simplified Chinese writes in another way.
+fn east_asian_order(text: &str) -> Vec<EastAsian> {
+    const SIMPLIFIED: &str = "这们国来说时会对发学过个为开关还进从现实问题经长当动两书车见东马门";
+    const TRADITIONAL: &str = "這們國來說時會對發學過個為開關還進從現實問題經長當動兩書車見東馬門";
+    let count = |f: &dyn Fn(char) -> bool| text.chars().filter(|c| f(*c)).count();
+    let (han, kana, hangul) = (count(&is_han), count(&is_kana), count(&is_hangul));
+    let first = if kana > hangul && kana * 5 >= han {
+        EastAsian::Japanese
+    } else if hangul > 0 && hangul * 5 >= han {
+        EastAsian::Korean
+    } else if count(&|c| TRADITIONAL.contains(c)) > count(&|c| SIMPLIFIED.contains(c)) {
+        EastAsian::Traditional
+    } else {
+        EastAsian::Simplified
+    };
+    let mut order = vec![first];
+    order.extend([EastAsian::Simplified, EastAsian::Traditional, EastAsian::Japanese, EastAsian::Korean].into_iter().filter(|s| *s != first));
+    order
+}
+
 fn is_truetype(b: &[u8]) -> bool {
-    b.len() > 12 && (b[..4] == [0, 1, 0, 0] || &b[..4] == b"true")
+    font_start(b).and_then(|at| b.get(at..at + 4)).is_some_and(|tag| tag == [0, 1, 0, 0] || tag == b"true")
+}
+
+/// Where the font begins in its file: a collection (.ttc, as Windows' Chinese and Japanese fonts are) holds several, the first is taken.
+fn font_start(data: &[u8]) -> Option<usize> {
+    if data.starts_with(b"ttcf") { Some(be32(data, 12)? as usize) } else { Some(0) }
 }
 
 fn be16(d: &[u8], at: usize) -> Option<u16> {
@@ -90,10 +221,11 @@ fn table_checksum(data: &[u8]) -> u32 {
 /// A TrueType file cut down to the glyphs in `keep` (and what composite glyphs among them are made of): the glyph numbers stay the
 /// same, the others are empty. Tables that a PDF viewer does not need to draw a composite font (cmap, name, OS/2, post…) are left out.
 fn subset_truetype(data: &[u8], keep: &BTreeSet<u16>) -> Option<Vec<u8>> {
-    let num_tables = be16(data, 4)? as usize;
+    let start = font_start(data)?;
+    let num_tables = be16(data, start + 4)? as usize;
     let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
     for i in 0..num_tables {
-        let rec = 12 + i * 16;
+        let rec = start + 12 + i * 16;
         let tag: [u8; 4] = data.get(rec..rec + 4)?.try_into().ok()?;
         let off = be32(data, rec + 8)? as usize;
         let len = be32(data, rec + 12)? as usize;
@@ -322,6 +454,8 @@ const I: usize = 2;
 const BI: usize = 3;
 const MONO: usize = 4;
 const SYM: usize = 5;
+/// From here on, the regular and the bold of each font for Chinese, Japanese and Korean.
+const EAST_ASIAN: usize = 6;
 
 struct Slot<'a> {
     face: ttf_parser::Face<'a>,
@@ -405,7 +539,7 @@ impl<'a> Gen<'a> {
             }
             Some(Slot { upem, asc: face.ascender() as f32 / upem, desc: -(face.descender() as f32) / upem, face, data: d, used: BTreeMap::new() })
         };
-        let slots = vec![
+        let mut slots = vec![
             load(&fonts.regular),
             fonts.bold.as_deref().and_then(load),
             fonts.italic.as_deref().and_then(load),
@@ -413,6 +547,10 @@ impl<'a> Gen<'a> {
             fonts.mono.as_deref().and_then(load),
             fonts.symbols.as_deref().and_then(load),
         ];
+        for f in &fonts.east_asian {
+            slots.push(load(&f.regular));
+            slots.push(f.bold.as_deref().and_then(load));
+        }
         ensure!(slots[R].is_some(), "the regular font could not be read");
         let (pw, ph) = if landscape { (PH, PW) } else { (PW, PH) };
         let mut g = Gen { pw, ph, slots, pages: Vec::new(), y: MT, links: Vec::new(), images: Vec::new(), missing: 0, rtl: false, too_long: false };
@@ -431,7 +569,12 @@ impl<'a> Gen<'a> {
         if (0x590..=0x8FF).contains(&(ch as u32)) || (0xFB1D..=0xFDFF).contains(&(ch as u32)) || (0xFE70..=0xFEFF).contains(&(ch as u32)) {
             self.rtl = true;
         }
-        for s in [slot, R, SYM, MONO] {
+        // (Chinese, Japanese and Korean first come from their own fonts: Segoe UI Symbol has a few of their signs, in another style)
+        let own = if is_east_asian(ch) { EAST_ASIAN..self.slots.len() } else { 0..0 };
+        let bold = slot == B || slot == BI;
+        // (the two of a pair change places for bold text, and other text leaves the bold out)
+        let own = own.filter(|s| bold || s % 2 == 0).map(|s| if bold { s ^ 1 } else { s });
+        for s in own.chain([slot, R, SYM, MONO]) {
             if let Some(sl) = &mut self.slots[s] {
                 if let Some(g) = sl.face.glyph_index(ch) {
                     sl.used.entry(g.0).or_insert(ch);
@@ -452,6 +595,8 @@ impl<'a> Gen<'a> {
     fn tokens(&mut self, spans: &[Span], look: Look) -> Vec<Tok> {
         let mut toks: Vec<Tok> = Vec::new();
         let mut word: Vec<Seg> = Vec::new();
+        // the last character of `word`
+        let mut before = ' ';
         let flush = |g: &Self, word: &mut Vec<Seg>, toks: &mut Vec<Tok>| {
             if !word.is_empty() {
                 let w = word.iter().map(|s| s.width).sum();
@@ -491,6 +636,10 @@ impl<'a> Gen<'a> {
                     c if c.is_control() => continue,
                     _ => {}
                 }
+                if !word.is_empty() && breaks_between(before, ch) {
+                    flush(self, &mut word, &mut toks);
+                }
+                before = ch;
                 let ch = if ch == '\u{a0}' { ' ' } else { ch };
                 let (s, gid) = self.glyph(slot, ch);
                 let w = self.slots[s].as_ref().unwrap().adv(gid) * size;
@@ -502,7 +651,7 @@ impl<'a> Gen<'a> {
                     _ => word.push(Seg { slot: s, size, gids: vec![gid], width: w, color, link }),
                 }
             }
-            // a word goes on across spans (bold**ed**): it is only ended by a space
+            // a word goes on across spans (bold**ed**): it is only ended by a space, or where Chinese and Japanese may break
         }
         flush(self, &mut word, &mut toks);
         toks
@@ -569,7 +718,14 @@ impl<'a> Gen<'a> {
                         for seg in segs {
                             cur.max_size = cur.max_size.max(seg.size);
                             let sw = seg.width;
-                            cur.segs.push((x, seg.clone()));
+                            match cur.segs.last_mut() {
+                                // (the characters of a Chinese line are words of their own: drawn as one run, with one link under them)
+                                Some((lx, l)) if l.slot == seg.slot && l.size == seg.size && l.link == seg.link && l.color == seg.color && (*lx + l.width - x).abs() < 0.01 => {
+                                    l.gids.extend_from_slice(&seg.gids);
+                                    l.width += sw;
+                                }
+                                _ => cur.segs.push((x, seg.clone())),
+                            }
                             x += sw;
                         }
                         cur_w = x;
@@ -1364,5 +1520,79 @@ mod tests {
         let mut notes = Vec::new();
         document_pdf(&doc, &f, &mut notes).unwrap();
         assert!(notes.iter().any(|n| n.contains("right-to-left")), "{notes:?}");
+    }
+
+    /// Windows' fonts for Chinese, Japanese and Korean are there (a build machine may lack them).
+    fn has_east_asian_fonts() -> bool {
+        ["msyh.ttc", "msjh.ttc", "YuGothR.ttc", "malgun.ttf"].iter().all(|f| std::path::Path::new("C:/Windows/Fonts").join(f).exists())
+    }
+
+    /// Issue 5739: every Chinese character was the empty box of Segoe UI.
+    #[test]
+    fn chinese_japanese_and_korean_text_is_written_with_its_glyphs() {
+        if !has_east_asian_fonts() {
+            return;
+        }
+        for text in ["中文转换测试", "繁體中文轉換測試", "日本語の変換テスト", "한국어 변환 테스트", "中文，日本語のテスト 한국어"] {
+            let doc = Document { blocks: vec![Block::Heading(1, vec![Span::plain(text)]), Block::Para(vec![Span::plain(text)])], ..Document::default() };
+            let mut notes = Vec::new();
+            let pdf = crate::write_document(&doc, crate::DocFormat::Pdf, &mut notes).unwrap();
+            check_structure(&pdf);
+            assert!(notes.is_empty(), "{text}: {notes:?}");
+            assert!(pdf.len() < 1024 * 1024, "{text}: only the glyphs used are in the file, {} bytes", pdf.len());
+        }
+    }
+
+    /// The lines a paragraph of `text` is set in, `width` points wide.
+    fn lines_of(text: &str, width: f32) -> Vec<String> {
+        let doc = Document { blocks: vec![Block::Para(vec![Span::plain(text)])], ..Document::default() };
+        let fonts = system_fonts_for(&doc).unwrap();
+        let mut g = Gen::new(&fonts, false).unwrap();
+        let toks = g.tokens(&[Span::plain(text)], Look { size: 10.0, bold: false, color: BLACK, mono: false });
+        let lines = g.wrap(&toks, width, 10.0);
+        let chars = |s: &Seg| s.gids.iter().map(|gid| g.slots[s.slot].as_ref().unwrap().used[gid]).collect::<String>();
+        lines.iter().map(|l| l.segs.iter().map(|(_, s)| chars(s)).collect()).collect()
+    }
+
+    /// Chinese has no spaces: a sentence is broken between any two characters, not pushed whole to the next line and cut there.
+    #[test]
+    fn chinese_text_breaks_between_characters_and_english_words_stay_whole() {
+        if !has_east_asian_fonts() {
+            return;
+        }
+        // (a Chinese character is as wide as the text is high: six to a line of 60 points)
+        assert_eq!(lines_of("ab 中文转换测试中文转换", 60.0), ["ab中文转换", "测试中文转换"]);
+        assert_eq!(lines_of("中文转换Windows测试", 60.0), ["中文转换", "Windows测", "试"]);
+        // a closing sign does not begin a line, an opening one does not end it
+        assert_eq!(lines_of("中文转换测试。中文", 60.0), ["中文转换测", "试。中文"]);
+        assert_eq!(lines_of("中文转换测「试」", 60.0), ["中文转换测", "「试」"]);
+        // Korean is written with spaces, and is broken at them
+        assert_eq!(lines_of("한국어 변환을", 50.0), ["한국어", "변환을"]);
+    }
+
+    /// The same code is drawn in another way in each language, so the font follows the text.
+    #[test]
+    fn the_first_east_asian_font_follows_the_language_of_the_text() {
+        let first = |t: &str| east_asian_order(t)[0];
+        assert_eq!(first("这是中文转换测试"), EastAsian::Simplified);
+        assert_eq!(first("這是中文轉換測試，內容來自檔案"), EastAsian::Traditional);
+        assert_eq!(first("日本語の文書を変換します"), EastAsian::Japanese);
+        assert_eq!(first("한국어 문서 變換"), EastAsian::Korean);
+        // a Japanese or Korean word in a Chinese text leaves the text Chinese
+        assert_eq!(first("這份文件說明轉檔功能的使用方式與常見問題の"), EastAsian::Traditional);
+        assert_eq!(east_asian_order("中").len(), 4, "every font is tried in the end");
+    }
+
+    #[test]
+    fn a_document_without_east_asian_text_reads_none_of_those_fonts() {
+        let latin = Document { blocks: vec![Block::Para(vec![Span::plain("Merhaba “dünya” – Привет")])], ..Document::default() };
+        let Some(f) = system_fonts_for(&latin) else { return };
+        assert!(f.east_asian.is_empty());
+        // text inside lists, quotes and tables counts
+        if has_east_asian_fonts() {
+            let cell = Block::Table { rows: vec![vec![vec![Span::plain("中")]]], header: false };
+            let nested = Document { blocks: vec![Block::Quote(vec![Block::List { ordered: false, start: 1, items: vec![vec![cell]] }])], ..Document::default() };
+            assert_eq!(system_fonts_for(&nested).unwrap().east_asian.len(), 1);
+        }
     }
 }
