@@ -657,7 +657,7 @@ struct ProbeFlags {
 impl ProbeFlags {
     fn from_settings(s: &Settings) -> Self {
         Self {
-            dock_enabled: s.dock_enabled,
+            dock_enabled: crate::dock::parts::host_wanted(s),
             hypertask_key: s.hypertask_key,
             emoji_panel: s.emoji_panel,
             shell_clip_panel: s.shell_clip_panel,
@@ -799,7 +799,7 @@ fn apply(cx: &mut App, role: Role) {
     let probes = cx.try_global::<Probes>().copied().unwrap_or_default();
     let (win, alt) = if role == Role::Dock { wanted(s) } else { (false, false) };
     let mode = if role == Role::Dock { super::live::current() } else { probes.mode };
-    let dock_enabled = dock_in_charge(role, s.dock_enabled, probes.dock_answers);
+    let dock_enabled = dock_in_charge(role, crate::dock::parts::host_wanted(s), probes.dock_answers);
     let win_e = win_e_wanted(role, probes.default_fm, dock_enabled);
     let task_manager = task_manager_wanted(role, s.hypertask_key, probes.hypertask, dock_enabled);
     let search_tap = search_tap_wanted(role, s, dock_enabled);
