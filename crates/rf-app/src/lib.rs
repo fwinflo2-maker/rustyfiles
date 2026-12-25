@@ -1951,6 +1951,12 @@ pub fn main() {
     if !multi && !elevated_one_shot {
         // the dock's file search has a pipe of its own (an older main app never sees its requests as launch arguments)
         search_pipe::serve(ipc_tx.clone());
+        {
+            let tx = ipc_tx.clone();
+            rf_win::shell_window::set_select_handler(move |path| {
+                let _ = tx.unbounded_send(format!("{}{}", workspace::SELECT_HERE_PREFIX, path.display()));
+            });
+        }
         rf_win::handover::serve(move |m, ack| {
             let _ = launch_tx.unbounded_send((m, ack));
         });
