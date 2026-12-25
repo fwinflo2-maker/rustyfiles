@@ -286,6 +286,11 @@ pub(crate) fn refresh_interface_font(cx: &mut App) -> SharedString {
     family
 }
 
+/// Effective font family for the dock islands and panels: follows the app's `font`, trimmed (`None` when unset or blank).
+pub fn effective_dock_font(s: &Settings) -> Option<String> {
+    s.font.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_string)
+}
+
 /// Rasterize the common pack icons before the next paint. A new pack (or a new light/dark variant)
 /// would otherwise make the first folder render parse every SVG on the UI thread.
 pub fn prewarm_icon_pack(cx: &mut App) {
@@ -1866,6 +1871,13 @@ mod hidden_recent_tests {
         assert!(bad != good, "the test file really has a theme line to spoil");
         let slow = Settings::parse_lenient(&bad).unwrap();
         assert!(slow.show_hidden && slow.dismissed_update.as_deref() == Some("9.9.9"));
+    }
+
+    #[test]
+    fn effective_dock_font_trims_and_ignores_blank() {
+        assert_eq!(super::effective_dock_font(&super::Settings::default()), None);
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some("   ".into()), ..Default::default() }), None);
+        assert_eq!(super::effective_dock_font(&super::Settings { font: Some(" GoldmanUI ".into()), ..Default::default() }), Some("GoldmanUI".into()));
     }
 
     /// Measurement for the perf review (finding 3): `cargo test -p rf-app --lib settings_parse_timing --release -- --ignored --nocapture`

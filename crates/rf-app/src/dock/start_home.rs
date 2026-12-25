@@ -158,7 +158,7 @@ impl StartView {
             // the New Year's frost (seasonal.rs)
             .children(frost.then(|| crate::seasonal::frost(page::SEARCH_RADIUS, pal.mix < 0.5)))
             .child(Icon::new(L::Search).size(icon::MD).text_color(pal.text_secondary().hsla()))
-            .child(div().flex_1().min_w_0().text_size(px(14.)).child(crate::text_menu::input(&self.input).appearance(false).font_family(rf_ui::theme::system_font(cx))));
+            .child(div().flex_1().min_w_0().text_size(px(14.)).child(crate::text_menu::input(&self.input).appearance(false).font_family(crate::dock::host::dock_input_font(cx))));
         div().flex_shrink_0().px(px(page::SIDE_PAD)).pt(px(page::TOP_PAD)).child(pill)
     }
 

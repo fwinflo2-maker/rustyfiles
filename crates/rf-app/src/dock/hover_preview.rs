@@ -730,10 +730,12 @@ impl Render for PreviewView {
         let (card_hot, secondary, text) = (pal.hover_fill().hsla(), pal.text_secondary().hsla(), pal.text().hsla());
         // (the tile behind the app's large icon, for a window that has no live picture)
         let icon_tile = if dark { with_alpha(rgb(0x000000).into(), 0.28) } else { with_alpha(rgb(0x000000).into(), 0.10) };
+        let font = host::dock_font(cx);
         let mut root = div()
             .id("hover-preview")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .bg(fill)
             .text_color(text)
             .text_size(px(12.))
