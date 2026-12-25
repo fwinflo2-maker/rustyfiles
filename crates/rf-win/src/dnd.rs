@@ -363,10 +363,12 @@ pub(crate) fn drag_data(owner: HWND, ui_thread: u32, data: IDataObject, allowed:
         let me = GetCurrentThreadId();
         let attached = ui_thread != 0 && AttachThreadInput(me, ui_thread, true).as_bool();
         buttons_into_key_state();
+        let my_pid = GetCurrentProcessId();
+        let drop_source: windows::Win32::System::Ole::IDropSource = DragSource::new(logical_drag_buttons(), explorer_taskbar_pid(my_pid), my_pid).into();
         let serial = DRAGS.fetch_add(1, Ordering::SeqCst) + 1;
         DRAGGING.store(true, Ordering::SeqCst);
         let began = Instant::now();
-        let r = SHDoDragDrop(Some(owner), &data, None, allowed);
+        let r = SHDoDragDrop(Some(owner), &data, Some(&drop_source), allowed);
         // (a drag that Windows ends at once never showed: it took the button for up, or could not take the mouse)
         let took = began.elapsed().as_millis();
         if took < 60 {
@@ -516,18 +518,208 @@ fn hands_foreground(effect: u32, target_pid: u32, me: u32, class: &str) -> bool 
     effect != 0 && target_pid != 0 && target_pid != me && !SHELL.iter().any(|c| c.eq_ignore_ascii_case(class))
 }
 
-/// Brings the window under the pointer forward after a drop on another program.
+/// Logical left/right button mask matching `MODIFIERKEYS_FLAGS` (`MK_LBUTTON | MK_RBUTTON`).
+const DRAG_BUTTON_MASK: u32 = windows::Win32::System::SystemServices::MK_LBUTTON.0 | windows::Win32::System::SystemServices::MK_RBUTTON.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragContinue {
+    Continue,
+    Drop,
+    Cancel,
+}
+
+/// Pure decision for `IDropSource::QueryContinueDrag` (issue 5753).
 ///
-/// WHY. A program that takes a drop usually brings itself forward in its drop handler (`SetForegroundWindow`), but Windows lets only
-/// the process that got the last input do that, and the release that ended the drag went to us: the drag loop holds the mouse. So
-/// the call was refused and the focus stayed in rustyfiles after dropping a file into a player, a browser or an editor. We are the
-/// foreground process while the drag ends, so we may hand the foreground on ourselves. Runs before the drag thread leaves the
-/// window's input, while that is still so.
-fn front_to_drop_target(effect: DROPEFFECT) {
+/// Mirrors Shell's default drop source: Escape or pressing both mouse buttons cancels, releasing the
+/// starting mouse button drops, and otherwise the drag continues.
+fn continue_drag_decision(escape: bool, key_state: u32, start_buttons: u32) -> DragContinue {
+    if escape {
+        return DragContinue::Cancel;
+    }
+    let held = key_state & DRAG_BUTTON_MASK;
+    if held == DRAG_BUTTON_MASK {
+        return DragContinue::Cancel;
+    }
+    let watched = if start_buttons & DRAG_BUTTON_MASK != 0 { start_buttons & DRAG_BUTTON_MASK } else { DRAG_BUTTON_MASK };
+    if (held & watched) == 0 {
+        DragContinue::Drop
+    } else {
+        DragContinue::Continue
+    }
+}
+
+/// Whether a top-level window belongs to the Windows taskbar or its thumbnail preview flyout (issue 5753). Pure.
+///
+/// Windows 11 hosts taskbar buttons inside `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` (via XAML Islands) and
+/// hover previews inside `TaskListThumbnailWnd` or XAML popups owned by the taskbar's `explorer.exe` process.
+/// Regular Explorer folder windows (`CabinetWClass`), the desktop (`Progman`/`WorkerW`), and our own windows
+/// (including the experimental tray host) are excluded.
+fn is_taskbar_target_meta(root_class: &str, pid: u32, taskbar_pid: u32, my_pid: u32) -> bool {
+    if pid == 0 || pid == my_pid {
+        return false;
+    }
+    const TASKBAR_CLASSES: [&str; 3] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "TaskListThumbnailWnd"];
+    if TASKBAR_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(root_class)) {
+        return true;
+    }
+    taskbar_pid != 0
+        && pid == taskbar_pid
+        && (root_class.eq_ignore_ascii_case("Xaml_WindowedPopupClass") || root_class.eq_ignore_ascii_case("Windows.UI.Core.CoreWindow"))
+}
+
+/// Reads the logical mouse buttons currently down in this thread's key state (right after [`buttons_into_key_state`]).
+fn logical_drag_buttons() -> u32 {
+    use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_RBUTTON};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    let mut mask = 0u32;
+    unsafe {
+        if (GetKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= MK_LBUTTON.0;
+        }
+        if (GetKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0 {
+            mask |= MK_RBUTTON.0;
+        }
+    }
+    mask
+}
+
+/// PID of Explorer's taskbar (`Shell_TrayWnd` not owned by `my_pid`), or 0 if not found.
+fn explorer_taskbar_pid(my_pid: u32) -> u32 {
+    struct Search {
+        my_pid: u32,
+        found: u32,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let s = &mut *(lp.0 as *mut Search);
+            if class_of(hwnd).eq_ignore_ascii_case("Shell_TrayWnd") {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != 0 && pid != s.my_pid {
+                    s.found = pid;
+                    return BOOL(0);
+                }
+            }
+            TRUE
+        }
+    }
+    let mut search = Search { my_pid, found: 0 };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+fn is_taskbar_hwnd(hwnd: HWND, taskbar_pid: u32, my_pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    let target = if root.is_invalid() { hwnd } else { root };
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(target, Some(&mut pid));
+    }
+    is_taskbar_target_meta(&class_of(target), pid, taskbar_pid, my_pid)
+}
+
+/// Drop source passed to `SHDoDragDrop` so hovering a dragged file over the Windows 11 taskbar or its
+/// thumbnail preview can bring the hovered window to the foreground (issue 5753).
+///
+/// WHY. While `SHDoDragDrop` runs, rustyfiles is the foreground process holding mouse capture. File Explorer
+/// shares `explorer.exe` with `Shell_TrayWnd` / `TaskListThumbnailWnd`, so Explorer can call
+/// `SetForegroundWindow` on hover without asking. Another process cannot unless the foreground process calls
+/// `AllowSetForegroundWindow`, and Windows revokes that grant on every subsequent mouse-move input. Refreshing
+/// `AllowSetForegroundWindow(ASFW_ANY)` inside `DragEnterTarget` and `GiveFeedback` whenever the pointer is
+/// over a taskbar or thumbnail window keeps the grant alive across the hover timer without affecting other apps.
+#[windows::core::implement(
+    windows::Win32::System::Ole::IDropSource,
+    windows::Win32::System::Ole::IDropSourceNotify
+)]
+struct DragSource {
+    start_buttons: AtomicU32,
+    target_hwnd: std::sync::atomic::AtomicIsize,
+    taskbar_pid: u32,
+    my_pid: u32,
+}
+
+impl DragSource {
+    fn new(start_buttons: u32, taskbar_pid: u32, my_pid: u32) -> Self {
+        Self {
+            start_buttons: AtomicU32::new(start_buttons & DRAG_BUTTON_MASK),
+            target_hwnd: std::sync::atomic::AtomicIsize::new(0),
+            taskbar_pid,
+            my_pid,
+        }
+    }
+
+    fn allow_if_taskbar(&self, hwnd: HWND) -> bool {
+        if is_taskbar_hwnd(hwnd, self.taskbar_pid, self.my_pid) {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+            }
+            return true;
+        }
+        false
+    }
+}
+
+#[allow(non_snake_case)]
+impl windows::Win32::System::Ole::IDropSource_Impl for DragSource_Impl {
+    fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS) -> windows::core::HRESULT {
+        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, S_OK};
+        let mut start = self.start_buttons.load(Ordering::Relaxed);
+        if start == 0 {
+            let initial = grfkeystate.0 & DRAG_BUTTON_MASK;
+            if initial != 0 {
+                self.start_buttons.store(initial, Ordering::Relaxed);
+                start = initial;
+            }
+        }
+        match continue_drag_decision(fescapepressed.as_bool(), grfkeystate.0, start) {
+            DragContinue::Continue => S_OK,
+            DragContinue::Drop => DRAGDROP_S_DROP,
+            DragContinue::Cancel => DRAGDROP_S_CANCEL,
+        }
+    }
+
+    fn GiveFeedback(&self, dweffect: DROPEFFECT) -> windows::core::HRESULT {
+        use windows::Win32::Foundation::{DRAGDROP_S_USEDEFAULTCURSORS, POINT};
+        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let tracked = HWND(self.target_hwnd.load(Ordering::Relaxed) as *mut _);
+        let granted = !tracked.is_invalid() && self.allow_if_taskbar(tracked);
+        if !granted && dweffect == DROPEFFECT(0) {
+            let mut at = POINT::default();
+            if unsafe { GetCursorPos(&mut at) }.is_ok() {
+                let hit = top_window_at(at);
+                if !hit.is_invalid() {
+                    let _ = self.allow_if_taskbar(hit);
+                }
+            }
+        }
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+#[allow(non_snake_case)]
+impl windows::Win32::System::Ole::IDropSourceNotify_Impl for DragSource_Impl {
+    fn DragEnterTarget(&self, hwndtarget: HWND) -> windows::core::Result<()> {
+        self.target_hwnd.store(hwndtarget.0 as isize, Ordering::Relaxed);
+        let _ = self.allow_if_taskbar(hwndtarget);
+        Ok(())
+    }
+
+    fn DragLeaveTarget(&self) -> windows::core::Result<()> {
+        self.target_hwnd.store(0, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// Topmost visible, non-cloaked, non-click-through window at screen coordinate `at`, skipping `SysDragImage`.
+fn top_window_at(at: windows::Win32::Foundation::POINT) -> HWND {
     use windows::Win32::Foundation::{POINT, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, SetForegroundWindow, WS_EX_TRANSPARENT,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, IsIconic, WS_EX_TRANSPARENT};
     struct Hit {
         at: POINT,
         found: HWND,
@@ -553,20 +745,36 @@ fn front_to_drop_target(effect: DROPEFFECT) {
             BOOL(0)
         }
     }
+    let mut hit = Hit { at, found: HWND::default() };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut hit as *mut Hit as isize));
+    }
+    hit.found
+}
+
+/// Brings the window under the pointer forward after a drop on another program.
+///
+/// WHY. A program that takes a drop usually brings itself forward in its drop handler (`SetForegroundWindow`), but Windows lets only
+/// the process that got the last input do that, and the release that ended the drag went to us: the drag loop holds the mouse. So
+/// the call was refused and the focus stayed in rustyfiles after dropping a file into a player, a browser or an editor. We are the
+/// foreground process while the drag ends, so we may hand the foreground on ourselves. Runs before the drag thread leaves the
+/// window's input, while that is still so.
+fn front_to_drop_target(effect: DROPEFFECT) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow, SetForegroundWindow};
     unsafe {
         let mut at = POINT::default();
         if GetCursorPos(&mut at).is_err() {
             return;
         }
         // (top-level windows from the front to the back: the first one under the pointer is the one dropped on)
-        let mut hit = Hit { at, found: HWND::default() };
-        let _ = EnumWindows(Some(each), LPARAM(&mut hit as *mut Hit as isize));
-        if hit.found.is_invalid() {
+        let found = top_window_at(at);
+        if found.is_invalid() {
             return;
         }
         let mut pid = 0u32;
-        GetWindowThreadProcessId(hit.found, Some(&mut pid));
-        if !hands_foreground(effect.0, pid, GetCurrentProcessId(), &class_of(hit.found)) {
+        GetWindowThreadProcessId(found, Some(&mut pid));
+        if !hands_foreground(effect.0, pid, GetCurrentProcessId(), &class_of(found)) {
             return;
         }
         let fg = GetForegroundWindow();
@@ -575,7 +783,7 @@ fn front_to_drop_target(effect: DROPEFFECT) {
         if fg_pid == pid {
             return; // it came forward by itself
         }
-        let ok = SetForegroundWindow(hit.found).as_bool();
+        let ok = SetForegroundWindow(found).as_bool();
         // (said once a run: it shows whether the drop target really stays behind on this PC, and whether handing it on works)
         if !SAID_FRONT.swap(true, Ordering::Relaxed) {
             log::warn!("drag: the window dropped on did not come forward by itself; brought forward: {ok} (said once a run)");
@@ -676,6 +884,63 @@ mod tests {
         assert!(!hands_foreground(DROPEFFECT_COPY.0, 0, 7, "X"), "unknown process");
         for shell in ["Progman", "WorkerW", "Shell_TrayWnd", "shell_secondarytraywnd"] {
             assert!(!hands_foreground(DROPEFFECT_COPY.0, 42, 7, shell), "{shell}");
+        }
+    }
+
+    #[test]
+    fn drag_source_continue_decision_handles_left_right_escape_and_chord_cancel() {
+        use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_RBUTTON};
+        let (l, r, ctrl) = (MK_LBUTTON.0, MK_RBUTTON.0, MK_CONTROL.0);
+        // Left-button drag
+        assert_eq!(continue_drag_decision(false, l, l), DragContinue::Continue);
+        assert_eq!(continue_drag_decision(false, l | ctrl, l), DragContinue::Continue);
+        assert_eq!(continue_drag_decision(false, 0, l), DragContinue::Drop);
+        assert_eq!(continue_drag_decision(false, ctrl, l), DragContinue::Drop);
+        assert_eq!(continue_drag_decision(true, l, l), DragContinue::Cancel);
+        assert_eq!(continue_drag_decision(false, l | r, l), DragContinue::Cancel, "opposite button cancels");
+        // Right-button drag
+        assert_eq!(continue_drag_decision(false, r, r), DragContinue::Continue);
+        assert_eq!(continue_drag_decision(false, 0, r), DragContinue::Drop);
+        assert_eq!(continue_drag_decision(true, r, r), DragContinue::Cancel);
+        assert_eq!(continue_drag_decision(false, l | r, r), DragContinue::Cancel);
+        // Unknown initial button falls back to any held drag button
+        assert_eq!(continue_drag_decision(false, l, 0), DragContinue::Continue);
+        assert_eq!(continue_drag_decision(false, 0, 0), DragContinue::Drop);
+    }
+
+    #[test]
+    fn taskbar_target_detection_matches_taskbar_and_thumbnails_only() {
+        let (explorer, me, other) = (100, 7, 200);
+        for cls in ["Shell_TrayWnd", "shell_secondarytraywnd", "TaskListThumbnailWnd"] {
+            assert!(is_taskbar_target_meta(cls, explorer, explorer, me), "{cls}");
+            assert!(!is_taskbar_target_meta(cls, me, explorer, me), "own {cls} ignored");
+        }
+        assert!(is_taskbar_target_meta("Xaml_WindowedPopupClass", explorer, explorer, me));
+        assert!(is_taskbar_target_meta("Windows.UI.Core.CoreWindow", explorer, explorer, me));
+        assert!(!is_taskbar_target_meta("Xaml_WindowedPopupClass", other, explorer, me), "non-taskbar XAML popup ignored");
+        assert!(!is_taskbar_target_meta("CabinetWClass", explorer, explorer, me), "Explorer folder window is not taskbar");
+        assert!(!is_taskbar_target_meta("Progman", explorer, explorer, me), "Desktop is not taskbar");
+        assert!(!is_taskbar_target_meta("WorkerW", explorer, explorer, me), "WorkerW is not taskbar");
+        assert!(!is_taskbar_target_meta("Shell_TrayWnd", 0, explorer, me), "zero PID ignored");
+    }
+
+    #[test]
+    fn drag_source_com_callbacks_behave_like_shell_default_source() {
+        use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, S_OK};
+        use windows::Win32::System::Ole::{IDropSource, IDropSourceNotify};
+        use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
+        use windows::core::Interface;
+
+        let src: IDropSource = DragSource::new(MK_LBUTTON.0, 0, unsafe { GetCurrentProcessId() }).into();
+        let notify: IDropSourceNotify = src.cast().expect("DragSource implements IDropSourceNotify");
+        unsafe {
+            assert_eq!(src.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+            assert_eq!(src.QueryContinueDrag(true, MK_LBUTTON), DRAGDROP_S_CANCEL);
+            assert_eq!(src.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_DROP);
+            assert_eq!(src.GiveFeedback(DROPEFFECT_COPY), DRAGDROP_S_USEDEFAULTCURSORS);
+            assert_eq!(src.GiveFeedback(DROPEFFECT(0)), DRAGDROP_S_USEDEFAULTCURSORS);
+            assert!(notify.DragEnterTarget(HWND::default()).is_ok());
+            assert!(notify.DragLeaveTarget().is_ok());
         }
     }
 
