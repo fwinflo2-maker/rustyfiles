@@ -1647,6 +1647,9 @@ pub struct Settings {
     pub selection_fade_ms: u16,
     /// Brief WinUI-style slide and fade transitions when navigating folders or switching tabs (off by default).
     pub folder_animations: FolderAnimPref,
+    /// Optional WinUI-style expand animations for settings expanders (off by default).
+    #[serde(default)]
+    pub ui_animations: bool,
     /// Extend the Windows File Explorer look to the navigation, toolbar, and file-list appearance.
     pub windows_file_explorer_theme: bool,
     pub menu_material: MenuMaterial,
@@ -2907,6 +2910,7 @@ impl Default for Settings {
             animations: AnimPref::System,
             selection_fade_ms: default_selection_fade_ms(),
             folder_animations: FolderAnimPref::Off,
+            ui_animations: false,
             windows_file_explorer_theme: false,
             menu_material: MenuMaterial::default(),
             compact_window: false,
@@ -3351,6 +3355,7 @@ pub static MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 pub static ANIM: AtomicU8 = AtomicU8::new(0);
 pub static FOLDER_ANIM: AtomicU8 = AtomicU8::new(0);
+pub static UI_ANIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// [`Settings::dock_hypertask`], read by the Dock's actions (where there is no `App`).
 pub static DOCK_HYPERTASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3378,6 +3383,11 @@ pub fn folder_animations() -> FolderAnimPref {
         return FolderAnimPref::Off;
     }
     FolderAnimPref::from_u8(FOLDER_ANIM.load(Ordering::Relaxed))
+}
+
+/// Optional WinUI-style expand animations for settings expanders (off by default).
+pub fn ui_animations() -> bool {
+    animations() && UI_ANIM.load(Ordering::Relaxed)
 }
 
 /// "Solid" background material: the palette paints an opaque window background. Also on a Windows without materials, whatever the
@@ -4124,5 +4134,20 @@ mod dialog_auto_jump_tests {
         let s = Settings { dialog_auto_jump: true, ..Default::default() };
         let saved = toml::to_string_pretty(&s).unwrap();
         assert!(Settings::parse_lenient(&saved).unwrap().dialog_auto_jump);
+    }
+}
+
+#[cfg(test)]
+mod ui_animations_tests {
+    use super::Settings;
+
+    #[test]
+    fn ui_animations_defaults_off_and_round_trips() {
+        assert!(!Settings::default().ui_animations);
+        assert!(!Settings::parse_lenient("").unwrap().ui_animations);
+        let s = Settings { ui_animations: true, ..Default::default() };
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("ui_animations = true"), "{text}");
+        assert!(Settings::parse_lenient(&text).unwrap().ui_animations);
     }
 }

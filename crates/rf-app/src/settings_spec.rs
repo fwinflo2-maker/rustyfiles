@@ -286,6 +286,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("animations", Some(AppearanceWindow), Top),
     p("selection_fade_ms", Some(AppearanceWindow), Top),
     p("folder_animations", Some(AppearanceWindow), Child),
+    p("ui_animations", Some(AppearanceWindow), Child),
     p("show_scrollbar", Some(AppearanceWindow), Top),
     p("scrollbar_always", Some(AppearanceWindow), Child),
     p("show_statusbar", Some(AppearanceWindow), Top),

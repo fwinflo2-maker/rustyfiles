@@ -7,6 +7,7 @@ use crate::settings_find::{FIND_PEAK, FIND_PULSES, FIND_PULSE_MS, find_mark_for,
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
+use std::time::Instant;
 
 use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
 use rf_ui::{Icon, IconName as L, tokens::icon};
@@ -126,8 +127,47 @@ struct Ui {
     filter: Option<crate::settings_changed::Filter>,
     /// The Changed view for one page alone (that page's "Changed N" chip).
     filter_page: Option<Sub>,
+    /// When each expander card was last opened (for optional expand reveal animation).
+    exp_anim: HashMap<&'static str, Instant>,
 }
 impl Global for Ui {}
+
+const EXP_ANIM_DUR_S: f32 = 0.28;
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_out_quint(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(5)
+}
+
+fn expander_content(key: &'static str, rows: Vec<AnyElement>, cx: &mut App) -> AnyElement {
+    let exp_progress = if settings::ui_animations() {
+        let elapsed = ui(cx).exp_anim.get(key).map(|t| t.elapsed().as_secs_f32());
+        match elapsed {
+            Some(e) if e < EXP_ANIM_DUR_S => {
+                let u = (e / EXP_ANIM_DUR_S).clamp(0.0, 1.0);
+                Some((ease_out_cubic((u / 0.65).min(1.0)), ease_out_quint(u)))
+            }
+            Some(_) => {
+                ui(cx).exp_anim.remove(key);
+                None
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let content = v_flex().py_1().children(rows);
+    if let Some((op, ep)) = exp_progress {
+        content.opacity(op).mt(px(-12.0 * (1.0 - ep))).into_any_element()
+    } else {
+        content.into_any_element()
+    }
+}
 
 /// The settings searched, folded once (`settings_search::Index`), and what they were made from.
 struct Searched {
@@ -164,7 +204,7 @@ fn ui(cx: &mut App) -> &mut Ui {
         let last = cx.try_global::<Settings>().map(|s| s.settings_page.clone()).unwrap_or_default();
         let at = nav::place_from_arg(&last).place.filter(|p| p.sub.is_some_and(nav::on_this_system)).unwrap_or(Place::sub(Sub::Overview));
         let focus_search = at.sub == Some(Sub::Overview);
-        cx.set_global(Ui { at, query_now: String::new(), result_for: None, open: HashSet::new(), opened_by_switch: HashSet::new(), search: None, shortcut_box: None, shortcut_filter: ShortcutFilter::default(), hg_focus: Vec::new(), pane_w: 0.0, searched: None, link: None, focus_search, filter: None, filter_page: None });
+        cx.set_global(Ui { at, query_now: String::new(), result_for: None, open: HashSet::new(), opened_by_switch: HashSet::new(), search: None, shortcut_box: None, shortcut_filter: ShortcutFilter::default(), hg_focus: Vec::new(), pane_w: 0.0, searched: None, link: None, focus_search, filter: None, filter_page: None, exp_anim: HashMap::new() });
     }
     cx.global_mut::<Ui>()
 }
@@ -1454,7 +1494,7 @@ fn expander(key: &'static str, p: &Palette, icon: L, title: &str, desc: Option<&
     let body = expander_head(key, p, icon, title, desc, control, open);
     // (a search looks inside closed expanders too)
     let kids = if open || collecting() { Some(expander_kids(key, children)) } else { None };
-    shell(p).child(body).when_some(kids.filter(|_| open), |d, kids| d.child(div().h(px(1.)).bg(p.divider)).child(v_flex().py_1().children(kids))).into_any_element()
+    shell(p).child(body).when_some(kids.filter(|_| open), |d, kids| d.child(div().h(px(1.)).bg(p.divider)).child(expander_content(key, kids, cx))).into_any_element()
 }
 
 /// The header of an expander: its row, with the control (if any) and the chevron at the right.
@@ -1480,6 +1520,11 @@ fn expander_head(key: &'static str, p: &Palette, icon: L, title: &str, desc: Opt
             let u = ui(cx);
             if !u.open.remove(key) {
                 u.open.insert(key);
+                if settings::ui_animations() {
+                    u.exp_anim.insert(key, Instant::now());
+                }
+            } else {
+                u.exp_anim.remove(key);
             }
             window.refresh();
         })
@@ -1592,6 +1637,9 @@ fn open_once(key: &'static str, cx: &mut App) {
     let u = ui(cx);
     if u.opened_by_switch.insert(key) {
         u.open.insert(key);
+        if settings::ui_animations() {
+            u.exp_anim.insert(key, Instant::now());
+        }
     }
 }
 
@@ -1640,7 +1688,7 @@ pub(crate) fn need_expander(
         rows.push(turn_on_line(p, SharedString::from(format!("exp-on-{key}")), 56., line, label, turn_on));
     }
     rows.extend(kids.into_iter().map(|k| if !met && k.needs_parent { inert_row(k.row) } else { k.row }));
-    shell(p).child(body).child(div().h(px(1.)).bg(p.divider)).child(v_flex().py_1().children(rows)).into_any_element()
+    shell(p).child(body).child(div().h(px(1.)).bg(p.divider)).child(expander_content(key, rows, cx)).into_any_element()
 }
 
 /// A child row inside an expander (no icon, indented like Files).
@@ -1763,6 +1811,9 @@ fn link_row(p: &Palette, id: &'static str, icon: L, title: &str, desc: Option<&s
 pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, scroll: &ScrollHandle) -> AnyElement {
     use rf_ui::input::InputState;
     mark_link(p, window, cx);
+    if settings::ui_animations() && !ui(cx).exp_anim.is_empty() {
+        window.request_animation_frame();
+    }
     // (which add-ons have a page: read again off this thread when one was installed or removed)
     crate::addons_page::watch_pages(cx);
     // (an add-on's page kept until that was read, or one whose add-on was removed meanwhile: the category, as `open_place` does
@@ -4770,6 +4821,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 ],
                 |s, v| s.folder_animations = v,
             ),
+        )),
+        (ag(AppearanceGroup::Window), card(
+            p,
+            L::Sparkles,
+            t!("Ayar genişleticisi animasyonları"),
+            Some(t!("Ayar sayfalarındaki genişletilebilir kartlar açılırken WinUI tarzı kayma ve belirme animasyonu ekler.")),
+            sw("ui-animations", p, s.ui_animations, |s, v| s.ui_animations = v),
         )),
         (ag(AppearanceGroup::Window), card(
             p,
@@ -10696,6 +10754,15 @@ mod placement_tests {
         let without_rt = super::shell_prompt_body(false);
         assert!(!with_rt.contains("ShellAppRuntime.exe"));
         assert!(without_rt.contains("ShellAppRuntime.exe"));
+    }
+
+    #[test]
+    fn expander_curves_settle_cleanly() {
+        assert_eq!(super::ease_out_cubic(0.0), 0.0);
+        assert_eq!(super::ease_out_quint(0.0), 0.0);
+        assert!(super::ease_out_quint(0.25) > super::ease_out_cubic(0.25));
+        assert!((super::ease_out_cubic(1.0) - 1.0).abs() < 1e-5);
+        assert!((super::ease_out_quint(1.0) - 1.0).abs() < 1e-5);
     }
 }
 
