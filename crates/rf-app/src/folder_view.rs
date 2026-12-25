@@ -15036,36 +15036,57 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
     }
     // (the window clicked in owns the open, so Windows can show its download window for an online-only file: issue 4867)
     let owner = rf_win::shell::own_foreground_window();
-    std::thread::spawn(move || {
-        rf_win::shell::set_open_owner(owner);
-        // FTP: download to a temp copy, then open that
-        let own = !rf_win::ftp::is_remote(&path);
-        let path = if !own {
-            let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-            // (an SFTP server's name may be one Windows reads as a device, CON, or cuts short, `a.`: such a file is not opened)
-            if rf_win::sftp::is_sftp(&path) && !rf_win::sftp::local_name_ok(&name.to_string_lossy()) {
-                log::warn!("sftp open {path:?}: the name cannot be a file's name on Windows");
-                return;
-            }
-            let dir = remote_open_dir(&path);
-            let _ = std::fs::create_dir_all(&dir);
-            let local = dir.join(name);
-            if let Err(e) = rf_win::remote::download(&path.to_string_lossy(), &local) {
-                log::warn!("ftp download {path:?}: {e}");
-                return;
-            }
-            local
-        } else {
-            path
-        };
-        // (with the user's own program for the file's type when there is one: Settings > File types)
-        match rf_win::openrules::open_in_order(&path, key, ascending) {
-            // (the user's own file, not a copy fetched to be shown: it is one of the recent files now)
-            Ok(_) if own && path.is_file() => rf_win::shell::note_recent(&path),
-            Ok(_) => {}
-            Err(e) => log::warn!("open {path:?}: {e}"),
+    cx.spawn(async move |cx| {
+        let err = cx
+            .background_executor()
+            .spawn(async move {
+                rf_win::shell::set_open_owner(owner);
+                // FTP: download to a temp copy, then open that
+                let own = !rf_win::ftp::is_remote(&path);
+                let path = if !own {
+                    let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+                    // (an SFTP server's name may be one Windows reads as a device, CON, or cuts short, `a.`: such a file is not opened)
+                    if rf_win::sftp::is_sftp(&path) && !rf_win::sftp::local_name_ok(&name.to_string_lossy()) {
+                        log::warn!("sftp open {path:?}: the name cannot be a file's name on Windows");
+                        return None;
+                    }
+                    let dir = remote_open_dir(&path);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let local = dir.join(name);
+                    if let Err(e) = rf_win::remote::download(&path.to_string_lossy(), &local) {
+                        log::warn!("ftp download {path:?}: {e}");
+                        return None;
+                    }
+                    local
+                } else {
+                    path
+                };
+                // (with the user's own program for the file's type when there is one: Settings > File types)
+                match rf_win::openrules::open_in_order(&path, key, ascending) {
+                    // (the user's own file, not a copy fetched to be shown: it is one of the recent files now)
+                    Ok(_) if own && path.is_file() => {
+                        rf_win::shell::note_recent(&path);
+                        None
+                    }
+                    Ok(_) => None,
+                    Err(e) => {
+                        log::warn!("open {path:?}: {e}");
+                        if rf_win::shell::cancelled(&e) {
+                            return None;
+                        }
+                        let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                        Some((title, format!("{e:#}")))
+                    }
+                }
+            })
+            .await;
+        if let Some((title, msg)) = err {
+            let _ = cx.update(|cx| {
+                crate::status_center::start(cx, title, move |_| Err(anyhow::anyhow!(msg)));
+            });
         }
-    });
+    })
+    .detach();
 }
 
 impl Render for FolderView {
