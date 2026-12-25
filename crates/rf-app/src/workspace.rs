@@ -6,7 +6,7 @@ use crate::gpui_platform_windows;
 use crate::t;
 use std::path::{Path, PathBuf};
 
-use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::scrollbar::{Gutter, Scrollbar, ScrollbarMode};
 use rf_ui::{Icon, IconName as L, tokens::{icon, scroll, toolbar}};
 use rf_ui::input::{InputEvent, InputState};
 use gpui::*;
@@ -1071,6 +1071,8 @@ pub struct Workspace {
     /// `addons::CHANGES` when `hd_installed` was looked at.
     hd_seen: u64,
     last_session: Vec<String>,
+    /// The strip at the window's edge that belongs to the list's scrollbar (issue 2964).
+    gutter: Gutter,
     _bulk_sub: Option<Subscription>,
     _palette_sub: Option<Subscription>,
     _quick_jump_sub: Option<Subscription>,
@@ -3158,6 +3160,7 @@ impl Workspace {
             single_pane_once: false,
             hd_seen: crate::addons::CHANGES.load(std::sync::atomic::Ordering::Relaxed),
             last_session: Vec::new(),
+            gutter: Gutter::default(),
             _bulk_sub: None,
             _palette_sub: None,
             _quick_jump_sub: None,
@@ -13470,6 +13473,7 @@ impl Render for Workspace {
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
                 // browser's vertical tabs. With the strip at the top it is the window it always was.
                 let content_area = h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePreview>, _, cx| {
@@ -13654,6 +13658,15 @@ impl Render for Workspace {
                         } else {
                             content_card.into_any_element()
                         }
+                    })
+                    // (as wide as the content card's right margin and border: the list's scrollbar can be taken there, at the very
+                    // edge of the window, issue 2964; the other looks have no margin and the bar is at the edge by itself)
+                    .when(!windows_theme && !compact, |d| {
+                        let tab = &self.tabs[self.active];
+                        for view in std::iter::once(&tab.left).chain(&tab.right) {
+                            view.update(cx, |v, _| v.gutter = self.gutter.clone());
+                        }
+                        d.child(self.gutter.strip().absolute().top_0().bottom_0().right_0().w(px(9.)))
                     })
                 ;
                 let right = v_flex()

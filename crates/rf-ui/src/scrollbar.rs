@@ -1,13 +1,13 @@
 //! Overlay a GPUI scroll handle without adding a second scroll owner.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{Along, App, Axis, Bounds, Div, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+use gpui::{Along, App, Axis, Bounds, Canvas, Div, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
     InspectorElementId, LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, Position, ScrollHandle, Style, Styled, TouchDragEvent, TouchPhase, UniformListScrollHandle, Window,
-    div, fill, point, px, relative, size};
+    canvas, div, fill, point, px, relative, size};
 
 use crate::{Theme, motion::fade, tokens::{motion::{QUICK, SCROLL_IDLE}, radius, scroll}};
 
@@ -75,6 +75,46 @@ impl Handle {
     }
 }
 
+/// The empty strip between a list's box and the edge of the window. The box clips what is inside it, the bar's hitbox too, so a
+/// pointer pushed against the window's edge missed the bar (issue 2964). The window lays the strip out, the bar beside it answers for it.
+#[derive(Clone, Default)]
+pub struct Gutter(Rc<RefCell<Option<Hitbox>>>);
+
+impl Gutter {
+    /// The strip itself, for the caller to place and size. It draws nothing and leaves what is under it alone.
+    pub fn strip(&self) -> Canvas<()> {
+        let hit = self.0.clone();
+        canvas(move |bounds, window, _| *hit.borrow_mut() = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal)), |_, _, _, _| {})
+    }
+}
+
+/// Where the pointer has the bar: its track, and the gutter when the track ends at it.
+#[derive(Clone)]
+struct Reach {
+    track: Hitbox,
+    gutter: Option<Gutter>,
+}
+
+impl Reach {
+    fn hovered(&self, window: &Window) -> bool {
+        self.track.is_hovered(window) || self.in_gutter(window.mouse_position(), |strip| strip.is_hovered(window))
+    }
+
+    fn hovered_at(&self, position: Point<Pixels>, window: &Window) -> bool {
+        self.track.is_hovered_at(position, window) || self.in_gutter(position, |strip| strip.is_hovered_at(position, window))
+    }
+
+    // Asked at the time of the event: the window can lay the strip out again without the list being drawn again.
+    fn in_gutter(&self, position: Point<Pixels>, hit: impl FnOnce(&Hitbox) -> bool) -> bool {
+        self.gutter.as_ref().is_some_and(|g| g.0.borrow().as_ref().is_some_and(|s| meets_gutter(self.track.bounds, s.bounds, position.y) && hit(s)))
+    }
+}
+
+/// The strip runs the window's height and stays where it is when a pane opens beside the list: it is the bar's only next to its track.
+fn meets_gutter(track: Bounds<Pixels>, strip: Bounds<Pixels>, y: Pixels) -> bool {
+    (strip.left() - track.right()).abs() <= px(1.) && (track.top()..=track.bottom()).contains(&y)
+}
+
 enum Viewport {
     Handle,
     Layout,
@@ -89,6 +129,8 @@ pub struct Scrollbar {
     mode: ScrollbarMode,
     viewport: Viewport,
     classic: Option<&'static scroll::Classic>,
+    flush: bool,
+    gutter: Option<Gutter>,
 }
 
 impl Scrollbar {
@@ -97,7 +139,7 @@ impl Scrollbar {
     }
 
     fn on(id: ElementId, handle: Handle, mode: ScrollbarMode) -> Self {
-        Self { id, handle, axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None }
+        Self { id, handle, axis: Axis::Vertical, mode, viewport: Viewport::Handle, classic: None, flush: false, gutter: None }
     }
 
     pub fn horizontal(id: impl Into<ElementId>, handle: &ScrollHandle, mode: ScrollbarMode) -> Self {
@@ -121,6 +163,18 @@ impl Scrollbar {
 
     pub fn classic(mut self, colors: &'static scroll::Classic) -> Self {
         self.classic = Some(colors);
+        self
+    }
+
+    /// Draw the thumb of a vertical bar at the very edge, with no gap beside it (issue 2964).
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
+        self
+    }
+
+    /// Take the pointer in the window's `gutter` as well, where the track ends at it.
+    pub fn reaching(mut self, gutter: &Gutter) -> Self {
+        self.gutter = Some(gutter.clone());
         self
     }
 
@@ -355,7 +409,8 @@ impl State {
         let now = Instant::now();
         let always = bar.mode == ScrollbarMode::Always;
         let reveal = bar.mode == ScrollbarMode::Hover;
-        let hover = hit.is_hovered(window);
+        let reach = Reach { track: hit, gutter: bar.gutter.clone() };
+        let hover = reach.hovered(window);
         let over_thumb = hover && thumb.grab(window.mouse_position()).is_some();
         let dragging = self.grab.get().is_some();
         let visible = activity.visible(offset, always || hover || dragging, now);
@@ -373,9 +428,13 @@ impl State {
             self.wake_at_idle(end, window, cx);
         }
         if alpha > 0. {
-            let available = hit.bounds.size.along(thumb.axis.invert()) - scroll::INSET;
+            let track = reach.track.bounds;
+            let available = track.size.along(thumb.axis.invert()) - scroll::INSET;
             let width = (scroll::THUMB + (scroll::ACTIVE - scroll::THUMB) * expansion).min(available);
-            let bounds = thumb.bounds(hit.bounds, width, bar.classic.is_some());
+            let mut bounds = thumb.bounds(track, width, bar.classic.is_some());
+            if bar.flush {
+                bounds.origin.x = track.right() - width;
+            }
             let ink = if let Some(colors) = bar.classic {
                 let mut ink = colors.thumb;
                 ink.a += (colors.active.a - ink.a) * expansion;
@@ -388,7 +447,7 @@ impl State {
         }
         let interactive = visible || alpha > 0.;
         if interactive || reveal {
-            self.listen(&bar.handle, thumb, hit, interactive, hover, over_thumb, window);
+            self.listen(&bar.handle, thumb, reach, interactive, hover, over_thumb, window);
         }
     }
 
@@ -426,11 +485,11 @@ impl State {
         }
     }
 
-    fn listen(self: &Rc<Self>, handle: &Handle, thumb: Thumb, hit: Hitbox, visible: bool, hover: bool, over_thumb: bool, window: &mut Window) {
+    fn listen(self: &Rc<Self>, handle: &Handle, thumb: Thumb, reach: Reach, visible: bool, hover: bool, over_thumb: bool, window: &mut Window) {
         let view = window.current_view();
         let state = self.clone();
         let scroll = handle.clone();
-        let track = hit.id;
+        let over = reach.clone();
         // Keep writing every pointer position, but notify the view only once per paint.
         let mut notified = false;
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -445,7 +504,7 @@ impl State {
                 cx.stop_propagation();
                 return;
             }
-            let inside = track.is_hovered(window);
+            let inside = over.hovered(window);
             if inside != hover || (inside && thumb.grab(event.position).is_some() != over_thumb) {
                 cx.notify(view);
             }
@@ -455,8 +514,9 @@ impl State {
         }
         let state = self.clone();
         let scroll = handle.clone();
+        let over = reach.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && track.is_hovered(window) {
+            if phase.bubble() && event.button == MouseButton::Left && over.hovered(window) {
                 if let Some(grab) = thumb.grab(event.position) {
                     state.take(&scroll, Some(grab));
                 } else {
@@ -482,7 +542,7 @@ impl State {
                 return;
             }
             if event.phase == TouchPhase::Started {
-                if window.default_prevented() || !hit.is_hovered_at(event.start_position, window) {
+                if window.default_prevented() || !reach.hovered_at(event.start_position, window) {
                     return;
                 }
                 state.take(&scroll, thumb.grab(event.start_position));
@@ -525,6 +585,20 @@ mod tests {
         assert_eq!(right.right(), columns.right());
         assert_eq!(track_bounds(columns, Axis::Horizontal, false, true).right(), right.left());
         assert_eq!(track_bounds(columns, Axis::Horizontal, false, false).right(), columns.right());
+    }
+
+    #[test]
+    fn the_gutter_is_the_bars_only_beside_its_track() {
+        let track = track(240.);
+        let strip = |x: Pixels| Bounds::new(point(x, px(0.)), size(px(9.), px(600.)));
+        let beside = strip(track.right());
+        assert!(meets_gutter(track, beside, track.center().y));
+        // above and below the list the strip is nobody's
+        assert!(!meets_gutter(track, beside, track.top() - px(1.)));
+        assert!(!meets_gutter(track, beside, track.bottom() + px(1.)));
+        // a pane between the list and the edge, or a list that runs past it
+        assert!(!meets_gutter(track, strip(track.right() + px(200.)), track.center().y));
+        assert!(!meets_gutter(track, strip(track.left()), track.center().y));
     }
 
     #[test]

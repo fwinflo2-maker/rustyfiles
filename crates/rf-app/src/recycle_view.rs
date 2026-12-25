@@ -1662,7 +1662,7 @@ impl Render for RecycleView {
                     .child(if show_rows { columns_bar.beside_rows(&self.scroll) } else { columns_bar })
                     // The rows are as wide as all the columns. Keep their bar on the visible edge (issue 1442).
                     .when(show_rows, |d| {
-                        d.child(Scrollbar::list("recycle-scrollbar", &self.scroll, mode).within_columns(&self.column_scroll))
+                        d.child(crate::folder_view::list_vertical_scrollbar("recycle-scrollbar", &self.scroll, mode).within_columns(&self.column_scroll))
                     })
                     .into_any_element()
             })

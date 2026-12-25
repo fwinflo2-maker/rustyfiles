@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
+use rf_ui::scrollbar::{Gutter, Scrollbar, ScrollbarMode};
 use rf_ui::{Icon, IconName as L, tokens::icon};
 use rf_ui::input::InputState;
 use gpui::*;
@@ -2061,6 +2061,8 @@ pub struct FolderView {
     load_started: Instant,
     _load_task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
+    /// The strip beside the list at the window's edge, the window's own (issue 2964).
+    pub(crate) gutter: Gutter,
     // Inactive tabs leave the element tree, but their settings scroll position lives with the pane.
     settings_scroll: ScrollHandle,
     /// Settings is what this view drew last (`settings_view::entered` is told when it becomes so).
@@ -2620,6 +2622,7 @@ impl FolderView {
             load_started: Instant::now(),
             _load_task: None,
             scroll: UniformListScrollHandle::new(),
+            gutter: Gutter::default(),
             settings_scroll: ScrollHandle::new(),
             settings_shown: false,
             autoscroll: None,
@@ -12113,10 +12116,11 @@ impl FolderView {
                     // below makes the same choice.
                     .when(list_body && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
                         d.child(
-                            Scrollbar::list("list-scrollbar", &self.scroll, match scrollbar_mode() {
+                            list_vertical_scrollbar("list-scrollbar", &self.scroll, match scrollbar_mode() {
                                 ScrollbarMode::Always => ScrollbarMode::Always,
                                 _ => ScrollbarMode::Hover,
-                            }),
+                            })
+                            .reaching(&self.gutter),
                         )
                     })
                     .when(side_bar && cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
@@ -15452,6 +15456,11 @@ enum Release {
 pub(crate) fn scrollbar_mode() -> ScrollbarMode {
     let always = crate::settings::SCROLLBAR_ALWAYS.load(std::sync::atomic::Ordering::Relaxed) || rf_win::scrollbars::always_shown();
     if always { ScrollbarMode::Always } else { ScrollbarMode::Scrolling }
+}
+
+/// The vertical scrollbar of a list of files, flush with the list's right edge as in File Explorer (issue 2964).
+pub(crate) fn list_vertical_scrollbar(id: &'static str, rows: &UniformListScrollHandle, mode: ScrollbarMode) -> Scrollbar {
+    Scrollbar::list(id, rows, mode).flush()
 }
 
 /// The grid's name of a right-to-left name in as many lines as the grid gives a name (issue 115): GPUI wraps such a run after every
