@@ -2222,9 +2222,8 @@ fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs
             return WindowStart::Default;
         }
         // A Win+E that names a place must not replace the saved tabs when reopening from the background (issue 1516).
-        // Clicking This PC asks for the same place by another name (issue 3333): the saved tabs come back and the
-        // clicked place is the tab in front, instead of the last tab standing in for it.
-        if (msg.trim() == WIN_E_ARG || loc == Location::this_pc() && !msg.starts_with(SELECT_PREFIX)) && can_restore_win_e_session(prefs) {
+        // Clicking This PC opens only This PC (#5868), instead of the saved folder beside it.
+        if msg.trim() == WIN_E_ARG && can_restore_win_e_session(prefs) {
             return WindowStart::RestoreAndAdd(loc);
         }
     }
@@ -14405,11 +14404,13 @@ mod launch_tests {
         prefs.session_tabs.push(r"C:\Saved".into());
         assert_eq!(launch_window_start(WIN_E_ARG, false, target.clone(), &prefs), WindowStart::RestoreAndAdd(target.clone()));
         assert_eq!(launch_window_start(WIN_E_ARG, true, target.clone(), &prefs), WindowStart::At(target.clone()));
-        // This PC clicked by its own name (issue 3333): the same place Win+E asks for, so the saved tabs come
-        // back with it in front, by the shell name and by the desktop pipe line alike
-        assert_eq!(launch_window_start(WIN_E_PLACE, false, target.clone(), &prefs), WindowStart::RestoreAndAdd(target.clone()));
+        // Clicking This PC opens only This PC, not the saved folder beside it (issue 5868)
+        assert_eq!(launch_window_start(WIN_E_PLACE, false, target.clone(), &prefs), WindowStart::At(target.clone()));
+        let clsid = r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+        let at = WindowStart::At(target.clone());
+        assert_eq!(launch_window_start(clsid, false, parse_launch(clsid).0, &prefs), at);
         let pipe = format!("{}::{{20d04fe0-3aea-1069-a2d8-08002b30309d}}", super::SHELL_PREFIX);
-        assert_eq!(launch_window_start(&pipe, false, parse_launch(&pipe).0, &prefs), WindowStart::RestoreAndAdd(target.clone()));
+        assert_eq!(launch_window_start(&pipe, false, parse_launch(&pipe).0, &prefs), at);
         assert_eq!(launch_window_start(WIN_E_PLACE, true, target.clone(), &prefs), WindowStart::At(target.clone()));
         let docs = Location::Path(PathBuf::from(r"C:\Docs"));
         assert_eq!(launch_window_start(r"C:\Docs", false, docs.clone(), &prefs), WindowStart::At(docs));
