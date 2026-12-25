@@ -3847,6 +3847,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Sonraki değişiklik (↓)", "Next change (↓)"),
     ("Fark: {at}. bayt (0x{hex})", "Difference at byte {at} (0x{hex})"),
     ("Başka fark yok", "No other difference"),
+    ("Baytları karşılaştır", "Compare bytes"),
+    ("%100 (önizleme pikselleri)", "100% (preview pixels)"),
     ("İlk fark (↑)", "First difference (↑)"),
     ("Sonraki fark (↓)", "Next difference (↓)"),
     // SFTP (issue 1379): English in both places, the Turkish is for the maintainer
