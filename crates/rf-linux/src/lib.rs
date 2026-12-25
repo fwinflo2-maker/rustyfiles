@@ -20,6 +20,8 @@ pub mod gvfs;
 pub mod embedded_thumb;
 #[path = "../../rf-win/src/sftp.rs"]
 pub mod sftp;
+#[path = "../../rf-win/src/ssh_config.rs"]
+pub mod ssh_config;
 #[path = "../../rf-win/src/tr.rs"]
 pub mod tr;
 pub mod openwith;

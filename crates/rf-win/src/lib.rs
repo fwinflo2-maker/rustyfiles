@@ -76,6 +76,7 @@ pub mod libraries;
 pub mod ftp;
 pub mod remote;
 pub mod sftp;
+pub mod ssh_config;
 pub mod keys;
 pub mod explorer_catch;
 pub mod look;
