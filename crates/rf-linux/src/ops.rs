@@ -25,8 +25,9 @@ struct Totals {
     bytes: u64,
 }
 
-fn measure(p: &Path, t: &mut Totals) {
-    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+/// Count the transfer and flag small regular files without a second walk (issue 5636).
+fn measure(p: &Path, t: &mut Totals) -> bool {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return false };
     if md.is_dir() {
         t.items += 1;
         if let Ok(rd) = std::fs::read_dir(p) {
@@ -38,6 +39,7 @@ fn measure(p: &Path, t: &mut Totals) {
         t.items += 1;
         t.bytes += md.len();
     }
+    small_regular(&md)
 }
 
 struct Run<'a> {
@@ -103,6 +105,232 @@ fn split_ext(name: &str) -> (&str, &str) {
         Some(i) if i > 0 => (&name[..i], &name[i + 1..]),
         _ => (name, ""),
     }
+}
+
+/// Only an entire selection of small, new regular files can take this path (issue 5636).
+/// Keep moves, replacements, trees, links, verification and speed limits on the usual path.
+const BATCH_SIZE: usize = 32;
+const EXFAT_BATCH_SIZE: usize = 128;
+const SMALL_FILE: u64 = 256 * 1024;
+
+fn small_regular(md: &std::fs::Metadata) -> bool {
+    md.is_file() && md.len() <= SMALL_FILE && md.mode() & 0o7000 == 0
+}
+
+// exFAT has no O_TMPFILE. Keep the directory descriptor until publication
+// and remove our exclusive temporary name on cancellation or failure.
+struct ExfatPart<'a> {
+    dir: &'a std::fs::File,
+    name: Option<std::ffi::CString>,
+}
+
+impl Drop for ExfatPart<'_> {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        if let Some(name) = &self.name {
+            // SAFETY: the directory and NUL-terminated name outlive the call.
+            unsafe { libc::unlinkat(self.dir.as_raw_fd(), name.as_ptr(), 0); }
+        }
+    }
+}
+
+struct Staged<'a> {
+    part: Option<ExfatPart<'a>>,
+    file: std::fs::File,
+    bytes: u64,
+}
+
+impl<'a> Staged<'a> {
+    fn prepare(src: &Path, dir: &'a std::fs::File, named: bool) -> std::io::Result<Self> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut from = std::fs::OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(src)?;
+        let md = from.metadata()?;
+        if !small_regular(&md) {
+            return Err(std::io::Error::other("source changed before copying"));
+        }
+        let mut name = None;
+        if named {
+            use std::hash::{BuildHasher, RandomState};
+            let unique = RandomState::new().hash_one(());
+            name = Some(std::ffi::CString::new(format!(".rf-{unique:016x}.part"))?);
+        }
+        let (path, flags) = match &name {
+            Some(p) => (p.as_c_str(), libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW),
+            None => (c".", libc::O_TMPFILE),
+        };
+        // SAFETY: both the directory and the name are live. O_EXCL rejects stale names.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), path.as_ptr(),
+            flags | libc::O_CLOEXEC | libc::O_WRONLY, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: openat returned a new descriptor and no other object owns it.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        let part = name.map(|name| ExfatPart { dir, name: Some(name) });
+        // File-to-file io::copy uses Linux's in-kernel copy when possible, with a
+        // buffered fallback across devices. Copy only the size we actually measured.
+        let bytes = std::io::copy(&mut (&mut from).take(md.len()), &mut file)?;
+        let after = from.metadata()?;
+        if bytes != md.len() || after.len() != bytes || after.modified()? != md.modified()?
+            || (bytes == 0 && from.read(&mut [0])? != 0) {
+            return Err(std::io::Error::other("source changed during copying"));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(md.mode() & 0o777))?;
+        file.set_times(std::fs::FileTimes::new().set_accessed(md.accessed()?).set_modified(md.modified()?))?;
+        // Anonymous files are synced independently. Named exFAT parts
+        // share a flush in CopyBatch before any final names are published.
+        if !named {
+            file.sync_all()?;
+        }
+        Ok(Self { part, file, bytes })
+    }
+
+    fn publish(&mut self, dir: &std::fs::File, dst: &Path) -> std::io::Result<u64> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let name = dst.file_name().ok_or_else(|| std::io::Error::other("missing destination name"))?;
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        if let Some(part) = &mut self.part {
+            let src = part.name.as_ref().ok_or_else(|| std::io::Error::other("missing temporary name"))?;
+            let base = part.dir.as_raw_fd();
+            // SAFETY: both names and both descriptors are live. Never overwrite a conflicting
+            // entry, even when two different source spellings alias on exFAT.
+            if unsafe { libc::renameat2(base, src.as_ptr(), dir.as_raw_fd(), name.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            part.name = None;
+            return Ok(self.bytes);
+        }
+        // SAFETY: both descriptors and the two C strings live across this call.
+        // linkat atomically installs a fully written inode, failing on any existing name.
+        if unsafe { libc::linkat(self.file.as_raw_fd(), c"".as_ptr(), dir.as_raw_fd(),
+            name.as_ptr(), libc::AT_EMPTY_PATH) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(self.bytes)
+    }
+}
+
+// Keep the temporary names out of a growing exFAT destination. At most one
+// group is present at a time and publication stays on the same filesystem.
+struct StageFolder {
+    path: PathBuf,
+    handle: std::fs::File,
+}
+
+impl StageFolder {
+    fn open(dest: &Path) -> std::io::Result<Self> {
+        use std::hash::{BuildHasher, RandomState};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let id = RandomState::new().hash_one(());
+        let path = dest.join(format!(".rf-stage-{id:016x}"));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&path) {
+            Ok(handle) => Ok(Self { path, handle }),
+            Err(e) => {
+                let _ = std::fs::remove_dir(&path);
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Drop for StageFolder {
+    fn drop(&mut self) {
+        // Only remove our own, empty staging directory.
+        if let (Ok(md), Ok(old)) = (std::fs::symlink_metadata(&self.path), self.handle.metadata())
+            && md.dev() == old.dev() && md.ino() == old.ino() {
+            let _ = std::fs::remove_dir(&self.path);
+        }
+    }
+}
+
+struct CopyBatch {
+    dir: std::fs::File,
+    folder: Option<StageFolder>,
+    pool: rayon::ThreadPool,
+}
+
+impl CopyBatch {
+    fn open(dest: &Path) -> Option<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dest).ok()?;
+        let folder = match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(dest) {
+            Ok(_) => None,
+            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) && is_exfat(&dir) => Some(StageFolder::open(dest).ok()?),
+            Err(_) => return None,
+        };
+        let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
+        let threads = if folder.is_some() { cpus.min(4) } else { (2 * cpus).min(16) };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()?;
+        Some(Self { dir, folder, pool })
+    }
+
+    // Workers prepare at most one group ahead. Only the coordinator may give
+    // a file its final name, update progress or record an undo pair.
+    fn copy(&self, plan: &[(PathBuf, PathBuf)], run: &mut Run) -> bool {
+        use rayon::prelude::*;
+        let temp = self.folder.as_ref().map_or(&self.dir, |f| &f.handle);
+        // Amortize the volume flush on exFAT. At 256 KiB per file even its
+        // larger group holds at most 32 MiB of unpublished data.
+        let size = if self.folder.is_some() { EXFAT_BATCH_SIZE } else { BATCH_SIZE };
+        for group in plan.chunks(size) {
+            if run.cancelled() {
+                return false;
+            }
+            let staged: Vec<_> = self.pool.install(|| group.par_iter()
+                .map(|(src, _)| Staged::prepare(src, temp, self.folder.is_some())).collect());
+            // exFAT has no anonymous files. Flush the group on the destination
+            // volume before publishing any of its names. The directory was
+            // opened before the writes so delayed errors reach this call.
+            if self.folder.is_some() && let Err(e) = sync_volume(&self.dir) {
+                for (src, _) in group { run.fail(src, &e); }
+                return true;
+            }
+            for ((src, dst), result) in group.iter().zip(staged) {
+                if run.cancelled() {
+                    return false;
+                }
+                let mut target = dst.clone();
+                let published = result.and_then(|mut file| {
+                    match file.publish(&self.dir, dst) {
+                        // Ask the filesystem once. Only an actual collision needs
+                        // a numbered name, also published with no replacement.
+                        Err(e) if self.folder.is_some() && e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            let name = dst.file_name().unwrap_or_default().to_string_lossy();
+                            target = keep_both_name(dst.parent().unwrap_or(Path::new(".")), &name, false);
+                            file.publish(&self.dir, &target)
+                        }
+                        result => result,
+                    }
+                });
+                match published {
+                    Ok(bytes) => {
+                        run.tracker.results.lock().unwrap().push((src.clone(), target));
+                        run.add_bytes(bytes);
+                        run.step(src);
+                    }
+                    Err(e) => run.fail(src, &e),
+                }
+            }
+        }
+        true
+    }
+}
+
+fn is_exfat(dir: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: fstatfs fills the struct on success. Linux EXFAT_SUPER_MAGIC.
+    unsafe { libc::fstatfs(dir.as_raw_fd(), fs.as_mut_ptr()) == 0 && fs.assume_init().f_type == 0x2011bab0 }
+}
+
+fn sync_volume(dir: &std::fs::File) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the open descriptor stays valid for the entire call.
+    if unsafe { libc::syncfs(dir.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 fn exists(p: &Path) -> bool {
@@ -374,13 +602,21 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &
     }
     drop(taken);
 
+    let mut batch = kind == Transfer::Copy && plan.len() >= BATCH_SIZE && conflicts.is_empty()
+        && tracker.limit.load(Ordering::Relaxed) == 0 && tracker.verify_mode() == crate::fastcopy::Verify::Off;
     let mut totals = Totals::default();
-    for (src, _) in &plan {
-        measure(src, &mut totals);
+    for (src, dst) in &plan {
+        batch &= measure(src, &mut totals) && dst.parent() == Some(dest_dir);
     }
     let mut run = Run { tracker, done_items: 0, total_items: totals.items, done_bytes: 0, total_bytes: totals.bytes, errors: Vec::new() };
     tracker.bytes.set(0, totals.bytes);
     (tracker.on_progress)(0, totals.items.max(1), None);
+    if batch && let Some(copies) = CopyBatch::open(dest_dir) {
+        if !copies.copy(&plan, &mut run) {
+            return Ok(false);
+        }
+        plan.clear();
+    }
 
     for item in &mut plan {
         if run.cancelled() {
@@ -565,6 +801,114 @@ mod tests {
         assert!(transfer(Transfer::Copy, &[d.join("a.txt")], &d, &t).unwrap());
         assert_eq!(std::fs::read(d.join("a (2).txt")).unwrap(), b"x");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn batch_results_match_names_bytes_modes_and_times() {
+        use std::os::unix::ffi::OsStringExt;
+        let d = scratch("staged");
+        let out = d.join("out");
+        let mut items = Vec::new();
+        let mut bytes = 0;
+        for i in 0..67 {
+            let name = std::ffi::OsString::from_vec(vec![b'f', 0xff, i + 64]);
+            let p = d.join(name);
+            let len = match i { 0 => 0, 1 => SMALL_FILE as usize, _ => 33 + i as usize };
+            std::fs::write(&p, vec![i; len]).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o640)).unwrap();
+            items.push(p);
+            bytes += len as u64;
+        }
+        let t = tracker();
+        assert!(transfer(Transfer::Copy, &items, &out, &t).unwrap());
+        assert_eq!(t.bytes.get(), (bytes, bytes));
+        let pairs = t.results.lock().unwrap();
+        assert_eq!(pairs.len(), items.len());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), items.len());
+        for (idx, (src, dst)) in pairs.iter().enumerate() {
+            assert_eq!(src, &items[idx]);
+            assert_eq!(src.file_name(), dst.file_name());
+            assert_eq!(std::fs::read(src).unwrap(), std::fs::read(dst).unwrap());
+            let md = std::fs::metadata(dst).unwrap();
+            assert_eq!(md.mode() & 0o777, 0o640);
+            assert_eq!(md.modified().unwrap(), std::fs::metadata(src).unwrap().modified().unwrap());
+            assert_ne!(md.ino(), std::fs::metadata(src).unwrap().ino());
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn cancelling_a_batch_publishes_only_the_recorded_prefix() {
+        let d = scratch("batchcancel");
+        let out = d.join("out");
+        let items: Vec<_> = (0..40).map(|i| d.join(format!("f{i}"))).collect();
+        for p in &items { std::fs::write(p, b"test").unwrap(); }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let t = Tracker::new(Box::new(move |done, _, _| {
+            if done == 3 { flag.store(true, Ordering::Relaxed); }
+        }), stop);
+        assert!(!transfer(Transfer::Copy, &items, &out, &t).unwrap());
+        assert_eq!(t.results.lock().unwrap().len(), 3);
+        assert_eq!(t.bytes.get(), (12, 160));
+        assert_eq!(std::fs::read_dir(out).unwrap().count(), 3);
+        assert!(items.iter().all(|p| p.is_file()));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn named_staging_preserves_a_late_destination_and_removes_only_its_part() {
+        let d = scratch("usb-race");
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let dir = std::fs::File::open(&out).unwrap();
+        let src = d.join("a");
+        let dst = out.join("a");
+        std::fs::write(&src, b"candidate").unwrap();
+        let mut staged = Staged::prepare(&src, &dir, true).unwrap();
+        std::fs::write(&dst, b"keep").unwrap();
+        assert_eq!(staged.publish(&dir, &dst).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        drop(staged);
+        assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&src).unwrap(), b"candidate");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn staged_sibling_folder_is_removed_after_publish_and_cancel() {
+        let d = scratch("usb-subdirectory");
+        let dir = std::fs::File::open(&d).unwrap();
+        let source = d.join("in");
+        let destination = d.join("out");
+        std::fs::write(&source, b"content").unwrap();
+        let temporary;
+        {
+            let folder = StageFolder::open(&d).unwrap();
+            temporary = folder.path.clone();
+            let mut ready = Staged::prepare(&source, &folder.handle, true).unwrap();
+            let pending = Staged::prepare(&source, &folder.handle, true).unwrap();
+            assert_eq!(ready.publish(&dir, &destination).unwrap(), 7);
+            drop(pending);
+        }
+        assert!(!temporary.exists());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"content");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_batch_does_not_publish_a_file_that_changed_before_copying() {
+        let d = scratch("batchchanged");
+        let out = d.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let dir = std::fs::File::open(&out).unwrap();
+        let src = d.join("src");
+        std::fs::write(&src, b"old").unwrap();
+        std::fs::remove_file(&src).unwrap();
+        std::os::unix::fs::symlink("out", &src).unwrap();
+        assert!(Staged::prepare(&src, &dir, true).is_err());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// Issue 5266: Undo of a move that kept both gives the item its own name back.
