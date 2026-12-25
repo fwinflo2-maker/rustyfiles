@@ -25,6 +25,16 @@ final class BrowserTab {
     }
     var back: [URL] = []
     var forward: [URL] = []
+    /// Pictures of the pages last left, newest last: a swipe back or forward shows one while the
+    /// fingers move. `look` is what the picture was taken with (light or dark, hidden files).
+    /// Few are held: a window-sized picture is over ten megabytes.
+    private(set) var pictures: [(url: URL, picture: NSImage, scrollY: CGFloat, look: String)] = []
+
+    func keep(_ picture: NSImage, of url: URL, scrollY: CGFloat, look: String) {
+        pictures.removeAll { $0.url == url }
+        pictures.append((url, picture, scrollY, look))
+        if pictures.count > 6 { pictures.removeFirst() }
+    }
     var folder: Folder?
     var error: (text: String, needsAccess: Bool)?
     /// Set while the tab shows a folder inside an archive.
@@ -592,10 +602,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         l.onDiskUsage = { url in pane { $0.navigate(to: BrowserTab.diskUsageURL(url)) }() }
         l.onOpenDiskImage = { url in pane { $0.openDiskImage(url) }() }
         l.onBack = pane { $0.goBack(nil) }
-        l.onSwipe = { back in pane { back ? $0.goBack(nil) : $0.goForward(nil) }() }
+        l.onSwipe = { back in pane { $0.swipe(back: back) }() }
         l.canSwipe = { [weak self] back in
             guard let self, let t = right ? self.tabs[self.active].right : self.tabs[self.active] else { return false }
             return back ? !t.back.isEmpty : !t.forward.isEmpty
+        }
+        l.swipeDestination = { [weak self] back in
+            guard let self, let t = right ? self.tabs[self.active].right : self.tabs[self.active],
+                let url = back ? t.back.last : t.forward.last
+            else { return (nil, "") }
+            // the path's own last part: asking the disk for a display name could hang on a share
+            let name = url.isFileURL ? url.lastPathComponent : ""
+            return (t.pictures.first { $0.url == url && $0.look == self.pictureLook }?.picture, name)
+        }
+        l.swipePage = { [weak self] in
+            guard let self, let t = right ? self.tabs[self.active].right : self.tabs[self.active] else { return "" }
+            return "\(ObjectIdentifier(t)) \(t.url.absoluteString)"
+        }
+        l.swipeArrived = { [weak self] in
+            guard let self, let t = right ? self.tabs[self.active].right : self.tabs[self.active] else { return true }
+            return t.isPage || t.folder != nil || t.error != nil
         }
         l.onChange = { [weak self, weak l] in
             guard let self, let l, self.list === l else { return }
@@ -1099,6 +1125,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             return openTab(url, activate: true)
         }
         saveTabState()
+        keepPicture()
         tab.back.append(tab.url)
         tab.forward.removeAll()
         tab.url = url
@@ -1107,6 +1134,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         navBar.omnibar.end()
         load(tab)
         refreshTabs()
+    }
+
+    /// Keeps a picture of the page being left, which a swipe back or forward to it shows.
+    private func keepPicture() {
+        // only what is listed: a folder still loading would be kept with the rows of the last one
+        guard SwipeScrollView.animates, tab.folder != nil || tab.isPage, let picture = list.swipePicture() else { return }
+        tab.keep(picture, of: tab.url, scrollY: list.scrollY, look: pictureLook)
+    }
+
+    private var pictureLook: String {
+        "\(window?.effectiveAppearance.name.rawValue ?? "") \(list.showHidden)"
+    }
+
+    /// Back or forward by a swipe: the list arrives scrolled as its picture showed it.
+    private func swipe(back: Bool) {
+        let seen = (back ? tab.back.last : tab.forward.last).flatMap { url in
+            tab.pictures.first { $0.url == url && $0.look == pictureLook }
+        }
+        back ? goBack(nil) : goForward(nil)
+        if let seen { tab.scrollY = seen.scrollY }
     }
 
     /// Lists the tab's folder off the main thread: a slow or hung disk never stalls the window.
@@ -1602,6 +1649,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func goBack(_ sender: Any?) {
         guard let url = tab.back.popLast() else { return }
         saveTabState()
+        keepPicture()
         tab.forward.append(tab.url)
         tab.url = url
         tab.selection = []
@@ -1613,6 +1661,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func goForward(_ sender: Any?) {
         guard let url = tab.forward.popLast() else { return }
         saveTabState()
+        keepPicture()
         tab.back.append(tab.url)
         tab.url = url
         tab.selection = []

@@ -387,6 +387,44 @@ enum SelfTest {
         for _ in 0..<2 { scroll(sv, changed, dx: 20) }
         scroll(sv, ended, dx: 0)
         check(swiped.isEmpty, "a short sideways nudge is not a swipe")
+        // 0b'. the page follows the fingers while they move, and goes on or back when they lift
+        let host = FlippedView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        host.addSubview(sv)
+        if SwipeScrollView.animates {
+            swiped = []
+            scroll(sv, began, dx: 0)
+            for _ in 0..<2 { scroll(sv, changed, dx: 30) }
+            let dragged = sv.slide?.offset ?? 0
+            check(abs(dragged - 60) < 1 && swiped.isEmpty, "a page being swiped follows the fingers (\(dragged))")
+            scroll(sv, ended, dx: 0)
+            check(sv.slide == nil && sv.alphaValue == 1 && swiped.isEmpty && host.subviews.count == 1,
+                  "a swipe let go early puts the page back")
+            scroll(sv, began, dx: 0)
+            for _ in 0..<5 { scroll(sv, changed, dx: 30) }
+            scroll(sv, ended, dx: 0)
+            check(swiped.count == 1 && sv.slide == nil && sv.alphaValue == 1 && host.subviews.count == 1,
+                  "a swipe carried far enough goes once (\(swiped))")
+            swiped = []
+            scroll(sv, began, dx: 0)
+            for _ in 0..<3 { scroll(sv, changed, dx: 32) }
+            scroll(sv, ended, dx: 0)
+            check(sv.slide == nil && swiped.isEmpty, "a page let go under a quarter of its width goes back")
+            var shown = "one"
+            sv.page = { shown }
+            swiped = []
+            scroll(sv, began, dx: 0)
+            for _ in 0..<5 { scroll(sv, changed, dx: 30) }
+            shown = "two"
+            scroll(sv, ended, dx: 0)
+            check(sv.slide == nil && swiped.isEmpty, "a swipe whose tab changed under it goes nowhere")
+            sv.page = nil
+            scroll(sv, began, dx: 0)
+            for _ in 0..<2 { scroll(sv, changed, dx: 30) }
+            scroll(sv, began, dx: 0)
+            check(sv.slide == nil && sv.alphaValue == 1 && host.subviews.count == 1, "a swipe that never ended is cleared by the next")
+            scroll(sv, ended, dx: 0)
+        }
+        sv.removeFromSuperview()
 
         // 0c. a full folder keeps room under its last row whose right click opens the
         // folder's own menu (Open in Terminal…): the inset below the document

@@ -127,6 +127,21 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var canSwipe: ((Bool) -> Bool)? {
         didSet { [scroll, tileScroll, homeView?.scroll].forEach { $0?.canSwipe = canSwipe } }
     }
+    /// What a swipe uncovers: the place's picture, when it was seen before, and its name.
+    var swipeDestination: ((Bool) -> (picture: NSImage?, name: String))? {
+        didSet { [scroll, tileScroll, homeView?.scroll].forEach { $0?.destination = swipeDestination } }
+    }
+
+    /// The page a swipe began on, and whether the one it went to is listed.
+    var swipePage: (() -> String)? {
+        didSet { [scroll, tileScroll, homeView?.scroll].forEach { $0?.page = swipePage } }
+    }
+    var swipeArrived: (() -> Bool)? {
+        didSet { [scroll, tileScroll, homeView?.scroll].forEach { $0?.arrived = swipeArrived } }
+    }
+
+    /// The card as it looks now.
+    func swipePicture() -> NSImage? { SwipeScrollView.picture(of: card) }
     var onChange: (() -> Void)?
     var onError: ((String) -> Void)?
 
@@ -816,6 +831,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             v.onDiskUsage = { [weak self] url in self?.onDiskUsage?(url) }
             v.scroll.onSwipe = onSwipe
             v.scroll.canSwipe = canSwipe
+            v.scroll.destination = swipeDestination
+            v.scroll.page = swipePage
+            v.scroll.arrived = swipeArrived
             card.addSubview(v)
         }
         v.frame = card.bounds
@@ -1060,7 +1078,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func setLoadingHold(_ held: Bool) {
         card.blocksFileInteraction = held
-        card.alphaValue = held ? 0.7 : 1
+        // not under a swipe's page, which covers the list anyway: dimming it would blink
+        card.alphaValue = held && !card.subviews.contains { $0 is SwipeSlide } ? 0.7 : 1
     }
 
     func showLoading() {
