@@ -193,6 +193,14 @@ pub fn set_start_with_windows_as(name: &str, exe: &Path, args: &[&str], on: bool
         }
         key.set_string(name, cmd)
     } else {
+        // Recovery also runs on an incomplete install. A replacement startup program must survive.
+        if exe.as_os_str().is_empty() && let Ok(command) = key.get_string(name) {
+            let owned = crate::default_fm::program_of(&command).is_some_and(|p| p.file_name().is_some_and(|file| {
+                file.eq_ignore_ascii_case("rustyfiles.exe") || file.eq_ignore_ascii_case("directlook.exe") ||
+                    file.eq_ignore_ascii_case("rustyfiles-open.exe")
+            }));
+            if !owned { return Ok(()); }
+        }
         match key.remove_value(name) {
             Ok(()) => Ok(()),
             // already absent

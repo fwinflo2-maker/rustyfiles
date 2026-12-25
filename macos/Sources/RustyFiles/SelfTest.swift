@@ -27,6 +27,17 @@ enum SelfTest {
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
 
+        // Check the plans without unregistering the developer's login item or trashing the running app.
+        let keptProfile = Set(MacMaintenance.profilePaths(purge: false))
+        let removedProfile = Set(MacMaintenance.profilePaths(purge: true))
+        check(SettingsContent.aboutRows().last?.title == String(localized: "Uninstall rustyfiles"), "uninstall ends About")
+        check(keptProfile.isSubset(of: removedProfile) && keptProfile.contains("Caches/com.rustyfiles.mac"), "both choices clear caches")
+        for name in ["bookmarks.json", "themes", "folder_history.json"] {
+            let path = "Application Support/rustyfiles/" + name
+            check(!keptProfile.contains(path) && removedProfile.contains(path), "profile removal requires consent for " + name)
+        }
+        check(!removedProfile.contains("Application Support/rustyfiles"), "unrelated files in the profile stay")
+
         let sidebarOrder = AppSettings.defaultSidebarSectionOrder
         check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,
               "a missing sidebar order keeps the original layout")

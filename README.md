@@ -523,8 +523,17 @@ Linux packages (.deb, .rpm and AppImage, for x86-64 and ARM) are on the same pag
 **Folders and <kbd>Win</kbd>+<kbd>E</kbd> in rustyfiles:** turn on Settings › Advanced › Set as
 default file manager. You can turn it off any time.
 
-**Uninstall** like any app, from Windows Settings › Apps. Everything rustyfiles changed goes back to
-File Explorer.
+**Repair or uninstall.** Scroll to the bottom of Settings › About and choose Uninstall rustyfiles.
+Repair keeps the app and restores desktop integrations. Uninstall keeps your preferences unless
+you choose to remove them. Use this before deleting the program files so rustyfiles can put back
+the previous folder handler while it is still available.
+
+- The Windows GitHub install also offers these choices from Installed apps or Control Panel.
+  The Store and Scoop editions use their own package managers.
+- On Linux, the app requests permission to remove its Debian or RPM package, or moves a verified
+  AppImage to Trash. For an unpackaged copy, run Repair only before removing the executable.
+- On macOS, use Options in the Uninstall section. macOS may ask for permission to restore
+  folder and archive associations. The app goes to Trash, or Homebrew removes its linked cask.
 
 **Open/Save dialogs in other apps fail or crash** after rustyfiles' files were removed without an
 uninstall (a virus scanner, a broken update)? Starting rustyfiles again fixes it. If it no longer

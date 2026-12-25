@@ -61,6 +61,7 @@ fn add_directory_open(base: &Key, classes_root: &str, command: &str) -> anyhow::
 /// Registers `exe` under `classes_root` (normally `CLASSES`; tests pass a scratch key).
 pub fn enable(exe: &str, classes_root: &str) -> anyhow::Result<()> {
     let base = CURRENT_USER.create(classes_root)?;
+    save_commands(classes_root)?;
     let cmd = format!("\"{exe}\" \"%1\"");
     set_command(&base, r"Folder\shell\open\command", &cmd)?;
     set_command(&base, r"Folder\shell\explore\command", &cmd)?;
@@ -347,6 +348,26 @@ fn note_in(log: &std::path::Path, arg: &str, now: u128) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_handles_partial_folder_registrations_and_a_new_default() {
+        let scratch = format!(r"Software\rf-folder-recovery-{}", std::process::id());
+        let root = format!(r"{scratch}\Classes");
+        let base = CURRENT_USER.create(&root).unwrap();
+        let explore = r"Folder\shell\explore";
+        let open = r"Folder\shell\open";
+        set_command(&base, &format!(r"{explore}\command"), "explorer.exe %1").unwrap();
+        enable(r"C:\app\rustyfiles.exe", &root).unwrap();
+        enable(r"C:\new\rustyfiles.exe", &root).unwrap();
+        set_command(&base, &format!(r"{open}\command"), r"C:\rustyfiles-tools\other.exe %1").unwrap();
+        assert!(!is_enabled(&root));
+        disable(&root).unwrap();
+        disable(&root).unwrap();
+        assert_eq!(verb_command(&root, explore).as_deref(), Some("explorer.exe %1"));
+        assert_eq!(verb_command(&root, open).as_deref(), Some(r"C:\rustyfiles-tools\other.exe %1"));
+        assert!(verb_command(&root, &format!(r"{WIN_E_CLSID}\shell\opennewwindow")).is_none());
+        CURRENT_USER.remove_tree(scratch).unwrap();
+    }
+
     /// Issue (Discord, 2026-11-29): another file manager's `Directory\shell\open` is seen, taken over with a backup, and given back.
     #[test]
     fn another_programs_folder_handler_is_seen_taken_over_and_given_back() {

@@ -4,6 +4,7 @@
 //! updates.
 
 use crate::settings::SettingsExt as _;
+pub(crate) mod maintenance;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -75,6 +76,7 @@ pub fn startup() {
 /// Registrations that are on follow this install: the default file manager, DirectLook's start
 /// with Windows, and the Open/Save dialog DLL (a per-build copy).
 fn after_install_or_update() {
+    maintenance::register();
     let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return };
     if rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES) {
         let _ = rf_win::default_fm::enable(&me.display().to_string(), rf_win::default_fm::CLASSES);
@@ -111,23 +113,41 @@ fn remember_dialogs_turned_off() {
 
 /// Everything rustyfiles changed in Windows goes back (settings in %APPDATA% stay).
 fn before_uninstall() {
-    let classes = rf_win::default_fm::CLASSES;
-    if rf_win::default_fm::is_enabled(classes) {
-        let _ = rf_win::default_fm::disable(classes);
+    if let Err(error) = restore_windows() {
+        log::error!("uninstall: {error:#}");
+        return;
     }
-    let _ = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
+    finish_uninstall();
+    maintenance::clean_profile();
+}
+
+fn restore_windows() -> anyhow::Result<()> {
+    // A partial deletion can leave just Win+E or one of the dialog classes (#5118).
+    let folders = rf_win::default_fm::disable(rf_win::default_fm::CLASSES);
+    let dialogs = rf_win::dialog_reg::disable(rf_win::dialog_reg::CLASSES);
     // "rustyfiles as the Windows shell": the next sign-in starts Explorer again, and so does this session when we were its shell
     // (issue 1086: the value stayed and named a file the uninstall had deleted)
     if rf_win::shell_switch::undo_for_uninstall() {
         log::info!("uninstall: the Windows shell was given back to Explorer");
     }
     let none = Path::new("");
-    let _ = rf_win::dialogs::set_start_with_windows_as("DirectLook", none, &[], false);
-    let _ = rf_win::dialogs::set_start_with_windows(none, false);
+    let look = rf_win::dialogs::set_start_with_windows_as("DirectLook", none, &[], false);
+    let startup = rf_win::dialogs::set_start_with_windows(none, false);
     // Explorer's auto-hide, if the Dock turned it on, back to the user's own value
-    if let Some(dir) = crate::settings::path().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = dirs::data_dir().map(|d| d.join("rustyfiles")) {
+        rf_win::desktop::explorer_icons::recover(&dir.join(rf_win::desktop::explorer_icons::RECORD_FILE));
         rf_win::taskbar_autohide::release(&dir);
+        anyhow::ensure!(rf_win::taskbar_autohide::noted(&dir).is_none(), "Explorer taskbar");
     }
+    folders?;
+    dialogs?;
+    look?;
+    startup?;
+    anyhow::ensure!(!rf_win::shell_switch::current().is_some_and(|v| rf_win::shell_switch::is_ours(&v)), "Winlogon Shell");
+    Ok(())
+}
+
+fn finish_uninstall() {
     // DirectLook holds its exe open
     rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
     std::thread::sleep(Duration::from_millis(500));
@@ -646,6 +666,8 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
 /// Starts the background checks: soon after start, then every 2 hours (when auto-download is
 /// on; the Check button works either way). Calls `changed` on the UI thread after each.
 pub fn spawn_checks(cx: &mut gpui::App, changed: impl Fn(&mut gpui::App) + 'static) {
+    // Velopack may write its entry after the install hook.
+    std::thread::spawn(maintenance::register);
     // test copies don't look for updates, unless they fake one (RUSTYFILES_FAKE_UPDATE)
     let fake = std::env::var_os("RUSTYFILES_FAKE_UPDATE").is_some();
     // the Store edition: the Store updates it, the checks below ask the Store (asked first, so that a test copy of the package says

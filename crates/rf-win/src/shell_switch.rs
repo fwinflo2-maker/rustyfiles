@@ -53,17 +53,35 @@ pub fn is_on(guard: &Path) -> bool {
     current().is_some_and(|v| names_guard(&v, guard))
 }
 
-/// Turns it on (from the next sign-in) or off (Explorer at the next sign-in). Off deletes the value only when it names a guard of
-/// ours: a shell the user set up some other way is left alone.
+/// Only replace our own guard on the way back. Prefer a known, still installed shell to Explorer.
 pub fn set(guard: &Path, on: bool) -> windows::core::Result<()> {
-    let key = windows_registry::CURRENT_USER.create(WINLOGON)?;
+    set_in(WINLOGON, r"Software\rustyfiles\PreviousShell", guard, on)
+}
+
+fn set_in(path: &str, backup: &str, guard: &Path, on: bool) -> windows::core::Result<()> {
+    use windows_registry::CURRENT_USER;
+    let key = CURRENT_USER.create(path)?;
     if on {
+        if !key.get_string("Shell").is_ok_and(|s| is_ours(&s)) {
+            if CURRENT_USER.open(backup).is_ok() { CURRENT_USER.remove_tree(backup)?; }
+            if let Ok(value) = key.get_value("Shell") {
+                CURRENT_USER.create(backup)?.set_value("Shell", &value)?;
+            }
+        }
         key.set_string("Shell", value_for(guard))
     } else {
-        match key.get_string("Shell") {
-            Ok(v) if v.to_ascii_lowercase().contains(&GUARD_FILE.to_ascii_lowercase()) => key.remove_value("Shell"),
-            _ => Ok(()),
+        if key.get_string("Shell").is_ok_and(|s| is_ours(&s)) {
+            let saved = CURRENT_USER.open(backup).ok().filter(|k| {
+                k.get_string("Shell").is_ok_and(|s| crate::default_fm::program_of(&s).is_some_and(|p| p.is_absolute() && p.is_file()))
+            });
+            if let Some(saved) = saved {
+                key.set_value("Shell", &saved.get_value("Shell")?)?;
+            } else {
+                key.remove_value("Shell")?;
+            }
         }
+        let _ = CURRENT_USER.remove_tree(backup);
+        Ok(())
     }
 }
 
@@ -196,6 +214,23 @@ pub fn undo_for_uninstall() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_restores_a_previous_shell_in_a_scratch_key() {
+        use windows_registry::CURRENT_USER;
+        let root = format!(r"Software\rf-shell-recovery-{}", std::process::id());
+        let backup = format!(r"{root}\backup");
+        let key = CURRENT_USER.create(&root).unwrap();
+        let previous = value_for(&std::env::current_exe().unwrap());
+        key.set_string("Shell", &previous).unwrap();
+        let guard = Path::new(GUARD_FILE);
+        for on in [true, true, false] { set_in(&root, &backup, guard, on).unwrap(); }
+        assert_eq!(key.get_string("Shell").unwrap(), previous);
+        key.set_string("Shell", r"Z:\missing\third-party.exe").unwrap();
+        for on in [true, false] { set_in(&root, &backup, guard, on).unwrap(); }
+        assert!(key.get_string("Shell").is_err());
+        CURRENT_USER.remove_tree(root).unwrap();
+    }
 
     #[test]
     fn a_shell_value_is_ours_when_it_names_the_guard_wherever_it_was_installed() {

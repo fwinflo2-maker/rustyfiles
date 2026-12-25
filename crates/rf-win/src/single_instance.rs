@@ -310,6 +310,17 @@ pub fn notice(title: &str, text: &str) {
     }
 }
 
+/// Maintenance starts before the app's windows, including from Control Panel. Cancel is the default.
+pub fn confirm_maintenance(title: &str, text: &str) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, IDNO, MB_ICONWARNING, MB_YESNOCANCEL, MB_DEFBUTTON3, MessageBoxW};
+    let (t, x) = (wide(title), wide(text));
+    match unsafe { MessageBoxW(None, PCWSTR(x.as_ptr()), PCWSTR(t.as_ptr()), MB_YESNOCANCEL | MB_DEFBUTTON3 | MB_ICONWARNING) } {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        _ => None,
+    }
+}
+
 /// Blocks until the announcement of `what` is taken back or its owner is gone. `false` at once when nothing is announced.
 pub fn wait_until_gone(what: &str) -> bool {
     let w = presence_name(what);

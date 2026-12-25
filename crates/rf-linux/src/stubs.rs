@@ -287,11 +287,11 @@ pub mod default_fm {
     // The default file manager on Linux is the program of `inode/directory` in mimeapps.list, set with `xdg-mime` (issue 2).
     pub const DESKTOP_ID: &str = "com.rustyfiles.linux.desktop";
 
-    fn query() -> Option<String> {
+    pub(crate) fn query() -> Option<String> {
         let out = std::process::Command::new("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
-    pub fn is_enabled(_classes: &str) -> bool { query().is_some_and(|d| d == DESKTOP_ID) }
+    pub fn is_enabled(_classes: &str) -> bool { query().is_some_and(|d| crate::maintenance::ours(&d)) }
 
     fn installed_entry() -> bool {
         let mut roots = vec![dirs::data_dir().unwrap_or_default()];
@@ -308,12 +308,18 @@ pub mod default_fm {
     }
 
     pub fn enable(exe: &str, _classes: &str) -> anyhow::Result<()> {
+        // #5118: xdg-mime can replace the whole default list, losing the user's previous handler.
+        if let Some(old) = query().filter(|old| !crate::maintenance::ours(old)) {
+            crate::maintenance::remember(&old)?;
+        }
         let appimage = std::env::var("APPIMAGE").ok().filter(|v| !v.is_empty());
         let launch = appimage.as_deref().unwrap_or(exe);
         if appimage.is_some() || !installed_entry() {
             let dir = dirs::data_dir().ok_or_else(|| anyhow::anyhow!("no data folder"))?.join("applications");
             std::fs::create_dir_all(&dir)?;
-            std::fs::write(dir.join(DESKTOP_ID), entry_text(launch))?;
+            let entry = entry_text(launch);
+            std::fs::write(dir.join(DESKTOP_ID), &entry)?;
+            std::fs::write(dir.join(".rustyfiles-generated-entry"), entry)?;
         }
         let ok = std::process::Command::new("xdg-mime")
             .args(["default", DESKTOP_ID, "inode/directory"])
@@ -329,8 +335,8 @@ pub mod default_fm {
     pub fn without_us(text: &str) -> String {
         let mut out = String::new();
         for line in text.lines() {
-            if let Some(list) = line.trim().strip_prefix("inode/directory=").filter(|l| l.split(';').any(|d| d == DESKTOP_ID)) {
-                let rest: Vec<&str> = list.split(';').filter(|d| !d.is_empty() && *d != DESKTOP_ID).collect();
+            if let Some(list) = line.trim().strip_prefix("inode/directory=").filter(|l| l.split(';').any(crate::maintenance::ours)) {
+                let rest: Vec<&str> = list.split(';').filter(|d| !d.is_empty() && !crate::maintenance::ours(d)).collect();
                 if rest.is_empty() {
                     continue;
                 }
@@ -344,13 +350,7 @@ pub mod default_fm {
     }
 
     pub fn disable(_classes: &str) -> anyhow::Result<()> {
-        let Some(path) = dirs::config_dir().map(|d| d.join("mimeapps.list")) else { return Ok(()) };
-        let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
-        let new = without_us(&text);
-        if new != text {
-            std::fs::write(&path, new)?;
-        }
-        Ok(())
+        crate::maintenance::restore(query().as_deref())
     }
     pub fn heal(_exe: &str, _classes: &str) -> bool { false }
     pub fn add_archives(_exe: &str, _classes: &str) -> bool { false }

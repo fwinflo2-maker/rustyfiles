@@ -125,6 +125,11 @@ fn turn(on: bool) -> Outcome {
     }
 }
 
+pub(crate) fn remove_for_uninstall() -> bool {
+    let Some(sid) = rf_elevate::win::user_sid() else { return false };
+    !rf_elevate::win::task_exists(&sid) || matches!(turn(false), Outcome::Removed)
+}
+
 /// The biggest record number taken from the helper's answer: a table of this many records is some 2.4 GB in memory already (a C: drive
 /// has about five million). A larger number is a damaged answer, not a volume.
 const MAX_RECORD: u32 = 100_000_000;
