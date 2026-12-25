@@ -111,6 +111,28 @@ const MIXER_VALUE_W: f32 = 30.0;
 const MIXER_ROW_PAD: f32 = 8.0;
 const MIXER_ROW_GAP: f32 = 8.0;
 const MIXER_MIN_SLIDER_W: f32 = crate::liquid::SL_REST_W + 2.0 * crate::liquid::SL_BORDER;
+const DRAG_PILL_W: f32 = 38.0;
+
+fn slider_percent(frac: f32) -> i32 {
+    (frac.clamp(0.0, 1.0) * 100.0).round() as i32
+}
+
+fn drag_pill_left(width: f32, frac: f32, pill_w: f32) -> f32 {
+    let inner_w = width - 2.0 * crate::liquid::SL_BORDER;
+    let layout = crate::liquid::slider_layout(inner_w, frac);
+    let thumb_cx = layout.thumb_x + crate::liquid::SL_REST_W / 2.0;
+    (crate::liquid::SL_BORDER + thumb_cx - pill_w / 2.0).clamp(0.0, (width - pill_w).max(0.0))
+}
+
+fn pct_readout(frac: f32, dragging: bool, look: &Look) -> Div {
+    let text = format!("{}%", slider_percent(frac));
+    div()
+        .flex_shrink_0()
+        .text_xs()
+        .when(dragging, |d| d.font_weight(FontWeight::SEMIBOLD).text_color(look.pal.text().hsla()))
+        .when(!dragging, |d| d.text_color(look.pal.text_secondary().hsla()))
+        .child(text)
+}
 /// How often the line about the microphone and the camera is read again while the panel is open.
 const IN_USE_POLL: Duration = Duration::from_secs(3);
 /// The corner radius of a card, logical px (the window's own corners are the system's 8; a card sits 12 px inside them).
@@ -1630,6 +1652,10 @@ impl CcView {
         let probe = bounds.clone();
         let (b_down, b_drag) = (bounds.clone(), bounds);
         let (track, lane) = crate::liquid::slider_parts(which + 40, group.clone(), &look.theme, width - 2.0 * crate::liquid::SL_BORDER, frac, dragging);
+        let pct_label = format!("{}%", slider_percent(frac));
+        let pill_left = drag_pill_left(width, frac, DRAG_PILL_W);
+        let pill_bg: Hsla = if look.theme.dark { rgb(0x1C1C1E).into() } else { rgb(0xFFFFFF).into() };
+        let pill_border: Hsla = if look.theme.dark { hsla(0., 0., 1., 0.18) } else { hsla(0., 0., 0., 0.14) };
         let focus = self.stop("cc-slider", which, cx);
         let ring = look.accent;
         div()
@@ -1646,18 +1672,20 @@ impl CcView {
             .track_focus(&focus)
             .focus_visible(move |s| s.border_color(ring))
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| this.slider_wheel(which, ev, cx)))
-            // its level in per cent (issue 216)
-            .tooltip({
-                // (read as it is drawn: it follows the wheel and a drag while it is up)
-                let me = cx.entity().downgrade();
-                move |_, cx| {
-                    let me = me.clone();
-                    let mut level = None;
-                    rf_ui::tooltip::live(move |cx| {
-                        let now = me.upgrade().and_then(|e| e.read(cx).slider_state(which, cx)).map_or(frac, |(f, _)| f);
-                        slider_label(now, &mut level)
-                    }, cx)
-                }
+            // its level in per cent (issue 216); hidden while dragging so it never fights the live drag pill
+            .when(!dragging, |d| {
+                d.tooltip({
+                    // (read as it is drawn: it follows the wheel and a drag while it is up)
+                    let me = cx.entity().downgrade();
+                    move |_, cx| {
+                        let me = me.clone();
+                        let mut level = None;
+                        rf_ui::tooltip::live(move |cx| {
+                            let now = me.upgrade().and_then(|e| e.read(cx).slider_state(which, cx)).map_or(frac, |(f, _)| f);
+                            slider_label(now, &mut level)
+                        }, cx)
+                    }
+                })
             })
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                 let Some((frac, parts)) = this.slider_state(which, cx) else { return };
@@ -1672,6 +1700,27 @@ impl CcView {
             .child(canvas(move |b, _, _| probe.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
             .child(track)
             .child(lane)
+            .when(dragging, |d| {
+                let mut pill = div()
+                    .absolute()
+                    .left(px(pill_left))
+                    .top(px(-20.))
+                    .w(px(DRAG_PILL_W))
+                    .h(px(18.))
+                    .rounded(px(6.))
+                    .bg(pill_bg)
+                    .border_1()
+                    .border_color(pill_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(look.pal.text().hsla())
+                    .child(pct_label);
+                pill.style().box_shadow = Some(vec![BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.28)).blur_radius(px(8.))]);
+                d.child(pill)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1741,7 +1790,7 @@ impl CcView {
             };
             let stop = self.stop(id, 0, cx);
             let head = self.round_button(id, icon, cc_model::HEAD, false, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| this.press_sound_head(side, cx)));
-            let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().overflow_hidden().child(head);
+            let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().when(share < 0.999, |d| d.overflow_hidden()).child(head);
             // (a side that is only its button has no slider to stop at with the keyboard)
             if share > 0.02 {
                 item = item.child(self.slider_of(which, frac, slider_w, look, cx));
@@ -1754,13 +1803,13 @@ impl CcView {
         let chevron = self
             .round_button("cc-devices", if self.is_open(detail) { L::ChevronDown } else { L::ChevronUp }, cc_model::HEAD, false, look, (Some(&list_stop), Some(list_tip)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_detail(detail, cx)));
-        let name = if open == 0 {
-            cc_model::sound_device_text(&speaker, words)
-        } else if mic.device.trim().is_empty() {
-            t!("Mikrofon").to_string()
+        let (name, active_frac, active_which) = if open == 0 {
+            (cc_model::sound_device_text(&speaker, words), audio::volume_to_slider(self.vol_drag.unwrap_or(speaker.volume)), SL_VOLUME)
         } else {
-            mic.device.clone()
+            let label = if mic.device.trim().is_empty() { t!("Mikrofon").to_string() } else { mic.device.clone() };
+            (label, audio::volume_to_slider(self.mic_drag.unwrap_or(mic.volume)), SL_MIC)
         };
+        let active_dragging = self.drag == Some(active_which);
         Some(
             self.card(look)
                 .flex_shrink_0()
@@ -1774,7 +1823,18 @@ impl CcView {
                     }))
                     .child(chevron),
                 )
-                .child(div().mt(px(4.)).h(px(16.)).pl(px(4.)).truncate().text_xs().text_color(secondary).child(name))
+                .child(
+                    h_flex()
+                        .mt(px(4.))
+                        .h(px(16.))
+                        .px(px(4.))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .text_xs()
+                        .child(div().flex_1().min_w_0().truncate().text_color(secondary).child(name))
+                        .child(pct_readout(active_frac, active_dragging, look)),
+                )
                 .into_any_element(),
         )
     }
@@ -1956,7 +2016,13 @@ impl CcView {
         let value = if muted {
             Icon::new(L::VolumeX).size(icon::XS).text_color(secondary).into_any_element()
         } else {
-            div().text_xs().text_color(secondary).child(((frac * 100.0).round() as i32).to_string()).into_any_element()
+            let dragging = self.drag == Some(SL_APP + slot);
+            div()
+                .text_xs()
+                .text_color(if dragging { look.pal.text().hsla() } else { secondary })
+                .when(dragging, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(slider_percent(frac).to_string())
+                .into_any_element()
         };
         h_flex()
             .h(px(cc_model::DETAIL_ROW_H))
@@ -2298,9 +2364,13 @@ impl CcView {
         let inner_width = cc_model::card_inner_width(panel_width);
         let open_w = cc_model::open_width(screens.len(), inner_width);
         let slider_w = cc_model::open_slider(open_w, inner_width);
+        let mut open_frac = 0.0f32;
         let mut row = h_flex().h(px(cc_model::HEAD)).gap(px(cc_model::ROW_GAP)).items_center();
         for (i, b) in screens {
             let is_open = i == open;
+            if is_open {
+                open_frac = b.fraction();
+            }
             let share = if several && moving { self.bright_swap.share(i, now) } else { f32::from(u8::from(is_open)) };
             // its head: the sun for a lone display; with several, each display's number (the primary one is 1), lit on the one that
             // has the slider, and a press on another's gives it the slider
@@ -2330,13 +2400,32 @@ impl CcView {
             } else {
                 div().size(px(cc_model::HEAD)).flex_shrink_0().flex().items_center().justify_center().child(Icon::new(L::Sun).size(icon::MD).text_color(look.pal.text().hsla())).into_any_element()
             };
-            let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().overflow_hidden().child(head);
+            let mut item = h_flex().w(px(cc_model::swap_width(share, open_w))).h_full().flex_shrink_0().gap(px(cc_model::ROW_GAP)).items_center().when(share < 0.999, |d| d.overflow_hidden()).child(head);
             if share > 0.02 {
                 item = item.child(self.slider_of(SL_SCREEN + i, b.fraction(), slider_w, look, cx));
             }
             row = row.child(item);
         }
-        Some(self.card(look).flex_shrink_0().px(px(12.)).py(px(12.)).child(row).child(div().mt(px(4.)).h(px(16.)).pl(px(4.)).text_xs().text_color(secondary).child(t!("Parlaklık"))).into_any_element())
+        let bri_dragging = self.drag == Some(SL_SCREEN + open);
+        Some(
+            self.card(look)
+                .flex_shrink_0()
+                .px(px(12.))
+                .py(px(12.))
+                .child(row)
+                .child(
+                    h_flex()
+                        .mt(px(4.))
+                        .h(px(16.))
+                        .px(px(4.))
+                        .items_center()
+                        .justify_between()
+                        .text_xs()
+                        .child(div().text_color(secondary).child(t!("Parlaklık")))
+                        .child(pct_readout(open_frac, bri_dragging, look)),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The bottom row: the quick buttons at the left (lit while the thing is on, each with its name under the pointer), the panel's
@@ -2501,7 +2590,7 @@ fn volume_preview_wanted(cx: &App) -> bool {
 
 // Dragging can repaint the whole panel several times within one displayed percentage.
 fn slider_label(fraction: f32, last: &mut Option<(i32, SharedString)>) -> SharedString {
-    let percent = (fraction * 100.).round() as i32;
+    let percent = slider_percent(fraction);
     if let Some((old, label)) = last && *old == percent {
         return label.clone();
     }
@@ -2512,7 +2601,7 @@ fn slider_label(fraction: f32, last: &mut Option<(i32, SharedString)>) -> Shared
 
 #[cfg(test)]
 mod tests {
-    use super::{MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, cc_model, mixer_slider_width};
+    use super::{DRAG_PILL_W, MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, cc_model, drag_pill_left, mixer_slider_width, slider_percent};
 
     #[test]
     fn slider_hint_tracks_the_rounded_level_in_both_directions() {
@@ -2528,5 +2617,24 @@ mod tests {
         assert_eq!(mixer_slider_width(544.0), 424.0);
         assert_eq!(mixer_slider_width(656.0), 536.0);
         assert_eq!(mixer_slider_width(120.0), MIXER_MIN_SLIDER_W);
+    }
+
+    #[test]
+    fn slider_percent_clamps_and_rounds() {
+        assert_eq!(slider_percent(-0.2), 0);
+        assert_eq!(slider_percent(0.0), 0);
+        assert_eq!(slider_percent(0.496), 50);
+        assert_eq!(slider_percent(0.5), 50);
+        assert_eq!(slider_percent(1.4), 100);
+    }
+
+    #[test]
+    fn drag_pill_left_stays_within_slider_width() {
+        let w = 144.0;
+        assert_eq!(drag_pill_left(w, 0.0, DRAG_PILL_W), 0.0);
+        assert_eq!(drag_pill_left(w, 1.0, DRAG_PILL_W), w - DRAG_PILL_W);
+        let mid = drag_pill_left(w, 0.5, DRAG_PILL_W);
+        assert!((mid - (w - DRAG_PILL_W) / 2.0).abs() < 0.01);
+        assert_eq!(drag_pill_left(20.0, 0.5, DRAG_PILL_W), 0.0);
     }
 }
