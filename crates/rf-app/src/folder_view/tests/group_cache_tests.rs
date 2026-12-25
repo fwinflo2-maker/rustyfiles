@@ -130,7 +130,7 @@ fn grouping_by_folder_keeps_every_parent_together() {
         *expected.entry(p.clone()).or_default() += 1;
     }
     let extra = |i: u32| -> (u32, String) { (0, parents[i as usize].clone()) };
-    let v = view_from_sorted(&entries, all, &shown_filter(), SortSpec::default(), SortThen::NONE, GroupBy::Folder, Some(&extra));
+    let v = view_from_sorted(&entries, all, &shown_filter(), SortSpec::default(), SortThen::NONE, GroupBy::Folder, Some(&extra), false);
     let hs = headers(&v);
     let mut want: Vec<(String, usize)> = expected.into_iter().collect();
     want.sort();
