@@ -62,6 +62,19 @@ mod com {
 
     type DllGetClassObjectFn = unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
 
+    /// `IFileDialogPrivate_W10` (issue 4455): the private, undocumented interface PickerHost.exe (the host for
+    /// packaged apps' FileOpenPicker / FileSavePicker, whose Save UI is in twinui.dll) asks the dialog object for
+    /// and calls beyond IFileDialog. Its full vtable differs (twinui.dll calls more than the four known methods
+    /// during Save: a four-method implementation got Open working and crashed Save), so the wrapper answers with
+    /// Windows' own private interface of the wrapped dialog (see `make`), not an implementation of its own.
+    const DIALOG_PRIVATE_IID: GUID = GUID::from_u128(0x9ea5491c_89c8_4bef_93d3_7f665fb82a33);
+
+    /// PickerHost.exe's event sink: asking it for the button label before Show makes the pick fail (the sink is not
+    /// ready to be called yet), so `folder_label` leaves it alone.
+    fn probes_folder_label(exe: &str) -> bool {
+        !exe.eq_ignore_ascii_case("PickerHost.exe")
+    }
+
     /// comdlg32.dll's own `DllGetClassObject` (our HKCU registration would otherwise point CoCreateInstance back at us).
     fn comdlg32_class_object() -> Result<DllGetClassObjectFn> {
         unsafe {
@@ -208,6 +221,8 @@ mod com {
         save: bool,
         real: IFileDialog,
         st: RefCell<State>,
+        /// The interface pointers of this object (where its QueryInterface is asked) that `REAL_PRIVATE` has entries for.
+        qi_keys: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
     }
 
     impl Dialog {
@@ -231,6 +246,17 @@ mod com {
     /// call a relay that points at freed memory). Each app sink still advised is unadvised here.
     impl Drop for Dialog {
         fn drop(&mut self) {
+            let keys: Vec<usize> = self.qi_keys.lock().map(|mut k| std::mem::take(&mut *k)).unwrap_or_default();
+            if !keys.is_empty() {
+                let mut real = REAL_PRIVATE.lock().unwrap_or_else(|e| e.into_inner());
+                let (gone, kept): (Vec<_>, Vec<_>) = real.drain(..).partition(|(key, _)| keys.contains(key));
+                *real = kept;
+                drop(real);
+                for (_, ptr) in gone {
+                    // the reference `make` handed to REAL_PRIVATE
+                    drop(unsafe { IUnknown::from_raw(ptr as *mut c_void) });
+                }
+            }
             let cookies: Vec<u32> = self.st.get_mut().sinks.drain(..).map(|(c, _)| c).collect();
             for c in cookies {
                 // SAFETY: `real` is alive until this struct is gone, and the cookie came from its own Advise
@@ -253,9 +279,36 @@ mod com {
     /// Our copies of the tables, one per original: `[original table, QueryInterface without IInspectable, the rest of the original]`.
     static COPIES: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
 
-    /// QueryInterface of the copied tables: no to IInspectable, the original's answer otherwise.
+    /// Windows' own dialog object's private options interface (`DIALOG_PRIVATE_IID`), for each interface pointer of our
+    /// wrapper in PickerHost.exe (one owned reference each; issue 4455). The wrapper hands out Windows' own interface
+    /// because PickerHost and the FileSavePicker UI in twinui.dll call methods on it beyond what IFileDialog's public
+    /// interface declares. Removed when the wrapper goes.
+    static REAL_PRIVATE: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+    /// QueryInterface of the copied tables: no to IInspectable, PickerHost gets Windows' private options interface,
+    /// the original's answer otherwise.
     unsafe extern "system" fn query_without_inspectable(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
         unsafe {
+            if !iid.is_null() && *iid == DIALOG_PRIVATE_IID {
+                let real = REAL_PRIVATE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| *key == this as usize)
+                    .map(|(_, ptr)| *ptr);
+                if let Some(ptr) = real {
+                    if out.is_null() {
+                        return E_POINTER;
+                    }
+                    let iface = IUnknown::from_raw(ptr as *mut c_void);
+                    let handed = iface.clone();
+                    // (`iface` is REAL_PRIVATE's stored reference: forget it so it stays, `handed` goes to the caller)
+                    std::mem::forget(iface);
+                    *out = Interface::into_raw(handed);
+                    return S_OK;
+                }
+            }
             if !iid.is_null() && *iid == windows::core::IInspectable::IID {
                 if !out.is_null() {
                     *out = std::ptr::null_mut();
@@ -273,12 +326,39 @@ mod com {
     /// WinRT layer (CsWinRT) wraps an IInspectable as a WinRT object that then won't cast to IFileOpenDialog (issue 589,
     /// SyncFolders: "Invalid cast from 'WinRT.IInspectable'"). So each of its tables is swapped for a copy that says no to it.
     fn make(save: bool) -> Result<IUnknown> {
-        let unk: IUnknown = Dialog::new(save)?.into();
+        make_for(save, exe_name().eq_ignore_ascii_case("PickerHost.exe"))
+    }
+
+    /// [`make`], with whether the caller is PickerHost.exe (named apart so tests can act as PickerHost.exe).
+    fn make_for(save: bool, picker_host: bool) -> Result<IUnknown> {
+        let dialog = Dialog::new(save)?;
+        let qi_keys = dialog.qi_keys.clone();
+        // PickerHost.exe gets Windows' own private options interface (see `DIALOG_PRIVATE_IID`); another app asking for
+        // the same IID keeps getting E_NOINTERFACE as before. A Windows whose dialog has no such interface keeps
+        // Windows' dialog for PickerHost (the caller falls back when `make` fails).
+        let mut real_priv = None;
+        if picker_host {
+            let mut priv_slot = std::ptr::null_mut();
+            if unsafe { dialog.real.query(&DIALOG_PRIVATE_IID, &mut priv_slot) }.is_err() || priv_slot.is_null() {
+                return Err(E_NOINTERFACE.into());
+            }
+            real_priv = Some(unsafe { IUnknown::from_raw(priv_slot) });
+        }
+        let unk: IUnknown = dialog.into();
         let mut copies = COPIES.lock().unwrap_or_else(|e| e.into_inner());
         for (iid, len) in TABLES {
             let mut slot = std::ptr::null_mut();
             if unsafe { unk.query(&iid, &mut slot) }.is_err() || slot.is_null() {
                 continue;
+            }
+            if let Some(iface) = &real_priv {
+                let key = slot as usize;
+                let mut keys = qi_keys.lock().unwrap_or_else(|e| e.into_inner());
+                if !keys.contains(&key) {
+                    keys.push(key);
+                    let owned = Interface::into_raw(iface.clone()) as usize;
+                    REAL_PRIVATE.lock().unwrap_or_else(|e| e.into_inner()).push((key, owned));
+                }
             }
             // the reference the query added goes back at once: `unk` keeps the object alive
             let field = unsafe { IUnknown::from_raw(slot) }.as_raw() as *mut usize;
@@ -309,7 +389,12 @@ mod com {
             // Windows' defaults (a Save dialog asks before overwriting): an app that never calls
             // SetOptions relies on them
             let options = unsafe { real.GetOptions() }.unwrap_or_default();
-            Ok(Dialog { save, real, st: RefCell::new(State { type_index: 1, options, ..Default::default() }) })
+            Ok(Dialog {
+                save,
+                real,
+                st: RefCell::new(State { type_index: 1, options, ..Default::default() }),
+                qi_keys: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            })
         }
 
         fn request(&self, owner: HWND) -> Request {
@@ -423,7 +508,8 @@ mod com {
                 crate::log(&format!("show: Windows' dialog (customized={})", self.st.borrow().customized));
                 return unsafe { self.real.Show(Some(owner)) };
             }
-            let folder_label = self.folder_label();
+            // (PickerHost.exe's sink can't be asked before Show: the pick fails; see `probes_folder_label`)
+            let folder_label = if probes_folder_label(&exe_name()) { self.folder_label() } else { String::new() };
             let mut req = self.request(owner);
             if !folder_label.is_empty() {
                 crate::log(&format!("show: the app takes a folder too (its button says {folder_label:?} for one)"));
@@ -1056,6 +1142,63 @@ mod com {
             }
         }
 
+        /// `IFileDialogPrivate_W10`: PickerHost.exe gets Windows' own private options interface for it; any other
+        /// program keeps the answer it had before (the wrapper implements none of that interface).
+        #[test]
+        fn the_private_options_interface_is_only_answered_for_picker_host() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                for save in [false, true] {
+                    let unk = make(save).unwrap();
+                    let mut p = std::ptr::null_mut();
+                    // (this test process is not PickerHost.exe, so `make` registered nothing for it)
+                    assert_eq!(unk.query(&DIALOG_PRIVATE_IID, &mut p), E_NOINTERFACE);
+                    assert!(p.is_null());
+                }
+            }
+        }
+
+        /// PickerHost.exe's private options interface comes from Windows' own dialog, is the same one whichever
+        /// wrapper interface it is asked on, and outlives the wrapper's own reference to it.
+        #[test]
+        fn picker_hosts_private_options_interface_is_windows_own_and_outlives_the_wrapper() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                for save in [false, true] {
+                    let unk = match make_for(save, true) {
+                        Ok(unk) => unk,
+                        // a Windows whose dialog has no such interface: CreateInstance keeps Windows' dialog
+                        Err(e) if e.code() == E_NOINTERFACE => continue,
+                        Err(e) => panic!("make_for: {e}"),
+                    };
+                    let mut a = std::ptr::null_mut();
+                    assert_eq!(unk.query(&DIALOG_PRIVATE_IID, &mut a), S_OK);
+                    assert!(!a.is_null());
+                    let ole: IOleWindow = unk.cast().unwrap();
+                    let mut b = std::ptr::null_mut();
+                    assert_eq!(ole.query(&DIALOG_PRIVATE_IID, &mut b), S_OK);
+                    assert_eq!(a, b, "one identity whatever interface it is asked on");
+                    drop(IUnknown::from_raw(b));
+                    drop(ole);
+                    drop(unk);
+                    // the wrapper is gone: its entries are off REAL_PRIVATE, and the caller's reference still works
+                    assert!(REAL_PRIVATE.lock().unwrap().is_empty());
+                    let real = IUnknown::from_raw(a);
+                    let dialog: IFileDialog = real.cast().unwrap();
+                    dialog.GetOptions().unwrap();
+                }
+            }
+        }
+
+        /// PickerHost.exe's event sink fails the pick when asked for the button label before Show; other apps are asked.
+        #[test]
+        fn picker_hosts_event_sink_is_not_probed_before_show() {
+            assert!(!probes_folder_label("PickerHost.exe"));
+            assert!(!probes_folder_label("pickerhost.exe"));
+            assert!(probes_folder_label("brave.exe"));
+            assert!(probes_folder_label("WhatsApp.Root.exe"));
+        }
+
         /// Issue 625: with a DLP agent's hook module in the app, the app gets Windows' class factory itself.
         #[test]
         fn a_process_with_a_hook_module_gets_windows_own_class() {
@@ -1357,9 +1500,8 @@ mod com {
     }
 
     /// Apps that get Windows' own dialog object, untouched (not wrapped), whatever they do with it.
-    /// * PickerHost.exe shows the dialog for packaged apps' FileSavePicker / FileOpenPicker (Snipping Tool's Save as). It drives
-    ///   Windows' dialog through a private interface ({9EA5491C-89C8-4BEF-93D3-7F665FB82A33}) we can't pass on, and fails the pick
-    ///   without it.
+    /// (PickerHost.exe, the packaged apps' FileOpenPicker / FileSavePicker host, is wrapped: it gets Windows' own
+    /// private options interface from `query_without_inspectable`.)
     /// * SLDWORKS.exe: SolidWorks' "Save as PDF" failed with the wrapper in between, although Windows' dialog itself was shown (it adds
     ///   its own controls) (issue 163: "Corrupts the ability of my CAD software from being able to save a drawing as a pdf").
     /// * WindowsTerminal.exe: Terminal crashed a few seconds after its icon picker opened rustyfiles' window (issue 1162: Windows 11
@@ -1373,7 +1515,7 @@ mod com {
     /// * reaper.exe: REAPER closed with no crash log on Ctrl+S in a new project while the dialog was on (1.3.0-beta.1, Windows 11 24H2
     ///   26100.9711, Discord "Reaper crash when this setting is on", 2026-12-16), and saved normally with the dialog off. REAPER is not
     ///   here to find where it fails, so until then it keeps the Windows dialog.
-    const UNTOUCHED: [&str; 5] = ["PickerHost.exe", "SLDWORKS.exe", "WindowsTerminal.exe", "dia.exe", "reaper.exe"];
+    const UNTOUCHED: [&str; 4] = ["SLDWORKS.exe", "WindowsTerminal.exe", "dia.exe", "reaper.exe"];
 
     /// Modules other programs put into every app that hook Windows' dialog object: where one is loaded, the app gets Windows' own
     /// class straight from comdlg32.dll (not even our factory), so the object it hooks is the one it expects.
@@ -1440,7 +1582,16 @@ mod com {
                 let real = real_dialog(if self.save { &FileSaveDialog } else { &FileOpenDialog })?;
                 return unsafe { real.query(iid, object).ok() };
             }
-            let unk = make(self.save)?;
+            let unk = match make(self.save) {
+                Ok(unk) => unk,
+                // PickerHost.exe on a Windows whose dialog has no private options interface: Windows' own dialog
+                Err(e) if exe.eq_ignore_ascii_case("PickerHost.exe") => {
+                    crate::log(&format!("create: PickerHost.exe could not be wrapped ({e}), Windows' dialog"));
+                    let real = real_dialog(if self.save { &FileSaveDialog } else { &FileOpenDialog })?;
+                    return unsafe { real.query(iid, object).ok() };
+                }
+                Err(e) => return Err(e),
+            };
             unsafe { unk.query(iid, object).ok() }
         }
         fn LockServer(&self, _lock: WBOOL) -> Result<()> {
