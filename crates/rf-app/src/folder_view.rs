@@ -3348,6 +3348,7 @@ impl FolderView {
                     )
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
                     .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, is_dir, &p, Some(cx.entity().downgrade())))
+                    .map(|d| file_drag_source(d, cx))
                     .on_hover(cx.listener(move |this, on: &bool, window, cx| {
                         this.item_hover(vi, *on, window, cx);
                         if hover_select {
@@ -7865,6 +7866,7 @@ impl FolderView {
             )
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.middle_open(vi, ev.modifiers.shift, ev.position, cx)))
             .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
+            .map(|d| file_drag_source(d, cx))
             // Settings → "Select files and folders on hover"; in a sliced row the tile's fill follows the whole tile.
             .on_hover(cx.listener(move |this, on: &bool, window, cx| {
                 let sliced = part.is_some();
@@ -11452,6 +11454,7 @@ impl FolderView {
                     }),
                 )
                 .when_some(self.path_of(ei), |d, path| file_drop_target(d, path, e.is_dir(), &p, Some(cx.entity().downgrade())))
+                .map(|d| file_drag_source(d, cx))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     let hit_name = this.hits_name(ei, ev.position);
                     let middle_up = cx.global::<crate::settings::Settings>().middle_click_up;
@@ -12129,7 +12132,7 @@ impl FolderView {
                             && inside
                             && let Some(dir) = this.current_dir().or_else(|| this.shell_dest())
                         {
-                            show_drop_effect(ev.drag(cx).paths(), &dir);
+                            show_drop_effect_with_keys(ev.drag(cx).paths(), &dir, window.modifiers());
                         }
                         let speed = if inside && !ring_owns {
                             drag_edge_speed(f32::from(ev.event.position.y - ev.bounds.top()), f32::from(ev.bounds.size.height))
@@ -12138,19 +12141,20 @@ impl FolderView {
                         };
                         this.drag_near_edge(speed, window, cx);
                     }))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         this.drag_edge = None;
                         this.ring.end();
                         if let Some(dir) = this.current_dir() {
-                            crate::workspace::drop_files(paths, dir, cx);
+                            crate::workspace::drop_files(paths, dir, window, cx);
                         } else if let Some(dest) = this.shell_dest() {
                             // a phone's folder: Windows' engine copies onto the device, then the folder is read again (issue 221)
                             let view = cx.entity().downgrade();
-                            crate::workspace::drop_files_then(paths, dest, cx, move |cx| {
+                            crate::workspace::drop_files_then(paths, dest, window, cx, move |cx| {
                                 let _ = view.update(cx, |v, cx| v.refresh(cx));
                             });
                         }
                     }))
+                    .map(|d| internal_pane_drop(d, cx))
                     .children(parent_row)
                     .child(body)
                     // (after the list, so over it: drawn before it the box was hidden behind the items' fills and pictures, issue 5551)
@@ -14620,11 +14624,15 @@ fn static_column(
             if valid_item_drop(paths.paths(), &over_dir, true) { s.bg(drop_color).border_1().border_color(drop_border) } else { s }
         })
         .on_drag_move::<ExternalPaths>(drop_effect_over(hint_dir))
-        .on_drop(move |paths: &ExternalPaths, _, cx| {
-            if valid_item_drop(paths.paths(), &drop_dir, true) {
-                crate::workspace::drop_files(paths, drop_dir.clone(), cx);
+        .on_drop({
+            let drop_dir = drop_dir.clone();
+            move |paths: &ExternalPaths, window, cx| {
+                if valid_item_drop(paths.paths(), &drop_dir, true) {
+                    crate::workspace::drop_files(paths, drop_dir.clone(), window, cx);
+                }
             }
         })
+        .map(|d| internal_dir_drop(d, drop_dir, drop_color, drop_border))
         // the same thin scrollbar as the other layouts (issue 560: "add scroll bar on the column view list")
         .relative()
         .child(body)
@@ -16995,7 +17003,7 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
                 return;
             }
             if is_dir {
-                show_drop_effect(ev.drag(cx).paths(), &target);
+                show_drop_effect_with_keys(ev.drag(cx).paths(), &target, window.modifiers());
             } else {
                 gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
             }
@@ -17009,18 +17017,22 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
             }
         }
     })
-    .on_drop(move |paths: &ExternalPaths, window, cx| {
-        if !valid_item_drop(paths.paths(), &target, is_dir) {
-            return;
-        }
-        if is_dir {
-            crate::workspace::drop_files(paths, target.clone(), cx);
-        } else if program {
-            crate::ops::drop_on_program(target.clone(), paths.paths().to_vec(), window, cx);
-        } else {
-            crate::ops::drop_on_handler(target.clone(), paths.paths().to_vec(), window, cx);
+    .on_drop({
+        let target = target.clone();
+        move |paths: &ExternalPaths, window, cx| {
+            if !valid_item_drop(paths.paths(), &target, is_dir) {
+                return;
+            }
+            if is_dir {
+                crate::workspace::drop_files(paths, target.clone(), window, cx);
+            } else if program {
+                crate::ops::drop_on_program(target.clone(), paths.paths().to_vec(), window, cx);
+            } else {
+                crate::ops::drop_on_handler(target.clone(), paths.paths().to_vec(), window, cx);
+            }
         }
     })
+    .map(|d| internal_item_drop(d, target, is_dir, program, color, border))
 }
 
 fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) -> bool {
@@ -17028,6 +17040,232 @@ fn valid_item_drop(sources: &[PathBuf], target: &std::path::Path, is_dir: bool) 
         !rf_win::dnd::is_invalid_drop(sources, target)
     } else {
         !sources.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(target.as_os_str()))
+    }
+}
+
+/// Linux: an item is a GPUI drag source for internal drags onto folders, panes, tabs, breadcrumbs,
+/// and sidebar rows (#5326). While the pointer is still under rustyfiles' 8 px drag threshold or
+/// drawing a selection box, [`DragOut::paths`] is `None` and the floating pill renders nothing.
+#[cfg(target_os = "linux")]
+fn file_drag_source(row: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
+    let view = cx.entity().downgrade();
+    row.on_drag(DragOut(view), |d, _, _, cx| {
+        gpui_platform_windows::dnd_hint::clear();
+        cx.new(|_| DragPill(d.0.clone()))
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn file_drag_source(row: Stateful<Div>, _cx: &Context<FolderView>) -> Stateful<Div> {
+    row
+}
+
+/// The GPUI drag payload of [`file_drag_source`]: the view whose selection it carries.
+#[cfg(target_os = "linux")]
+pub(crate) struct DragOut(WeakEntity<FolderView>);
+
+#[cfg(target_os = "linux")]
+impl DragOut {
+    pub(crate) fn paths(&self, cx: &App) -> Option<Vec<PathBuf>> {
+        let view = self.0.upgrade()?;
+        let v = view.read(cx);
+        if v.drag_origin.is_some() || v.marquee.is_some() {
+            return None;
+        }
+        let items: Vec<PathBuf> = v.acted_on().into_iter().filter_map(|i| v.path_of(i)).collect();
+        (!items.is_empty()).then_some(items)
+    }
+}
+
+/// Floating Linux drag indicator beside the pointer: hidden until the 8 px drag threshold is passed,
+/// then displays the live Move/Copy affordance and matching pointer cursor (`DragCopy` vs `ClosedHand`; #5326).
+#[cfg(target_os = "linux")]
+struct DragPill(WeakEntity<FolderView>);
+
+#[cfg(target_os = "linux")]
+impl Render for DragPill {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(paths) = DragOut(self.0.clone()).paths(cx) else {
+            return div().into_any_element();
+        };
+        let p = Palette::for_window(window);
+        let m = window.modifiers();
+        let hint = gpui_platform_windows::dnd_hint::current();
+        let (is_copy, cursor) = linux_drag_affordance(hint, m.control, m.shift);
+        window.set_window_cursor_style(cursor);
+        let action = if is_copy { t!("Kopyala") } else { t!("Taşıma") };
+        let label = if paths.len() == 1 {
+            paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| paths[0].to_string_lossy().into_owned())
+        } else {
+            crate::i18n::items(paths.len())
+        };
+        h_flex()
+            .on_modifiers_changed(|_, window, _| window.refresh())
+            .px_2()
+            .py_1()
+            .gap_1p5()
+            .rounded(theme::RADIUS_SM)
+            .bg(p.content_bg)
+            .border_1()
+            .border_color(p.accent)
+            .shadow_md()
+            .text_xs()
+            .text_color(p.text)
+            .child(
+                div()
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(if is_copy { p.accent.opacity(0.22) } else { p.hover })
+                    .text_color(if is_copy { p.accent } else { p.text_secondary })
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(action),
+            )
+            .child(label)
+            .into_any_element()
+    }
+}
+
+/// Resolves the live Linux drag pill label (`is_copy`) and cursor style from the hovered target's hint and held keys (#5326).
+#[cfg(target_os = "linux")]
+fn linux_drag_affordance(hint: u32, ctrl: bool, shift: bool) -> (bool, CursorStyle) {
+    use gpui_platform_windows::dnd_hint::{COPY, LINK, MOVE, NONE};
+    if ctrl && !shift {
+        return (true, CursorStyle::DragCopy);
+    }
+    if shift && !ctrl {
+        return (false, CursorStyle::ClosedHand);
+    }
+    match hint {
+        COPY => (true, CursorStyle::DragCopy),
+        LINK => (false, CursorStyle::DragLink),
+        MOVE | NONE => (false, CursorStyle::ClosedHand),
+        _ => (false, CursorStyle::ClosedHand),
+    }
+}
+
+/// Lets a folder/tab/sidebar drop target accept internal Linux [`DragOut`] drags in addition to [`ExternalPaths`] (#5326).
+#[cfg(target_os = "linux")]
+pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, dir: PathBuf, bg: Hsla, border: Hsla) -> E {
+    let over_dir = dir.clone();
+    let move_dir = dir.clone();
+    let can_dir = dir.clone();
+    el.drag_over::<DragOut>(move |s, d, _, cx| {
+        if d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &over_dir, true)) {
+            s.bg(bg).border_1().border_color(border)
+        } else {
+            s
+        }
+    })
+    .on_drag_move::<DragOut>(move |ev, window, cx| {
+        if ev.bounds.contains(&ev.event.position)
+            && let Some(paths) = ev.drag(cx).paths(cx)
+        {
+            show_drop_effect_with_keys(&paths, &move_dir, window.modifiers());
+        }
+    })
+    .can_drop(move |value, _, cx| {
+        value.downcast_ref::<DragOut>()
+            .map_or(true, |d| d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &can_dir, true)))
+    })
+    .on_drop(move |d: &DragOut, window, cx| {
+        if let Some(paths) = d.paths(cx) {
+            crate::workspace::drop_paths(paths, dir.clone(), window, cx);
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn internal_dir_drop<E: InteractiveElement + Styled>(el: E, _dir: PathBuf, _bg: Hsla, _border: Hsla) -> E {
+    el
+}
+
+#[cfg(target_os = "linux")]
+fn internal_item_drop(el: Stateful<Div>, target: PathBuf, is_dir: bool, program: bool, bg: Hsla, border: Hsla) -> Stateful<Div> {
+    let over_target = target.clone();
+    let move_target = target.clone();
+    let can_target = target.clone();
+    el.drag_over::<DragOut>(move |s, d, _, cx| {
+        if d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &over_target, is_dir)) {
+            s.bg(bg).border_1().border_color(border)
+        } else {
+            s
+        }
+    })
+    .on_drag_move::<DragOut>(move |ev, window, cx| {
+        if ev.bounds.contains(&ev.event.position)
+            && let Some(paths) = ev.drag(cx).paths(cx)
+        {
+            if is_dir {
+                show_drop_effect_with_keys(&paths, &move_target, window.modifiers());
+            } else {
+                gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
+            }
+        }
+    })
+    .can_drop(move |value, _, cx| {
+        value.downcast_ref::<DragOut>()
+            .map_or(true, |d| d.paths(cx).is_some_and(|paths| valid_item_drop(&paths, &can_target, is_dir)))
+    })
+    .on_drop(move |d: &DragOut, window, cx| {
+        let Some(paths) = d.paths(cx) else { return };
+        if !valid_item_drop(&paths, &target, is_dir) {
+            return;
+        }
+        if is_dir {
+            crate::workspace::drop_paths(paths, target.clone(), window, cx);
+        } else if program {
+            crate::ops::drop_on_program(target.clone(), paths, window, cx);
+        } else {
+            crate::ops::drop_on_handler(target.clone(), paths, window, cx);
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn internal_item_drop(el: Stateful<Div>, _target: PathBuf, _is_dir: bool, _program: bool, _bg: Hsla, _border: Hsla) -> Stateful<Div> {
+    el
+}
+
+#[cfg(target_os = "linux")]
+fn internal_pane_drop(el: Stateful<Div>, cx: &Context<FolderView>) -> Stateful<Div> {
+    el.on_drag_move::<DragOut>(cx.listener(|this, ev: &DragMoveEvent<DragOut>, window, cx| {
+        if ev.bounds.contains(&ev.event.position)
+            && let Some(paths) = ev.drag(cx).paths(cx)
+            && let Some(dir) = this.current_dir()
+        {
+            show_drop_effect_with_keys(&paths, &dir, window.modifiers());
+        }
+    }))
+    .on_drop(cx.listener(|this, d: &DragOut, window, cx| {
+        this.drag_edge = None;
+        this.ring.end();
+        if let Some(dir) = this.current_dir()
+            && let Some(paths) = d.paths(cx)
+        {
+            crate::workspace::drop_paths(paths, dir, window, cx);
+        }
+    }))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn internal_pane_drop(el: Stateful<Div>, _cx: &Context<FolderView>) -> Stateful<Div> {
+    el
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_drag_tests {
+    use super::linux_drag_affordance;
+    use gpui::CursorStyle;
+
+    #[test]
+    fn linux_drag_affordance_matches_move_by_default_and_copy_with_ctrl() {
+        use crate::gpui_platform_windows::dnd_hint::{COPY, LINK, MOVE, NONE};
+        assert_eq!(linux_drag_affordance(MOVE, false, false), (false, CursorStyle::ClosedHand));
+        assert_eq!(linux_drag_affordance(NONE, false, false), (false, CursorStyle::ClosedHand));
+        assert_eq!(linux_drag_affordance(MOVE, true, false), (true, CursorStyle::DragCopy));
+        assert_eq!(linux_drag_affordance(COPY, false, false), (true, CursorStyle::DragCopy));
+        assert_eq!(linux_drag_affordance(COPY, false, true), (false, CursorStyle::ClosedHand));
+        assert_eq!(linux_drag_affordance(LINK, false, false), (false, CursorStyle::DragLink));
     }
 }
 
@@ -17101,12 +17339,19 @@ mod file_drop_tests {
 /// `dir`: what the drop will do there (`rf_win::dnd::default_transfer`: the same drive moves, another drive copies). Every drop target
 /// says it for its own folder (issue 54: dragging from W: onto the tree's D: row said "Move" and copied: the tree said nothing, and
 /// the list's last word, W: onto W:, stayed).
-pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
+pub(crate) fn show_drop_effect_with_keys(paths: &[PathBuf], dir: &std::path::Path, modifiers: Modifiers) {
     // (the convert ring, while open, says what a drop does: a copy over a format, nothing in its middle)
     if crate::convert_ring::is_open() {
         return;
     }
-    let t = rf_win::dnd::default_transfer(paths, dir, false, false);
+    #[cfg(windows)]
+    let (ctrl, shift) = {
+        let _ = modifiers;
+        (false, false)
+    };
+    #[cfg(not(windows))]
+    let (ctrl, shift) = (modifiers.control, modifiers.shift);
+    let t = rf_win::dnd::default_transfer(paths, dir, ctrl, shift);
     log::debug!("drag over {}: {t:?} ({} item(s), the first {:?})", dir.display(), paths.len(), paths.first());
     gpui_platform_windows::dnd_hint::set(match t {
         rf_win::fileops::Transfer::Move => gpui_platform_windows::dnd_hint::MOVE,
@@ -17114,11 +17359,11 @@ pub(crate) fn show_drop_effect(paths: &[PathBuf], dir: &std::path::Path) {
     });
 }
 
-/// [`show_drop_effect`] as a drag-move listener of a drop target, for the moves over it.
+/// [`show_drop_effect_with_keys`] as a drag-move listener of a drop target, for the moves over it.
 pub(crate) fn drop_effect_over(dir: PathBuf) -> impl Fn(&DragMoveEvent<ExternalPaths>, &mut Window, &mut App) + 'static {
-    move |ev, _, cx| {
+    move |ev, window, cx| {
         if ev.bounds.contains(&ev.event.position) {
-            show_drop_effect(ev.drag(cx).paths(), &dir);
+            show_drop_effect_with_keys(ev.drag(cx).paths(), &dir, window.modifiers());
         }
     }
 }

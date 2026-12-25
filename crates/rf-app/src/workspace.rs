@@ -6326,9 +6326,14 @@ impl Workspace {
                         this.move_tab(d.ix, i, window, cx)
                     }))
                     .when_some(tab_dir, |d, dir| {
-                        d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
+                        let d = d
+                            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                            .on_drop({
+                                let dir = dir.clone();
+                                move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx)
+                            });
+                        crate::folder_view::internal_dir_drop(d, dir, drop_bg, accent)
                     });
             let item: AnyElement = match anim {
                 // grows from a compact width to its full size, contents fading in
@@ -6929,9 +6934,14 @@ impl Workspace {
                 this.move_tab(d.ix, i, window, cx)
             }))
             .when_some(tab_dir, |d, dir| {
-                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
+                let d = d
+                    .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                     .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
-                    .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                    .on_drop({
+                        let dir = dir.clone();
+                        move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx)
+                    });
+                crate::folder_view::internal_dir_drop(d, dir, drop_bg, accent)
             })
             .into_any_element()
     }
@@ -9005,7 +9015,11 @@ impl Workspace {
                                     crate::spring_load::hover(slot, &spring_dir, ev, ev.bounds.contains(&ev.event.position), window, cx, &open);
                                 })
                             })
-                            .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
+                            .on_drop({
+                                let dir = dir.clone();
+                                move |paths: &ExternalPaths, window, cx| drop_files(paths, dir.clone(), window, cx)
+                            })
+                            .map(|d| crate::folder_view::internal_dir_drop(d, dir, drop_bg, accent))
                     })
                     // a folder of the path is a place like the sidebar's: the middle button opens it in a tab of its own and the
                     // right one shows the same menu (issue 331)
@@ -9628,10 +9642,14 @@ impl Workspace {
                     .when(pin_row, |d| {
                         d.on_drag_move::<ExternalPaths>(cx.listener(move |this, ev: &DragMoveEvent<ExternalPaths>, _, cx| this.pin_insert_over(&row, ev, cx)))
                     })
-                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| match this.pin_insert.take() {
-                        Some((at, after)) if at == dir => this.pin_dropped_at(paths, &at, after, cx),
-                        _ => drop_files(paths, dir.clone(), cx),
+                    .on_drop(cx.listener({
+                        let dir = dir.clone();
+                        move |this, paths: &ExternalPaths, window, cx| match this.pin_insert.take() {
+                            Some((at, after)) if at == dir => this.pin_dropped_at(paths, &at, after, cx),
+                            _ => drop_files(paths, dir.clone(), window, cx),
+                        }
                     }))
+                    .map(|d| crate::folder_view::internal_dir_drop(d, dir, drop_bg, drop_border))
             })
             .when_some(insert_here, |d, after| {
                 d.child(
@@ -11862,13 +11880,22 @@ fn crumb_width(text_width: f32) -> f32 {
     text_width + 30.
 }
 
-pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, cx: &mut App) {
-    drop_files_then(paths, dest, cx, |_| {});
+pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, window: &Window, cx: &mut App) {
+    drop_files_then(paths, dest, window, cx, |_| {});
 }
 
 /// [`drop_files`], then `after` once the transfer is over (a phone's folder is read again: nothing watches it).
-pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
-    let sources: Vec<PathBuf> = paths.paths().to_vec();
+pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, window: &Window, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
+    drop_paths_then(paths.paths().to_vec(), dest, window, cx, after);
+}
+
+/// Drops a list of local paths into `dest` using the live keyboard modifiers (Ctrl copies, Shift moves; #5326).
+#[cfg(target_os = "linux")]
+pub(crate) fn drop_paths(sources: Vec<PathBuf>, dest: PathBuf, window: &Window, cx: &mut App) {
+    drop_paths_then(sources, dest, window, cx, |_| {});
+}
+
+fn drop_paths_then(sources: Vec<PathBuf>, dest: PathBuf, window: &Window, cx: &mut App, after: impl FnOnce(&mut App) + 'static) {
     if sources.is_empty() {
         return;
     }
@@ -11896,12 +11923,19 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
         return;
     }
     #[cfg(windows)]
-    let (ctrl, shift, alt) = unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-        (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
+    let (ctrl, shift, alt) = {
+        let _ = window;
+        unsafe {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+            (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
+        }
     };
     #[cfg(not(windows))]
-    let (ctrl, shift, alt) = (false, false, false);
+    let (ctrl, shift, alt) = {
+        // Window tracks live keyboard modifiers via ModifiersChanged even when FileDrop synthesizes default modifiers (#5326).
+        let m = window.modifiers();
+        (m.control, m.shift, m.alt)
+    };
     drop_with_keys(sources, dest, ctrl, shift, alt, after, cx);
 }
 
