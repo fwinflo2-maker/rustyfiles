@@ -162,6 +162,7 @@ mod taskbar_preview;
 mod update_splash;
 mod shelf_view;
 mod status_center;
+mod tab_slide;
 mod stopped_drives;
 mod usb_hotkey;
 mod transfer_view;
@@ -750,6 +751,11 @@ pub fn open_main_window_made(
     #[cfg(target_os = "linux")]
     let made = made || xwayland::switching();
     made
+}
+
+/// A main window for a tab pulled out of another one, handed back so that it can be hung on the pointer.
+pub(crate) fn open_main_window_dragged(location: Location, bounds: WindowBounds, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    open_main_window_handle(Some(location).into(), None, Some(bounds), cx)
 }
 
 /// Opens a window that was open before a restart. False when it could not be made.
