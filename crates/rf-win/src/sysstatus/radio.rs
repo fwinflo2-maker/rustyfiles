@@ -1,5 +1,6 @@
 //! Switching a radio on and off (Wi-Fi, Bluetooth): WinRT `Radio`, which is what Windows' own quick settings and its Settings app
 //! use, so the switch here and the switch there are the same switch.
+//! Airplane mode groups the available Wi-Fi and Bluetooth radios; Windows has no public system-wide airplane-mode switch for this app.
 //!
 //! WAS NOT DONE at first. The notes of `network` and `bluetooth` said `Radio.SetStateAsync` was "not found solid for a program with
 //! no package identity", and it had not been tried, because trying it changes the user's radios. Then the control centre's buttons
@@ -9,10 +10,14 @@
 //! a second or so, and waiting for a WinRT answer is not something the interface's thread may do.
 //! Whoever follows the radio (`bluetooth`, `wifi`) hears of the new state from Windows (`Radio.StateChanged`).
 
+use std::sync::Mutex;
 use std::time::Duration;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
 
 use super::init_mta;
+
+static RADIO_WRITE: Mutex<()> = Mutex::new(());
+static AIRPLANE_RESTORE: Mutex<Option<[Option<Power>; 2]>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -87,6 +92,99 @@ pub fn read_once(kind: Kind) -> Option<Power> {
     find(kind).map(|r| power_of(&r))
 }
 
+fn airplane_state_of(radios: [Option<Power>; 2]) -> Option<bool> {
+    let found = radios.iter().any(Option::is_some);
+    found.then(|| radios.into_iter().flatten().all(|power| power != Power::On))
+}
+
+fn airplane_restore_targets(radios: [Option<Power>; 2]) -> [Option<bool>; 2] {
+    radios.map(|power| match power {
+        Some(Power::On) => Some(true),
+        Some(Power::Off) => Some(false),
+        Some(Power::Disabled) | None => None,
+    })
+}
+
+/// Whether all available Wi-Fi and Bluetooth radios are off, or `None` if the machine has neither.
+pub fn airplane_state() -> Option<bool> {
+    airplane_state_of([read_once(Kind::WiFi), read_once(Kind::Bluetooth)])
+}
+
+fn set_radios_blocking(targets: [Option<bool>; 2]) -> Result<(), String> {
+    let radios: Vec<(Kind, Radio, Option<bool>)> = [Kind::WiFi, Kind::Bluetooth]
+        .into_iter()
+        .zip(targets)
+        .filter_map(|(kind, target)| find(kind).map(|radio| (kind, radio, target)))
+        .collect();
+    if radios.is_empty() {
+        return Err("the machine has no Wi-Fi or Bluetooth radio".into());
+    }
+
+    let mut changes = Vec::new();
+    let mut switchable = false;
+    for (kind, radio, target) in radios {
+        let power = power_of(&radio);
+        if power == Power::Disabled {
+            continue;
+        }
+        switchable = true;
+        if let Some(on) = target
+            && ((on && power == Power::Off) || (!on && power == Power::On))
+        {
+            changes.push((kind, radio, on));
+        }
+    }
+    if !switchable {
+        return Err("all Wi-Fi and Bluetooth radios are disabled".into());
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    match Radio::RequestAccessAsync().and_then(|op| op.join()) {
+        Ok(RadioAccessStatus::Allowed) => {}
+        Ok(status) => return Err(format!("access to the radios: Windows said no ({})", status.0)),
+        Err(e) => log::debug!("radio: the access question was not answered ({e}); switching without it"),
+    }
+    for (kind, radio, on) in changes {
+        let desired = if on { RadioState::On } else { RadioState::Off };
+        let answer = radio.SetStateAsync(desired).and_then(|op| op.join()).map_err(|e| e.to_string())?;
+        if answer != RadioAccessStatus::Allowed {
+            return Err(format!("{kind:?}: Windows said no ({})", answer.0));
+        }
+    }
+    Ok(())
+}
+
+fn set_airplane_blocking(on: bool) -> Result<(), String> {
+    set_radios_blocking([Some(!on); 2])
+}
+
+/// The user pressed Airplane mode: turns the available Wi-Fi and Bluetooth radios off or on, without waiting on the interface thread.
+pub fn toggle_airplane_blocking() -> Result<bool, String> {
+    let _write = RADIO_WRITE.lock().map_err(|_| "the radio switch lock is poisoned".to_string())?;
+    init_mta();
+    let current = [read_once(Kind::WiFi), read_once(Kind::Bluetooth)];
+    let airplane_on = airplane_state_of(current).ok_or("the machine has no Wi-Fi or Bluetooth radio")?;
+    let mut restore = AIRPLANE_RESTORE.lock().map_err(|_| "the airplane switch lock is poisoned".to_string())?;
+
+    if airplane_on {
+        if let Some(previous) = *restore {
+            set_radios_blocking(airplane_restore_targets(previous))?;
+            *restore = None;
+        } else {
+            set_airplane_blocking(false)?;
+        }
+        Ok(false)
+    } else {
+        if restore.is_none() {
+            *restore = Some(current);
+        }
+        set_airplane_blocking(true)?;
+        Ok(true)
+    }
+}
+
 /// Switches the radio on the calling thread and waits for Windows' answer (an MTA thread; a second or two).
 pub fn set_blocking(kind: Kind, on: bool) -> Result<(), String> {
     let allowed = |s: RadioAccessStatus, what: &str| if s == RadioAccessStatus::Allowed { Ok(()) } else { Err(format!("{what}: Windows said no ({})", s.0)) };
@@ -108,6 +206,10 @@ pub fn set_blocking(kind: Kind, on: bool) -> Result<(), String> {
 pub fn set(kind: Kind, on: bool) {
     let spawned = std::thread::Builder::new().name("rf-radio".into()).spawn(move || {
         init_mta();
+        let Ok(_write) = RADIO_WRITE.lock() else {
+            log::warn!("radio: the switch lock is poisoned");
+            return;
+        };
         if let Err(e) = set_blocking(kind, on) {
             log::warn!("radio: {kind:?} was not switched {}: {e}", if on { "on" } else { "off" });
         }
@@ -137,6 +239,21 @@ mod tests {
         });
         assert_eq!(found, Some("Bluetooth"));
         assert_eq!(asked, 2);
+    }
+
+    #[test]
+    fn airplane_state_is_on_only_when_every_found_radio_is_off() {
+        assert_eq!(airplane_state_of([Some(Power::Off), Some(Power::Off)]), Some(true));
+        assert_eq!(airplane_state_of([Some(Power::On), Some(Power::Off)]), Some(false));
+        assert_eq!(airplane_state_of([Some(Power::Disabled), None]), Some(true));
+        assert_eq!(airplane_state_of([None, None]), None);
+    }
+
+    #[test]
+    fn airplane_restore_keeps_the_radios_that_were_off_disabled_or_missing_off() {
+        assert_eq!(airplane_restore_targets([Some(Power::On), Some(Power::Off)]), [Some(true), Some(false)]);
+        assert_eq!(airplane_restore_targets([Some(Power::Off), Some(Power::On)]), [Some(false), Some(true)]);
+        assert_eq!(airplane_restore_targets([Some(Power::Disabled), None]), [None, None]);
     }
 
     #[test]

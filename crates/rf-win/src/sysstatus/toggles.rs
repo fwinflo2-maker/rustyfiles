@@ -1,10 +1,12 @@
-//! The small switches of the control centre's row of quick buttons that have something to switch: Windows' dark mode, "keep the PC
-//! awake" and the power mode. (The other buttons of that row only open a page or a panel of Windows.)
+//! The small switches of the control centre's row of quick buttons that have something to switch: Windows' dark mode, Night light,
+//! "keep the PC awake" and the power mode. (The other buttons of that row only open a page or a panel of Windows.)
 //!
 //! Each write is the user's press and nothing else.
 //!
 //! * DARK MODE is the two values Windows' own Settings write ("Choose your mode": the apps' and the system's), followed by the
 //!   broadcast that tells the running programs. One button for both, as macOS has it.
+//! * NIGHT LIGHT uses the user's CloudStore record because Windows has no public system-wide switch API; an unfamiliar record is
+//!   left alone (#3059).
 //! * KEEP AWAKE is `SetThreadExecutionState` (the screen stays on, the PC does not go to sleep by itself), which belongs to the
 //!   thread that asked: a thread of its own holds it for as long as the button is lit and gives it back when it is pressed again.
 //!   It is the dock's process that holds it, so it ends with the dock; nothing is written anywhere.
@@ -16,12 +18,14 @@
 
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{HMODULE, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
 use windows::core::{GUID, s, w};
+use windows_registry::{CURRENT_USER, Type};
 
 // ------------------------------------------------------------------ dark mode
 
@@ -60,6 +64,103 @@ pub fn set_dark(dark: bool) {
     if let Err(e) = spawned {
         log::warn!("theme: the thread did not start: {e}");
     }
+}
+
+// ------------------------------------------------------------------ Night light
+
+const NIGHT_LIGHT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current\default$windows.data.bluelightreduction.bluelightreductionstate\windows.data.bluelightreduction.bluelightreductionstate";
+const NIGHT_LIGHT_VALUE: &str = "Data";
+const NIGHT_LIGHT_TIME: usize = 10;
+const NIGHT_LIGHT_LENGTH: usize = 18;
+const NIGHT_LIGHT_PAYLOAD: usize = 19;
+const NIGHT_LIGHT_FLAG: usize = 23;
+const NIGHT_LIGHT_MAGIC: [u8; 4] = [0x43, 0x42, 0x01, 0x00];
+static NIGHT_LIGHT_WRITE: Mutex<()> = Mutex::new(());
+
+fn night_light_data() -> Option<Vec<u8>> {
+    let key = CURRENT_USER.open(NIGHT_LIGHT_KEY).ok()?;
+    if key.get_type(NIGHT_LIGHT_VALUE).ok()? != Type::Bytes {
+        return None;
+    }
+    key.get_value(NIGHT_LIGHT_VALUE).ok().map(|value| value.to_vec())
+}
+
+/// Whether Windows' CloudStore record says Night light is on, or `None` if it is absent or unfamiliar.
+pub fn night_light_state() -> Option<bool> {
+    parse_night_light(&night_light_data()?)
+}
+
+fn parse_night_light(data: &[u8]) -> Option<bool> {
+    let known = data.len() > NIGHT_LIGHT_FLAG + 2
+        && data[..4] == NIGHT_LIGHT_MAGIC
+        && data[8..NIGHT_LIGHT_TIME] == [0x2A, 0x06]
+        && data[NIGHT_LIGHT_TIME..NIGHT_LIGHT_TIME + 4].iter().all(|byte| byte & 0x80 != 0)
+        && data[NIGHT_LIGHT_TIME + 4] & 0x80 == 0
+        && data[15..NIGHT_LIGHT_LENGTH] == [0x2A, 0x2B, 0x0E]
+        && data[NIGHT_LIGHT_LENGTH] < 0x7E
+        && data[NIGHT_LIGHT_LENGTH] >= (NIGHT_LIGHT_FLAG + 2 - NIGHT_LIGHT_PAYLOAD) as u8
+        && NIGHT_LIGHT_PAYLOAD + data[NIGHT_LIGHT_LENGTH] as usize <= data.len()
+        && data[NIGHT_LIGHT_PAYLOAD..NIGHT_LIGHT_FLAG] == NIGHT_LIGHT_MAGIC;
+    if !known {
+        return None;
+    }
+    match &data[NIGHT_LIGHT_FLAG..NIGHT_LIGHT_FLAG + 2] {
+        [0x10, 0x00] => Some(true),
+        [0xD0, 0x0A] => Some(false),
+        _ => None,
+    }
+}
+
+fn flipped_night_light(data: &[u8], now: u64) -> Option<(Vec<u8>, bool)> {
+    let on = parse_night_light(data)?;
+    let mut updated = data.to_vec();
+    if on {
+        if updated[NIGHT_LIGHT_LENGTH] < 2 {
+            return None;
+        }
+        updated.drain(NIGHT_LIGHT_FLAG..NIGHT_LIGHT_FLAG + 2);
+        updated[NIGHT_LIGHT_LENGTH] -= 2;
+    } else {
+        updated.splice(NIGHT_LIGHT_FLAG..NIGHT_LIGHT_FLAG, [0x10, 0x00]);
+        updated[NIGHT_LIGHT_LENGTH] += 2;
+    }
+
+    let old = (0..5).fold(0u64, |time, i| time | ((data[NIGHT_LIGHT_TIME + i] & 0x7F) as u64) << (7 * i));
+    let time = now.max(old + 1);
+    for i in 0..5 {
+        updated[NIGHT_LIGHT_TIME + i] = (time >> (7 * i)) as u8 & 0x7F | if i < 4 { 0x80 } else { 0 };
+    }
+    Some((updated, !on))
+}
+
+/// The user pressed the button. Windows has no public Night light toggle API, so this updates its
+/// known CloudStore state record; unfamiliar or unavailable records are left untouched.
+pub fn toggle_night_light() -> Option<bool> {
+    let Ok(_write) = NIGHT_LIGHT_WRITE.lock() else {
+        log::warn!("night light: the state lock is poisoned");
+        return None;
+    };
+    let Some(data) = night_light_data() else {
+        log::warn!("night light: Windows' state record is unavailable");
+        return None;
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let Some((updated, on)) = flipped_night_light(&data, now) else {
+        log::warn!("night light: Windows' state record has an unfamiliar format");
+        return None;
+    };
+    let key = match CURRENT_USER.create(NIGHT_LIGHT_KEY) {
+        Ok(key) => key,
+        Err(e) => {
+            log::warn!("night light: the state key could not be opened for writing: {e}");
+            return None;
+        }
+    };
+    if let Err(e) = key.set_bytes(NIGHT_LIGHT_VALUE, Type::Bytes, &updated) {
+        log::warn!("night light: Windows' state was not changed: {e}");
+        return None;
+    }
+    Some(on)
 }
 
 // ------------------------------------------------------------------ keep awake
@@ -189,6 +290,36 @@ pub fn set_power_mode(mode: PowerMode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NIGHT_LIGHT_ON: [u8; 43] = [
+        0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xE6, 0xA6, 0xAD, 0xD9, 0x06, 0x2A, 0x2B, 0x0E,
+        0x15, 0x43, 0x42, 0x01, 0x00, 0x10, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xBE, 0xCE, 0xB3, 0x96, 0x95, 0xD3,
+        0xE4, 0xEE, 0x01, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    #[test]
+    fn night_light_state_flips_without_changing_unknown_records() {
+        assert_eq!(parse_night_light(&NIGHT_LIGHT_ON), Some(true));
+        let (off, state) = flipped_night_light(&NIGHT_LIGHT_ON, 0).unwrap();
+        assert!(!state);
+        assert_eq!(off.len(), 41);
+        assert_eq!(parse_night_light(&off), Some(false));
+        assert_eq!(off[NIGHT_LIGHT_TIME], NIGHT_LIGHT_ON[NIGHT_LIGHT_TIME] + 1);
+
+        let (on, state) = flipped_night_light(&off, 0).unwrap();
+        assert!(state);
+        assert_eq!(parse_night_light(&on), Some(true));
+        assert_eq!(&on[NIGHT_LIGHT_FLAG..], &NIGHT_LIGHT_ON[NIGHT_LIGHT_FLAG..]);
+
+        assert_eq!(parse_night_light(&[]), None);
+        assert_eq!(flipped_night_light(&NIGHT_LIGHT_ON[..24], 0), None);
+        let mut unknown = NIGHT_LIGHT_ON;
+        unknown[NIGHT_LIGHT_FLAG] = 0;
+        assert_eq!(flipped_night_light(&unknown, 0), None);
+        let mut short_payload = NIGHT_LIGHT_ON;
+        short_payload[NIGHT_LIGHT_LENGTH] = 5;
+        assert_eq!(flipped_night_light(&short_payload, 0), None);
+    }
 
     #[test]
     fn dark_mode_is_the_two_values_windows_writes() {

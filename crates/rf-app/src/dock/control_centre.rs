@@ -179,8 +179,8 @@ enum Ev {
     Mic(audio::AudioSnapshot),
     /// The output devices and the programs that play on them, with their levels (read while the mixer is out).
     Mixer(Vec<MixerDevice>),
-    /// What was read off the interface's thread: who uses the microphone and the camera, Windows' dark mode, the power mode.
-    Seen(InUse, bool, Option<PowerMode>),
+    /// What was read off the interface's thread: who uses the microphone and the camera, Windows' dark mode, Night light, Do not disturb, airplane state, and power mode.
+    Seen(InUse, bool, Option<PowerMode>, Option<bool>, Option<bool>, Option<bool>),
     Wifi(WifiSnapshot),
     Bluetooth(BluetoothSnapshot),
     Battery(BatterySnapshot),
@@ -230,8 +230,11 @@ pub struct CcView {
     /// The default input device (the microphone), as the sound card's snapshot is the default output's.
     mic: Option<audio::AudioSnapshot>,
     in_use: InUse,
-    /// Windows' dark mode and power mode as last read (a press on their buttons changes them here at once).
+    /// Windows' dark mode, Night light, Do not disturb, airplane state, and power mode as last read.
     dark: bool,
+    night_light: Option<bool>,
+    dnd: Option<bool>,
+    airplane: Option<bool>,
     power: Option<PowerMode>,
     wifi: Option<WifiSnapshot>,
     bluetooth: Option<BluetoothSnapshot>,
@@ -352,6 +355,9 @@ impl CcView {
             mic: None,
             in_use: InUse::default(),
             dark: false,
+            night_light: None,
+            dnd: None,
+            airplane: None,
             power: None,
             wifi: None,
             bluetooth: None,
@@ -489,7 +495,15 @@ impl CcView {
     }
 
     fn quick_state(&self) -> QuickState {
-        QuickState { dark: self.dark, awake: toggles::is_awake(), power: self.power, saver: self.battery.is_some_and(|b| b.saver) }
+        QuickState {
+            dark: self.dark,
+            awake: toggles::is_awake(),
+            night_light: self.night_light,
+            focus: self.dnd,
+            airplane: self.airplane,
+            power: self.power,
+            saver: self.battery.is_some_and(|b| b.saver),
+        }
     }
 
     /// The quick buttons the row shows now (`cc_model::quick_buttons`).
@@ -969,12 +983,21 @@ impl CcView {
                 }
             }
         });
-        // who uses the microphone and the camera, Windows' dark mode and the power mode: read off this thread now, and the first
-        // of them again every few seconds while the panel is open
+        // who uses the microphone and the camera, Windows' dark mode, Night light, Do not disturb, airplane state and the power mode: read off this thread now, and
+        // the first of them again every few seconds while the panel is open
         let seen = cx.spawn(async move |this, cx| {
             loop {
-                let read = cx.background_executor().spawn(async { (inuse::read(), toggles::is_dark(), toggles::power_mode()) }).await;
-                if this.update(cx, |me, cx| me.apply(Ev::Seen(read.0, read.1, read.2), cx)).is_err() {
+                let read = cx.background_executor().spawn(async {
+                    (
+                        inuse::read(),
+                        toggles::is_dark(),
+                        toggles::power_mode(),
+                        toggles::night_light_state(),
+                        rf_win::toasts::mute::do_not_disturb_enabled(),
+                        radio::airplane_state(),
+                    )
+                }).await;
+                if this.update(cx, |me, cx| me.apply(Ev::Seen(read.0, read.1, read.2, read.3, read.4, read.5), cx)).is_err() {
                     break;
                 }
                 cx.background_executor().timer(IN_USE_POLL).await;
@@ -1042,10 +1065,13 @@ impl CcView {
                     }
                 }
             }
-            Ev::Seen(using, dark, power) => {
+            Ev::Seen(using, dark, power, night_light, dnd, airplane) => {
                 self.in_use = using;
                 self.dark = dark;
                 self.power = power;
+                self.night_light = night_light;
+                self.dnd = dnd;
+                self.airplane = airplane;
             }
             // (Windows has said what was pressed for: the pressed state has done its work)
             Ev::Wifi(w) => {
@@ -1099,7 +1125,7 @@ impl CcView {
         cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
     }
 
-    /// A press on a quick button: the three that switch something do it (and show it at once); the others open their page or
+    /// A press on a quick button: those that switch something do it (and show it at once); the others open their page or
     /// panel of Windows, and the panel goes.
     fn press_quick(&mut self, q: Quick, cx: &mut Context<Self>) {
         if !self.shown || self.closing {
@@ -1111,6 +1137,54 @@ impl CcView {
                 toggles::set_dark(self.dark);
             }
             Quick::Awake => toggles::set_awake(!toggles::is_awake()),
+            Quick::NightLight => {
+                cx.spawn(async move |this, cx| {
+                    let state = cx.background_executor().spawn(async { toggles::toggle_night_light() }).await;
+                    let _ = this.update(cx, |me, cx| match state {
+                        Some(on) => {
+                            me.night_light = Some(on);
+                            cx.notify();
+                        }
+                        None => me.open_settings("ms-settings:nightlight", cx),
+                    });
+                })
+                .detach();
+                return;
+            }
+            Quick::Airplane => {
+                cx.spawn(async move |this, cx| {
+                    let state = cx.background_executor().spawn(async { radio::toggle_airplane_blocking() }).await;
+                    let _ = this.update(cx, |me, cx| match state {
+                        Ok(on) => {
+                            me.airplane = Some(on);
+                            cx.notify();
+                        }
+                        Err(error) => {
+                            log::warn!("control centre: Airplane mode could not switch the radios: {error}");
+                            me.open_settings("ms-settings:network-airplanemode", cx);
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+            Quick::Focus => {
+                cx.spawn(async move |this, cx| {
+                    let state = cx
+                        .background_executor()
+                        .spawn(async { rf_win::toasts::mute::toggle_do_not_disturb() })
+                        .await;
+                    let _ = this.update(cx, |me, cx| match state {
+                        Some(on) => {
+                            me.dnd = Some(on);
+                            cx.notify();
+                        }
+                        None => me.open_settings("ms-settings:notifications", cx),
+                    });
+                })
+                .detach();
+                return;
+            }
             Quick::Power => {
                 // (energy saver holds the mode: its page, where it is turned off, instead of a mode Windows would put back at once)
                 if let Some(page) = q.page_at(&self.quick_state()) {
@@ -1134,7 +1208,7 @@ impl CcView {
                 cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
                 return;
             }
-            Quick::NightLight | Quick::Focus | Quick::Airplane | Quick::Cast => {
+            Quick::Cast => {
                 if let Some(page) = q.page() {
                     self.open_settings(page, cx);
                 }
