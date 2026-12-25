@@ -148,6 +148,21 @@ pub fn runs_elevated_elsewhere(app: &str) -> bool {
     refused
 }
 
+/// Whether a primary instance for `app` currently owns its named mutex (including an elevated one).
+pub fn is_primary_running(app: &str) -> bool {
+    let (mutex_name, _) = names_for(app);
+    let w = wide(&mutex_name);
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
 /// Another `rustyfiles.exe` of this very program, in this session, runs elevated while this process does not. A scan of the process
 /// list: asked only when the hand-over found nobody to talk to.
 pub fn elevated_copy_runs() -> bool {
@@ -624,5 +639,19 @@ mod app_tests {
         };
         dies.join().unwrap();
         assert!(wait_until_gone(&what));
+    }
+
+    #[test]
+    fn primary_running_tracks_the_instance_mutex() {
+        let app = format!("rf-test-primary-{}", std::process::id());
+        assert!(!is_primary_running(&app));
+        let (mutex_name, _) = names_for(&app);
+        let w = wide(&mutex_name);
+        let h = unsafe { CreateMutexW(None, false, PCWSTR(w.as_ptr())).unwrap() };
+        assert!(is_primary_running(&app));
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        assert!(!is_primary_running(&app));
     }
 }

@@ -57,11 +57,46 @@ pub fn applies_update_at_start(first_arg: Option<&str>, packaged: bool, pending:
 /// First thing in `main`: Velopack's install / update / uninstall hooks run here and exit.
 pub fn startup() {
     let first = std::env::args().nth(1);
-    // one value only: the settings are loaded properly later, with their side effects (a full parse here also delayed every forwarded launch)
-    let dismissed = crate::settings::Settings::dismissed_update_only();
-    let pending = dismissed.as_ref().and_then(|_| manager()).and_then(|um| um.get_update_pending_restart()).map(|asset| asset.Version);
+    let packaged = rf_win::package::is_packaged();
+    // Only check for a staged update on starts the user meant as "open rustyfiles" when no primary instance is already running:
+    // swapping under a running primary leaves it alive with `current\` replaced, and reading one tiny marker keeps side processes instant.
+    if applies_update_at_start(first.as_deref(), packaged, None, None)
+        && !rf_win::single_instance::is_primary_running(&rf_win::single_instance::instance_name())
+    {
+        // one value only: the settings are loaded properly later, with their side effects (a full parse here also delayed every forwarded launch)
+        let dismissed = crate::settings::Settings::dismissed_update_only();
+        if let Some(loc) = app_locator() {
+            let root = loc.get_root_dir();
+            let staging = root.join(STAGING_DIR);
+            if let Some(staged_ver) = staged_ready_version(&staging)
+                && applies_update_at_start(first.as_deref(), packaged, Some(&staged_ver), dismissed.as_deref())
+            {
+                rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
+                std::thread::sleep(Duration::from_millis(300));
+                crate::dock::control::stop_for_update();
+                let current = loc.get_current_bin_dir();
+                let suffix = std::process::id().to_string();
+                if let Ok(swapped) = swap_staged_into_current(&current, &staging, &suffix) {
+                    let marker = root.join(FAST_UPDATED_MARKER);
+                    let _ = std::fs::write(&marker, &staged_ver);
+                    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+                    if std::process::Command::new(current.join("rustyfiles.exe"))
+                        .args(&args)
+                        .current_dir(std::env::temp_dir())
+                        .spawn()
+                        .is_ok()
+                    {
+                        std::process::exit(0);
+                    }
+                    let _ = std::fs::remove_file(&marker);
+                    rollback_swaps(&swapped);
+                }
+            }
+        }
+    }
     VelopackApp::build()
-        .set_auto_apply_on_startup(applies_update_at_start(first.as_deref(), rf_win::package::is_packaged(), pending.as_deref(), dismissed.as_deref()))
+        // Staged fast swap handles startup updates without Velopack's blocking progress dialog.
+        .set_auto_apply_on_startup(false)
         // (an install registers nothing new by itself: what a new install may take over is asked in its first window, `ask_first_start`)
         .on_after_install_fast_callback(|_| after_install_or_update())
         .on_after_update_fast_callback(|_| {
@@ -530,6 +565,7 @@ fn check_with(download: bool, quiet: bool) {
     let keep_waiting = |why: &str| match &waiting {
         Some(ready) => {
             log::info!("update: {why}; {} still waits for the restart", ready.Version);
+            stage_asset(ready);
             set(State::Ready(ready.Version.clone()));
             true
         }
@@ -632,6 +668,7 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     let _ = progress.join();
     match result {
         Ok(()) => {
+            stage_asset(&info.TargetFullRelease);
             *PENDING.lock().unwrap() = Some(info);
             // Ready first: the importance lookup is a network call of its own, and while it ran
             // the card still said the update was downloading (issue 3319). The callers redraw
@@ -708,6 +745,244 @@ pub fn restart_to_update_saving(cx: &mut gpui::App) {
     });
 }
 
+const STAGING_DIR: &str = "staging";
+const STAGED_READY_MARKER: &str = ".ready";
+const FAST_UPDATED_MARKER: &str = ".fast-updated";
+const RF_OLD_INFIX: &str = ".rf-old.";
+
+fn app_locator() -> Option<velopack::locator::VelopackLocator> {
+    velopack::locator::auto_locate_app_manifest(velopack::locator::LocationContext::FromCurrentExe).ok()
+}
+
+fn staged_ready_version(staging_dir: &Path) -> Option<String> {
+    let ver = std::fs::read_to_string(staging_dir.join(STAGED_READY_MARKER)).ok()?;
+    let ver = ver.trim();
+    if ver.is_empty() || !staging_dir.join("rustyfiles.exe").exists() || !staging_dir.join("sq.version").exists() {
+        return None;
+    }
+    Some(ver.to_string())
+}
+
+static STAGE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Extracts a full Velopack package into `<root>/staging/` while the app is still running so decompression and Defender scans finish
+/// before Restart. Writes `.ready` last so half-extracted folders are never trusted.
+fn stage_package(root_dir: &Path, pkg_path: &Path, version: &str) -> Result<std::path::PathBuf, String> {
+    let _guard = STAGE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let staging = root_dir.join(STAGING_DIR);
+    if staged_ready_version(&staging).as_deref() == Some(version) {
+        return Ok(staging);
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| format!("create staging dir: {e}"))?;
+    let bundle = velopack::bundle::load_bundle_from_file(pkg_path).map_err(|e| format!("open package: {e}"))?;
+    bundle.extract_lib_contents_to_path(&staging, |_| {}).map_err(|e| format!("extract package: {e}"))?;
+    if !staging.join("rustyfiles.exe").exists() || !staging.join("sq.version").exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err("staged package is missing rustyfiles.exe or sq.version".into());
+    }
+    std::fs::write(staging.join(STAGED_READY_MARKER), version).map_err(|e| format!("write staged marker: {e}"))?;
+    Ok(staging)
+}
+
+fn stage_asset(asset: &VelopackAsset) {
+    let Some(loc) = app_locator() else { return };
+    let pkg_path = loc.get_packages_dir().join(&asset.FileName);
+    if !pkg_path.exists() {
+        return;
+    }
+    if let Err(e) = stage_package(&loc.get_root_dir(), &pkg_path, &asset.Version) {
+        log::warn!("update: staging {} failed ({e}); will retry or fall back to Velopack on restart", asset.Version);
+    }
+}
+
+fn collect_relative_files(base: &Path, dir: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            collect_relative_files(base, &path, out)?;
+        } else {
+            let rel = path.strip_prefix(base).map_err(std::io::Error::other)?.to_path_buf();
+            if rel.as_os_str() != STAGED_READY_MARKER {
+                out.push(rel);
+            }
+        }
+    }
+    Ok(())
+}
+
+struct SwapEntry {
+    /// `None` when a file no longer shipped by the new version was moved out of `current\`.
+    src: Option<std::path::PathBuf>,
+    dst: std::path::PathBuf,
+    backup: Option<std::path::PathBuf>,
+}
+
+/// Renames existing files in `current_dir` to `<name>.rf-old.<suffix>`, moves staged files into place, and retires any files in
+/// `current_dir` that the staged version no longer ships (ignoring existing `.rf-old.` backups). NTFS allows renaming running
+/// `.exe`/`.dll` files inside the same directory. On any failure, restores every completed move in reverse order.
+fn swap_staged_into_current(current_dir: &Path, staging_dir: &Path, suffix: &str) -> std::io::Result<Vec<SwapEntry>> {
+    let mut files = Vec::new();
+    collect_relative_files(staging_dir, staging_dir, &mut files)?;
+    files.sort();
+    let staged_set: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
+    let mut done: Vec<SwapEntry> = Vec::with_capacity(files.len());
+    for rel in files {
+        let src = staging_dir.join(&rel);
+        let dst = current_dir.join(&rel);
+        if let Some(parent) = dst.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                rollback_swaps(&done);
+                return Err(e);
+            }
+        }
+        let backup = if dst.exists() {
+            let name = dst.file_name().unwrap_or_default().to_string_lossy();
+            let b = dst.with_file_name(format!("{name}{RF_OLD_INFIX}{suffix}"));
+            let _ = std::fs::remove_file(&b);
+            if let Err(e) = std::fs::rename(&dst, &b) {
+                rollback_swaps(&done);
+                return Err(e);
+            }
+            Some(b)
+        } else {
+            None
+        };
+        if let Err(e) = std::fs::rename(&src, &dst) {
+            if let Some(b) = backup {
+                let _ = std::fs::rename(&b, &dst);
+            }
+            rollback_swaps(&done);
+            return Err(e);
+        }
+        done.push(SwapEntry { src: Some(src), dst, backup });
+    }
+    // Retire files present in `current_dir` that the new version no longer ships (Velopack replaces all of `current\`).
+    let mut current_files = Vec::new();
+    if current_dir.exists() {
+        if let Err(e) = collect_relative_files(current_dir, current_dir, &mut current_files) {
+            rollback_swaps(&done);
+            return Err(e);
+        }
+    }
+    current_files.sort();
+    for rel in current_files {
+        if staged_set.contains(&rel) {
+            continue;
+        }
+        if rel.file_name().is_some_and(|n| n.to_string_lossy().contains(RF_OLD_INFIX)) {
+            continue;
+        }
+        let dst = current_dir.join(&rel);
+        let name = dst.file_name().unwrap_or_default().to_string_lossy();
+        let b = dst.with_file_name(format!("{name}{RF_OLD_INFIX}{suffix}"));
+        let _ = std::fs::remove_file(&b);
+        if let Err(e) = std::fs::rename(&dst, &b) {
+            rollback_swaps(&done);
+            return Err(e);
+        }
+        done.push(SwapEntry { src: None, dst, backup: Some(b) });
+    }
+    Ok(done)
+}
+
+fn rollback_swaps(done: &[SwapEntry]) {
+    for entry in done.iter().rev() {
+        if let Some(src) = &entry.src {
+            let _ = std::fs::rename(&entry.dst, src);
+        }
+        if let Some(b) = &entry.backup {
+            let _ = std::fs::rename(b, &entry.dst);
+        }
+    }
+}
+
+/// Removes `*.rf-old.*` files left by a fast update swap, ignoring files still held open by another process. Returns how many remain.
+fn sweep_old_files(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut left = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            left += sweep_old_files(&path);
+        } else if entry.file_name().to_string_lossy().contains(RF_OLD_INFIX) {
+            if std::fs::remove_file(&path).is_err() {
+                left += 1;
+            }
+        }
+    }
+    left
+}
+
+/// Deletes older `.nupkg` files while keeping the current version's `-full.nupkg` so future Velopack delta updates keep working.
+fn cleanup_old_packages(packages_dir: &Path, current_version: &str) {
+    let Ok(entries) = std::fs::read_dir(packages_dir) else { return };
+    let keep_suffix = format!("-{}-full.nupkg", current_version.to_ascii_lowercase());
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".nupkg") && !name.ends_with(&keep_suffix) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn try_fast_swap(asset: &VelopackAsset, args: &[std::ffi::OsString]) -> Result<(), String> {
+    let loc = app_locator().ok_or("not a Velopack install")?;
+    let root = loc.get_root_dir();
+    let current = loc.get_current_bin_dir();
+    let pkg_path = loc.get_packages_dir().join(&asset.FileName);
+    if !pkg_path.exists() {
+        return Err(format!("package missing: {}", pkg_path.display()));
+    }
+    let staging = stage_package(&root, &pkg_path, &asset.Version)?;
+    let suffix = std::process::id().to_string();
+    let swapped = swap_staged_into_current(&current, &staging, &suffix).map_err(|e| format!("swap files: {e}"))?;
+    let marker = root.join(FAST_UPDATED_MARKER);
+    let _ = std::fs::write(&marker, &asset.Version);
+    // a launch in the next moments must not be forwarded to a process that ends now (see rf_win::handover)
+    rf_win::handover::GATE.leave_now();
+    match std::process::Command::new(current.join("rustyfiles.exe"))
+        .args(args)
+        .current_dir(std::env::temp_dir())
+        .spawn()
+    {
+        Ok(_) => std::process::exit(0),
+        Err(e) => {
+            let _ = std::fs::remove_file(&marker);
+            rollback_swaps(&swapped);
+            Err(format!("spawn updated exe: {e}"))
+        }
+    }
+}
+
+/// Cleans up `*.rf-old.*` backups and, after a fast swap, removes `staging`, prunes old packages, and runs post-update registration
+/// off the UI thread.
+pub fn finish_fast_update_in_background() {
+    let Some(loc) = app_locator() else { return };
+    let root = loc.get_root_dir();
+    let current = loc.get_current_bin_dir();
+    let marker = root.join(FAST_UPDATED_MARKER);
+    if let Ok(version) = std::fs::read_to_string(&marker) {
+        let version = version.trim().to_string();
+        for _ in 0..20 {
+            if sweep_old_files(&current) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_dir_all(root.join(STAGING_DIR));
+        if !version.is_empty() {
+            cleanup_old_packages(&loc.get_packages_dir(), &version);
+        }
+        after_install_or_update();
+        remember_dialogs_turned_off();
+        let _ = std::fs::remove_file(&marker);
+    } else {
+        let _ = sweep_old_files(&current);
+    }
+}
+
 /// Restarts into the downloaded update. DirectLook is asked to quit first (its exe is replaced). From the interface, call
 /// [`restart_to_update_saving`].
 pub fn restart_to_update() {
@@ -729,6 +1004,10 @@ pub fn restart_to_update() {
             None => return,
         },
     };
+    // Swap the staged files in place first (no splash or updater window); fall back to Velopack if anything fails.
+    if let Err(reason) = try_fast_swap(&asset, &[]) {
+        log::warn!("update: fast swap failed ({reason}), falling back to Velopack");
+    }
     // our window with the installer's logo while Velopack applies the update silently (its own
     // box is a plain progress dialog); Velopack's box when that window couldn't start
     let splash = crate::update_splash::launch();
@@ -1285,5 +1564,150 @@ mod waiting_tests {
             "1.4.0-nightly.20261218.f123",
             "1.4.0-nightly.20261218.e999"
         ));
+    }
+}
+
+#[cfg(test)]
+mod fast_update_tests {
+    use super::{FAST_UPDATED_MARKER, RF_OLD_INFIX, STAGED_READY_MARKER, cleanup_old_packages, rollback_swaps, staged_ready_version, swap_staged_into_current, sweep_old_files};
+    use std::path::PathBuf;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rf-fast-update-test-{}-{}", name, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn swap_replaces_existing_and_adds_new_files_skipping_ready_marker() {
+        let root = temp_dir("swap-ok");
+        let current = root.join("current");
+        let staging = root.join("staging");
+        std::fs::create_dir_all(current.join("sub")).unwrap();
+        std::fs::create_dir_all(staging.join("sub")).unwrap();
+        std::fs::write(current.join("rustyfiles.exe"), b"old-exe").unwrap();
+        std::fs::write(current.join("sub/data.bin"), b"old-data").unwrap();
+        std::fs::write(current.join("obsolete.dll"), b"gone").unwrap();
+        std::fs::write(staging.join("rustyfiles.exe"), b"new-exe").unwrap();
+        std::fs::write(staging.join("sq.version"), b"2.0.0").unwrap();
+        std::fs::write(staging.join("sub/data.bin"), b"new-data").unwrap();
+        std::fs::write(staging.join("added.dll"), b"new-dll").unwrap();
+        std::fs::write(staging.join(STAGED_READY_MARKER), b"2.0.0").unwrap();
+
+        assert_eq!(staged_ready_version(&staging).as_deref(), Some("2.0.0"));
+        swap_staged_into_current(&current, &staging, "42").unwrap();
+
+        assert_eq!(std::fs::read(current.join("rustyfiles.exe")).unwrap(), b"new-exe");
+        assert_eq!(std::fs::read(current.join("sub/data.bin")).unwrap(), b"new-data");
+        assert_eq!(std::fs::read(current.join("added.dll")).unwrap(), b"new-dll");
+        assert_eq!(std::fs::read(current.join("sq.version")).unwrap(), b"2.0.0");
+        assert!(!current.join("obsolete.dll").exists());
+        assert!(!current.join(STAGED_READY_MARKER).exists());
+        assert!(!current.join(FAST_UPDATED_MARKER).exists());
+        assert_eq!(std::fs::read(current.join(format!("rustyfiles.exe{RF_OLD_INFIX}42"))).unwrap(), b"old-exe");
+        assert_eq!(std::fs::read(current.join(format!("sub/data.bin{RF_OLD_INFIX}42"))).unwrap(), b"old-data");
+        assert_eq!(std::fs::read(current.join(format!("obsolete.dll{RF_OLD_INFIX}42"))).unwrap(), b"gone");
+
+        assert_eq!(sweep_old_files(&current), 0);
+        assert!(!current.join(format!("obsolete.dll{RF_OLD_INFIX}42")).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_after_completed_swap_restores_replaced_added_and_removed_files() {
+        let root = temp_dir("swap-full-rollback");
+        let current = root.join("current");
+        let staging = root.join("staging");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(current.join("rustyfiles.exe"), b"old-exe").unwrap();
+        std::fs::write(current.join("obsolete.dll"), b"gone").unwrap();
+        std::fs::write(staging.join("rustyfiles.exe"), b"new-exe").unwrap();
+        std::fs::write(staging.join("added.dll"), b"new-dll").unwrap();
+        std::fs::write(staging.join("sq.version"), b"2.0.0").unwrap();
+        std::fs::write(staging.join(STAGED_READY_MARKER), b"2.0.0").unwrap();
+
+        let swapped = swap_staged_into_current(&current, &staging, "77").unwrap();
+        assert!(!current.join("obsolete.dll").exists());
+        assert!(current.join("added.dll").exists());
+
+        rollback_swaps(&swapped);
+
+        assert_eq!(std::fs::read(current.join("rustyfiles.exe")).unwrap(), b"old-exe");
+        assert_eq!(std::fs::read(current.join("obsolete.dll")).unwrap(), b"gone");
+        assert!(!current.join("added.dll").exists());
+        assert!(!current.join("sq.version").exists());
+        assert!(!current.join(format!("rustyfiles.exe{RF_OLD_INFIX}77")).exists());
+        assert!(!current.join(format!("obsolete.dll{RF_OLD_INFIX}77")).exists());
+        assert_eq!(std::fs::read(staging.join("rustyfiles.exe")).unwrap(), b"new-exe");
+        assert_eq!(std::fs::read(staging.join("added.dll")).unwrap(), b"new-dll");
+        assert_eq!(std::fs::read(staging.join("sq.version")).unwrap(), b"2.0.0");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swap_rolls_back_cleanly_on_error() {
+        let root = temp_dir("swap-rollback");
+        let current = root.join("current");
+        let staging = root.join("staging");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(current.join("a.exe"), b"old-a").unwrap();
+        std::fs::write(staging.join("a.exe"), b"new-a").unwrap();
+        // Force the second backup rename to fail: `z.exe.rf-old.99` is a non-empty directory that `remove_file` cannot clear.
+        std::fs::write(current.join("z.exe"), b"old-z").unwrap();
+        std::fs::write(staging.join("z.exe"), b"new-z").unwrap();
+        std::fs::create_dir_all(current.join(format!("z.exe{RF_OLD_INFIX}99"))).unwrap();
+        std::fs::write(current.join(format!("z.exe{RF_OLD_INFIX}99/blocker")), b"x").unwrap();
+
+        assert!(swap_staged_into_current(&current, &staging, "99").is_err());
+        assert_eq!(std::fs::read(current.join("a.exe")).unwrap(), b"old-a");
+        assert!(!current.join(format!("a.exe{RF_OLD_INFIX}99")).exists());
+        assert_eq!(std::fs::read(staging.join("a.exe")).unwrap(), b"new-a");
+        assert_eq!(std::fs::read(current.join("z.exe")).unwrap(), b"old-z");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_removes_only_rf_old_files() {
+        let root = temp_dir("sweep-old");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("rustyfiles.exe"), b"keep").unwrap();
+        std::fs::write(root.join(format!("rustyfiles.exe{RF_OLD_INFIX}123")), b"drop").unwrap();
+        std::fs::write(sub.join(format!("helper.dll{RF_OLD_INFIX}456")), b"drop").unwrap();
+        std::fs::write(sub.join("helper.dll"), b"keep").unwrap();
+
+        assert_eq!(sweep_old_files(&root), 0);
+        assert!(root.join("rustyfiles.exe").exists());
+        assert!(sub.join("helper.dll").exists());
+        assert!(!root.join(format!("rustyfiles.exe{RF_OLD_INFIX}123")).exists());
+        assert!(!sub.join(format!("helper.dll{RF_OLD_INFIX}456")).exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_old_packages_keeps_current_full_nupkg() {
+        let pkgs = temp_dir("cleanup-pkgs");
+        let keep = pkgs.join("rustyfiles-1.4.0-Full.NUPKG");
+        let old_full = pkgs.join("rustyfiles-1.3.0-full.nupkg");
+        let old_delta = pkgs.join("rustyfiles-1.4.0-delta.nupkg");
+        let other = pkgs.join("releases.win.json");
+        for f in [&keep, &old_full, &old_delta, &other] {
+            std::fs::write(f, b"x").unwrap();
+        }
+
+        cleanup_old_packages(&pkgs, "1.4.0");
+        assert!(keep.exists());
+        assert!(other.exists());
+        assert!(!old_full.exists());
+        assert!(!old_delta.exists());
+
+        let _ = std::fs::remove_dir_all(&pkgs);
     }
 }
