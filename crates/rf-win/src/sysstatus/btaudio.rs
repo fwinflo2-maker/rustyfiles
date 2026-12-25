@@ -11,18 +11,23 @@
 //!   "disconnect" (the kernel streaming property set `KSPROPSETID_BtAudio`): the Connect button of Windows' sound panel sends the
 //!   first. So a headset or a speaker can be connected and let go from here; a mouse or a keyboard connects by itself and has no
 //!   such door. An audio endpoint belongs to a device when the id of the filter it hangs on carries the device's address.
+//!   Letting go takes one step more: "disconnect" only asks the audio driver to try, and it can answer yes while the headset stays
+//!   connected, so the device's Bluetooth link itself is closed after it ([`close_link`]).
 //!
 //! Everything here blocks for a moment: off the interface's thread. The two requests are the user's click and nothing else.
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW, CR_SUCCESS,
     DIGCF_PRESENT, GUID_DEVCLASS_BLUETOOTH, GUID_DEVCLASS_SYSTEM, HDEVINFO, SP_DEVINFO_DATA, SetupDiCreateDeviceInfoList, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
     SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDevicePropertyW, SetupDiOpenDeviceInfoW,
 };
 use windows::Win32::Devices::Properties::{DEVPROP_TYPE_BYTE, DEVPROP_TYPE_GUID, DEVPROPTYPE};
-use windows::Win32::Foundation::DEVPROPKEY;
+use windows::Win32::Foundation::{CloseHandle, DEVPROPKEY, ERROR_DEVICE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Media::Audio::{DEVICE_STATE, DEVICE_STATE_ACTIVE, DEVICE_STATE_UNPLUGGED, IDeviceTopology, IMMDevice, IMMDeviceEnumerator, IMMEndpoint, MMDeviceEnumerator, eAll, eCapture};
 use windows::Win32::Media::KernelStreaming::{IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_TYPE_GET};
+use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::IO::DeviceIoControl;
 use windows::core::{GUID, Interface, PCWSTR};
 
 use super::init_mta;
@@ -307,8 +312,62 @@ fn endpoints() -> Vec<(String, IKsControl)> {
         .collect()
 }
 
+/// The device interface of a Bluetooth radio (`GUID_BTHPORT_DEVICE_INTERFACE`), and the request that closes the link to one device
+/// (`IOCTL_BTH_DISCONNECT_DEVICE`: `CTL_CODE(FILE_DEVICE_BLUETOOTH, 3, METHOD_BUFFERED, FILE_ANY_ACCESS)`). The first is written out
+/// because the crate's own needs its whole Bluetooth API module turned on, the second because the crate does not have it.
+const RADIO_INTERFACE: GUID = GUID::from_u128(0x0850302a_b344_4fda_9be9_90576b8d46f0);
+const IOCTL_BTH_DISCONNECT_DEVICE: u32 = 0x0041_000C;
+
+/// An address of twelve hex digits as the number the Bluetooth driver takes (`BTH_ADDR`).
+fn address_number(address: &str) -> Option<u64> {
+    is_hex12(address.as_bytes()).then(|| u64::from_str_radix(address, 16).ok()).flatten()
+}
+
+/// The paths of the Bluetooth radios that are there, each ended by a zero.
+fn radio_paths() -> Vec<Vec<u16>> {
+    let mut len = 0u32;
+    // SAFETY: the list is written into a buffer of the length Windows asked for
+    let list = unsafe {
+        if CM_Get_Device_Interface_List_SizeW(&mut len, &RADIO_INTERFACE, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+            return Vec::new();
+        }
+        let mut list = vec![0u16; len as usize];
+        if list.is_empty() || CM_Get_Device_Interface_ListW(&RADIO_INTERFACE, PCWSTR::null(), &mut list, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS {
+            return Vec::new();
+        }
+        list
+    };
+    list.split(|c| *c == 0).filter(|path| !path.is_empty()).map(|path| path.iter().copied().chain([0]).collect()).collect()
+}
+
+/// Closes the Bluetooth link to a device, whatever it is used for. A device that is not connected (any more) is no error.
+fn close_link(address: &str) -> Result<(), String> {
+    let number = address_number(address).ok_or("not a Bluetooth address")?;
+    let mut answer = Err("no Bluetooth radio was found".to_string());
+    for path in radio_paths() {
+        // SAFETY: the handle is opened and closed here; the input is the eight bytes of `number`, and there is no output
+        let asked = unsafe {
+            CreateFileW(PCWSTR(path.as_ptr()), (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).and_then(|radio| {
+                let mut got = 0u32;
+                let asked = DeviceIoControl(radio, IOCTL_BTH_DISCONNECT_DEVICE, Some(&number as *const u64 as *const _), size_of::<u64>() as u32, None, 0, Some(&mut got), None);
+                let _ = CloseHandle(radio);
+                asked
+            })
+        };
+        match asked {
+            Ok(()) => return Ok(()),
+            Err(e) if e.code() == ERROR_DEVICE_NOT_CONNECTED.to_hresult() => answer = Ok(()),
+            Err(e) if answer.is_err() => answer = Err(e.to_string()),
+            Err(_) => {}
+        }
+    }
+    answer
+}
+
 /// The user clicked a headset or a speaker in the list: asks the Bluetooth audio driver to connect its sound, or to let it go. How
-/// many of the device's endpoints took the request (a headset has two: music, and calls); an error when none did.
+/// many of the device's endpoints took the request (a headset has two: music, and calls); an error when none did. Letting go also
+/// closes the device's link: the driver's yes means only that it tried, and a headset stayed connected after it (the row said
+/// "Disconnecting" for a while and then "Connected" again). The sound is asked first, so that it can end in order.
 pub fn set_connected(address: &str, connect: bool) -> Result<usize, String> {
     let request = KSIDENTIFIER { Anonymous: KSIDENTIFIER_0 { Anonymous: KSIDENTIFIER_0_0 { Set: BT_AUDIO, Id: if connect { ONESHOT_RECONNECT } else { ONESHOT_DISCONNECT }, Flags: KSPROPERTY_TYPE_GET } } };
     let (mut taken, mut failed, mut refused) = (0usize, 0usize, None);
@@ -323,6 +382,12 @@ pub fn set_connected(address: &str, connect: bool) -> Result<usize, String> {
         }
     }
     log::info!("bluetooth: asked to {} the sound: {taken} took it, {failed} refused ({})", if connect { "connect" } else { "let go of" }, refused.as_deref().unwrap_or("no error"));
+    if !connect {
+        match close_link(address) {
+            Ok(()) => return Ok(taken),
+            Err(e) => log::warn!("bluetooth: the device's link was not closed: {e}"),
+        }
+    }
     if taken > 0 { Ok(taken) } else { Err(refused.unwrap_or_else(|| "the device has no sound endpoint here".to_string())) }
 }
 
@@ -383,6 +448,15 @@ mod tests {
         use super::version_of_lmp;
         assert_eq!([6, 9, 12, 13, 14].map(version_of_lmp), [Some("4.0"), Some("5.0"), Some("5.3"), Some("5.4"), Some("6.0")]);
         assert_eq!([0, 2, 16, 255].map(version_of_lmp), [None; 4]);
+    }
+
+    #[test]
+    fn an_address_is_the_number_the_driver_takes() {
+        assert_eq!(address_number("94DB56ABCDEF"), Some(0x94DB_56AB_CDEF));
+        assert_eq!(address_number("00000000000a"), Some(10));
+        for none in ["", "94DB56ABCDE", "94DB56ABCDEF0", "+4DB56ABCDEF", "94:DB:56:AB:"] {
+            assert_eq!(address_number(none), None, "{none}");
+        }
     }
 
     #[test]
