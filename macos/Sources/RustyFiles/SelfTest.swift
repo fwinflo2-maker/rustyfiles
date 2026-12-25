@@ -851,8 +851,7 @@ enum SelfTest {
         }
     }
 
-    /// 17. a right-click in the Name column past the end of a name opens the folder's menu, as
-    /// on empty space; on the name itself, the item's menu.
+    /// 17. a right-click anywhere on a row selects it and opens its menu, as in Finder.
     private static func besideName(_ root: URL, then done: @escaping () -> Void) {
         let dir = root.appendingPathComponent("beside-name")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -869,8 +868,9 @@ enum SelfTest {
                 }
                 let name = t.tableColumns.firstIndex { $0.identifier.rawValue == ListColumn.name.rawValue } ?? 0
                 let col = t.rect(ofColumn: name)
-                check(t.numberOfRows == 1 && menu(atX: col.maxX - 10).contains(String(localized: "Disk usage")),
-                      "a right-click beside a name opens the folder's menu")
+                t.deselectAll(nil)
+                check(t.numberOfRows == 1 && !menu(atX: col.maxX - 10).contains(String(localized: "Disk usage")) && t.selectedRowIndexes == [0],
+                      "a right-click beside a name selects the row and opens its menu")
                 check(!menu(atX: col.minX + 40).contains(String(localized: "Disk usage")),
                       "a right-click on a name opens the item's menu")
                 wc.close()
@@ -1340,7 +1340,7 @@ enum SelfTest {
                     return list.table.selectedRowIndexes
                 }
                 check(rightClicked(250 - 5 - 14) == [0], "Columns: a right click on a folder's arrow is a click on the folder")
-                check(rightClicked(180).isEmpty, "Columns: a right click well past the name still opens the folder's own menu")
+                check(rightClicked(180) == [0], "Columns: a right click well past the name is a click on the folder")
                 list.setViewMode(.details)
                 let plain = rows()
                 check(plain.count == 3 && plain.allSatisfy { !$0.inColumn && !$0.chevron && $0.frame.height == Metrics.rowHeight && $0.box.minX == 6 }

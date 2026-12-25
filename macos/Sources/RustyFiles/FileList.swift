@@ -797,7 +797,7 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
         // A Ctrl+double-click may arrive as a right click instead of a left one: on a folder
         // it is the new-tab gesture, not the menu (issue 3256).
         if event.clickCount >= 2, event.modifierFlags.contains(.control), r >= 0, list?.middleClicked(row: r) == true { return }
-        guard r >= 0, !isBesideName(p, row: r), let list, list.archiveIsNil else { return super.rightMouseDown(with: event) }
+        guard r >= 0, let list, list.archiveIsNil else { return super.rightMouseDown(with: event) }
         if !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
         if RightDrag.track(event, in: self, urls: { list.selectedURLs }) { return }
         super.rightMouseDown(with: event)
@@ -805,25 +805,12 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
-        var r = row(at: p)
-        if r >= 0 && isBesideName(p, row: r) { r = -1 }
+        // the whole row is the item's, as in Finder; the folder's own menu is on the empty
+        // space under the rows (a full folder keeps some there: FileListController.tailRoom)
+        let r = row(at: p)
         if r >= 0 && !selectedRowIndexes.contains(r) { selectRowIndexes([r], byExtendingSelection: false) }
         if r < 0 { deselectAll(nil) }
         return list?.contextMenu()
-    }
-
-    /// A point in the Name column well past the end of the item's name. The Name column takes
-    /// the list's free width, so in a full folder the only empty space left to right-click
-    /// for the folder's own menu (New, Disk usage…) is there, as on Windows (issue 239).
-    private func isBesideName(_ p: NSPoint, row r: Int) -> Bool {
-        let c = column(at: p)
-        // Columns: the arrow at the right belongs to its folder, as in the side columns
-        if let rv = rowView(atRow: r, makeIfNecessary: false) as? FileRowView, rv.chevron, rv.convert(p, from: self).x >= rv.box.maxX - 24 { return false }
-        guard c >= 0, tableColumns[c].identifier.rawValue == ListColumn.name.rawValue,
-              let cell = view(atColumn: c, row: r, makeIfNecessary: false) as? NameCellView,
-              let text = cell.textField else { return false }
-        let end = text.frame.minX + min(text.attributedStringValue.size().width, text.frame.width)
-        return cell.convert(p, from: self).x > end + 24
     }
 
     // macOS's Services and Quick Actions (the Windows app's "Show more options") work on the
