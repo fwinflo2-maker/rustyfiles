@@ -2095,8 +2095,19 @@ fn one_selected_file(tab: &FolderView) -> Option<PathBuf> {
 /// DirectLook") instead of handing it to the system's photo viewer, whose arrows only walk the folder it was given.
 pub(crate) fn opens_in_look(path: &std::path::Path, cx: &App) -> bool {
     let s = cx.global::<crate::settings::Settings>();
-    s.look_pictures_open
-        && s.directlook_enabled
+    // a picture the preview filter leaves out (issue 5793) goes to its own app as any other file: sent to
+    // DirectLook it was dropped by `show_filtered`, and Enter and the double click did nothing at all
+    let allowed = cx
+        .try_global::<crate::look::config::LookSettings>()
+        .is_none_or(|l| crate::look::system::LookFilter::from_settings(l).allows(&path.to_string_lossy()));
+    picture_opens_in_look(path, s.look_pictures_open, s.directlook_enabled, allowed)
+}
+
+/// `opens_in_look` without the settings around it. Pure.
+fn picture_opens_in_look(path: &std::path::Path, look_pictures_open: bool, directlook_enabled: bool, filter_allows: bool) -> bool {
+    look_pictures_open
+        && directlook_enabled
+        && filter_allows
         && path
             .extension()
             .map(|x| x.to_string_lossy().to_lowercase())
@@ -13724,7 +13735,7 @@ impl Render for Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, tab_hints, tab_path_shown, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
+    use super::{breadcrumbs, format_selection_status, look_pair, parse_location, picture_opens_in_look, tab_hints, tab_path_shown, vertical_tabs_width, VTAB_COLLAPSED_W, VTAB_MAX_W, VTAB_MIN_W};
     use crate::folder_view::SelectionDuration;
     use crate::t;
     use crate::workspace::tab_terminal_dir;
@@ -13751,6 +13762,16 @@ mod tests {
         assert_eq!(look_pair(&[(a.clone(), false), (c.clone(), true)], none), None);
         // an item inside an archive has no path to open
         assert_eq!(look_pair(&[(a.clone(), false), (b.clone(), false)], |p: &Path| p == b.as_path()), None);
+    }
+
+    #[test]
+    fn a_picture_the_preview_filter_leaves_out_opens_in_its_own_app() {
+        let psd = Path::new(r"C:\x\a.psd");
+        assert!(picture_opens_in_look(psd, true, true, true));
+        // excluded from the preview (issue 5793): not sent to DirectLook, so Enter reaches the default app
+        assert!(!picture_opens_in_look(psd, true, true, false));
+        assert!(!picture_opens_in_look(psd, false, true, true));
+        assert!(!picture_opens_in_look(Path::new(r"C:\x\a.txt"), true, true, true));
     }
 
     #[test]
