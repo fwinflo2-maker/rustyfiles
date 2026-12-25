@@ -160,6 +160,7 @@ enum MainMenu {
         m.addItem(.separator())
         m.addItem(item(String(localized: "Go to Folder…"), #selector(W.focusAddress(_:)), "g", [.command, .shift]))
         m.addItem(item(String(localized: "Recent Folders…"), #selector(W.showFolderHistory(_:)), "p"))
+        m.addItem(item(String(localized: "Network"), #selector(W.openNetwork(_:)), "k", [.command, .shift]))
         m.addItem(item(String(localized: "Connect to Server…"), #selector(W.connectToServer(_:)), "k", [.command, .control]))
         m.addItem(item(String(localized: "Disk Usage"), #selector(W.showDiskUsage(_:)), "u", [.command, .option]))
         return m

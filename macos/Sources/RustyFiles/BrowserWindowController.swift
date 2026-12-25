@@ -60,6 +60,8 @@ final class BrowserTab {
     static let homeURL = URL(string: "rustyfiles:home")!
     /// HyperDownload's page (Location::Downloads on Windows): what is downloading and what was.
     static let downloadsURL = URL(string: "rustyfiles:downloads")!
+    /// Local network SMB server browser (Bonjour).
+    static let networkURL = URL(string: "rustyfiles:network")!
     /// Recently used files in the user's home folder (as Finder's Recents).
     static let recentsURL = URL(string: "rustyfiles:recents")!
     var isSettings: Bool { url == Self.settingsURL }
@@ -1090,6 +1092,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
 
     func navigate(to url: URL, selecting name: String? = nil) {
+        if url == BrowserTab.networkURL { openNetwork(nil); return }
         let url = url.isFileURL ? url.standardizedFileURL : url
         guard url != tab.url else { return }
         // Settings always gets a single pane: asked for from a split tab, it opens in a tab of
@@ -1642,6 +1645,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     @objc func goDocuments(_ sender: Any?) { go(.documentDirectory) }
     @objc func goDesktop(_ sender: Any?) { go(.desktopDirectory) }
     /// Go › Connect to Server…: a network share mounted and opened here.
+    @objc func openNetwork(_ sender: Any?) { NetworkBrowserWindow.show() }
+
     @objc func connectToServer(_ sender: Any?) {
         ConnectServer.ask(in: window) { [weak self] url in self?.navigate(to: url) }
     }

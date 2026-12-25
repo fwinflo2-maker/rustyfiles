@@ -220,6 +220,7 @@ final class SidebarView: FlippedView {
         let fm = FileManager.default
         var items: [Item] = [
             Item(kind: .home, title: String(localized: "Home"), icon: "house", url: BrowserTab.homeURL),
+            Item(kind: .place, title: String(localized: "Network"), icon: "network", url: BrowserTab.networkURL),
             Item(kind: .place, title: String(localized: "Recents"), icon: "clock", url: BrowserTab.recentsURL),
         ]
 
