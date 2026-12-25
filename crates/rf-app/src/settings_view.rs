@@ -6148,6 +6148,175 @@ pub fn group_ix(g: &str) -> usize {
 }
 
 fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+    fn hidden_rows(pp: &Palette, h: bool, sys: bool, dot: bool) -> Vec<Kid> {
+        let dots = sub(
+            pp,
+            t!("Nokta ile başlayan dosyaları göster"),
+            Some(t!("Kapalıyken .git, .config gibi öğeler gizli sayılır")),
+            switch("h3", pp, dot, move |_, cx| settings::update(cx, |s| s.show_dot_files = !dot)),
+        );
+        vec![
+            Kid::of(sub(
+                pp,
+                t!("Korunan işletim sistemi dosyaları da"),
+                Some(t!("desktop.ini, thumbs.db gibi sistem dosyaları")),
+                switch("h2", pp, sys, move |_, cx| settings::update(cx, |s| s.show_system_files = !sys)),
+            )),
+            Kid::free(if h { inert_with_line(pp, 56., t!("Yalnızca gizli öğeler gösterilmezken işe yarar."), dots) } else { dots }),
+        ]
+    }
+    fn hide_names_row(p: &Palette, names: String, hide_names: bool, cx: &mut App) -> AnyElement {
+        let pp = *p;
+        toggle_expander(
+            "hide-names",
+            p,
+            L::ListFilter,
+            t!("Dosyaları ada göre gizle"),
+            Some(t!("Adı listedeki bir desene uyan dosyalar, gizli öğeler gösterilirken de listelerde ve masaüstünde görünmez")),
+            hide_names,
+            |s, v| s.hide_names = v,
+            move || {
+                let shown = if names.trim().is_empty() { "—".to_string() } else { names.clone() };
+                vec![Kid::of(sub(
+                    &pp,
+                    t!("Gizlenecek adlar"),
+                    Some(&shown),
+                    button("hide-names-edit", &pp, t!("Düzenle…"), move |window, cx| {
+                        let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
+                            settings::update(cx, |s| s.hide_name_list = text.unwrap_or_default().trim().to_string());
+                            Ok(())
+                        });
+                        crate::prompt::show(
+                            t!("Gizlenecek adlar"),
+                            Some(t!("Noktalı virgülle ayırın; * herhangi bir metnin, ? tek bir karakterin yerine geçer. Örneğin: ZZZZZ*; *.tmp").to_string()),
+                            Some((names.clone(), "ZZZZZ*; *.tmp".to_string())),
+                            vec![ok, crate::prompt::Button::cancel()],
+                            window,
+                            cx,
+                        );
+                    }),
+                ))]
+            },
+            cx,
+        )
+    }
+    fn shortcut_extension_rows(pp: &Palette, hide_lnk: bool) -> Vec<Kid> {
+        vec![Kid::of(sub(
+            pp,
+            t!("Kısayol uzantılarını gizle"),
+            Some(t!("Dosya uzantıları açıkken bile .lnk, .url, .pif ve .appref-ms uzantılarını gizler")),
+            switch("hide-shortcut-ext", pp, hide_lnk, move |_, cx| settings::update(cx, |s| s.hide_shortcut_extensions = !hide_lnk)),
+        ))]
+    }
+    fn placeholder_choices() -> Vec<(PlaceholderIconsPref, String)> {
+        vec![
+            (PlaceholderIconsPref::Off, t!("Kapalı").into()),
+            (PlaceholderIconsPref::Folders, t!("Yalnızca klasörler").into()),
+            (PlaceholderIconsPref::Files, t!("Yalnızca dosyalar").into()),
+            (PlaceholderIconsPref::All, t!("Dosyalar ve klasörler").into()),
+        ]
+    }
+    fn thumbnail_rows(pp: &Palette, s: &Settings) -> Vec<Kid> {
+        let (list_thumbs, badge, badge_corner, app_badge) = (s.list_thumbnails, s.video_badge, s.video_badge_corner, s.thumb_app_badge);
+        let (placeholder, preview_placeholder) = (s.windows_placeholder_icons, s.windows_preview_icons);
+        #[cfg(windows)]
+        let hide_folders = s.hide_folder_thumbnails;
+        let tile_flip = s.tile_flip;
+        vec![
+            Kid::of(sub(pp, t!("Liste düzeninde de"), None, switch("thumbs-list", pp, list_thumbs, move |_, cx| settings::update(cx, |s| s.list_thumbnails = !list_thumbs)))),
+            // (on Linux a folder is always the icon set's own)
+            #[cfg(windows)]
+            Kid::of(sub(
+                pp,
+                t!("Klasörlerin küçük resimlerini gizle"),
+                Some(t!("Klasörler, içlerindeki resimlerle değil düz simgeleriyle gösterilir; dosyaların küçük resimleri kalır")),
+                switch("thumbs-folders", pp, hide_folders, move |_, cx| settings::update(cx, |s| s.hide_folder_thumbnails = !hide_folders)),
+            )),
+            Kid::of(sub(
+                pp,
+                t!("Videolarda oynat işareti"),
+                Some(t!("Izgarada videoların küçük resminin üstünde, resimlerden ayırt edilsin diye")),
+                // (two switches as one choice: none, in the middle, small in a corner; discussion 928)
+                dropdown(
+                    "video-badge",
+                    pp,
+                    if !badge { 0u8 } else if badge_corner { 2 } else { 1 },
+                    vec![(1u8, t!("Ortada").to_string()), (2, t!("Köşede, küçük").to_string()), (0, t!("Yok").to_string())],
+                    |s, v| {
+                        s.video_badge = v != 0;
+                        s.video_badge_corner = v == 2;
+                    },
+                ),
+            )),
+            Kid::of(sub(
+                pp,
+                t!("Videoların üzerinde kaydırarak gezin"),
+                Some(t!("Izgarada işaretçiyi bir videonun kutucuğu üzerinde kaydırınca videoda ileri geri gidilir.")),
+                switch("tile-flip", pp, tile_flip, move |_, cx| settings::update(cx, |s| s.tile_flip = !tile_flip)),
+            )),
+            Kid::of(sub(
+                pp,
+                t!("Küçük resimlerde uygulamanın simgesi"),
+                Some(t!("Izgarada küçük resmin köşesinde, dosyayı açan uygulamanın küçük simgesi")),
+                switch("thumb-app-badge", pp, app_badge, move |_, cx| settings::update(cx, |s| s.thumb_app_badge = !app_badge)),
+            )),
+            Kid::free(sub(
+                pp,
+                t!("Yüklenirken Windows simgeleri"),
+                Some(t!("Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)")),
+                dropdown("win-icons", pp, placeholder, placeholder_choices(), |s, v| s.windows_placeholder_icons = v),
+            )),
+            Kid::free(sub(
+                pp,
+                // (it read "Preview pane", the name of the preview pane's own switch: design 2.3)
+                t!("…önizleme panelinde"),
+                Some(t!("Önizleme panelinde küçük resmi olmayan öğeler için Windows simgeleri")),
+                dropdown(
+                    "win-preview-icons",
+                    pp,
+                    preview_placeholder,
+                    vec![
+                        (None, t!("Yukarıdakiyle aynı").into()),
+                        (Some(PlaceholderIconsPref::Off), t!("Kapalı").into()),
+                        (Some(PlaceholderIconsPref::Folders), t!("Yalnızca klasörler").into()),
+                        (Some(PlaceholderIconsPref::Files), t!("Yalnızca dosyalar").into()),
+                        (Some(PlaceholderIconsPref::All), t!("Dosyalar ve klasörler").into()),
+                    ],
+                    |s, v| s.windows_preview_icons = v,
+                ),
+            )),
+        ]
+    }
+    fn shortcut_arrows_row(p: &Palette, s: &Settings) -> AnyElement {
+        card(
+            p,
+            L::Link,
+            t!("Kısayol oklarını gizle"),
+            Some(t!("Kısayolların simgesinin köşesindeki küçük ok, klasörlerde ve masaüstünde çizilmez")),
+            sw("hide-shortcut-arrows", p, s.hide_shortcut_arrows, |s, v| s.hide_shortcut_arrows = v),
+        )
+    }
+    fn view_bottom_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        vec![
+            card(
+                p,
+                L::BadgeCheck,
+                t!("Diğer programların simge rozetleri"),
+                Some(t!("Google Drive, OneDrive, TortoiseGit gibi programların Gezgin'de simgelerin köşesine koyduğu durum işaretleri.")),
+                sw("overlays", p, s.show_overlays, |s, v| s.show_overlays = v),
+            ),
+            card(p, L::SquareCheck, t!("Seçerken onay kutularını göster"), None, sw("checkboxes", p, s.show_checkboxes, |s, v| s.show_checkboxes = v)),
+            // (Total Commander's ".." row, off by default)
+            card(
+                p,
+                L::FolderUp,
+                t!("Listenin başında üst klasör (..) satırı"),
+                Some(t!("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.")),
+                sw("parent-row", p, s.parent_row, |s, v| s.parent_row = v),
+            ),
+        ]
+    }
+
     let mut v = vec![section(p, t!("Görünüm"))];
     let (h, sys, dot) = (s.show_hidden, s.show_system_files, s.show_dot_files);
     let pp = *p;
@@ -6161,58 +6330,11 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some("Ctrl+H"),
         h,
         |s, v| s.show_hidden = v,
-        move || {
-            let dots = sub(
-                &pp,
-                t!("Nokta ile başlayan dosyaları göster"),
-                Some(t!("Kapalıyken .git, .config gibi öğeler gizli sayılır")),
-                switch("h3", &pp, dot, move |_, cx| settings::update(cx, |s| s.show_dot_files = !dot)),
-            );
-            vec![
-                Kid::of(sub(
-                    &pp,
-                    t!("Korunan işletim sistemi dosyaları da"),
-                    Some(t!("desktop.ini, thumbs.db gibi sistem dosyaları")),
-                    switch("h2", &pp, sys, move |_, cx| settings::update(cx, |s| s.show_system_files = !sys)),
-                )),
-                Kid::free(if h { inert_with_line(&pp, 56., t!("Yalnızca gizli öğeler gösterilmezken işe yarar."), dots) } else { dots }),
-            ]
-        },
+        move || hidden_rows(&pp, h, sys, dot),
         cx,
     ));
     let names = s.hide_name_list.clone();
-    v.push(toggle_expander(
-        "hide-names",
-        p,
-        L::ListFilter,
-        t!("Dosyaları ada göre gizle"),
-        Some(t!("Adı listedeki bir desene uyan dosyalar, gizli öğeler gösterilirken de listelerde ve masaüstünde görünmez")),
-        s.hide_names,
-        |s, v| s.hide_names = v,
-        move || {
-            let shown = if names.trim().is_empty() { "—".to_string() } else { names.clone() };
-            vec![Kid::of(sub(
-                &pp,
-                t!("Gizlenecek adlar"),
-                Some(&shown),
-                button("hide-names-edit", &pp, t!("Düzenle…"), move |window, cx| {
-                    let ok = crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
-                        settings::update(cx, |s| s.hide_name_list = text.unwrap_or_default().trim().to_string());
-                        Ok(())
-                    });
-                    crate::prompt::show(
-                        t!("Gizlenecek adlar"),
-                        Some(t!("Noktalı virgülle ayırın; * herhangi bir metnin, ? tek bir karakterin yerine geçer. Örneğin: ZZZZZ*; *.tmp").to_string()),
-                        Some((names.clone(), "ZZZZZ*; *.tmp".to_string())),
-                        vec![ok, crate::prompt::Button::cancel()],
-                        window,
-                        cx,
-                    );
-                }),
-            ))]
-        },
-        cx,
-    ));
+    v.push(hide_names_row(p, names, s.hide_names, cx));
     // (the shortcut row was left out while extensions were hidden, and the search did not find it then)
     let hide_lnk = s.hide_shortcut_extensions;
     v.push(toggle_expander(
@@ -6223,36 +6345,10 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         None,
         s.show_extensions,
         |s, v| s.show_extensions = v,
-        move || {
-            vec![Kid::of(sub(
-                &pp,
-                t!("Kısayol uzantılarını gizle"),
-                Some(t!("Dosya uzantıları açıkken bile .lnk, .url, .pif ve .appref-ms uzantılarını gizler")),
-                switch("hide-shortcut-ext", &pp, hide_lnk, move |_, cx| settings::update(cx, |s| s.hide_shortcut_extensions = !hide_lnk)),
-            ))]
-        },
+        move || shortcut_extension_rows(&pp, hide_lnk),
         cx,
     ));
-    v.push(card(
-        p,
-        L::Link,
-        t!("Kısayol oklarını gizle"),
-        Some(t!("Kısayolların simgesinin köşesindeki küçük ok, klasörlerde ve masaüstünde çizilmez")),
-        sw("hide-shortcut-arrows", p, s.hide_shortcut_arrows, |s, v| s.hide_shortcut_arrows = v),
-    ));
-    let placeholder_choices = || {
-        vec![
-            (PlaceholderIconsPref::Off, t!("Kapalı").into()),
-            (PlaceholderIconsPref::Folders, t!("Yalnızca klasörler").into()),
-            (PlaceholderIconsPref::Files, t!("Yalnızca dosyalar").into()),
-            (PlaceholderIconsPref::All, t!("Dosyalar ve klasörler").into()),
-        ]
-    };
-    let (list_thumbs, badge, badge_corner, app_badge) = (s.list_thumbnails, s.video_badge, s.video_badge_corner, s.thumb_app_badge);
-    let (placeholder, preview_placeholder) = (s.windows_placeholder_icons, s.windows_preview_icons);
-    #[cfg(windows)]
-    let hide_folders = s.hide_folder_thumbnails;
-    let tile_flip = s.tile_flip;
+    v.push(shortcut_arrows_row(p, s));
     // The thumbnails' rows under their switch (design 1.4.1): the List layout's and the two marks were left out or stood elsewhere
     // while it was off. Windows' icons while pictures load work with thumbnails off too (they stand in for rustyfiles' own icons),
     // so those two rows stay live; they were an expander of their own, one level too deep inside this one.
@@ -6264,340 +6360,291 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         None,
         s.show_thumbnails,
         |s, v| s.show_thumbnails = v,
-        move || {
-            vec![
-                Kid::of(sub(&pp, t!("Liste düzeninde de"), None, switch("thumbs-list", &pp, list_thumbs, move |_, cx| settings::update(cx, |s| s.list_thumbnails = !list_thumbs)))),
-                // (on Linux a folder is always the icon set's own)
-                #[cfg(windows)]
-                Kid::of(sub(
-                    &pp,
-                    t!("Klasörlerin küçük resimlerini gizle"),
-                    Some(t!("Klasörler, içlerindeki resimlerle değil düz simgeleriyle gösterilir; dosyaların küçük resimleri kalır")),
-                    switch("thumbs-folders", &pp, hide_folders, move |_, cx| settings::update(cx, |s| s.hide_folder_thumbnails = !hide_folders)),
-                )),
-                Kid::of(sub(
-                    &pp,
-                    t!("Videolarda oynat işareti"),
-                    Some(t!("Izgarada videoların küçük resminin üstünde, resimlerden ayırt edilsin diye")),
-                    // (two switches as one choice: none, in the middle, small in a corner; discussion 928)
-                    dropdown(
-                        "video-badge",
-                        &pp,
-                        if !badge { 0u8 } else if badge_corner { 2 } else { 1 },
-                        vec![(1u8, t!("Ortada").to_string()), (2, t!("Köşede, küçük").to_string()), (0, t!("Yok").to_string())],
-                        |s, v| {
-                            s.video_badge = v != 0;
-                            s.video_badge_corner = v == 2;
-                        },
-                    ),
-                )),
-                Kid::of(sub(
-                    &pp,
-                    t!("Videoların üzerinde kaydırarak gezin"),
-                    Some(t!("Izgarada işaretçiyi bir videonun kutucuğu üzerinde kaydırınca videoda ileri geri gidilir.")),
-                    switch("tile-flip", &pp, tile_flip, move |_, cx| settings::update(cx, |s| s.tile_flip = !tile_flip)),
-                )),
-                Kid::of(sub(
-                    &pp,
-                    t!("Küçük resimlerde uygulamanın simgesi"),
-                    Some(t!("Izgarada küçük resmin köşesinde, dosyayı açan uygulamanın küçük simgesi")),
-                    switch("thumb-app-badge", &pp, app_badge, move |_, cx| settings::update(cx, |s| s.thumb_app_badge = !app_badge)),
-                )),
-                Kid::free(sub(
-                    &pp,
-                    t!("Yüklenirken Windows simgeleri"),
-                    Some(t!("Bir öğenin kendi resmi gelene kadar ve önizleme bölmesinde, rustyfiles'ın simgeleri yerine Windows'un o türün simgesi gösterilir (klasörün, dosya türünün, kişiselleştirilmiş simgenin)")),
-                    dropdown("win-icons", &pp, placeholder, placeholder_choices(), |s, v| s.windows_placeholder_icons = v),
-                )),
-                Kid::free(sub(
-                    &pp,
-                    // (it read "Preview pane", the name of the preview pane's own switch: design 2.3)
-                    t!("…önizleme panelinde"),
-                    Some(t!("Önizleme panelinde küçük resmi olmayan öğeler için Windows simgeleri")),
-                    dropdown(
-                        "win-preview-icons",
-                        &pp,
-                        preview_placeholder,
-                        vec![
-                            (None, t!("Yukarıdakiyle aynı").into()),
-                            (Some(PlaceholderIconsPref::Off), t!("Kapalı").into()),
-                            (Some(PlaceholderIconsPref::Folders), t!("Yalnızca klasörler").into()),
-                            (Some(PlaceholderIconsPref::Files), t!("Yalnızca dosyalar").into()),
-                            (Some(PlaceholderIconsPref::All), t!("Dosyalar ve klasörler").into()),
-                        ],
-                        |s, v| s.windows_preview_icons = v,
-                    ),
-                )),
-            ]
-        },
+        move || thumbnail_rows(&pp, s),
         cx,
     ));
-    v.push(card(
-        p,
-        L::BadgeCheck,
-        t!("Diğer programların simge rozetleri"),
-        Some(t!("Google Drive, OneDrive, TortoiseGit gibi programların Gezgin'de simgelerin köşesine koyduğu durum işaretleri.")),
-        sw("overlays", p, s.show_overlays, |s, v| s.show_overlays = v),
-    ));
-    v.push(card(p, L::SquareCheck, t!("Seçerken onay kutularını göster"), None, sw("checkboxes", p, s.show_checkboxes, |s, v| s.show_checkboxes = v)));
-    // (Total Commander's ".." row, off by default)
-    v.push(card(
-        p,
-        L::FolderUp,
-        t!("Listenin başında üst klasör (..) satırı"),
-        Some(t!("Ayrıntılar ve Izgara görünümünde. Çift tıklamak ya da üzerindeyken Enter üst klasöre çıkar; seçilmez, sayılmaz, sürüklenmez.")),
-        sw("parent-row", p, s.parent_row, |s, v| s.parent_row = v),
-    ));
+    v.extend(view_bottom_rows(p, s));
 
     // Files and folders › Clicking and selecting (design 1.4.3, M17): its rows in three groups; the folder size on hover went to
     // Folder sizes, the pasted picture's format to Copy and move, and "Open folders in a new tab" to Opening folders and windows
     // (M18). The keys of Total Commander and the address bar's rows stay here until their pages take them (Keyboard and mouse,
     // Toolbar and address bar).
     part_at(v.len(), Sub::FilesBehaviour);
-    v.push(section(p, t!("Açma")));
-    v.push(card(
-        p,
-        L::MousePointerClick,
-        t!("Öğeleri tek tıklamayla aç"),
-        None,
-        dropdown(
-            "single-click",
+    fn opening_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = vec![section(p, t!("Açma"))];
+        v.push(card(
             p,
-            s.single_click,
-            vec![(ClickPref::Never, t!("Asla").into()), (ClickPref::Home, t!("Yalnızca ana sayfa").into()), (ClickPref::Folders, t!("Yalnızca klasörler").into()), (ClickPref::Always, t!("Her zaman").into())],
-            |s, v| s.single_click = v,
-        ),
-    ));
-    v.push(card(p, L::ArrowUp, t!("Boş alana çift tıklayınca üst klasöre çık"), None, sw("dbl-up", p, s.double_click_up, |s, v| s.double_click_up = v)));
-    v.push(card(
-        p,
-        L::ArrowUp,
-        t!("Orta tuşa tıklayınca üst klasöre çık"),
-        Some(t!("Boş alana ya da Ayrıntılar görünümünde bir satırın ad dışındaki yerine orta tuşla tıklayınca üst klasöre çıkılır. Bir öğenin üstüne orta tuşla tıklamak onu yine yeni sekmede açar.")),
-        sw("mid-up", p, s.middle_click_up, |s, v| s.middle_click_up = v),
-    ));
-    v.push(card(
-        p,
-        L::MousePointerClick,
-        t!("Ctrl+çift tıklamayla klasörü yeni sekmede aç"),
-        Some(t!("Bir klasöre Ctrl ile çift tıklamak onu yeni sekmede açar; dosyalar normal şekilde açılır. Kapalıyken Ctrl+çift tıklama Explorer’daki gibi davranır.")),
-        sw("ctrl-dbl-tab", p, s.ctrl_double_new_tab, |s, v| s.ctrl_double_new_tab = v),
-    ));
-    // (This PC opens Home, which lists the drives too; on by default since 1.3.1, the switch brings This PC back)
-    v.push(card(
-        p,
-        L::House,
-        t!("Bu bilgisayar yerine Ana Sayfayı aç"),
-        Some(t!("Kenar çubuğundan, adres çubuğundan ya da bir sürücünün kökünden üst klasöre çıkınca Bu bilgisayar yerine sürücüleri de gösteren Ana Sayfa açılır. Geri düğmesi Bu bilgisayara dönmez.")),
-        sw("this-pc-home", p, s.this_pc_opens_home, |s, v| s.this_pc_opens_home = v),
-    ));
-    v.push(card(
-        p,
-        L::Info,
-        t!("Üzerine gelince ayrıntıları göster"),
-        Some(t!("İşaretçi bir öğenin üzerinde durunca boyutu, tarihleri ve resmin boyutlarını gösteren kutu")),
-        sw("hover-details", p, s.item_hover_details, |s, v| s.item_hover_details = v),
-    ));
-    v.push(section(p, t!("Klasörde yazmak")));
-    // what typing in a folder's list does: select (Explorer), filter (issue 106), or the search box (Discord, 2026-11-30)
-    let typing = |s: &Settings| if s.type_to_search { 2 } else if s.type_to_filter && s.filter_arrow_navigation { 3 } else if s.type_to_filter { 1 } else { 0 };
-    let typing_label = |n: u8| match n {
-        1 => t!("Klasörü süzer"),
-        2 => t!("Arama kutusuna yazar"),
-        3 => t!("Süzer, oklar sonuçlarda gezer"),
-        _ => t!("Adına atlar"),
-    };
-    let now = typing(s);
-    v.push(card(
-        p,
-        L::ListFilter,
-        t!("Klasörde yazınca"),
-        Some(t!("Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.")),
-        crate::select_box::select_box("type-action", p, typing_label(now), move |cx| {
-            let now = typing(cx.global::<Settings>());
-            [0u8, 1, 3, 2]
-                .into_iter()
-                .map(|n| {
-                    Choice::new(typing_label(n), n == now, move |_, cx| {
-                        settings::update(cx, move |s| {
-                            s.type_to_filter = n == 1 || n == 3;
-                            s.type_to_search = n == 2;
-                            s.filter_arrow_navigation = n == 3;
+            L::MousePointerClick,
+            t!("Öğeleri tek tıklamayla aç"),
+            None,
+            dropdown(
+                "single-click",
+                p,
+                s.single_click,
+                vec![(ClickPref::Never, t!("Asla").into()), (ClickPref::Home, t!("Yalnızca ana sayfa").into()), (ClickPref::Folders, t!("Yalnızca klasörler").into()), (ClickPref::Always, t!("Her zaman").into())],
+                |s, v| s.single_click = v,
+            ),
+        ));
+        v.push(card(p, L::ArrowUp, t!("Boş alana çift tıklayınca üst klasöre çık"), None, sw("dbl-up", p, s.double_click_up, |s, v| s.double_click_up = v)));
+        v.push(card(
+            p,
+            L::ArrowUp,
+            t!("Orta tuşa tıklayınca üst klasöre çık"),
+            Some(t!("Boş alana ya da Ayrıntılar görünümünde bir satırın ad dışındaki yerine orta tuşla tıklayınca üst klasöre çıkılır. Bir öğenin üstüne orta tuşla tıklamak onu yine yeni sekmede açar.")),
+            sw("mid-up", p, s.middle_click_up, |s, v| s.middle_click_up = v),
+        ));
+        v.push(card(
+            p,
+            L::MousePointerClick,
+            t!("Ctrl+çift tıklamayla klasörü yeni sekmede aç"),
+            Some(t!("Bir klasöre Ctrl ile çift tıklamak onu yeni sekmede açar; dosyalar normal şekilde açılır. Kapalıyken Ctrl+çift tıklama Explorer’daki gibi davranır.")),
+            sw("ctrl-dbl-tab", p, s.ctrl_double_new_tab, |s, v| s.ctrl_double_new_tab = v),
+        ));
+        // (This PC opens Home, which lists the drives too; on by default since 1.3.1, the switch brings This PC back)
+        v.push(card(
+            p,
+            L::House,
+            t!("Bu bilgisayar yerine Ana Sayfayı aç"),
+            Some(t!("Kenar çubuğundan, adres çubuğundan ya da bir sürücünün kökünden üst klasöre çıkınca Bu bilgisayar yerine sürücüleri de gösteren Ana Sayfa açılır. Geri düğmesi Bu bilgisayara dönmez.")),
+            sw("this-pc-home", p, s.this_pc_opens_home, |s, v| s.this_pc_opens_home = v),
+        ));
+        v.push(card(
+            p,
+            L::Info,
+            t!("Üzerine gelince ayrıntıları göster"),
+            Some(t!("İşaretçi bir öğenin üzerinde durunca boyutu, tarihleri ve resmin boyutlarını gösteren kutu")),
+            sw("hover-details", p, s.item_hover_details, |s, v| s.item_hover_details = v),
+        ));
+        v
+    }
+    fn typing_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = vec![section(p, t!("Klasörde yazmak"))];
+        // what typing in a folder's list does: select (Explorer), filter (issue 106), or the search box (Discord, 2026-11-30)
+        let typing = |s: &Settings| if s.type_to_search { 2 } else if s.type_to_filter && s.filter_arrow_navigation { 3 } else if s.type_to_filter { 1 } else { 0 };
+        let typing_label = |n: u8| match n {
+            1 => t!("Klasörü süzer"),
+            2 => t!("Arama kutusuna yazar"),
+            3 => t!("Süzer, oklar sonuçlarda gezer"),
+            _ => t!("Adına atlar"),
+        };
+        let now = typing(s);
+        v.push(card(
+            p,
+            L::ListFilter,
+            t!("Klasörde yazınca"),
+            Some(t!("Arama kutusunda yazılanlar bu klasörü süzer, Enter alt klasörlerde de arar.")),
+            crate::select_box::select_box("type-action", p, typing_label(now), move |cx| {
+                let now = typing(cx.global::<Settings>());
+                [0u8, 1, 3, 2]
+                    .into_iter()
+                    .map(|n| {
+                        Choice::new(typing_label(n), n == now, move |_, cx| {
+                            settings::update(cx, move |s| {
+                                s.type_to_filter = n == 1 || n == 3;
+                                s.type_to_search = n == 2;
+                                s.filter_arrow_navigation = n == 3;
+                            })
                         })
                     })
-                })
-                .collect()
-        }),
-    ));
-    v.push(section(p, t!("Seçim")));
-    v.push(card(p, L::MousePointer, t!("Üzerine gelince seç"), None, sw("hover-sel", p, s.select_on_hover, |s, v| s.select_on_hover = v)));
-    v.push(card(
-        p,
-        L::ListChecks,
-        t!("Satırın boş yerinden sürükleyince seçim kutusu çizilsin"),
-        Some(t!("Ayrıntılar ve Sütunlar görünümünde. Kapalıyken öğe, satırının neresinden tutulursa tutulsun sürüklenir.")),
-        sw("row-box", p, s.row_selection_box, |s, v| s.row_selection_box = v),
-    ));
-    v.push(card(
-        p,
-        L::ListChecks,
-        t!("Ayrıntılar'da yalnızca ad ve simge seçsin"),
-        Some(t!("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.")),
-        sw("details-name-only", p, s.details_name_only, |s, v| s.details_name_only = v),
-    ));
-    v.push(card(p, L::FolderUp, t!("Yukarı çıkınca önceki klasörü seç"), None, sw("prev-sel", p, s.select_previous_on_up, |s, v| s.select_previous_on_up = v)));
+                    .collect()
+            }),
+        ));
+        v
+    }
+    fn selection_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = vec![section(p, t!("Seçim"))];
+        v.push(card(p, L::MousePointer, t!("Üzerine gelince seç"), None, sw("hover-sel", p, s.select_on_hover, |s, v| s.select_on_hover = v)));
+        v.push(card(
+            p,
+            L::ListChecks,
+            t!("Satırın boş yerinden sürükleyince seçim kutusu çizilsin"),
+            Some(t!("Ayrıntılar ve Sütunlar görünümünde. Kapalıyken öğe, satırının neresinden tutulursa tutulsun sürüklenir.")),
+            sw("row-box", p, s.row_selection_box, |s, v| s.row_selection_box = v),
+        ));
+        v.push(card(
+            p,
+            L::ListChecks,
+            t!("Ayrıntılar'da yalnızca ad ve simge seçsin"),
+            Some(t!("Satırın geri kalanı boş alan gibi davranır. Seçim kutusu yalnızca ada veya simgeye değdiğinde öğeyi seçer.")),
+            sw("details-name-only", p, s.details_name_only, |s, v| s.details_name_only = v),
+        ));
+        v.push(card(p, L::FolderUp, t!("Yukarı çıkınca önceki klasörü seç"), None, sw("prev-sel", p, s.select_previous_on_up, |s, v| s.select_previous_on_up = v)));
+        v
+    }
+    v.extend(opening_rows(p, s));
+    v.extend(typing_rows(p, s));
+    v.extend(selection_rows(p, s));
     // (the address bar's two rows are on Toolbar and address bar, design 1.2.5: their one home, which resets them since M25. The
     // heading is drawn as it is although the page's name holds its words: under the toolbar's groups it is its own group)
     part_at(v.len(), Sub::AppearanceBars);
-    v.push(group_heading(p, t!("Adres çubuğu")));
-    v.push(card(
-        p,
-        L::SquareTerminal,
-        t!("Adres çubuğundan komut çalıştır"),
-        Some(t!("Adres çubuğuna yazılan metin var olan bir yer değilse program olarak aranır (cmd, powershell, wt…) ve açık klasörde başlatılır; Enter ile onaylanır")),
-        sw("addr-cmd", p, s.address_commands, |s, v| s.address_commands = v),
-    ));
-    v.push(card(
-        p,
-        L::FolderTree,
-        t!("Adres çubuğunda klasörlerin gerçek adları"),
-        Some(t!("Yol, Windows'un çevirdiği adlar yerine diskteki adlarla gösterilir (Users, Documents…), programların ve komutların kullandığı gibi")),
-        sw("addr-real", p, s.address_real_names, |s, v| s.address_real_names = v),
-    ));
-    v.push(card(
-        p,
-        L::HardDrive,
-        t!("Yol çubuğunda sürücüye tıklayınca sürücü listesini aç"),
-        Some(t!("Adres çubuğunun başındaki sürücü harfine (C:) tıklamak, Alt+F1 / Alt+F2 listesini o panel için açar. Sürücünün kökü için listede mevcut sürücüyü seçin.")),
-        sw("drive-menu-on-path-click", p, s.drive_menu_on_path_click, |s, v| s.drive_menu_on_path_click = v),
-    ));
-    part_at(v.len(), Sub::FilesDelete);
-    v.push(card(
-        p,
-        L::Trash,
-        t!("Silmeden önce sor"),
-        None,
-        dropdown(
-            "confirm-del",
-            p,
-            s.confirm_delete,
-            vec![
-                (DeletePref::Always, t!("Her zaman").into()),
-                (DeletePref::PermanentOnly, t!("Yalnızca kalıcı silmede").into()),
-                (DeletePref::Never, t!("Asla").into()),
-            ],
-            |s, v| s.confirm_delete = v,
-        ),
-    ));
-    v.push(card(
-        p,
-        L::TrashOff,
-        t!("Silinenleri Geri Dönüşüm Kutusu'na taşı"),
-        Some(t!("Kapalıyken Delete de kalıcı olarak siler, Shift+Delete gibi")),
-        sw("delete-to-bin", p, s.delete_to_bin, |s, v| s.delete_to_bin = v),
-    ));
-    v.push(card(p, L::TriangleAlert, t!("Uzantı değişince uyar"), None, sw("ext-warn", p, s.warn_extension_change, |s, v| s.warn_extension_change = v)));
-    v.push(card(
-        p,
-        L::Wand,
-        t!("Windows'un adlarda izin vermediği karakterleri düzelt"),
-        Some(t!("Windows'un kabul etmediği karakterler Enter'da düzeltilir: iki nokta \" - \" olur; / \\ | tire, \" tek tırnak olur; * ? < > çıkarılır.")),
-        sw("fix-names", p, s.fix_name_characters, |s, v| s.fix_name_characters = v),
-    ));
-    v.push(card(
-        p,
-        L::TextCursorInput,
-        t!("F2 birden çok öğeyi yerinde yeniden adlandırır"),
-        Some(t!("Seçili öğelerin adları birlikte düzenlenir: kutuda yazılan ya da silinen hepsinde olur, sağ tık sıra numarası ve tarih ekler. Kapalıyken toplu yeniden adlandırma penceresi açılır.")),
-        sw("multi-rename", p, s.rename_several_in_place, |s, v| s.rename_several_in_place = v),
-    ));
-    // (issue 5754: "Project(1).jpg, Project1.jpg, Project_01.jpg")
-    let number = {
-        use crate::settings::SameNameNumber as N;
-        let name = t!("ad");
-        let choices = [N::Spaced, N::Tight, N::Plain, N::Underscore].map(|n| (n, format!("{name}{}", n.text(1)))).to_vec();
-        card(
-            p,
-            L::TextCursorInput,
-            t!("Aynı adı alan öğelerin numarası"),
-            Some(t!("F2 ile birden çok öğeye aynı ad verilince her birinin sonuna eklenen numara")),
-            dropdown("same-name-number", p, s.same_name_number, choices, |s, v| s.same_name_number = v),
-        )
-    };
-    v.push(needs_on(p, "same-name-number-on", s.rename_several_in_place, t!("F2 birden çok öğeyi yerinde yeniden adlandırır"), number, |_, cx| settings::update(cx, |s| s.rename_several_in_place = true)));
-    v.push(card(
-        p,
-        L::TextCursorInput,
-        t!("Yeni öğeyi hemen yeniden adlandır"),
-        Some(t!("Yeni bir dosya ya da klasör oluşturulunca adı seçili olarak hemen düzenlemeye açılır. Kapalıyken yeni öğe yalnızca seçilir.")),
-        sw("rename-new-item", p, s.rename_new_item, |s, v| s.rename_new_item = v),
-    ));
-    v.push(card(
-        p,
-        L::TextCursorInput,
-        t!("Ad düzenlenirken ↑ ve ↓ komşu öğenin adına geçer"),
-        Some(t!("↓ yazılan adı uygular ve alttaki öğenin adını düzenlemeye açar, ↑ üsttekinin adını. Öğelerin alt alta durduğu görünümlerde çalışır. Sekme tuşu bunu her zaman yapar.")),
-        sw("rename-arrows", p, s.rename_arrows, |s, v| s.rename_arrows = v),
-    ));
-    part_at(v.len(), Sub::FilesArchives);
-    // (where archives open is the switch's own row now: it was left out while archives opened in another program)
-    let (pp, open_in) = (*p, s.archives_open_in);
-    v.push(toggle_expander(
-        "browse-arc",
-        p,
-        L::FileArchive,
-        t!("Arşivleri klasör gibi aç"),
-        Some(t!("ZIP, 7z ve tar dosyalarının içine çift tıklayarak girilir; içindeki dosyalar açılınca geçici bir klasöre çıkarılır")),
-        s.browse_archives,
-        |s, v| s.browse_archives = v,
-        move || {
-            use crate::settings::ArchiveOpen as A;
-            // (design 1.4.6 asks for "needs a dual-pane tab" under "In the other pane", but it does not: a tab with one pane is
-            // split for the archive, workspace.rs `OpenArchiveInOtherPane`. The line says that instead)
-            let other_pane = (open_in == A::OtherPane).then(|| t!("Tek bölmeli bir sekme bunun için ikiye bölünür."));
-            vec![Kid::of(sub(
-                &pp,
-                t!("Arşivler nerede açılsın"),
-                other_pane,
-                dropdown("archives-open-in", &pp, open_in, vec![(A::Here, t!("Aynı sekmede").to_string()), (A::NewTab, t!("Yeni sekmede").to_string()), (A::NewWindow, t!("Yeni pencerede").to_string()), (A::OtherPane, t!("Diğer panelde aç").to_string())], |s, v| {
-                    s.archives_open_in = v
-                }),
-            ))]
-        },
-        cx,
-    ));
-    v.push(card(
-        p,
-        L::FolderOutput,
-        t!("Arşivleri çift tıklayınca çıkar"),
-        Some(t!("Çift tıklamak ya da Enter arşivi açmak yerine hemen çıkarır, Çıkar'a tıklamak gibi")),
-        sw("extract-on-open", p, s.extract_on_open, |s, v| s.extract_on_open = v),
-    ));
-    v.push(card(
-        p,
-        L::Lock,
-        t!("Şifreli arşiv parolalarını oturum boyunca hatırla"),
-        Some(t!("Kapalıyken parola bellekte tutulmaz ve her işlemde yeniden sorulur")),
-        sw("archive-remember-pw", p, s.archive_remember_passwords, |s, v| s.archive_remember_passwords = v),
-    ));
-    {
-        use crate::settings::QuickCompress as Q;
-        let mut options = vec![(Q::Menu, t!("Yalnızca menüyü aç").to_string()), (Q::Zip, "ZIP".into()), (Q::SevenZ, "7z".into()), (Q::TarZst, "tar.zst".into()), (Q::TarGz, "tar.gz".into()), (Q::Tar, "tar".into())];
-        if crate::archive_view::winrar().is_some() || s.quick_compress == Q::Rar {
-            options.push((Q::Rar, "RAR (WinRAR)".into()));
-        }
+    fn address_bar_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = vec![group_heading(p, t!("Adres çubuğu"))];
         v.push(card(
             p,
-            L::Archive,
-            t!("Sıkıştır'a tıklayınca"),
-            Some(t!("Sağ tık menüsünde Sıkıştır'a tıklamak seçilenleri bu biçimde hemen sıkıştırır; diğer seçenekler üzerine gelince açılır")),
-            dropdown("quick-compress", p, s.quick_compress, options, |s, v| s.quick_compress = v),
+            L::SquareTerminal,
+            t!("Adres çubuğundan komut çalıştır"),
+            Some(t!("Adres çubuğuna yazılan metin var olan bir yer değilse program olarak aranır (cmd, powershell, wt…) ve açık klasörde başlatılır; Enter ile onaylanır")),
+            sw("addr-cmd", p, s.address_commands, |s, v| s.address_commands = v),
         ));
+        v.push(card(
+            p,
+            L::FolderTree,
+            t!("Adres çubuğunda klasörlerin gerçek adları"),
+            Some(t!("Yol, Windows'un çevirdiği adlar yerine diskteki adlarla gösterilir (Users, Documents…), programların ve komutların kullandığı gibi")),
+            sw("addr-real", p, s.address_real_names, |s, v| s.address_real_names = v),
+        ));
+        v.push(card(
+            p,
+            L::HardDrive,
+            t!("Yol çubuğunda sürücüye tıklayınca sürücü listesini aç"),
+            Some(t!("Adres çubuğunun başındaki sürücü harfine (C:) tıklamak, Alt+F1 / Alt+F2 listesini o panel için açar. Sürücünün kökü için listede mevcut sürücüyü seçin.")),
+            sw("drive-menu-on-path-click", p, s.drive_menu_on_path_click, |s, v| s.drive_menu_on_path_click = v),
+        ));
+        v
     }
-    {
+    v.extend(address_bar_rows(p, s));
+    part_at(v.len(), Sub::FilesDelete);
+    fn delete_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(card(
+            p,
+            L::Trash,
+            t!("Silmeden önce sor"),
+            None,
+            dropdown(
+                "confirm-del",
+                p,
+                s.confirm_delete,
+                vec![
+                    (DeletePref::Always, t!("Her zaman").into()),
+                    (DeletePref::PermanentOnly, t!("Yalnızca kalıcı silmede").into()),
+                    (DeletePref::Never, t!("Asla").into()),
+                ],
+                |s, v| s.confirm_delete = v,
+            ),
+        ));
+        v.push(card(
+            p,
+            L::TrashOff,
+            t!("Silinenleri Geri Dönüşüm Kutusu'na taşı"),
+            Some(t!("Kapalıyken Delete de kalıcı olarak siler, Shift+Delete gibi")),
+            sw("delete-to-bin", p, s.delete_to_bin, |s, v| s.delete_to_bin = v),
+        ));
+        v.push(card(p, L::TriangleAlert, t!("Uzantı değişince uyar"), None, sw("ext-warn", p, s.warn_extension_change, |s, v| s.warn_extension_change = v)));
+        v.push(card(
+            p,
+            L::Wand,
+            t!("Windows'un adlarda izin vermediği karakterleri düzelt"),
+            Some(t!("Windows'un kabul etmediği karakterler Enter'da düzeltilir: iki nokta \" - \" olur; / \\ | tire, \" tek tırnak olur; * ? < > çıkarılır.")),
+            sw("fix-names", p, s.fix_name_characters, |s, v| s.fix_name_characters = v),
+        ));
+        v
+    }
+    fn rename_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(card(
+            p,
+            L::TextCursorInput,
+            t!("F2 birden çok öğeyi yerinde yeniden adlandırır"),
+            Some(t!("Seçili öğelerin adları birlikte düzenlenir: kutuda yazılan ya da silinen hepsinde olur, sağ tık sıra numarası ve tarih ekler. Kapalıyken toplu yeniden adlandırma penceresi açılır.")),
+            sw("multi-rename", p, s.rename_several_in_place, |s, v| s.rename_several_in_place = v),
+        ));
+        // (issue 5754: "Project(1).jpg, Project1.jpg, Project_01.jpg")
+        let number = {
+            use crate::settings::SameNameNumber as N;
+            let name = t!("ad");
+            let choices = [N::Spaced, N::Tight, N::Plain, N::Underscore].map(|n| (n, format!("{name}{}", n.text(1)))).to_vec();
+            card(
+                p,
+                L::TextCursorInput,
+                t!("Aynı adı alan öğelerin numarası"),
+                Some(t!("F2 ile birden çok öğeye aynı ad verilince her birinin sonuna eklenen numara")),
+                dropdown("same-name-number", p, s.same_name_number, choices, |s, v| s.same_name_number = v),
+            )
+        };
+        v.push(needs_on(p, "same-name-number-on", s.rename_several_in_place, t!("F2 birden çok öğeyi yerinde yeniden adlandırır"), number, |_, cx| settings::update(cx, |s| s.rename_several_in_place = true)));
+        v.push(card(
+            p,
+            L::TextCursorInput,
+            t!("Yeni öğeyi hemen yeniden adlandır"),
+            Some(t!("Yeni bir dosya ya da klasör oluşturulunca adı seçili olarak hemen düzenlemeye açılır. Kapalıyken yeni öğe yalnızca seçilir.")),
+            sw("rename-new-item", p, s.rename_new_item, |s, v| s.rename_new_item = v),
+        ));
+        v.push(card(
+            p,
+            L::TextCursorInput,
+            t!("Ad düzenlenirken ↑ ve ↓ komşu öğenin adına geçer"),
+            Some(t!("↓ yazılan adı uygular ve alttaki öğenin adını düzenlemeye açar, ↑ üsttekinin adını. Öğelerin alt alta durduğu görünümlerde çalışır. Sekme tuşu bunu her zaman yapar.")),
+            sw("rename-arrows", p, s.rename_arrows, |s, v| s.rename_arrows = v),
+        ));
+        v
+    }
+    v.extend(delete_rows(p, s));
+    v.extend(rename_rows(p, s));
+    part_at(v.len(), Sub::FilesArchives);
+    fn archives_rows(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        // (where archives open is the switch's own row now: it was left out while archives opened in another program)
+        let (pp, open_in) = (*p, s.archives_open_in);
+        v.push(toggle_expander(
+            "browse-arc",
+            p,
+            L::FileArchive,
+            t!("Arşivleri klasör gibi aç"),
+            Some(t!("ZIP, 7z ve tar dosyalarının içine çift tıklayarak girilir; içindeki dosyalar açılınca geçici bir klasöre çıkarılır")),
+            s.browse_archives,
+            |s, v| s.browse_archives = v,
+            move || {
+                use crate::settings::ArchiveOpen as A;
+                // (design 1.4.6 asks for "needs a dual-pane tab" under "In the other pane", but it does not: a tab with one pane is
+                // split for the archive, workspace.rs `OpenArchiveInOtherPane`. The line says that instead)
+                let other_pane = (open_in == A::OtherPane).then(|| t!("Tek bölmeli bir sekme bunun için ikiye bölünür."));
+                vec![Kid::of(sub(
+                    &pp,
+                    t!("Arşivler nerede açılsın"),
+                    other_pane,
+                    dropdown("archives-open-in", &pp, open_in, vec![(A::Here, t!("Aynı sekmede").to_string()), (A::NewTab, t!("Yeni sekmede").to_string()), (A::NewWindow, t!("Yeni pencerede").to_string()), (A::OtherPane, t!("Diğer panelde aç").to_string())], |s, v| {
+                        s.archives_open_in = v
+                    }),
+                ))]
+            },
+            cx,
+        ));
+        v.push(card(
+            p,
+            L::FolderOutput,
+            t!("Arşivleri çift tıklayınca çıkar"),
+            Some(t!("Çift tıklamak ya da Enter arşivi açmak yerine hemen çıkarır, Çıkar'a tıklamak gibi")),
+            sw("extract-on-open", p, s.extract_on_open, |s, v| s.extract_on_open = v),
+        ));
+        v.push(card(
+            p,
+            L::Lock,
+            t!("Şifreli arşiv parolalarını oturum boyunca hatırla"),
+            Some(t!("Kapalıyken parola bellekte tutulmaz ve her işlemde yeniden sorulur")),
+            sw("archive-remember-pw", p, s.archive_remember_passwords, |s, v| s.archive_remember_passwords = v),
+        ));
+        {
+            use crate::settings::QuickCompress as Q;
+            let mut options = vec![(Q::Menu, t!("Yalnızca menüyü aç").to_string()), (Q::Zip, "ZIP".into()), (Q::SevenZ, "7z".into()), (Q::TarZst, "tar.zst".into()), (Q::TarGz, "tar.gz".into()), (Q::Tar, "tar".into())];
+            if crate::archive_view::winrar().is_some() || s.quick_compress == Q::Rar {
+                options.push((Q::Rar, "RAR (WinRAR)".into()));
+            }
+            v.push(card(
+                p,
+                L::Archive,
+                t!("Sıkıştır'a tıklayınca"),
+                Some(t!("Sağ tık menüsünde Sıkıştır'a tıklamak seçilenleri bu biçimde hemen sıkıştırır; diğer seçenekler üzerine gelince açılır")),
+                dropdown("quick-compress", p, s.quick_compress, options, |s, v| s.quick_compress = v),
+            ));
+        }
+        v
+    }
+    v.extend(archives_rows(p, s, cx));
+    part_at(v.len(), Sub::FilesCopy);
+    fn copy_drag_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
         use crate::settings::PlainDrag as D;
-        part_at(v.len(), Sub::FilesCopy);
-        v.push(section(p, t!("Sürükleme ve yapıştırma")));
+        let mut v = vec![section(p, t!("Sürükleme ve yapıştırma"))];
         v.push(card(
             p,
             L::Move,
@@ -6635,6 +6682,11 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 |s, v| s.paste_image_format = v,
             ),
         ));
+        v
+    }
+    v.extend(copy_drag_rows(p, s));
+    part_at(v.len(), Sub::FilesArchives);
+    fn extract_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
         use crate::settings::QuickExtract as X;
         let options = vec![
             (X::Menu, t!("Yalnızca menüyü aç").to_string()),
@@ -6642,139 +6694,227 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             (X::Smart, t!("Akıllı çıkar").to_string()),
             (X::Here, t!("Buraya çıkar").to_string()),
         ];
-        part_at(v.len(), Sub::FilesArchives);
-        v.push(card(
+        let mut v = vec![card(
             p,
             L::FolderOutput,
             t!("Çıkar'a tıklayınca"),
             Some(t!("Sağ tık menüsünde Çıkar'a tıklamak arşivi bu şekilde hemen çıkarır; diğer seçenekler üzerine gelince açılır")),
             dropdown("quick-extract", p, s.quick_extract, options, |s, v| s.quick_extract = v),
+        )];
+        v.push(card(
+            p,
+            L::FolderOutput,
+            t!("Çıkardıktan sonra klasörü aç"),
+            Some(t!("Bir arşiv yeni bir klasöre çıkarılınca o klasör yeni sekmede açılır")),
+            sw("open-extracted", p, s.open_after_extract, |s, v| s.open_after_extract = v),
         ));
-    }
-    v.push(card(
-        p,
-        L::FolderOutput,
-        t!("Çıkardıktan sonra klasörü aç"),
-        Some(t!("Bir arşiv yeni bir klasöre çıkarılınca o klasör yeni sekmede açılır")),
-        sw("open-extracted", p, s.open_after_extract, |s, v| s.open_after_extract = v),
-    ));
-    v.push(card(
-        p,
-        L::Trash,
-        t!("Çıkardıktan sonra arşivi Geri Dönüşüm Kutusu'na taşı"),
-        Some(t!("Yalnızca içindeki her şey çıkarıldıysa. Bir dosya atlandıysa ya da sürücüde Geri Dönüşüm Kutusu yoksa arşiv yerinde kalır")),
-        sw("recycle-extracted", p, s.recycle_after_extract, |s, v| s.recycle_after_extract = v),
-    ));
-    use crate::settings::ExtractTaken as T;
-    v.push(card(
-        p,
-        L::CopyPlus,
-        t!("Çıkarılan dosyanın adı zaten varsa"),
-        Some(t!("Sor, kopyalamadaki gibi sorar; diğerleri sormadan bütün dosyalar için geçerlidir")),
-        dropdown(
-            "extract-taken",
+        v.push(card(
             p,
-            s.extract_taken,
-            vec![
-                (T::Ask, t!("Sor").to_string()),
-                (T::Replace, t!("Değiştir").to_string()),
-                (T::Skip, t!("Atla").to_string()),
-                (T::KeepBoth, t!("İkisini de tut").to_string()),
-            ],
-            |s, v| s.extract_taken = v,
-        ),
-    ));
+            L::Trash,
+            t!("Çıkardıktan sonra arşivi Geri Dönüşüm Kutusu'na taşı"),
+            Some(t!("Yalnızca içindeki her şey çıkarıldıysa. Bir dosya atlandıysa ya da sürücüde Geri Dönüşüm Kutusu yoksa arşiv yerinde kalır")),
+            sw("recycle-extracted", p, s.recycle_after_extract, |s, v| s.recycle_after_extract = v),
+        ));
+        use crate::settings::ExtractTaken as T;
+        v.push(card(
+            p,
+            L::CopyPlus,
+            t!("Çıkarılan dosyanın adı zaten varsa"),
+            Some(t!("Sor, kopyalamadaki gibi sorar; diğerleri sormadan bütün dosyalar için geçerlidir")),
+            dropdown(
+                "extract-taken",
+                p,
+                s.extract_taken,
+                vec![
+                    (T::Ask, t!("Sor").to_string()),
+                    (T::Replace, t!("Değiştir").to_string()),
+                    (T::Skip, t!("Atla").to_string()),
+                    (T::KeepBoth, t!("İkisini de tut").to_string()),
+                ],
+                |s, v| s.extract_taken = v,
+            ),
+        ));
+        v
+    }
+    v.extend(extract_rows(p, s));
     part_at(v.len(), Sub::FileSearch);
-    v.push(card(
-        p,
-        L::Search,
-        t!("Yazarken alt klasörlerde de ara"),
-        Some(t!("Arama kutusu Enter beklemeden açık klasörün tamamını arar; kapalıyken yalnızca görünen klasör süzülür")),
-        sw("search-as-you-type", p, s.search_as_you_type, |s, v| s.search_as_you_type = v),
-    ));
-    v.push(card(
-        p,
-        L::Search,
-        t!("Windows Arama dizini (dosya içerikleri, kind:, size:)"),
-        Some(t!("Dizinlenmiş klasörlerde dosya içerikleri de aranır ve kind:picture, size:>10MB gibi filtreler çalışır")),
-        sw("search-index", p, s.search_index, |s, v| s.search_index = v),
-    ));
-    // while a drive's first build runs, keep the status line moving: the entries counted so far
-    // change every second or two, and a share can take minutes (issue 736's progress display)
-    if cx.global::<Settings>().name_index && !collecting() && rf_win::indexer::status().iter().any(|(_, st, ..)| *st == rf_win::indexer::State::Building) {
-        static POLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !POLLING.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-                    let building = cx.update(|cx| {
-                        let building = rf_win::indexer::status().iter().any(|(_, st, ..)| *st == rf_win::indexer::State::Building);
-                        if building {
-                            cx.refresh_windows();
-                        }
-                        building
-                    });
-                    if !building {
-                        break;
-                    }
-                }
-                POLLING.store(false, std::sync::atomic::Ordering::Relaxed);
-            })
-            .detach();
-        }
-    }
-    // The index's rows are there whatever its switch says (they were left out while it was off, and the search did not find them):
-    // the hard drives' under the switch, the two lists as cards of their own under it (a list is no expander's child, design 4.4),
-    // dimmed with a Turn on while the index is off.
-    let (pp, hard) = (*p, s.index_hard_drives);
-    v.push(toggle_expander(
-        "name-index",
-        p,
-        L::Zap,
-        t!("rustyfiles'ın ad dizini (hızlı)"),
-        Some(&name_index_status()),
-        s.name_index,
-        |s, v| s.name_index = v,
-        move || {
-            vec![Kid::of(sub(
-                &pp,
-                t!("Sabit diskleri de dizinle"),
-                Some(t!("Dönen diskler (HDD) varsayılan olarak dizine alınmaz: taranmaları dakikalar sürer ve duyulur. Açılırsa tarama bilgisayar boştayken yapılır.")),
-                switch("index-hard-drives", &pp, hard, move |_, cx| settings::update(cx, |s| s.index_hard_drives = !hard)),
-            ))]
-        },
-        cx,
-    ));
-    let index_on = |_: &mut Window, cx: &mut App| settings::update(cx, |s| s.name_index = true);
-    let drives = index_drives_card(p, s, cx);
-    v.push(needs_on(p, "index-drives-on", s.name_index, t!("rustyfiles'ın ad dizini (hızlı)"), drives, index_on));
-    v.push(needs_on(p, "index-excluded-on", s.name_index, t!("rustyfiles'ın ad dizini (hızlı)"), index_exclusions(p, s), index_on));
-    part_at(v.len(), Sub::GeneralLanguage);
-    v.push(card(
-        p,
-        L::HardDrive,
-        t!("Boyut biçimi"),
-        None,
-        dropdown(
-            "size-fmt",
+    fn search_rows(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = vec![card(
             p,
-            (s.decimal_sizes, s.binary_prefixes && !s.decimal_sizes),
-            vec![
-                ((false, false), t!("1 KB = 1024 bayt").into()),
-                ((false, true), t!("1 KiB = 1024 bayt").into()),
-                ((true, false), t!("1 KB = 1000 bayt").into()),
-            ],
-            |s, (decimal, iec)| {
-                s.decimal_sizes = decimal;
-                s.binary_prefixes = iec;
+            L::Search,
+            t!("Yazarken alt klasörlerde de ara"),
+            Some(t!("Arama kutusu Enter beklemeden açık klasörün tamamını arar; kapalıyken yalnızca görünen klasör süzülür")),
+            sw("search-as-you-type", p, s.search_as_you_type, |s, v| s.search_as_you_type = v),
+        )];
+        v.push(card(
+            p,
+            L::Search,
+            t!("Windows Arama dizini (dosya içerikleri, kind:, size:)"),
+            Some(t!("Dizinlenmiş klasörlerde dosya içerikleri de aranır ve kind:picture, size:>10MB gibi filtreler çalışır")),
+            sw("search-index", p, s.search_index, |s, v| s.search_index = v),
+        ));
+        // while a drive's first build runs, keep the status line moving: the entries counted so far
+        // change every second or two, and a share can take minutes (issue 736's progress display)
+        if cx.global::<Settings>().name_index && !collecting() && rf_win::indexer::status().iter().any(|(_, st, ..)| *st == rf_win::indexer::State::Building) {
+            static POLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !POLLING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                cx.spawn(async move |cx| {
+                    loop {
+                        cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                        let building = cx.update(|cx| {
+                            let building = rf_win::indexer::status().iter().any(|(_, st, ..)| *st == rf_win::indexer::State::Building);
+                            if building {
+                                cx.refresh_windows();
+                            }
+                            building
+                        });
+                        if !building {
+                            break;
+                        }
+                    }
+                    POLLING.store(false, std::sync::atomic::Ordering::Relaxed);
+                })
+                .detach();
+            }
+        }
+        // The index's rows are there whatever its switch says (they were left out while it was off, and the search did not find them):
+        // the hard drives' under the switch, the two lists as cards of their own under it (a list is no expander's child, design 4.4),
+        // dimmed with a Turn on while the index is off.
+        let (pp, hard) = (*p, s.index_hard_drives);
+        v.push(toggle_expander(
+            "name-index",
+            p,
+            L::Zap,
+            t!("rustyfiles'ın ad dizini (hızlı)"),
+            Some(&name_index_status()),
+            s.name_index,
+            |s, v| s.name_index = v,
+            move || {
+                vec![Kid::of(sub(
+                    &pp,
+                    t!("Sabit diskleri de dizinle"),
+                    Some(t!("Dönen diskler (HDD) varsayılan olarak dizine alınmaz: taranmaları dakikalar sürer ve duyulur. Açılırsa tarama bilgisayar boştayken yapılır.")),
+                    switch("index-hard-drives", &pp, hard, move |_, cx| settings::update(cx, |s| s.index_hard_drives = !hard)),
+                ))]
             },
-        ),
-    ));
+            cx,
+        ));
+        let index_on = |_: &mut Window, cx: &mut App| settings::update(cx, |s| s.name_index = true);
+        let drives = index_drives_card(p, s, cx);
+        v.push(needs_on(p, "index-drives-on", s.name_index, t!("rustyfiles'ın ad dizini (hızlı)"), drives, index_on));
+        v.push(needs_on(p, "index-excluded-on", s.name_index, t!("rustyfiles'ın ad dizini (hızlı)"), index_exclusions(p, s), index_on));
+        v
+    }
+    v.extend(search_rows(p, s, cx));
+    part_at(v.len(), Sub::GeneralLanguage);
+    fn size_format_card(p: &Palette, s: &Settings) -> AnyElement {
+        card(
+            p,
+            L::HardDrive,
+            t!("Boyut biçimi"),
+            None,
+            dropdown(
+                "size-fmt",
+                p,
+                (s.decimal_sizes, s.binary_prefixes && !s.decimal_sizes),
+                vec![
+                    ((false, false), t!("1 KB = 1024 bayt").into()),
+                    ((false, true), t!("1 KiB = 1024 bayt").into()),
+                    ((true, false), t!("1 KB = 1000 bayt").into()),
+                ],
+                |s, (decimal, iec)| {
+                    s.decimal_sizes = decimal;
+                    s.binary_prefixes = iec;
+                },
+            ),
+        )
+    }
+    v.push(size_format_card(p, s));
     // Files and folders › Folder sizes (design 1.4.7, M17): the three folder-size settings meet here (the hover's was under Behaviour,
     // the preview's under its pane). The switch heads its card; the network and on-disk rows work with it off too (they also rule the
     // sizes measured on hover and in the preview, folder_view.rs `sizes_allowed_on_this_place`), so they stay live.
     let (pp, net, on_disk) = (*p, s.folder_sizes_on_network, s.folder_size_on_disk);
     part_at(v.len(), Sub::FilesSizes);
+    fn folder_size_rows(pp: &Palette, net: bool, on_disk: bool) -> Vec<Kid> {
+        vec![
+            Kid::free(h_flex()
+                .mx_4()
+                .my_2()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .bg(hsla_alpha(0xFCE100, 0.12))
+                .child(Icon::new(L::CircleAlert).size(icon::SM).text_color(rgb(0xFCE100)))
+                // (wrapped: a longer language ran out of the box, issue 283)
+                .child(div().flex_1().min_w_0().whitespace_normal().text_xs().text_color(pp.text).child(t!("Büyük klasörlerde disk ve işlemci yükü artabilir; hesap arka planda yapılır, arayüz donmaz.")))
+                .into_any_element()),
+            Kid::free(sub(
+                pp,
+                t!("Ağ sürücülerinde de hesapla"),
+                Some(t!("Kapalıyken klasör boyutları yalnızca bu bilgisayarın sürücülerinde hesaplanır; ağ paylaşımları yorulmaz")),
+                switch("calc-sizes-net", pp, net, move |_, cx| settings::update(cx, |s| s.folder_sizes_on_network = !net)),
+            )),
+            Kid::free(sub(
+                pp,
+                t!("Klasörlerde disk üzerindeki boyutu göster"),
+                Some(t!("Boyut sütunu klasörler için dosya boyutlarının toplamı yerine kümelere yuvarlanmış boyutu gösterir; sıralama da buna göre yapılır")),
+                switch("folder-on-disk", pp, on_disk, move |_, cx| settings::update(cx, |s| s.folder_size_on_disk = !on_disk)),
+            )),
+        ]
+    }
+    fn folder_size_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        let sizes_button = card(
+            p,
+            L::Ruler,
+            t!("Tüm klasör boyutları için düğme"),
+            Some(t!("Komut çubuğuna, listedeki tüm klasörlerin boyutunu hesaplayan bir düğme koyar. Boyutlar kendiliğinden hesaplanırken görünmez.")),
+            sw("calc-sizes-button", p, s.folder_sizes_button, |s, v| s.folder_sizes_button = v),
+        );
+        // (no button while sizes are calculated by themselves; what was chosen is kept for when they are not)
+        v.push(if s.calculate_folder_sizes { inert_with_line(p, 50., t!("“{x}” açıkken düğme görünmez.").replace("{x}", t!("Klasör boyutlarını hesapla")), sizes_button) } else { sizes_button });
+        // (it was left out while the hover box was off; it measures for that box only, so it waits for it)
+        let hover_size = card(
+            p,
+            L::MousePointer,
+            t!("Üzerine gelince klasör boyutlarını hesapla"),
+            Some(t!("Boyutu henüz bilinmiyorsa klasörün boyutunu üzerine gelince ayrıntı kutusunda otomatik olarak hesaplar")),
+            sw("calc-size-hover", p, s.folder_size_on_hover, |s, v| s.folder_size_on_hover = v),
+        );
+        v.push(needs_on(p, "calc-size-hover-on", s.item_hover_details, t!("Üzerine gelince ayrıntıları göster"), hover_size, |_, cx| settings::update(cx, |s| s.item_hover_details = true)));
+        v.push(card(
+            p,
+            L::FolderSearch,
+            t!("Klasör boyutu yalnızca istenince"),
+            Some(t!("Önizleme seçilen klasörün boyutunu kendiliğinden hesaplamaz; altındaki Boyutu hesapla düğmesine basılınca hesaplar")),
+            sw("preview-folder-size", p, s.preview_folder_size_on_request, |s, v| s.preview_folder_size_on_request = v),
+        ));
+        v.push(card(
+            p,
+            L::Search,
+            t!("Klasör boyutlarını Everything'den al"),
+            Some(t!("Everything açıksa ve klasör boyutlarını dizinliyorsa (Seçenekler › Dizinler › Klasör boyutunu dizinle), klasör boyutları diski taramadan onun dizininden gelir. Everything'in bilmediği klasörler yalnızca «Klasör boyutlarını hesapla» açıkken ya da elle istendiğinde ölçülür.")),
+            sw("sizes-everything", p, s.folder_sizes_everything, |s, v| s.folder_sizes_everything = v),
+        ));
+        // issue 1378
+        v.push(section(p, t!("Disk kullanımı")));
+        v.push(card(
+            p,
+            L::Copy,
+            t!("En küçük kopya dosya"),
+            Some(t!("Disk kullanımının Kopyalar sekmesi bundan küçük dosyaları karşılaştırmaz")),
+            dropdown(
+                "dupes-min",
+                p,
+                s.duplicates_min_mb,
+                std::iter::once((0, t!("Her boyut").to_string())).chain([1u32, 10, 100, 1024].into_iter().map(|m| (m, rf_core::format::size(m as u64 * 1024 * 1024)))).collect(),
+                |s, v| s.duplicates_min_mb = v,
+            ),
+        ));
+        v
+    }
     v.push(toggle_expander(
         "folder-sizes",
         p,
@@ -6783,128 +6923,62 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Boyut sütununda klasörlerin toplam boyutu gösterilir")),
         s.calculate_folder_sizes,
         |s, v| s.calculate_folder_sizes = v,
-        move || {
-            vec![
-                Kid::free(h_flex()
-                    .mx_4()
-                    .my_2()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
-                    .items_center()
-                    .rounded(theme::RADIUS_SM)
-                    .bg(hsla_alpha(0xFCE100, 0.12))
-                    .child(Icon::new(L::CircleAlert).size(icon::SM).text_color(rgb(0xFCE100)))
-                    // (wrapped: a longer language ran out of the box, issue 283)
-                    .child(div().flex_1().min_w_0().whitespace_normal().text_xs().text_color(pp.text).child(t!("Büyük klasörlerde disk ve işlemci yükü artabilir; hesap arka planda yapılır, arayüz donmaz.")))
-                    .into_any_element()),
-                Kid::free(sub(
-                    &pp,
-                    t!("Ağ sürücülerinde de hesapla"),
-                    Some(t!("Kapalıyken klasör boyutları yalnızca bu bilgisayarın sürücülerinde hesaplanır; ağ paylaşımları yorulmaz")),
-                    switch("calc-sizes-net", &pp, net, move |_, cx| settings::update(cx, |s| s.folder_sizes_on_network = !net)),
-                )),
-                Kid::free(sub(
-                    &pp,
-                    t!("Klasörlerde disk üzerindeki boyutu göster"),
-                    Some(t!("Boyut sütunu klasörler için dosya boyutlarının toplamı yerine kümelere yuvarlanmış boyutu gösterir; sıralama da buna göre yapılır")),
-                    switch("folder-on-disk", &pp, on_disk, move |_, cx| settings::update(cx, |s| s.folder_size_on_disk = !on_disk)),
-                )),
-            ]
-        },
+        move || folder_size_rows(&pp, net, on_disk),
         cx,
     ));
-    let sizes_button = card(
-        p,
-        L::Ruler,
-        t!("Tüm klasör boyutları için düğme"),
-        Some(t!("Komut çubuğuna, listedeki tüm klasörlerin boyutunu hesaplayan bir düğme koyar. Boyutlar kendiliğinden hesaplanırken görünmez.")),
-        sw("calc-sizes-button", p, s.folder_sizes_button, |s, v| s.folder_sizes_button = v),
-    );
-    // (no button while sizes are calculated by themselves; what was chosen is kept for when they are not)
-    v.push(if s.calculate_folder_sizes { inert_with_line(p, 50., t!("“{x}” açıkken düğme görünmez.").replace("{x}", t!("Klasör boyutlarını hesapla")), sizes_button) } else { sizes_button });
-    // (it was left out while the hover box was off; it measures for that box only, so it waits for it)
-    let hover_size = card(
-        p,
-        L::MousePointer,
-        t!("Üzerine gelince klasör boyutlarını hesapla"),
-        Some(t!("Boyutu henüz bilinmiyorsa klasörün boyutunu üzerine gelince ayrıntı kutusunda otomatik olarak hesaplar")),
-        sw("calc-size-hover", p, s.folder_size_on_hover, |s, v| s.folder_size_on_hover = v),
-    );
-    v.push(needs_on(p, "calc-size-hover-on", s.item_hover_details, t!("Üzerine gelince ayrıntıları göster"), hover_size, |_, cx| settings::update(cx, |s| s.item_hover_details = true)));
-    v.push(card(
-        p,
-        L::FolderSearch,
-        t!("Klasör boyutu yalnızca istenince"),
-        Some(t!("Önizleme seçilen klasörün boyutunu kendiliğinden hesaplamaz; altındaki Boyutu hesapla düğmesine basılınca hesaplar")),
-        sw("preview-folder-size", p, s.preview_folder_size_on_request, |s, v| s.preview_folder_size_on_request = v),
-    ));
-    v.push(card(
-        p,
-        L::Search,
-        t!("Klasör boyutlarını Everything'den al"),
-        Some(t!("Everything açıksa ve klasör boyutlarını dizinliyorsa (Seçenekler › Dizinler › Klasör boyutunu dizinle), klasör boyutları diski taramadan onun dizininden gelir. Everything'in bilmediği klasörler yalnızca «Klasör boyutlarını hesapla» açıkken ya da elle istendiğinde ölçülür.")),
-        sw("sizes-everything", p, s.folder_sizes_everything, |s, v| s.folder_sizes_everything = v),
-    ));
-    // issue 1378
-    v.push(section(p, t!("Disk kullanımı")));
-    v.push(card(
-        p,
-        L::Copy,
-        t!("En küçük kopya dosya"),
-        Some(t!("Disk kullanımının Kopyalar sekmesi bundan küçük dosyaları karşılaştırmaz")),
-        dropdown(
-            "dupes-min",
-            p,
-            s.duplicates_min_mb,
-            std::iter::once((0, t!("Her boyut").to_string())).chain([1u32, 10, 100, 1024].into_iter().map(|m| (m, rf_core::format::size(m as u64 * 1024 * 1024)))).collect(),
-            |s, v| s.duplicates_min_mb = v,
-        ),
-    ));
+    v.extend(folder_size_cards(p, s));
 
     // Files' folder aliases: "@name" in the address box
     part_at(v.len(), Sub::AppearanceSidebar);
-    v.push(section(p, t!("Sürücüler")));
-    v.push(hidden_drives_card(p, s));
-    if !s.hidden_places.is_empty() {
-        v.push(hidden_places_card(p, s));
+    fn drive_rows(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = vec![section(p, t!("Sürücüler")), hidden_drives_card(p, s)];
+        if !s.hidden_places.is_empty() {
+            v.push(hidden_places_card(p, s));
+        }
+        v
     }
+    v.extend(drive_rows(p, s));
     part_at(v.len(), Sub::Aliases);
-    v.push(section(p, t!("Klasör takma adları")));
-    let aliases: Vec<(String, std::path::PathBuf)> = s.folder_aliases.iter().map(|(n, p)| (n.clone(), p.clone())).collect();
-    let count = aliases.len();
-    v.push(expander(
-        "aliases",
-        p,
-        L::AtSign,
-        t!("Takma adlar"),
-        Some(t!("Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre Shift basılıyken sağ tıklayıp \"Takma ad ver…\" seçin (ya da Ayarlar › Genel › Sağ tık menüsünde her zaman tüm komutlar).")),
-        Some(div().text_sm().text_color(p.text_secondary).child(count.to_string()).into_any_element()),
-        move || {
-            if aliases.is_empty() {
-                return vec![sub(&pp, t!("Henüz takma ad yok"), None, div().into_any_element())];
-            }
-            aliases
-                .into_iter()
-                .enumerate()
-                .map(|(i, (name, path))| {
-                    let key = name.clone();
-                    sub(
-                        &pp,
-                        &format!("@{name}"),
-                        Some(&path.to_string_lossy()),
-                        button(("alias-rm", i), &pp, t!("Kaldır"), move |_, cx| {
-                            let key = key.clone();
-                            settings::update(cx, move |s| {
-                                s.folder_aliases.remove(&key);
-                            });
-                        }),
-                    )
-                })
-                .collect()
-        },
-        cx,
-    ));
+    fn alias_rows(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let pp = *p;
+        let mut v = vec![section(p, t!("Klasör takma adları"))];
+        let aliases: Vec<(String, std::path::PathBuf)> = s.folder_aliases.iter().map(|(n, p)| (n.clone(), p.clone())).collect();
+        let count = aliases.len();
+        v.push(expander(
+            "aliases",
+            p,
+            L::AtSign,
+            t!("Takma adlar"),
+            Some(t!("Adres çubuğuna @ad yazarak klasöre gidin. Eklemek için bir klasöre Shift basılıyken sağ tıklayıp \"Takma ad ver…\" seçin (ya da Ayarlar › Genel › Sağ tık menüsünde her zaman tüm komutlar).")),
+            Some(div().text_sm().text_color(p.text_secondary).child(count.to_string()).into_any_element()),
+            move || {
+                if aliases.is_empty() {
+                    return vec![sub(&pp, t!("Henüz takma ad yok"), None, div().into_any_element())];
+                }
+                aliases
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (name, path))| {
+                        let key = name.clone();
+                        sub(
+                            &pp,
+                            &format!("@{name}"),
+                            Some(&path.to_string_lossy()),
+                            button(("alias-rm", i), &pp, t!("Kaldır"), move |_, cx| {
+                                let key = key.clone();
+                                settings::update(cx, move |s| {
+                                    s.folder_aliases.remove(&key);
+                                });
+                            }),
+                        )
+                    })
+                    .collect()
+            },
+            cx,
+        ));
+        v
+    }
+    v.extend(alias_rows(p, s, cx));
     v
 }
 
