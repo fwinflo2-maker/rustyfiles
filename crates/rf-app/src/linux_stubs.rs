@@ -439,6 +439,12 @@ pub mod installer {
     pub fn donate_answered(_s: &mut crate::settings::Settings, _donated: bool) {}
 }
 
+pub mod update_notes {
+    use gpui::*;
+    pub(crate) fn show(_from: String, _to: String, _window: &mut Window, _cx: &mut App) {}
+    pub(crate) fn before_restart(_window: &mut Window, cx: &mut App) { super::installer::restart_to_update_saving(cx) }
+}
+
 pub mod fast_start {
     pub fn before_app(_main_window: bool) {}
     pub fn remember(_cx: &gpui::App) {}

@@ -10913,8 +10913,8 @@ impl Workspace {
                             .child(Icon::new(L::RefreshCw).size(icon::XS))
                             .child(t!("Güncelleme hazır"))
                             .tooltip(|_, cx| rf_ui::tooltip::label(t!("Yeniden başlat ve güncelle"), cx))
-                            .on_click(|_, _, cx| {
-                                crate::installer::restart_to_update_saving(cx);
+                            .on_click(|_, window, cx| {
+                                crate::update_notes::before_restart(window, cx);
                             })
                     }))
                     // an add-on's new version: one click installs it (Settings › Add-ons can do it by itself)

@@ -3707,11 +3707,11 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
                                 .cursor_pointer()
                                 .hover(|s| s.opacity(0.9))
                                 .child(if store { t!("Microsoft Store'da aç") } else { t!("Yeniden başlat") })
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     if store {
                                         cx.open_url(crate::settings_view::STORE_PAGE);
                                     } else {
-                                        crate::installer::restart_to_update_saving(cx);
+                                        crate::update_notes::before_restart(window, cx);
                                     }
                                 }),
                         )
@@ -3789,8 +3789,8 @@ pub fn update_toast(p: &Palette, picker: bool, dismissed: Option<&str>) -> Optio
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
                             .child(t!("Yeniden başlat"))
-                            .on_click(|_, _, cx| {
-                                crate::installer::restart_to_update_saving(cx);
+                            .on_click(|_, window, cx| {
+                                crate::update_notes::before_restart(window, cx);
                             }),
                     )
                     .child(

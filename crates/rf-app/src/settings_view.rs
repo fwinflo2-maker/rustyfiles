@@ -8998,8 +8998,8 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
                 check_updates_now(cx);
                 window.refresh();
             }))
-            .child(button("upd-restart", p, t!("Yeniden başlat ve güncelle"), |_, cx| {
-                crate::installer::restart_to_update_saving(cx);
+            .child(button("upd-restart", p, t!("Yeniden başlat ve güncelle"), |window, cx| {
+                crate::update_notes::before_restart(window, cx);
             }))
             .into_any_element(),
         // (found while "Download updates automatically" is off: downloaded only when asked). Looking again stays possible: a newer
@@ -9010,9 +9010,14 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
                 check_updates_now(cx);
                 window.refresh();
             }))
+            // (What's new first: what the update brings, and its Restart and update downloads it and applies it at once)
             .child(button("upd-download", p, t!("İndir"), |window, cx| {
-                download_update_now(cx);
-                window.refresh();
+                if let State::Available(v) = crate::installer::state() {
+                    crate::update_notes::show(crate::installer::version(), v, window, cx);
+                } else {
+                    download_update_now(cx);
+                    window.refresh();
+                }
             }))
             .into_any_element(),
         State::Checking | State::Downloading(..) | State::Preparing(_) => div().into_any_element(),
@@ -9103,7 +9108,7 @@ pub(crate) fn check_updates_now(cx: &mut App) {
 }
 
 /// The card's Download button: the update the check found is downloaded now, off the UI thread.
-fn download_update_now(cx: &mut App) {
+pub(crate) fn download_update_now(cx: &mut App) {
     cx.spawn(async move |cx| {
         let run = cx.background_executor().spawn(async { crate::installer::download_available() });
         crate::installer::redraw_while_busy(cx).await;

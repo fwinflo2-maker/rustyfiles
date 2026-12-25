@@ -205,6 +205,42 @@ fn learn_importance(target: &str) {
     if IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(target) {
         return;
     }
+    let answer = fetch_releases();
+    let learned = answer.is_some();
+    let releases: Vec<(String, String)> = answer.unwrap_or_default().into_iter().map(|r| (r.tag, r.notes)).collect();
+    let important = any_important(&releases, &version(), target);
+    if important {
+        log::info!("update: {target} is an important update");
+    }
+    *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = important.then(|| target.to_string());
+    if learned {
+        *IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()) = Some(target.to_string());
+    }
+}
+
+/// A release as GitHub lists it, for "What's new" (`update_notes`).
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub tag: String,
+    pub notes: String,
+    /// The day it came out, "2026-12-19" (empty when GitHub gave none).
+    pub date: String,
+}
+
+/// The latest releases as last read from GitHub.
+static NOTES: Mutex<Option<Vec<Release>>> = Mutex::new(None);
+
+/// The latest releases, for "What's new": the ones read for the importance of the waiting update when there
+/// are, else read now. `None` when GitHub could not be asked. Blocking.
+pub fn release_notes() -> Option<Vec<Release>> {
+    if let Some(known) = NOTES.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Some(known);
+    }
+    fetch_releases()
+}
+
+/// Reads the latest fifteen releases from GitHub (one request) and keeps them for [`release_notes`]. Drafts are left out. Blocking.
+fn fetch_releases() -> Option<Vec<Release>> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into();
     let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases?per_page=15";
     let answer = agent
@@ -216,24 +252,35 @@ fn learn_importance(target: &str) {
         .filter(|r| r.status() == 200)
         .and_then(|mut r| r.body_mut().read_to_string().ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|v| v.as_array().cloned());
-    let learned = answer.is_some();
-    let releases: Vec<(String, String)> = answer
-        .unwrap_or_default()
+        .and_then(|v| v.as_array().cloned())?;
+    let releases: Vec<Release> = answer
         .into_iter()
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
-        .filter_map(|r| Some((r["tag_name"].as_str()?.to_string(), r["body"].as_str().unwrap_or("").to_string())))
+        .filter_map(|r| {
+            Some(Release {
+                tag: r["tag_name"].as_str()?.to_string(),
+                notes: r["body"].as_str().unwrap_or("").to_string(),
+                date: r["published_at"].as_str().unwrap_or("").chars().take(10).collect(),
+            })
+        })
         .collect();
-    let important = any_important(&releases, &version(), target);
-    if important {
-        log::info!("update: {target} is an important update");
-    }
-    *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = important.then(|| target.to_string());
-    if learned {
-        *IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()) = Some(target.to_string());
-    }
+    *NOTES.lock().unwrap_or_else(|p| p.into_inner()) = Some(releases.clone());
+    Some(releases)
 }
 static PENDING: Mutex<Option<UpdateInfo>> = Mutex::new(None);
+
+/// What the update to `version` downloads, or downloaded, in bytes: its difference packages when it takes them (`check_with`
+/// drops them when the full package is smaller), else the full package. `None` when it is not the update found or waiting, or
+/// the feed gave no size. For "What's new".
+pub fn download_size(version: &str) -> Option<u64> {
+    let of = |i: &UpdateInfo| -> Option<u64> {
+        let bytes = if i.DeltasToTarget.is_empty() { i.TargetFullRelease.Size } else { i.DeltasToTarget.iter().map(|a| a.Size).fold(0, u64::saturating_add) };
+        (bytes > 0).then_some(bytes)
+    };
+    [&PENDING, &AVAILABLE]
+        .into_iter()
+        .find_map(|m| m.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|i| i.TargetFullRelease.Version == version).and_then(of))
+}
 /// The update a check found and did not download (`State::Available`), for the About page's Download button.
 static AVAILABLE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 
@@ -922,14 +969,18 @@ mod tests {
     /// interface has (issue 3684). No button may start the restart by itself again.
     #[test]
     fn every_restart_button_saves_the_open_tabs_first() {
+        // (the buttons open `update_notes` first, whose own button restarts)
+        let through = |src: &str| src.contains("restart_to_update_saving(cx)") || src.contains("update_notes::before_restart(window, cx)");
         for (name, src) in [
             ("settings_view.rs", include_str!("settings_view.rs")),
             ("status_center.rs", include_str!("status_center.rs")),
             ("workspace.rs", include_str!("workspace.rs")),
+            ("update_notes.rs", include_str!("update_notes.rs")),
         ] {
             assert!(!src.contains("spawn(crate::installer::restart_to_update)"), "{name} restarts without saving the session");
-            assert!(src.contains("restart_to_update_saving(cx)"), "{name}");
+            assert!(through(src), "{name}");
         }
+        assert!(include_str!("update_notes.rs").contains("restart_to_update_saving(cx)"));
     }
 
     use super::{DAY_MS, RATE_LIMIT_WAIT, State, progress_state, build_stamp, donate_answered, donate_due, is_beta, is_rate_limit, rate_limit_left, star_due, newer_than_waiting, asks_at_first_start, ticks_dialogs, window_counts_as_a_start, within};

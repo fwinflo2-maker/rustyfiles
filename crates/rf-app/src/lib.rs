@@ -17,7 +17,7 @@ pub use linux_stubs::{dock, shell, video_thumb};
 pub(crate) use linux_stubs::{
     admin_helper, convert_video_helper, cursor_blur, desktop_page, dock_page, fast_start, glass,
     glass_watch, gpui_platform_windows, installer, picker, seer, shell_view, shellless, snip,
-    taskbar_preview, update_splash, video_thumb_helper,
+    taskbar_preview, update_splash, update_notes, video_thumb_helper,
 };
 
 mod actions;
@@ -165,6 +165,8 @@ mod taskbar_pin;
 mod taskbar_preview;
 #[cfg(windows)]
 mod update_splash;
+#[cfg(windows)]
+mod update_notes;
 mod shelf_view;
 mod status_center;
 mod stopped_drives;
