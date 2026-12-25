@@ -209,6 +209,21 @@ pub fn pin_left_app(app: DockApp, cx: &mut App) {
     .detach();
 }
 
+/// A launcher of the left island was dragged to the place of another one there. On a worker thread; the islands read the lists again
+/// when this is over, whatever came of it (the island had already shown the new order, as with [`set_order`]).
+pub fn move_left(app: DockApp, target: DockApp, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let done = cx.background_executor().spawn(async move { apply_with(|f| f.move_left(&app, &target)) }).await;
+        match done {
+            Ok(Changed::Written) => log::info!("dock: wrote the dragged order of the left island's launchers"),
+            Ok(Changed::Same) => log::info!("dock: the dragged order of the left island's launchers needed no change"),
+            Err(e) => log::warn!("dock: cannot write the order of the left island's launchers: {e:?}"),
+        }
+        cx.update(reload_islands);
+    })
+    .detach();
+}
+
 /// A launcher of the left island was dragged onto the middle island: it is a pin there again (at the end). On a worker thread.
 pub fn unpin_left_to_middle(app: DockApp, cx: &mut App) {
     cx.spawn(async move |cx| {

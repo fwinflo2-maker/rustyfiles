@@ -2883,6 +2883,9 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     for right in right_islands(cx) {
         right.update(cx, |v, cx| v.clock_setting_changed(cx));
     }
+    if let Some(left) = host_mut(cx).and_then(|h| h.home().left.clone()) {
+        left.update(cx, |v, cx| v.width_setting_changed(cx));
+    }
     // The parts follow the one dock switch and their own values (`parts.rs`). The same order as at start-up, and its mirror on the way
     // out: Explorer's taskbar is hidden LAST (after the tray window and the keyboard hook that make up for it exist) and given back
     // FIRST (before they are taken down). The switch itself going off ends the dock process (`shutdown`); this is for a part whose own
