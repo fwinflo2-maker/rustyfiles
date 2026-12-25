@@ -1,0 +1,51 @@
+name: Arch package
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    paths:
+      - packaging/arch/**
+      - .github/workflows/arch.yml
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    env:
+      CARGO_HOME: /opt/cargo
+    steps:
+      - name: Tools and libraries
+        run: |
+          pacman -Syu --noconfirm --needed git rust clang pkgconf \
+            libxcb libxkbcommon libxkbcommon-x11 freetype2 fontconfig \
+            vulkan-icd-loader vulkan-swrast wayland libglvnd ttf-dejavu
+      - uses: actions/checkout@v4
+      - name: Build cache
+        # v2, pinned to its commit
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: arch
+          # a build that fails late still keeps the compiled dependencies for the next run
+          cache-on-failure: true
+      - name: Package
+        # makepkg refuses to run as root
+        run: |
+          useradd -m builder
+          mkdir -p dist "$CARGO_HOME"
+          chown -R builder: "$GITHUB_WORKSPACE" "$CARGO_HOME"
+          cd packaging/arch
+          runuser -u builder -- env PKGDEST="$GITHUB_WORKSPACE/dist" makepkg -f --noconfirm
+          # a fixed name, like the other Linux downloads
+          mv "$GITHUB_WORKSPACE"/dist/*.pkg.tar.zst "$GITHUB_WORKSPACE"/dist/rustyfiles-linux-x86_64.pkg.tar.zst
+      - name: Upload
+        # v7.0.2, pinned to its commit
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-arch-x86_64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error

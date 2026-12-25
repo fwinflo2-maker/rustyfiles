@@ -308,11 +308,15 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The Arch Linux package, built inside Arch by its own workflow; linux-upload adds it to the release with the others.
+  arch:
+    uses: ./.github/workflows/arch.yml
+
   linux-upload:
     # Added to the release the Windows upload made, once it is public: the release keeps its pre-release mark and stays the latest
     # or not as it was. --clobber lets a rerun of this job replace the files. It runs when one architecture failed too, with the
     # packages that were built; the checksum list is then made from what the release holds.
-    needs: [release, linux]
+    needs: [release, linux, arch]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
@@ -334,7 +338,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download ${{ github.ref_name }} --repo ${{ github.repository }} --dir onrelease \
-            --pattern 'rustyfiles-linux-*.deb' --pattern 'rustyfiles-linux-*.rpm' --pattern 'rustyfiles-linux-*.AppImage'
+            --pattern 'rustyfiles-linux-*.deb' --pattern 'rustyfiles-linux-*.rpm' --pattern 'rustyfiles-linux-*.AppImage' --pattern 'rustyfiles-linux-*.pkg.tar.zst'
           cd onrelease && sha256sum * > ../rustyfiles-linux-SHA256SUMS && cd .. && cat rustyfiles-linux-SHA256SUMS
           gh release upload ${{ github.ref_name }} rustyfiles-linux-SHA256SUMS --clobber --repo ${{ github.repository }}
 
