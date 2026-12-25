@@ -116,12 +116,11 @@ pub struct SwitcherView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardMenuRow {
     MoveToMonitor { number: u32, primary: bool, current: bool },
-    Separator,
-    CloseWindow,
 }
 
 /// Builds the card context menu items: when 2+ monitors are connected, lists them in stable order with current/primary indicators;
-/// with 1 monitor, omits move-to-monitor items.
+/// with 1 monitor the plan is empty and no menu is shown. There is no close item: every card already carries its own close button,
+/// so a menu entry for closing only duplicated it (with one monitor it was the whole menu).
 fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<CardMenuRow> {
     let mut rows = Vec::new();
     if screens.len() >= 2 {
@@ -132,9 +131,7 @@ fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<Car
                 current: Some(s.handle) == current_monitor,
             });
         }
-        rows.push(CardMenuRow::Separator);
     }
-    rows.push(CardMenuRow::CloseWindow);
     rows
 }
 
@@ -394,12 +391,6 @@ impl SwitcherView {
         }
     }
 
-    fn close_hwnd(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        if let Some(i) = self.session.items().iter().position(|it| it.hwnd == hwnd) {
-            self.close_card(i, cx);
-        }
-    }
-
     fn move_window_to_monitor(&mut self, hwnd: isize, number: u32, cx: &mut Context<Self>) {
         if self.closing {
             return;
@@ -451,15 +442,12 @@ impl SwitcherView {
                     .enabled(!current);
                     if primary { item.hint(t!("Ana ekran")) } else { item }
                 }
-                CardMenuRow::Separator => Item::Separator,
-                CardMenuRow::CloseWindow => {
-                    let me2 = me.clone();
-                    Item::action(t!("Pencereyi kapat"), MenuIcon::Lucide(L::X), move |_, cx| {
-                        let _ = me2.update(cx, |this, cx| this.close_hwnd(hwnd, cx));
-                    })
-                }
             })
             .collect();
+        // One monitor: nothing left to offer (closing is the card's own button), so no menu and no dismiss watch.
+        if items.is_empty() {
+            return;
+        }
         // While Alt is held the switcher never takes the foreground (the keys come from the
         // hook); a focused menu would take it instead, and a full-screen program behind would
         // lose focus and leave full screen just to show the menu. Once Alt is released
@@ -699,14 +687,12 @@ mod tests {
             work: Rect::new(0, 0, 1920, 1032),
             primary,
         };
-        assert_eq!(card_menu_plan(&[s(1, 10, true)], Some(10)), vec![CardMenuRow::CloseWindow]);
+        assert_eq!(card_menu_plan(&[s(1, 10, true)], Some(10)), Vec::<CardMenuRow>::new());
         assert_eq!(
             card_menu_plan(&[s(1, 10, true), s(2, 20, false)], Some(20)),
             vec![
                 CardMenuRow::MoveToMonitor { number: 1, primary: true, current: false },
                 CardMenuRow::MoveToMonitor { number: 2, primary: false, current: true },
-                CardMenuRow::Separator,
-                CardMenuRow::CloseWindow,
             ]
         );
     }
