@@ -1,5 +1,9 @@
 //! Small top-level window helpers that GPUI does not expose.
 
+pub(crate) mod layered;
+mod popup_shadow;
+pub use popup_shadow::attach_popup_shadow;
+
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,

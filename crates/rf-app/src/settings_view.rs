@@ -4961,6 +4961,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             sw("scrollbar-always", p, s.scrollbar_always, |s, v| s.scrollbar_always = v),
         )));
     }
+    // Only Windows 10 uses the app-drawn shadow (#4333). Its switch is available for every menu material.
+    v.extend(theme::win10_popup().then(|| (ag(AppearanceGroup::Glass), card(
+        p,
+        L::Layers,
+        t!("Menü gölgesi"),
+        Some(t!("Menülerin ve açılır listelerin kenarlarını arka plandan ayırmak için yumuşak bir gölge gösterir.")),
+        sw("menu-shadow", p, s.menu_shadow, |s, v| s.menu_shadow = v),
+    ))));
     // tint swatches
     let tint = s.tint;
     let pp = *p;

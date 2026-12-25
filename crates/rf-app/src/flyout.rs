@@ -89,7 +89,7 @@ pub fn toggle(key: &'static str, pos: Point<Pixels>, width: f32, body: Body, exp
     // the app window keeps its active look (Mica, caption) while the flyout has focus
     gpui_platform_windows::KEEP_ACTIVE_LOOK.store(true, std::sync::atomic::Ordering::Relaxed);
     let r = cx.open_window_sync(opts, move |w, cx| {
-        let hwnd = crate::theme::style_popup(w, cx, dark, surface.glass());
+        let hwnd = crate::theme::style_menu_popup(w, cx, dark, surface.glass());
         crate::glass::keep_out_of_capture(hwnd);
         cx.new(|cx| FlyoutView::new(key, width, body, surface, dark, w, cx))
     });
@@ -153,9 +153,8 @@ impl Render for FlyoutView {
         let content = (self.body)(&p, window, cx);
         let vh = window.viewport_size().height;
         let width = self.width;
-        self.surface.panel(v_flex(), p.border)
+        p.menu_surface(v_flex(), self.surface, self.glass.as_ref(), true)
             .size_full()
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())

@@ -4,6 +4,7 @@
 use gpui::*;
 use rf_ui::FluentBuilder as _;
 use rf_ui::look::{Look, Popup};
+use rf_ui::winapi::{PopupFrame, popup_frame};
 use rf_ui::title_bar::{Labels, Surface, TitleBar};
 use rf_ui::tokens::popup as popup_colours;
 
@@ -573,6 +574,37 @@ impl Palette {
         cx.set_global(ui);
     }
 
+    // On Windows 10 the default light card blends into the file pane. Keep the palette's
+    // explicit card colour and glass wash, including the fallback while capture starts (#4333).
+    fn menu_fill(&self, surface: Popup, glass: Option<&crate::glass_watch::PopupGlass>) -> Hsla {
+        if self.custom_card || !matches!(surface, Popup::Plain | Popup::Card) {
+            return self.popup_fill(surface, glass);
+        }
+        if self.black { return self.window_bg; }
+        match (self.dark, self.card_bg) {
+            (false, card) if card == popup_colours::LIGHT => hex(0xFFFFFF),
+            (true, card) if card == popup_colours::DARK => hex(0x303030),
+            _ => self.popup_fill(surface, glass),
+        }
+    }
+
+    /// Only framed cards budget a border. On a drop-down or borderless surface draw it
+    /// inside the existing bounds to preserve scroll thresholds and submenu anchors (#4333).
+    pub fn menu_surface(&self, panel: Div, surface: Popup, glass: Option<&crate::glass_watch::PopupGlass>, framed: bool) -> Div {
+        let PopupFrame::Fit { radius_dip } = popup_frame(rf_win::osver::build(), surface.glass()) else {
+            let panel = if framed { surface.panel(panel, self.border) } else { panel };
+            return panel.bg(self.popup_fill(surface, glass));
+        };
+        let radius = px(radius_dip as f32);
+        let line = Hsla { a: self.border.a.max(0.15), ..self.border };
+        let panel = panel.rounded(radius).bg(self.menu_fill(surface, glass));
+        if framed && surface == Popup::Card {
+            panel.border_1().border_color(line)
+        } else {
+            panel.relative().child(div().absolute().inset_0().rounded(radius).border_1().border_color(line))
+        }
+    }
+
     pub fn popup_fill(&self, surface: Popup, glass: Option<&crate::glass_watch::PopupGlass>) -> Hsla {
         let look = Look { dark: self.dark, card: self.card_bg, tint_glass: self.custom_card, black_ground: self.black.then_some(self.window_bg) };
         look.fill(surface, glass.is_none_or(|g| g.fallback()))
@@ -590,13 +622,25 @@ pub fn main_window_material(wanted: WindowBackgroundAppearance) -> WindowBackgro
 
 /// Style an interactive popup. On Windows 10 the system cannot hide its border or round its corners (issue 4333).
 pub fn style_popup(window: &Window, cx: &mut App, dark: bool, small_corners: bool) -> isize {
+    style_popup_frame(window, cx, dark, small_corners, false)
+}
+
+pub fn win10_popup() -> bool {
+    matches!(popup_frame(rf_win::osver::build(), false), PopupFrame::Fit { .. })
+}
+
+pub fn style_menu_popup(window: &Window, cx: &mut App, dark: bool, small_corners: bool) -> isize {
+    let shadow = cx.global::<crate::settings::Settings>().menu_shadow;
+    style_popup_frame(window, cx, dark, small_corners, shadow)
+}
+
+fn style_popup_frame(window: &Window, cx: &mut App, dark: bool, small_corners: bool, shadow: bool) -> isize {
     #[cfg(not(windows))]
-    let _ = (cx, small_corners);
+    let _ = (cx, small_corners, shadow);
     let hwnd = crate::look::window::hwnd_of(window);
     rf_win::window::set_dark_mode(hwnd, dark);
     #[cfg(windows)]
     if hwnd != 0 {
-        use rf_ui::winapi::{PopupFrame, popup_frame};
         match popup_frame(rf_win::osver::build(), small_corners) {
             PopupFrame::Unchanged => {}
             PopupFrame::SystemBorder => rf_win::window::set_border_color(hwnd, 0xFFFF_FFFF),
@@ -607,6 +651,8 @@ pub fn style_popup(window: &Window, cx: &mut App, dark: bool, small_corners: boo
                     if handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok() == Some(hwnd) {
                         if let Err(e) = rf_win::window::fit_popup_frame(hwnd, radius_dip) {
                             log::warn!("popup frame: {e}");
+                        } else if shadow && let Err(e) = rf_win::window::attach_popup_shadow(hwnd, radius_dip, dark) {
+                            log::warn!("popup shadow: {e}");
                         }
                     }
                 }).detach();
@@ -776,6 +822,23 @@ pub fn command_bar_h(explorer: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{Palette, apply_explorer_light, glass_bar_wash, glass_washes, hex, properties_acrylic_for, selected_item_at, solid_window_bg, window_glass_for};
+
+    #[test]
+    fn menu_cards_stand_out_without_replacing_custom_colours_or_glass() {
+        use rf_ui::look::Popup;
+        for surface in [Popup::Plain, Popup::Card] {
+            assert_eq!(Palette::light().menu_fill(surface, None), hex(0xFFFFFF));
+            assert_eq!(Palette::dark().menu_fill(surface, None), hex(0x303030));
+            assert_eq!(Palette::black().menu_fill(surface, None), hex(0));
+            let mut custom = Palette::light();
+            custom.custom_card = true;
+            assert_eq!(custom.menu_fill(surface, None), custom.card_bg);
+            custom.card_bg = hex(0xFAEEE0);
+            assert_eq!(custom.menu_fill(surface, None), custom.card_bg);
+        }
+        let light = Palette::light();
+        assert_eq!(light.menu_fill(Popup::Glass, None), light.popup_fill(Popup::Glass, None));
+    }
 
     #[test]
     fn caption_names_follow_language_changes_in_an_open_window() {

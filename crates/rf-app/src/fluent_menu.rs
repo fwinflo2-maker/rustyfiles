@@ -909,7 +909,7 @@ fn open_level(
         ..Default::default()
     };
     let r = cx.open_window_sync(opts, move |w, cx| {
-        let hwnd = theme::style_popup(w, cx, dark, liquid);
+        let hwnd = theme::style_menu_popup(w, cx, dark, liquid);
         // DWM faded the new window in over the list although its menu was already on the screen: the menu flickered when the
         // shell's rows came after it had opened (issue 5499).
         if replaces {
@@ -1007,9 +1007,8 @@ impl Render for LevelView {
         if self.menu.read(cx).glide_busy(level) {
             window.request_animation_frame();
         }
-        self.surface.panel(div(), p.border)
+        p.menu_surface(div(), self.surface, self.glass.as_ref(), true)
             .size_full()
-            .bg(p.popup_fill(self.surface, self.glass.as_ref()))
             .track_focus(&self.focus)
             // (a window of its own, opened without the main window's root: the font chosen in Settings is set here, issue 913)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
@@ -2073,18 +2072,19 @@ impl Render for MenuView {
         let area = Bounds::new(point(px(0.), px(0.)), vp);
         let levels = self.levels();
         let rects = self.layout(area, self.pos);
+        let shadow = theme::win10_popup() && cx.global::<crate::settings::Settings>().menu_shadow;
         let mut panels: Vec<AnyElement> = Vec::new();
         for (lv, (items, r)) in levels.iter().zip(&rects).enumerate() {
             let (x, y) = (f32::from(r.origin.x), f32::from(r.origin.y));
             let content = self.render_level(lv, items, &p, Some(f32::from(r.size.height)), cx);
             panels.push(
-                Popup::Card.panel(div(), p.border)
+                p.menu_surface(div(), Popup::Card, None, true)
+                    .when(shadow, |d| d.shadow_lg())
                     .id(("menu", lv))
                     .absolute()
                     .left(px(x))
                     .top(px(y))
                     .w(px(self.width()))
-                    .bg(p.popup_fill(Popup::Card, None))
                     .text_color(p.text)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
