@@ -18,6 +18,8 @@ use crate::theme::{self, Palette};
 // the same pane laid out for a wide and low box (setting preview_position = bottom)
 #[path = "preview_wide.rs"]
 mod wide;
+#[path = "preview_histogram.rs"]
+mod histogram;
 
 const TEXT_LIMIT: usize = 48 * 1024;
 /// A longer line is shown in pieces (see `break_long_lines`).
@@ -102,6 +104,7 @@ pub struct Preview {
     /// The last picture shown: it stays briefly while the next file of the same kind loads, so arrowing through photos or videos
     /// doesn't flash a type icon.
     last_thumb: Option<std::sync::Arc<RenderImage>>,
+    histogram: Option<histogram::Histogram>,
     /// An item inside an archive and its extracted copy (thumbnails come from the copy).
     archive_copy: Option<(PathBuf, PathBuf)>,
     _archive_task: Option<Task<()>>,
@@ -424,6 +427,7 @@ impl Preview {
             player: None,
             resume: None,
             last_thumb: None,
+            histogram: None,
             archive_copy: None,
             _archive_task: None,
             in_archive: false,
@@ -471,7 +475,15 @@ impl Preview {
             self.trace.asked(want, true, self.last_thumb.is_some());
         }
         // (the pane's picture is what the user waits for: it is not made behind the list's own tiles)
-        let thumb = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, cx)) } else { None };
+        let (thumb, source) = if wants { self.images.update(cx, |c, cx| c.pane_picture(dir, e, want, cx)) } else { (None, None) };
+        // Neither a held picture nor an icon tells us anything about the selected photo.
+        if let (Some(im), Some(source)) = (&thumb, source) && !self.large && self.wide.is_none() && matches!(icons::category(e), Category::Image)
+            && cx.global::<crate::settings::Settings>().preview_histogram
+        {
+            histogram::Histogram::request(&mut self.histogram, im, source, cx);
+        } else {
+            self.histogram = None;
+        }
         match thumb {
             Some(im) => {
                 self.trace.shown();
@@ -1309,6 +1321,7 @@ impl Preview {
             }
             TargetDecision::New => {}
         }
+        self.histogram = None;
         // A video poster must not stand in for a document while its handler is being looked up.
         if !hold_between_same_kind(&self.target, &target) {
             self.last_thumb = None;
@@ -1923,6 +1936,9 @@ impl Preview {
                             .child(picture_resize_handle(&p)),
                     )
                 }
+            })
+            .when(matches!(cat, Category::Image) && !handler, |c| {
+                c.children(self.histogram.as_ref().and_then(|h| h.chart(&p)))
             })
             .when(playable, |c| c.child(self.render_player_bar(&p, video, cx)))
             .child(
