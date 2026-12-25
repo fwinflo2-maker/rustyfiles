@@ -7215,7 +7215,9 @@ impl Workspace {
         };
         #[cfg(not(windows))]
         let shift = false;
-        self.sidebar_menu_at(path, shift, window.mouse_position(), window, cx);
+        let prefs = &cx.global::<crate::settings::Settings>().menu;
+        let classic = shift && (prefs.shift_classic || !prefs.layouts.contains_key("sidebar"));
+        self.sidebar_menu_at(path, classic, window.mouse_position(), window, cx);
     }
 
     /// The menu of a right click on Network (the sidebar's entry and heading, Home's network heading, the crumb): Open, the Windows
@@ -7308,7 +7310,7 @@ impl Workspace {
 
     /// The sidebar's folder menu at `at`; `classic`: Windows' own menu (extended verbs) instead of ours.
     fn sidebar_menu_at(&mut self, path: PathBuf, classic: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::fluent_menu::{Item, Menu, MenuIcon, Sub};
+        use crate::fluent_menu::{Item, MenuIcon, Sub};
         // Settings › Context menu › "Always the classic Windows menu" holds here as in the file list: the sidebar's items and Home's
         // cards (Quick access, drives) come through this menu and kept opening ours (Discord report, Windows 10 LTSC, 1.3.1). Every
         // place here is a path, so there is no virtual entry that has to keep our menu.
@@ -7356,26 +7358,25 @@ impl Workspace {
                 let _ = me.update(cx, |ws, cx| f(ws, p, w, cx));
             }
         };
-        let mut items = vec![
-            Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), with(|ws, p, w, cx| ws.navigate(Location::Path(p), w, cx))),
-            Item::action(t!("Yeni sekmede aç"), MenuIcon::Lucide(L::SquarePlus), with(|ws, p, w, cx| ws.open_tab_as_set(Location::Path(p), false, w, cx))),
-            Item::action(t!("Yeni pencerede aç"), MenuIcon::Lucide(L::AppWindow), with(|_, p, w, cx| {
+        let mut items = crate::menu_layout::Rows::default();
+        items.push("open", Item::action(t!("Aç"), MenuIcon::Lucide(L::SquareArrowOutUpRight), with(|ws, p, w, cx| ws.navigate(Location::Path(p), w, cx))));
+        items.push("new_tab", Item::action(t!("Yeni sekmede aç"), MenuIcon::Lucide(L::SquarePlus), with(|ws, p, w, cx| ws.open_tab_as_set(Location::Path(p), false, w, cx))));
+        items.push("new_window", Item::action(t!("Yeni pencerede aç"), MenuIcon::Lucide(L::AppWindow), with(|_, p, w, cx| {
                 let mut b = w.bounds();
                 b.origin.x += px(36.);
                 b.origin.y += px(36.);
                 cx.defer(move |cx| {
                     crate::open_main_window_in_front_at(Some(Location::Path(p)), Some(WindowBounds::Windowed(b)), cx);
                 });
-            })),
-            Item::Separator,
-            if is_pinned {
+            })));
+        items.push("#", Item::Separator);
+        items.push("pin", if is_pinned {
                 Item::action(t!("Kenar çubuğundan kaldır"), MenuIcon::Lucide(L::PinOff), with(|ws, p, _, cx| ws.set_pinned(p, false, cx)))
             } else {
                 Item::action(t!("Kenar çubuğuna sabitle"), MenuIcon::Lucide(L::Pin), with(|ws, p, _, cx| ws.set_pinned(p, true, cx)))
-            },
-        ];
+            });
         if cx.global::<crate::settings::Settings>().sidebar_recent > 0 && crate::folder_history::is_listed(&path) {
-            items.push(Item::action(t!("Son klasörlerden kaldır"), MenuIcon::Lucide(L::ListX), with(|_, p, _, cx| {
+            items.push("recent_folder", Item::action(t!("Son klasörlerden kaldır"), MenuIcon::Lucide(L::ListX), with(|_, p, _, cx| {
                 crate::folder_history::forget(Some(&p));
                 cx.notify();
             })));
@@ -7384,7 +7385,7 @@ impl Workspace {
         if !root {
             let listed = cx.global::<crate::settings::Settings>().drive_places.contains(&path);
             let label = if listed { t!("Sürücüler bölümünden kaldır") } else { t!("Sürücüler bölümüne ekle") };
-            items.push(Item::action(label, MenuIcon::Lucide(L::HardDrive), with(|_, p, _, cx| crate::places::toggle_drive_place(p, cx))));
+            items.push("drive", Item::action(label, MenuIcon::Lucide(L::HardDrive), with(|_, p, _, cx| crate::places::toggle_drive_place(p, cx))));
             // its picture there (issue 408)
             if listed {
                 let now = crate::places::drive_place_icon(&path, cx);
@@ -7396,51 +7397,56 @@ impl Workspace {
                         Item::action(crate::i18n::t(name), MenuIcon::Lucide(icon), move |_, cx| crate::places::set_drive_place_icon(p.clone(), key, cx)).checked(chosen)
                     })
                     .collect();
-                items.push(Item::sub(t!("Simge"), MenuIcon::Lucide(now.unwrap_or(L::Folder)), choices));
+                items.push("icon", Item::sub(t!("Simge"), MenuIcon::Lucide(now.unwrap_or(L::Folder)), choices));
             }
         }
         // the sidebar's folder groups, while they are on: Add to group, Remove from group
         if !root {
-            items.extend(crate::sidebar_groups::menu_items(&path, cx));
+            for (i, item) in crate::sidebar_groups::menu_items(&path, cx).into_iter().enumerate() {
+                items.push(if i == 0 { "add_group" } else { "remove_group" }, item);
+            }
         }
-        if !root && cx.global::<crate::settings::Settings>().menu.tags && !cx.global::<crate::tags::Tags>().0.defs.is_empty() {
-            items.push(Item::sub(t!("Etiketler"), MenuIcon::Lucide(L::Tag), crate::tags::menu_items(std::slice::from_ref(&path), cx)));
+        if !root && !cx.global::<crate::tags::Tags>().0.defs.is_empty() {
+            let menu = &cx.global::<crate::settings::Settings>().menu;
+            if crate::menu_layout::enabled(menu, "sidebar", "tags") {
+                items.push("tags", Item::sub(t!("Etiketler"), MenuIcon::Lucide(L::Tag), crate::tags::menu_items(std::slice::from_ref(&path), cx)));
+            }
             // one-click clear for a tagged sidebar folder, matching the folder list's right-click menu (issue 4904)
-            if cx.global::<crate::tags::Tags>().0.any_tagged(std::slice::from_ref(&path)) {
+            if crate::menu_layout::enabled(menu, "sidebar", "clear_tags") && cx.global::<crate::tags::Tags>().0.any_tagged(std::slice::from_ref(&path)) {
                 let p = path.clone();
-                items.push(Item::action(t!("Tüm etiketleri kaldır"), MenuIcon::Lucide(L::Tag), move |_, cx| {
+                items.push("clear_tags", Item::action(t!("Tüm etiketleri kaldır"), MenuIcon::Lucide(L::Tag), move |_, cx| {
                     crate::tags::update(cx, |t| t.clear(std::slice::from_ref(&p)));
                 }));
             }
         }
-        items.extend([
-            Item::action(t!("Yolu kopyala"), MenuIcon::Lucide(L::ClipboardCopy), with(|_, p, _, cx| {
+        items.push("copy_path", Item::action(t!("Yolu kopyala"), MenuIcon::Lucide(L::ClipboardCopy), with(|_, p, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(p.display().to_string()))
-            })),
-        ]);
+            })));
         // Linux: a network place GVfs connected (the sidebar's Network section) is disconnected from here
         #[cfg(target_os = "linux")]
         if rf_win::gvfs::mount_label(&path).is_some() {
-            items.push(Item::action(t!("Disconnect"), MenuIcon::Lucide(L::Eject), with(|ws, p, w, cx| ws.disconnect_network_place(p, w, cx))));
+            items.push("disconnect", Item::action(t!("Disconnect"), MenuIcon::Lucide(L::Eject), with(|ws, p, w, cx| ws.disconnect_network_place(p, w, cx))));
         }
         // (a folder pinned from inside an archive, a pinned FTP folder: no terminal can start there)
         if crate::ctx_menu::can_open_terminal(&path) {
             // (the file list's rows: named for the terminal chosen, "as administrator" as the row's side button)
-            items.extend(crate::ctx_menu::terminal_rows(&path));
+            for (id, row) in crate::ctx_menu::terminal_rows(&path) {
+                items.push(id, row);
+            }
         }
         // a drive's disk usage, in a tab of its own (it was offered only on Home: a Discord report)
         if path.parent().is_none() && !rf_win::localized::is_network(&path) {
-            items.push(Item::action(t!("Disk kullanımını göster"), MenuIcon::Lucide(L::ChartPie), with(|ws, p, w, cx| ws.open_tab_beside(Location::DiskUsage(p), None, true, w, cx))));
+            items.push("disk", Item::action(t!("Disk kullanımını göster"), MenuIcon::Lucide(L::ChartPie), with(|ws, p, w, cx| ws.open_tab_beside(Location::DiskUsage(p), None, true, w, cx))));
         }
         // Windows' own Map / Disconnect network drive, on a drive's row (discussion 1063: they were in the command palette only, and
         // were looked for here, as in File Explorer's This PC)
         if path.parent().is_none() {
-            items.push(Item::action(t!("Ağ sürücüsüne bağlan…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
+            items.push("map", Item::action(t!("Ağ sürücüsüne bağlan…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
                 let owner = Self::hwnd(w).unwrap_or(0);
                 std::thread::spawn(move || rf_win::network::map_drive_dialog(owner));
             })));
             if rf_win::localized::is_network(&path) {
-                items.push(Item::action(t!("Ağ sürücüsü bağlantısını kes…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
+                items.push("unmap", Item::action(t!("Ağ sürücüsü bağlantısını kes…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
                     let owner = Self::hwnd(w).unwrap_or(0);
                     std::thread::spawn(move || rf_win::network::disconnect_drive_dialog(owner));
                 })));
@@ -7448,7 +7454,7 @@ impl Workspace {
         }
         // Flatten folder, as in the file list's menu (Discord: looked for in the folder tree too); not for a drive's root
         if cx.global::<crate::settings::Settings>().show_flatten && path.parent().is_some() {
-            items.push(Item::action(
+            items.push("flatten", Item::action(
                 t!("Klasörü düzleştir"),
                 MenuIcon::Lucide(L::FolderTree),
                 with(|ws, p, w, cx| {
@@ -7459,22 +7465,19 @@ impl Workspace {
         }
         // the folder tree's open folders, all closed at once (issue 790)
         if let Some(tree) = self.side_tree.view().filter(|t| t.read(cx).any_open()) {
-            items.push(Item::action(t!("Tüm klasörleri daralt"), MenuIcon::Lucide(L::ChevronsDownUp), move |_, cx| {
+            items.push("collapse", Item::action(t!("Tüm klasörleri daralt"), MenuIcon::Lucide(L::ChevronsDownUp), move |_, cx| {
                 tree.update(cx, |t, cx| t.collapse_all(cx));
             }));
         }
-        items.extend([
-            // our Properties window (a drive gets its own page there)
-            Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), with(|ws, p, _, cx| {
+        items.push("properties", Item::action(t!("Özellikler"), MenuIcon::Lucide(L::Wrench), with(|ws, p, _, cx| {
                 crate::properties_view::open(vec![p], ws.images.clone(), cx);
             }))
-            .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
-        ]);
+            .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)));
         // Windows' own property sheet (General, Sharing, Security, Location, Previous versions, Customize). A known folder (Downloads,
         // Pictures, Music, Videos...) is opened by the shell's item for it, so its Location tab is there. Not for a server's folder or
         // the inside of an archive: Windows has nothing to show for them. Not on Linux, which has no such sheet.
         if !cfg!(target_os = "linux") && !rf_win::ftp::is_remote(&path) && crate::archive_view::split_inside(&path).is_none() {
-            items.push(Item::action(t!("Windows özellikleri…"), MenuIcon::Lucide(L::ExternalLink), with(|_, p, _, _| {
+            items.push("windows_properties", Item::action(t!("Windows özellikleri…"), MenuIcon::Lucide(L::ExternalLink), with(|_, p, _, _| {
                 std::thread::spawn(move || {
                     if let Err(e) = rf_win::shell::properties(&p) {
                         log::warn!("Windows properties of {}: {e:#}", p.display());
@@ -7482,16 +7485,10 @@ impl Workspace {
                 });
             })));
         }
-        items.extend([
-            Item::Separator,
-            Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
-        ]);
         // a cloud or WSL place can be taken off the sidebar on its own (it comes back from Settings > Files and folders)
         if self.places.read(cx).cloud.iter().any(|c| c.path == path) {
-            let at = items.len() - 2;
             let key = path.to_string_lossy().into_owned();
-            items.insert(
-                at,
+            items.push("hide_place",
                 Item::action(t!("Bu konumu gizle"), MenuIcon::Lucide(L::EyeOff), move |_, cx| {
                     let key = key.clone();
                     crate::settings::update(cx, move |s| {
@@ -7504,15 +7501,12 @@ impl Workspace {
         }
         // a drive can be taken off the lists of places (it comes back from Settings > Files and folders)
         if let Some(letter) = crate::settings_view::drive_letter(&path) {
-            let at = items.len() - 2;
-            items.insert(
-                at,
+            items.push("hide_drive",
                 Item::action(t!("Bu sürücüyü gizle"), MenuIcon::Lucide(L::EyeOff), move |_, cx| crate::settings::update(cx, move |s| crate::settings_view::set_drive_hidden(s, letter, true))),
             );
             // only from the sidebar: Home and the folder lists keep it (it comes back from the same Settings card as the hidden places)
             let key = path.to_string_lossy().into_owned();
-            items.insert(
-                at + 1,
+            items.push("hide_sidebar",
                 Item::action(t!("Yalnızca kenar çubuğunda gizle"), MenuIcon::Lucide(L::PanelLeftClose), move |_, cx| {
                     let key = key.clone();
                     crate::settings::update(cx, move |s| {
@@ -7572,13 +7566,15 @@ impl Workspace {
             }
             quick
         };
-        // Explorer's access keys, as the file list's menu has them (issue 1456: R for Properties did nothing on a drive)
-        crate::ctx_menu::own_access_keys(&mut items);
+        items.push("#", Item::Separator);
+        items.push("more", Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+        let (menu, layout) = crate::menu_layout::build("sidebar", items, quick, std::slice::from_ref(&path), &path, cx);
         let menu = if cx.global::<crate::settings::Settings>().windows_file_explorer_theme {
-            crate::fluent_menu::show_context_original_icons(Menu { quick, items }, at, window, cx)
+            crate::fluent_menu::show_context_original_icons(menu, at, window, cx)
         } else {
-            crate::fluent_menu::show(Menu { quick, items }, at, window, cx)
+            crate::fluent_menu::show(menu, at, window, cx)
         };
+        menu.update(cx, |m, _| m.layout = layout);
         let view = self.active_tab().downgrade();
         crate::ctx_menu::load_shell_more(menu.downgrade(), rf_win::ctxmenu::ShellTarget::One(path), view, cx);
     }

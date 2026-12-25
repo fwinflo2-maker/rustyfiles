@@ -891,9 +891,40 @@ pub struct ArchiveChoices {
     pub own: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuPlace {
+    Main,
+    More,
+    Shift,
+    Hidden,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MenuCommand {
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Only overrides are stored. Unknown IDs survive an edit from an older build (#285).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuLayout {
+    pub order: Vec<String>,
+    pub quick_order: Vec<String>,
+    pub places: std::collections::BTreeMap<String, MenuPlace>,
+    /// Restore explicit positions when a hidden command is shown again (#285).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub previous_places: std::collections::BTreeMap<String, MenuPlace>,
+    pub commands: std::collections::BTreeMap<String, MenuCommand>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuPrefs {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layouts: std::collections::BTreeMap<String, MenuLayout>,
     pub open_in_new_tab: bool,
     /// Show "Open in new tab in background": a tab that opens without switching to it, whatever the
     /// "always switch to a new tab" setting says. Off by default: while it is shown, "Open in new tab" becomes a row of its own.
@@ -973,6 +1004,7 @@ pub struct MenuPrefs {
 impl Default for MenuPrefs {
     fn default() -> Self {
         Self {
+            layouts: Default::default(),
             open_in_new_tab: true,
             open_in_background_tab: false,
             open_in_new_window: true,

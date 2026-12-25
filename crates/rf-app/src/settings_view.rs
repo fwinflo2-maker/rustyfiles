@@ -3,6 +3,8 @@
 //! description, and its control (a switch, a drop-down that opens our Acrylic menu, buttons) —
 //! or an expander with child settings.
 
+mod menu_editor;
+
 use crate::settings_find::{FIND_PEAK, FIND_PULSES, FIND_PULSE_MS, find_mark_for, pulse_opacity};
 use std::collections::{HashMap, HashSet};
 #[cfg(not(target_os = "linux"))]
@@ -1032,8 +1034,27 @@ pub fn go_up(cx: &mut App) -> bool {
 /// A Windows 11 switch with its state word ("Açık"/"Kapalı") on the left. Over glass the track and the thumb are the liquid ones
 /// (`liquid::switch_track`); the word and the click are the same.
 pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+    h_flex()
+        .gap_3()
+        .items_center()
+        // (the box is as wide as the longer of the two words: if it changed with the switch, the words beside the control would wrap
+        // anew and the row would jump. The other word is there for its width only: unseen, and no height)
+        .child(
+            v_flex()
+                .items_end()
+                .text_sm()
+                .text_color(p.text_secondary)
+                .whitespace_nowrap()
+                .child(if on { t!("Açık") } else { t!("Kapalı") })
+                .child(div().h(px(0.)).overflow_hidden().invisible().child(if on { t!("Kapalı") } else { t!("Açık") })),
+        )
+        .child(switch_track(id, p, on, toggle))
+        .into_any_element()
+}
+
+fn switch_track(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let id: ElementId = id.into();
-    let track: AnyElement = if p.liquid {
+    if p.liquid {
         crate::liquid::switch_track(id, p, on, false, toggle)
     } else {
         let knob = if on { p.accent_text } else { p.text_secondary };
@@ -1052,23 +1073,7 @@ pub(crate) fn switch(id: impl Into<ElementId>, p: &Palette, on: bool, toggle: im
             .child(div().size(px(12.)).rounded_full().bg(knob))
             .on_click(move |_, window, cx| toggle(window, cx))
             .into_any_element()
-    };
-    h_flex()
-        .gap_3()
-        .items_center()
-        // (the box is as wide as the longer of the two words: if it changed with the switch, the words beside the control would wrap
-        // anew and the row would jump. The other word is there for its width only: unseen, and no height)
-        .child(
-            v_flex()
-                .items_end()
-                .text_sm()
-                .text_color(p.text_secondary)
-                .whitespace_nowrap()
-                .child(if on { t!("Açık") } else { t!("Kapalı") })
-                .child(div().h(px(0.)).overflow_hidden().invisible().child(if on { t!("Kapalı") } else { t!("Açık") })),
-        )
-        .child(track)
-        .into_any_element()
+    }
 }
 
 /// Switch bound to a boolean setting.
@@ -1774,6 +1779,9 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
         }
     }
     let at = ui(cx).at;
+    if at.sub == Some(Sub::ContextMenu) {
+        menu_editor::ensure_search(window, cx);
+    }
     let page = at.sub.and_then(old_page_of);
     PAGE_SCROLL.with(|h| *h.borrow_mut() = Some(scroll.clone()));
     if page == Some(Page::Addons) {
@@ -3286,6 +3294,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Kapalıyken seyrek kullanılan komutlar (Kısayol oluştur, Yolu kopyala, Disk kullanımı…) Shift+sağ tıkla ya da Shift+F10 ile gelir.")),
         sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v),
     ));
+    v.push(menu_editor::editor(p, s, cx));
     let m = s.menu.clone();
     let pp = *p;
     v.push(expander(
