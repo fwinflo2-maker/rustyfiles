@@ -20,11 +20,18 @@ pub struct Identity {
 }
 
 impl Identity {
+    /// A command running beside the app must never create or replace its identity.
+    pub fn load(dir: &Path) -> anyhow::Result<Identity> {
+        let cert = std::fs::read(dir.join(CERT_FILE)).context("cannot read the Ferry certificate")?;
+        let key = std::fs::read(dir.join(KEY_FILE)).context("cannot read the Ferry key")?;
+        Ok(Identity::from_parts(CertificateDer::from(cert), key))
+    }
+
     /// The identity kept in `dir`, or a new one written there (the folder is made when missing).
     pub fn load_or_create(dir: &Path) -> anyhow::Result<Identity> {
         let (cert_path, key_path) = (dir.join(CERT_FILE), dir.join(KEY_FILE));
-        if let (Ok(cert), Ok(key)) = (std::fs::read(&cert_path), std::fs::read(&key_path)) {
-            return Ok(Identity::from_parts(CertificateDer::from(cert), key));
+        if let Ok(me) = Self::load(dir) {
+            return Ok(me);
         }
         std::fs::create_dir_all(dir).with_context(|| format!("cannot make {}", dir.display()))?;
         let key = rcgen::KeyPair::generate().context("cannot make a key")?;

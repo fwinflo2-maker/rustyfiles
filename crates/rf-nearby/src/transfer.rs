@@ -118,7 +118,7 @@ async fn send_inner(inner: &Arc<Inner>, tid: u64, addrs: &[SocketAddr], peer_id:
     let conn = connect(inner, addrs, peer_id).await?;
     let fp = crate::tls::peer_fingerprint(&conn).ok_or_else(|| anyhow!("the device showed no certificate"))?;
     // (the device must be the one that was chosen: its certificate proves its id)
-    if !peer_id.is_empty() && crate::identity::id_of(&fp) != peer_id {
+    if (!peer_id.is_empty() && crate::identity::id_of(&fp) != peer_id) || (inner.sender_only && !inner.trusts(&fp)) {
         conn.close(0u32.into(), b"wrong device");
         bail!("another device answered at that address");
     }
@@ -126,7 +126,13 @@ async fn send_inner(inner: &Arc<Inner>, tid: u64, addrs: &[SocketAddr], peer_id:
     let (mut ctl_send, mut ctl_recv) = conn.open_bi().await?;
     let hello = Hello { proto: proto::PROTOCOL, id: inner.me.id.clone(), name: inner.cfg.name.clone(), os: inner.cfg.os.clone(), purpose: Purpose::Send { items: items.clone() } };
     proto::write_frame(&mut ctl_send, &hello).await?;
-    let answer: Answer = tokio::time::timeout(DECISION, proto::read_frame(&mut ctl_recv)).await.map_err(|_| anyhow!("no answer from the device"))??;
+    let answer = tokio::time::timeout(DECISION, proto::read_frame(&mut ctl_recv)).await.map_err(|_| anyhow!("no answer from the device"))?;
+    // A receiver can close before its decline frame arrives. A script should know the offer was never confirmed.
+    let answer: Answer = if inner.sender_only {
+        answer.context("no reply to the offer (the receiver may have declined or disconnected)")?
+    } else {
+        answer?
+    };
     if !answer.accept {
         bail!("{}", answer.reason.unwrap_or_else(|| "the device declined".into()));
     }

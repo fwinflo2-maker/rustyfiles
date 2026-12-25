@@ -187,17 +187,30 @@ pub struct Nearby {
 impl Nearby {
     /// Starts listening (and, with `config.discovery`, advertising at [`Visibility::Trusted`] and browsing).
     pub fn start(config: Config, listener: Arc<dyn NearbyListener>) -> Result<Arc<Nearby>, NearbyError> {
+        Self::start_inner(config, listener, false)
+    }
+
+    fn start_inner(config: Config, listener: Arc<dyn NearbyListener>, sender_only: bool) -> Result<Arc<Nearby>, NearbyError> {
         let net = |e: anyhow::Error| NearbyError::Network(format!("{e:#}"));
         let dir = PathBuf::from(&config.state_dir);
-        let me = identity::Identity::load_or_create(&dir).map_err(|e| NearbyError::Io(format!("{e:#}")))?;
+        let me = if sender_only {
+            identity::Identity::load(&dir).map_err(|e| NearbyError::Io(format!("{e:#}. Enable Ferry and pair in rustyfiles first.")))?
+        } else {
+            identity::Identity::load_or_create(&dir).map_err(|e| NearbyError::Io(format!("{e:#}")))?
+        };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("rf-nearby").enable_all().build().map_err(|e| NearbyError::Io(e.to_string()))?;
-        let server = tls::server_config(&me).map_err(net)?;
         let client = tls::client_config(&me).map_err(net)?;
         let endpoint = {
             let _guard = rt.enter();
-            quinn::Endpoint::server(server, SocketAddr::from((if config.local_only { [127, 0, 0, 1] } else { [0, 0, 0, 0] }, config.port))).map_err(|e| NearbyError::Network(e.to_string()))?
+            let addr = SocketAddr::from((if config.local_only { [127, 0, 0, 1] } else { [0, 0, 0, 0] }, config.port));
+            if sender_only {
+                quinn::Endpoint::client(addr)
+            } else {
+                quinn::Endpoint::server(tls::server_config(&me).map_err(net)?, addr)
+            }.map_err(|e| NearbyError::Network(e.to_string()))?
         };
         let inner = Arc::new(Inner {
+            sender_only,
             trust: Mutex::new(trust::TrustStore::load(&dir)),
             vis: AtomicU8::new(Visibility::Trusted as u8),
             vis_epoch: AtomicU64::new(0),
@@ -219,7 +232,27 @@ impl Nearby {
             endpoint,
             client,
         });
-        // incoming connections
+        if !sender_only {
+            Self::listen(&inner, &rt);
+        }
+        if inner.cfg.discovery {
+            match discovery::Discovery::start(Arc::downgrade(&inner)) {
+                Ok(d) => {
+                    *inner.discovery.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+                    if !sender_only {
+                        inner.advertise();
+                    }
+                    inner.listener.status(NetStatus::Ready);
+                }
+                Err(e) => inner.listener.status(NetStatus::DiscoveryUnavailable { reason: format!("{e:#}") }),
+            }
+        } else {
+            inner.listener.status(NetStatus::Ready);
+        }
+        Ok(Arc::new(Nearby { inner, rt: Mutex::new(Some(rt)) }))
+    }
+
+    fn listen(inner: &Arc<Inner>, rt: &tokio::runtime::Runtime) {
         let accept = inner.clone();
         rt.spawn(async move {
             // At most this many connections may be on their way to a hello at once; more are refused until one has passed or gone (a
@@ -242,19 +275,6 @@ impl Nearby {
                 });
             }
         });
-        if inner.cfg.discovery {
-            match discovery::Discovery::start(Arc::downgrade(&inner)) {
-                Ok(d) => {
-                    *inner.discovery.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
-                    inner.advertise();
-                    inner.listener.status(NetStatus::Ready);
-                }
-                Err(e) => inner.listener.status(NetStatus::DiscoveryUnavailable { reason: format!("{e:#}") }),
-            }
-        } else {
-            inner.listener.status(NetStatus::Ready);
-        }
-        Ok(Arc::new(Nearby { inner, rt: Mutex::new(Some(rt)) }))
     }
 
     /// This device's id (what the others know it by).
@@ -474,6 +494,39 @@ impl Drop for Nearby {
     }
 }
 
+/// A short-lived sender for scripts. Only the app advertises this identity, accepts files,
+/// pairs devices and writes the shared trust store.
+pub struct SendClient(Arc<Nearby>);
+
+impl SendClient {
+    pub fn start(state_dir: String, name: String, discovery: bool, listener: Arc<dyn NearbyListener>) -> Result<Self, NearbyError> {
+        let config = Config {
+            state_dir, name, os: std::env::consts::OS.into(), discovery,
+            inbox: String::new(), auto_accept_trusted: false, port: 0, everyone_minutes: 0, local_only: false,
+        };
+        Nearby::start_inner(config, listener, true).map(Self)
+    }
+
+    pub fn trusted(&self) -> Vec<Peer> {
+        self.0.trusted()
+    }
+
+    pub fn peers(&self) -> Vec<Peer> {
+        self.0.peers()
+    }
+
+    /// An explicit address replaces discovery only. The same paired device must answer.
+    pub fn send(&self, id: String, address: Option<SocketAddr>, paths: Vec<String>) -> Result<u64, NearbyError> {
+        if !self.0.inner.trust.lock().unwrap_or_else(|e| e.into_inner()).is_trusted_id(&id) {
+            return Err(NearbyError::UnknownPeer(id));
+        }
+        match address {
+            Some(addr) => Ok(self.0.spawn_send(vec![addr], id, paths)),
+            None => self.0.send(id, paths),
+        }
+    }
+}
+
 /// What was seen with a device in this run.
 #[derive(Clone, Copy)]
 pub(crate) struct Known {
@@ -505,6 +558,7 @@ pub(crate) fn crossing_winner(me: &str, peer: &str, outgoing: bool) -> bool {
 
 /// The state the runtime's tasks share.
 pub(crate) struct Inner {
+    sender_only: bool,
     pub(crate) cfg: Config,
     pub(crate) me: identity::Identity,
     pub(crate) listener: Arc<dyn NearbyListener>,
@@ -725,7 +779,8 @@ impl Inner {
 
     /// A speed seen with a device (a test, or a transfer that moved enough to tell); kept for a trusted device.
     pub(crate) fn note_speed(&self, id: &str, bps: u64, source: EstimateSource, rtt_ms: u32) {
-        if bps == 0 {
+        // The app may have paired or forgotten a device while a command was sending.
+        if self.sender_only || bps == 0 {
             return;
         }
         // (one lock at a time: `peer_list` takes the trust store before this map)

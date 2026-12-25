@@ -52,7 +52,11 @@ struct Device {
     nearby: Arc<Nearby>,
     events: Receiver<Ev>,
     inbox: tempfile::TempDir,
-    _state: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+fn profile(state: &tempfile::TempDir) -> std::path::PathBuf {
+    state.path().join(if cfg!(target_os = "macos") { "nearby" } else { "ferry" })
 }
 
 fn device(name: &str, auto_accept_trusted: bool) -> Device {
@@ -62,7 +66,7 @@ fn device(name: &str, auto_accept_trusted: bool) -> Device {
     let config = Config {
         name: name.into(),
         os: "test".into(),
-        state_dir: state.path().to_string_lossy().into(),
+        state_dir: profile(&state).to_string_lossy().into(),
         inbox: inbox.path().to_string_lossy().into(),
         auto_accept_trusted,
         port: 0,
@@ -71,7 +75,7 @@ fn device(name: &str, auto_accept_trusted: bool) -> Device {
         local_only: true,
     };
     let nearby = Nearby::start(config, Arc::new(Listener(Mutex::new(tx)))).unwrap();
-    Device { nearby, events: rx, inbox, _state: state }
+    Device { nearby, events: rx, inbox, state }
 }
 
 fn addr(d: &Device) -> String {
@@ -158,9 +162,8 @@ fn a_declined_offer_sends_nothing() {
     assert!(std::fs::read_dir(b.inbox.path()).unwrap().next().is_none());
 }
 
-#[test]
-fn paired_devices_show_the_same_code_and_then_trust_each_other() {
-    let a = device("A", true);
+fn paired_devices(auto_accept: bool) -> (Device, Device) {
+    let a = device("A", auto_accept);
     let b = device("B", true);
     b.nearby.set_visibility(Visibility::Everyone);
     a.nearby.pair_with_address(addr(&b), b.nearby.id()).unwrap();
@@ -176,6 +179,81 @@ fn paired_devices_show_the_same_code_and_then_trust_each_other() {
     assert_eq!(a.nearby.trusted().len(), 1);
     assert_eq!(b.nearby.trusted()[0].id, a.nearby.id());
 
+    (a, b)
+}
+
+fn cli(device: &Device) -> std::process::Command {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ferry"));
+    cmd.env("RUSTYFILES_CONFIG_DIR", device.state.path()).env("FERRY_NAME", "Script");
+    cmd
+}
+
+#[test]
+fn cli_sends_a_file_and_folder_as_the_running_app_and_leaves_its_profile_alone() {
+    let (a, b) = paired_devices(true);
+    let src = tempfile::tempdir().unwrap();
+    let folder = src.path().join("My folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("large.bin"), vec![7u8; 5 << 20]).unwrap();
+    std::fs::write(src.path().join("one file.txt"), b"hello").unwrap();
+    let trust = profile(&b.state).join("trusted.json");
+    let before = std::fs::read(&trust).unwrap();
+    let out = cli(&b).current_dir(src.path()).args(["send", "a", "--address", &addr(&a), "--json", "one file.txt", "My folder"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["id"], a.nearby.id());
+    let Ev::Receiving(offer) = next(&a.events) else { panic!() };
+    assert!(offer.trusted && offer.from_id == b.nearby.id() && offer.from_name == "Script");
+    assert!(matches!(next(&a.events), Ev::Finished(_, ref r) if r.ok));
+    same_tree(src.path(), a.inbox.path());
+    assert_eq!(std::fs::read(trust).unwrap(), before);
+}
+
+#[test]
+fn cli_checks_the_recipient_even_at_an_explicit_address_and_reports_a_decline() {
+    let (a, b) = paired_devices(false);
+    let c = device("Other", true);
+    c.nearby.set_visibility(Visibility::Everyone);
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("test.txt");
+    std::fs::write(&file, b"hello").unwrap();
+    let wrong = cli(&b).args(["send", &a.nearby.id(), "--address", &addr(&c)]).arg(&file).output().unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("another device"));
+    assert!(c.events.try_recv().is_err());
+
+    let child = cli(&b).args(["send", &a.nearby.id(), "--address", &addr(&a), "--json"]).arg(&file)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let Ev::Offer(offer) = next(&a.events) else { panic!() };
+    a.nearby.reject(offer.id);
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["ok"], false);
+    let reason = error["error"].as_str().unwrap();
+    // Some releases close immediately after a decline. The client must not claim delivery in either case.
+    assert!(reason == "declined" || reason.starts_with("no reply to the offer"), "{reason}");
+    assert!(std::fs::read_dir(a.inbox.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn cli_never_creates_an_identity_and_bad_arguments_have_a_distinct_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, code) in [(&["send"][..], 2), (&["devices"][..], 1)] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ferry")).env("RUSTYFILES_CONFIG_DIR", dir.path()).args(args).arg("--json").output().unwrap();
+        assert_eq!(out.status.code(), Some(code));
+        let error: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["ok"], false);
+        assert!(out.stdout.is_empty());
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+}
+
+#[test]
+fn paired_devices_show_the_same_code_and_then_trust_each_other() {
+    let (a, b) = paired_devices(true);
     // a trusted device's files go straight to the inbox, even with "trusted devices only"
     b.nearby.set_visibility(Visibility::Trusted);
     let src = tempfile::tempdir().unwrap();
