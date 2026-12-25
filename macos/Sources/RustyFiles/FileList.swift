@@ -452,6 +452,12 @@ final class NameCellView: NSTableCellView {
     var showsBox = false { didSet { needsLayout = true; needsDisplay = true } }
     var checked = false { didSet { needsDisplay = true } }
     private(set) var boxRect = NSRect.zero
+    /// Layout › Expandable folders in Details view: reserves space for the disclosure chevron.
+    var reservesChevron = false { didSet { needsLayout = true } }
+    var showsChevron = false { didSet { chevronButton.isHidden = !showsChevron; needsLayout = true } }
+    var expanded = false { didSet { updateChevron() } }
+    var onToggleExpand: (() -> Void)?
+    private let chevronButton = NSButton()
     /// Room above for a group header.
     var topInset: CGFloat = 0 { didSet { needsLayout = true } }
     /// Columns: the room left of the cell's right edge, so that names are cut where the side columns cut them.
@@ -464,6 +470,15 @@ final class NameCellView: NSTableCellView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        chevronButton.isBordered = false
+        chevronButton.bezelStyle = .inline
+        chevronButton.title = ""
+        chevronButton.imagePosition = .imageOnly
+        chevronButton.isHidden = true
+        chevronButton.target = self
+        chevronButton.action = #selector(toggleChevron)
+        chevronButton.setAccessibilityLabel(String(localized: "Expand folder"))
+        updateChevron()
         let icon = NSImageView()
         icon.imageScaling = .scaleProportionallyUpOrDown
         // or a drop on a folder's icon goes to the image view and is lost (issue 3800)
@@ -473,10 +488,21 @@ final class NameCellView: NSTableCellView {
         text.lineBreakMode = .byTruncatingTail
         text.cell?.wraps = false
         text.cell?.isScrollable = false
+        addSubview(chevronButton)
         addSubview(icon)
         addSubview(text)
         imageView = icon
         textField = text
+    }
+
+    @objc private func toggleChevron() { onToggleExpand?() }
+
+    private func updateChevron() {
+        let name = expanded ? "chevron.down" : "chevron.right"
+        let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        chevronButton.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+        chevronButton.contentTintColor = Palette.of(self).textSecondary
+        chevronButton.setAccessibilityLabel(expanded ? String(localized: "Collapse folder") : String(localized: "Expand folder"))
     }
 
     @available(*, unavailable)
@@ -508,10 +534,12 @@ final class NameCellView: NSTableCellView {
         // the cell is not flipped: the row is its lower part, the header room above it
         let rowH = bounds.height - topInset
         let base: CGFloat = isFlipped ? topInset : 0
+        let chevronW: CGFloat = reservesChevron ? 16 : 0
+        chevronButton.frame = showsChevron ? NSRect(x: lead - 2, y: base + (rowH - 16) / 2, width: 16, height: 16) : .zero
         let boxW: CGFloat = showsBox ? 16 + 8 : 0
-        boxRect = showsBox ? NSRect(x: lead - 2, y: base + (rowH - 16) / 2 - 2, width: 20, height: 20) : .zero
-        imageView?.frame = NSRect(x: lead + boxW, y: base + (rowH - 16) / 2, width: 16, height: 16)
-        let x = lead + boxW + 16 + 8
+        boxRect = showsBox ? NSRect(x: lead + chevronW - 2, y: base + (rowH - 16) / 2 - 2, width: 20, height: 20) : .zero
+        imageView?.frame = NSRect(x: lead + chevronW + boxW, y: base + (rowH - 16) / 2, width: 16, height: 16)
+        let x = lead + chevronW + boxW + 16 + 8
         // (renaming: the field's frame needs more room than the text alone)
         let h = textHeight.map { textField?.isEditable == true ? max(20, min($0 + 5, rowH)) : $0 } ?? 20
         textField?.frame = NSRect(x: x - 2, y: base + (rowH - h) / 2, width: max(bounds.width - x - trailPad, 0), height: h)

@@ -22,6 +22,11 @@ extension AppSettings {
         get { d.object(forKey: "syncLayout") == nil ? true : d.bool(forKey: "syncLayout") }
         set { store(newValue, "syncLayout") }
     }
+    /// Layout › Expandable folders in Details view (off by default).
+    static var expandableFolders: Bool {
+        get { d.bool(forKey: "expandableFolders") }
+        set { store(newValue, "expandableFolders") }
+    }
 
     /// The sort order chosen (the column and which way) is kept: for the folder it was chosen in
     /// (`sortScope` "folder") or for every folder ("all"), and survives closing the app.
@@ -188,6 +193,11 @@ extension SettingsContent {
                 title: String(localized: "Same layout and sort in every folder"),
                 detail: String(localized: "Off: each folder remembers its own layout, sort and grouping."), icon: "folder-sync",
                 control: .toggle(get: { AppSettings.syncLayout }, set: { AppSettings.syncLayout = $0 })),
+            .card(
+                title: String(localized: "Expandable folders in Details view"),
+                detail: String(localized: "Show a disclosure arrow next to folders in Details view to expand them inline."),
+                icon: "chevron-right",
+                control: .toggle(get: { AppSettings.expandableFolders }, set: { AppSettings.expandableFolders = $0 })),
             .card(
                 title: String(localized: "Remember the sort order"),
                 detail: String(localized: "The column and the direction you sort by are kept, also after the app is closed. Not used when each folder keeps its whole layout (the switch above is off)."), icon: "arrow-down-up",
