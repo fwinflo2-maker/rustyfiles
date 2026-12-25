@@ -3766,6 +3766,14 @@ impl Workspace {
                 });
             }
             FolderEvent::QuickLook => this.toggle_quick_look(cx),
+            FolderEvent::PhotoPropertiesChanged(path) => {
+                if emitter.entity_id() == this.active_tab().entity_id() {
+                    for pane in std::iter::once(&this.preview).chain(this.quick_look.iter()) {
+                        pane.update(cx, |pv, _| pv.invalidate_photo_properties(path));
+                    }
+                    cx.notify();
+                }
+            }
             #[cfg(windows)]
             FolderEvent::CloudDirectLook => {
                 if emitter.entity_id() == this.active_tab().entity_id() {

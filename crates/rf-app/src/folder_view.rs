@@ -924,7 +924,60 @@ mod marquee_ctrl_tests {
     }
 }
 
+// A new sibling can make an XMP ambiguous even when it is not itself an XMP.
+// A full relist (including F5) has no list of changed names.
+fn photo_properties_changed(photo: &Path, changes: Option<&[(String, Option<Entry>)]>) -> bool {
+    let ext = rf_convert::ext_of(photo);
+    if !rf_convert::is_camera_raw(&ext) {
+        // An export can keep its size and timestamp after an edit (#4192). Its XMP is in the photo itself.
+        if !matches!(ext.as_str(), "jpg" | "jpeg" | "jfif" | "tif" | "tiff") {
+            return false;
+        }
+        let Some(changes) = changes else { return true };
+        let Some(name) = photo.file_name().and_then(|s| s.to_str()) else { return false };
+        let name = name.to_lowercase();
+        return changes.iter().any(|(changed, _)| changed.to_lowercase() == name);
+    }
+    let Some(changes) = changes else { return true };
+    let Some(stem) = photo.file_stem().and_then(|s| s.to_str()) else { return false };
+    let stem = stem.to_lowercase();
+    changes.iter().any(|(name, _)| {
+        Path::new(name).file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.to_lowercase() == stem)
+    })
+}
+
+#[cfg(test)]
+mod companion_tests {
+    use super::{Path, photo_properties_changed};
+
+    #[test]
+    fn a_removed_sibling_can_change_the_owner_of_an_xmp() {
+        let raw = Path::new("Ä.001.NEF");
+        for name in ["ä.001.xMp", "Ä.001.jpeg", "Ä.001.arw", "Ä.001.acr", "Ä.001.txt"] {
+            assert!(photo_properties_changed(raw, Some(&[(name.into(), None)])));
+        }
+        let unrelated = [("Ä.002.xmp".into(), None), ("Ä.001.xmp.tmp".into(), None)];
+        assert!(!photo_properties_changed(raw, Some(&unrelated)));
+        assert!(photo_properties_changed(raw, None));
+        assert!(!photo_properties_changed(Path::new("Ä.001.txt"), None));
+    }
+
+    #[test]
+    fn exported_photos_refresh_on_relist_or_their_own_write_only() {
+        for ext in ["JPG", "jpeg", "jfif", "tIf", "TIFF"] {
+            let file = format!("Ä.001.{ext}");
+            let photo = Path::new(&file);
+            assert!(photo_properties_changed(photo, None));
+            assert!(photo_properties_changed(photo, Some(&[(file.to_lowercase(), None)])));
+            for other in ["Ä.001.xmp", "Ä.001.NEF", "Ä.002.jpg", "Ä.001.jpg.tmp"] {
+                assert!(!photo_properties_changed(photo, Some(&[(other.into(), None)])));
+            }
+        }
+    }
+}
+
 pub enum FolderEvent {
+    PhotoPropertiesChanged(PathBuf),
     OpenInNewTab(Location),
     /// A new tab for the folder, with the item of that name selected once it is listed ("Open file location" with Ctrl).
     OpenInNewTabSelecting(Location, String),
@@ -5237,10 +5290,21 @@ impl FolderView {
         self.swap_in(new_entries, view, None, None, cx);
     }
 
+    fn check_photo_properties(&self, changes: Option<&[(String, Option<Entry>)]>, cx: &mut Context<Self>) {
+        if let Some((path, entry)) = self.preview_target()
+            && !entry.is_dir() && !entry.is_cloud_placeholder()
+            && path.parent() == self.location().path()
+            && photo_properties_changed(&path, changes)
+        {
+            cx.emit(FolderEvent::PhotoPropertiesChanged(path));
+        }
+    }
+
     /// Changed entries read from the disk (the folder watcher): `found` is each changed name
     /// with what is there now (None: gone). The rest of the listing is kept; the sort order is
     /// patched too (no relisting, no sort: a file added to a 100,000-file folder costs a pass).
     fn apply_patch(&mut self, found: Vec<(String, Option<Entry>)>, cx: &mut Context<Self>) {
+        self.check_photo_properties(Some(&found), cx);
         if self.git.is_some() {
             self.refresh_git_soon(cx);
         }
@@ -5279,6 +5343,9 @@ impl FolderView {
     /// `patched`: how the new entries came from the old ones (`apply_patch`): the new index of each old one and how many of the new
     /// ones are old ones, the rest being new or changed.
     fn swap_in(&mut self, new_entries: Vec<Entry>, view: Option<View>, sorted: Option<Vec<u32>>, patched: Option<(&[u32], usize)>, cx: &mut Context<Self>) {
+        if patched.is_none() {
+            self.check_photo_properties(None, cx);
+        }
         let (was_selected, applying) = (self.selected.len(), Instant::now());
         let old_selected: Vec<u32> = if patched.is_some() { self.selected.iter().copied().collect() } else { Vec::new() };
         let selected_names: HashSet<Arc<str>> =
