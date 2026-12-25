@@ -8829,7 +8829,7 @@ impl FolderView {
         };
         let in_shell = matches!(self.location(), Location::Shell { .. });
         if !ch.is_empty()
-            && let Some(search) = typing_starts_search(to_search, to_filter, self.location().path().is_some(), in_shell, self.picking)
+            && let Some(search) = typing_starts_search(to_search, to_filter, self.location().path().is_some(), in_shell)
         {
             cx.emit(if search { FolderEvent::StartSearch(ch.to_string()) } else { FolderEvent::StartFilter(ch.to_string()) });
             return true;
@@ -13968,13 +13968,12 @@ mod tile_tests {
         assert_eq!(up_reselect_name(&storage, &Location::Home, Some("Internal shared storage")), None);
 
         // Both typing modes ("search box" and "filter bar") open the filter strip in shell folders
-        assert_eq!(typing_starts_search(true, false, true, false, false), Some(true));
-        assert_eq!(typing_starts_search(false, true, true, false, false), Some(false));
-        assert_eq!(typing_starts_search(true, false, false, true, false), Some(false));
-        assert_eq!(typing_starts_search(false, true, false, true, false), Some(false));
-        assert_eq!(typing_starts_search(false, false, false, true, false), None);
-        assert_eq!(typing_starts_search(true, true, false, true, true), None);
-        assert_eq!(typing_starts_search(true, true, false, false, false), None);
+        assert_eq!(typing_starts_search(true, false, true, false), Some(true));
+        assert_eq!(typing_starts_search(false, true, true, false), Some(false));
+        assert_eq!(typing_starts_search(true, false, false, true), Some(false));
+        assert_eq!(typing_starts_search(false, true, false, true), Some(false));
+        assert_eq!(typing_starts_search(false, false, false, true), None);
+        assert_eq!(typing_starts_search(true, true, false, false), None);
 
         let mtp_item = ShellChild { name: "IMG_1.jpg".into(), parsing: "::{x}\\1".into(), is_folder: false, fs_path: None, size: Some(1), modified_ms: Some(1), created_ms: None };
         assert!(!shell_items_have_paths(&[]));
@@ -14042,9 +14041,10 @@ fn up_reselect_name(cur: &Location, parent: &Location, shell_title: Option<&str>
 
 /// Where typing in the file list sends its first character (`Some(true)` = search box, `Some(false)` = filter strip, `None` =
 /// typeahead selection). A shell folder such as a connected phone has no recursive path search, so both typing modes open the
-/// filter strip there instead of falling back to typeahead (issue 1084).
-fn typing_starts_search(to_search: bool, to_filter: bool, has_path: bool, in_shell: bool, picking: bool) -> Option<bool> {
-    if picking || (!to_search && !to_filter) || (!has_path && !in_shell) {
+/// filter strip there instead of falling back to typeahead (issue 1084). An Open/Save dialog follows the setting as a window does
+/// (it selected the first match whatever the setting said).
+fn typing_starts_search(to_search: bool, to_filter: bool, has_path: bool, in_shell: bool) -> Option<bool> {
+    if (!to_search && !to_filter) || (!has_path && !in_shell) {
         return None;
     }
     Some(to_search && !in_shell)
