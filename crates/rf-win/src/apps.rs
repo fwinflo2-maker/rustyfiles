@@ -15,6 +15,8 @@ use windows::core::{Interface, PCWSTR, w};
 use crate::shell::ensure_com;
 use crate::wide::wide;
 
+pub mod taskbar;
+
 const APPS_FOLDER: &str = "shell:AppsFolder";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
