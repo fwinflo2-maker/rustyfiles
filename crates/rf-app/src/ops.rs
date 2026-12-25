@@ -724,17 +724,36 @@ impl FolderView {
         if paths.is_empty() {
             return;
         }
-        let task = cx.background_spawn(async move {
+        cx.spawn_in(window, async move |this, cx| {
+            // A turn followed by another turn straight away: the thumbnails the first turn brought on, and the shell's property store,
+            // still hold the picture, and Windows refuses to replace it ("being used by another process", 0x80070020). Waiting is what
+            // answers that; asking at once and giving up is not. The wait is the executor's clock, so no worker stands still for it,
+            // and the thumbnails that hold the file are free to finish.
             let mut errors = Vec::new();
             for p in &paths {
-                if let Err(e) = rf_win::rotate::rotate(p, clockwise) {
-                    errors.push(format!("{}: {e:#}", p.file_name().unwrap_or_default().to_string_lossy()));
+                let mut waited = 0u32;
+                loop {
+                    let one = p.clone();
+                    let attempt = cx.background_executor().spawn(async move { rf_win::rotate::rotate(&one, clockwise) }).await;
+                    match attempt {
+                        Ok(()) => break,
+                        Err(e) if rf_win::rotate::is_busy(&e) && waited < 300 => {
+                            waited += 1;
+                            if waited % 20 == 0 {
+                                log::warn!("rotate: still held after {} ms: {}", waited * 100, p.display());
+                            }
+                            cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                        }
+                        Err(e) => {
+                            errors.push(format!("{}: {e:#}", p.file_name().unwrap_or_default().to_string_lossy()));
+                            break;
+                        }
+                    }
+                }
+                if waited > 0 {
+                    log::warn!("rotate: waited {} ms for the file to be free: {}", waited * 100, p.display());
                 }
             }
-            errors
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let errors = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 if matches!(v.location(), rf_core::Location::Tag(_)) {
                     v.refresh(cx);
