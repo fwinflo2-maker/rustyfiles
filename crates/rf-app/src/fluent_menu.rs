@@ -82,6 +82,9 @@ pub enum Item {
         mnemonic: Option<char>,
         label: SharedString,
         icon: MenuIcon,
+        /// Ticked like an action's, for a submenu row that marks the current choice ("Move to Display 2" on the display the
+        /// window is already on): without it a submenu row cannot show where the window stands.
+        checked: bool,
         items: Sub,
         /// What a click on the row itself does (the submenu still opens on hover and with the right arrow). "Sıkıştır" compresses
         /// in the default format with a click (Discord: "be able to just click compress from the get-go").
@@ -130,15 +133,16 @@ impl Item {
         self
     }
     pub fn sub(label: impl Into<SharedString>, icon: MenuIcon, items: Vec<Item>) -> Self {
-        Item::Sub { hint: None, mnemonic: None, label: label.into(), icon, items: Sub::Items(Rc::new(items)), click: None }
+        Item::Sub { hint: None, mnemonic: None, label: label.into(), icon, checked: false, items: Sub::Items(Rc::new(items)), click: None }
     }
     /// A submenu whose row does `run` when it is clicked.
     pub fn sub_click(label: impl Into<SharedString>, icon: MenuIcon, items: Vec<Item>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Item::Sub { hint: None, mnemonic: None, label: label.into(), icon, items: Sub::Items(Rc::new(items)), click: Some(Rc::new(run)) }
+        Item::Sub { hint: None, mnemonic: None, label: label.into(), icon, checked: false, items: Sub::Items(Rc::new(items)), click: Some(Rc::new(run)) }
     }
     pub fn hint(mut self, h: impl Into<SharedString>) -> Self {
-        if let Item::Action { hint, .. } = &mut self {
-            *hint = Some(h.into());
+        match &mut self {
+            Item::Action { hint, .. } | Item::Sub { hint, .. } => *hint = Some(h.into()),
+            Item::Separator | Item::Pair { .. } => {}
         }
         self
     }
@@ -162,8 +166,9 @@ impl Item {
         self
     }
     pub fn checked(mut self, on: bool) -> Self {
-        if let Item::Action { checked, .. } = &mut self {
-            *checked = on;
+        match &mut self {
+            Item::Action { checked, .. } | Item::Sub { checked, .. } => *checked = on,
+            Item::Separator | Item::Pair { .. } => {}
         }
         self
     }
@@ -1711,7 +1716,7 @@ impl MenuView {
                     .child(r)
                     .into_any_element()
             }
-            Item::Sub { label, icon, hint, .. } => div()
+            Item::Sub { label, icon, hint, checked, .. } => div()
                 .id(("mr", level * 1000 + ix))
                 .h(px(m.row_h))
                 .flex_shrink_0()
@@ -1724,11 +1729,13 @@ impl MenuView {
                 .on_click(cx.listener(move |m, _, window, cx| m.activate(level, ix, window, cx)))
                 .child(row_content(
                     label.clone(),
-                    icon.clone(),
+                    // (the classic look has no tick column, so a ticked row shows its tick in the icon's place, as an action does;
+                    // column is false there, so the tick slot below stays None)
+                    if !self.surface.glass() && *checked { MenuIcon::Lucide(L::Check) } else { icon.clone() },
                     hint.clone(),
                     true,
                     true,
-                    liquid::tick_slot(column, false),
+                    liquid::tick_slot(column, *checked),
                     side_col.then_some(None),
                     ink,
                     self.windows_icons,
@@ -1776,8 +1783,8 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
                 out.push(Item::Action { label: right.label, icon: MenuIcon::Lucide(right.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: right.run, side: None });
                 out.push(Item::Action { label: left.label, icon: MenuIcon::Lucide(left.icon), hint: None, mnemonic: None, enabled: true, checked: false, run: left.run, side: None });
             }
-            Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(inner), click } => {
-                out.push(Item::Sub { hint, mnemonic, label, icon, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
+            Item::Sub { hint, mnemonic, label, icon, checked, items: Sub::Items(inner), click } => {
+                out.push(Item::Sub { hint, mnemonic, label, icon, checked, items: Sub::Items(Rc::new(expand_sides((*inner).clone()))), click })
             }
             other => out.push(other),
         }
@@ -2033,7 +2040,10 @@ impl MenuView {
         let mut list =
             v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).overflow_y_scroll().track_scroll(&handle));
         // the leading tick column: only in the liquid look, only when some row of this level is ticked
-        let column = liquid::has_tick_column(self.surface.glass(), items.iter().any(|i| matches!(i, Item::Action { checked: true, .. })));
+        let column = liquid::has_tick_column(
+            self.surface.glass(),
+            items.iter().any(|i| matches!(i, Item::Action { checked: true, .. } | Item::Sub { checked: true, .. })),
+        );
         // the leading side column: when some row of this level has a side button
         let side_col = items.iter().any(|i| matches!(i, Item::Action { side: Some(_), enabled: true, .. }));
         if self.surface.glass() {

@@ -602,6 +602,7 @@ impl FolderView {
                 mnemonic: None,
                 label: t!("Şununla aç").into(),
                 icon,
+                checked: false,
                 items: Sub::Pending { key: "openwith", fallback: None },
                 click: None,
             });
@@ -618,7 +619,7 @@ impl FolderView {
         }
         // Explorer's "Send to" in the first menu (issue 117): its entries come with the shell's items (see `show_context_menu`)
         if send_to_fits(items, cx) {
-            v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Gönder").into(), icon: icon(L::Send), items: Sub::Pending { key: "sendto", fallback: None }, click: None });
+            v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Gönder").into(), icon: icon(L::Send), checked: false, items: Sub::Pending { key: "sendto", fallback: None }, click: None });
         }
         // (Home's recent item with rustyfiles' own menu too: the folder a recent file is in)
         if (self.is_search() || matches!(self.location(), Location::Home)) && items.len() == 1 {
@@ -976,6 +977,7 @@ impl FolderView {
             mnemonic: None,
             label: t!("Diğer seçenekleri göster").into(),
             icon: icon(L::Ellipsis),
+            checked: false,
             items: Sub::Pending { key: "more", fallback: None },
             click: None,
         });
@@ -1047,7 +1049,7 @@ impl FolderView {
             v.push(Item::action(redo_text(redo), icon(L::Redo2), |_, cx| crate::undo::redo(cx)).hint(crate::keymap_editor::menu_keys("Ctrl+Y", cx)));
         }
         let fallback = Rc::new(own_new_items(me));
-        v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Yeni").into(), icon: icon(L::CirclePlus), items: Sub::Pending { key: "new", fallback: Some(fallback) }, click: None });
+        v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Yeni").into(), icon: icon(L::CirclePlus), checked: false, items: Sub::Pending { key: "new", fallback: Some(fallback) }, click: None });
         // (the archive's top level is the archive FILE, which exists: only a real folder is not inside one, issue 447)
         let in_archive = crate::archive_view::split(dir).is_some() && !dir.is_dir();
         if !in_archive {
@@ -1116,7 +1118,7 @@ impl FolderView {
             }
         }
         v.push(Item::Separator);
-        v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+        v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), checked: false, items: Sub::Pending { key: "more", fallback: None }, click: None });
         own_access_keys(&mut v);
         Menu { quick: self.quick_clipboard(me, false), items: v }
     }
@@ -3161,10 +3163,10 @@ fn to_items(me: &Me, session: u64, items: &[ShellItem], cx: &mut App) -> Vec<Ite
             let icon = it.icon.as_ref().map(|i| fluent_menu::shell_menu_icon(i, cx)).unwrap_or(MenuIcon::None);
             // a submenu the worker fills a moment later ("Cast to device"): "Loading…" if it is opened before
             if let Some(&key) = it.deferred.and_then(|k| DEFERRED_KEYS.get(k as usize)) {
-                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Pending { key, fallback: None }, click: None };
+                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, checked: false, items: Sub::Pending { key, fallback: None }, click: None };
             }
             if !it.children.is_empty() {
-                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, items: Sub::Items(Rc::new(to_items(me, session, &tidy(it.children.clone()), cx))), click: None };
+                return Item::Sub { hint: None, mnemonic: it.mnemonic, label: it.label.clone().into(), icon, checked: false, items: Sub::Items(Rc::new(to_items(me, session, &tidy(it.children.clone()), cx))), click: None };
             }
             let (id, me) = (it.id, me.clone());
             let mut item = Item::action(it.label.clone(), icon, move |_, cx| invoke_shell(&me, session, id, cx)).enabled(it.enabled).checked(it.checked).mnemonic(it.mnemonic);
@@ -3254,7 +3256,7 @@ impl FolderView {
         let mut menu = Menu::default();
         if !background {
             menu.quick.push(Quick::new(L::Copy, t!("Kopyala  (Ctrl+C)"), true, act(&me, |v, w, cx| v.copy_to_clipboard(Transfer::Copy, w, cx))));
-            menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+            menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), checked: false, items: Sub::Pending { key: "more", fallback: None }, click: None });
         } else {
             // view, sort and group on the folder background, as in a disk folder (issue 1084: a phone's folder had no way to sort)
             let mp = cx.global::<crate::settings::Settings>().menu.clone();
@@ -3277,7 +3279,7 @@ impl FolderView {
                 );
             }
             menu.items.push(Item::Separator);
-            menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None });
+            menu.items.push(Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: icon(L::Ellipsis), checked: false, items: Sub::Pending { key: "more", fallback: None }, click: None });
             own_access_keys(&mut menu.items);
         }
         // on the background "more" is held back until non-empty shell verbs arrive, so virtual folders with no background menu never

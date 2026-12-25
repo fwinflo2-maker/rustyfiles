@@ -6,16 +6,70 @@
 //! cloaked; no owner, not a tool window, not one that never takes the focus), it belongs to another process than this one (the dock's
 //! own windows), it is not the desktop's, and its visible frame (`DWMWA_EXTENDED_FRAME_BOUNDS`, without the invisible resize border)
 //! meets the rectangle. One `EnumWindows` pass: well under a millisecond with a few dozen windows.
+//!
+//! A window the switcher pinned is left out while it still sits exactly where the pin put it: it was sent there on purpose, so
+//! it must not make the dock tuck away; moving, resizing or restoring it makes it count again.
+
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
 use super::layout::Rect;
+
+/// A window the switcher pinned, with its process and the outer rect the pin gave it.
+struct Pinned {
+    hwnd: isize,
+    pid: u32,
+    outer: Rect,
+}
+
+static PINNED: Mutex<Vec<Pinned>> = Mutex::new(Vec::new());
+
+/// Remembers the window as pinned where it stands now, so auto-hide does not count it as a window over the dock. The exemption
+/// lasts only while the window keeps that exact position and size.
+pub fn exempt_pinned(hwnd: isize) {
+    let h = HWND(hwnd as *mut _);
+    let mut r = RECT::default();
+    // SAFETY: a plain query on the window the caller has just placed; a gone window fails and is not remembered.
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+        return;
+    }
+    let mut pid = 0u32;
+    // SAFETY: `h` is a handle we just queried; the call only reads.
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+    }
+    let outer = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    let Ok(mut list) = PINNED.lock() else { return };
+    list.retain(|p| p.hwnd != hwnd);
+    if list.len() >= 16 {
+        list.remove(0);
+    }
+    list.push(Pinned { hwnd, pid, outer });
+}
+
+/// Whether the window is still pinned exactly where it was put; a moved, resized or replaced window loses the exemption.
+fn pinned_at_rest(h: HWND, pid: u32) -> bool {
+    let hwnd = h.0 as isize;
+    let Ok(mut list) = PINNED.lock() else { return false };
+    let Some(pos) = list.iter().position(|p| p.hwnd == hwnd) else { return false };
+    let mut r = RECT::default();
+    // SAFETY: `h` comes from EnumWindows during the walk and the call only reads its rect.
+    let same = list[pos].pid == pid
+        && unsafe { GetWindowRect(h, &mut r) }.is_ok()
+        && list[pos].outer == Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    if same {
+        return true;
+    }
+    list.remove(pos);
+    false
+}
 
 /// Whether two rectangles share any area.
 pub fn meets(a: Rect, b: Rect) -> bool {
@@ -65,6 +119,9 @@ unsafe extern "system" fn each(h: HWND, lparam: LPARAM) -> BOOL {
         let mut cloaked = 0u32;
         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, size_of::<u32>() as u32);
         if cloaked != 0 {
+            return BOOL(1);
+        }
+        if pinned_at_rest(h, pid) {
             return BOOL(1);
         }
         let mut buf = [0u16; 64];

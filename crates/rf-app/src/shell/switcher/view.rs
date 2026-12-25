@@ -16,7 +16,7 @@ use gpui::*;
 use rf_ui::FluentBuilder as _;
 use rf_win::dock::icons::icon_bgra_chain;
 use rf_win::dock::panel as geo;
-use rf_win::dock::winmove::Screen;
+use rf_win::dock::winmove::{Pin, Screen};
 use rf_win::switcher::chord::{Chord, Effect};
 use rf_win::switcher::layout::Layout;
 use rf_win::switcher::session::{Session, Step};
@@ -117,11 +117,14 @@ pub struct SwitcherView {
 enum CardMenuRow {
     MoveToMonitor { number: u32, primary: bool, current: bool },
     Separator,
+    Pin { number: u32, pin: Pin },
     CloseWindow,
 }
 
-/// Builds the card context menu items: when 2+ monitors are connected, lists them in stable order with current/primary indicators;
-/// with 1 monitor, omits move-to-monitor items.
+/// Builds the card context menu items: when 2+ monitors are connected, lists them in stable order with current/primary indicators,
+/// each carrying its pin positions in its submenu (pinning on the display the window is already on included); with 1 monitor there
+/// is nowhere to move to, so the pin rows stand on their own. Pinning needs no second monitor, so it is always offered when there
+/// is a monitor to pin on.
 fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<CardMenuRow> {
     let mut rows = Vec::new();
     if screens.len() >= 2 {
@@ -133,9 +136,24 @@ fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<Car
             });
         }
         rows.push(CardMenuRow::Separator);
+    } else if let Some(s) = screens.first() {
+        for pin in [Pin::Left, Pin::Center, Pin::Right] {
+            rows.push(CardMenuRow::Pin { number: s.number, pin });
+        }
+        rows.push(CardMenuRow::Separator);
     }
     rows.push(CardMenuRow::CloseWindow);
     rows
+}
+
+/// The label of pinning a window to one place of a monitor (the same words stand alone on one monitor and inside a display's
+/// submenu on several).
+fn pin_label(pin: Pin) -> &'static str {
+    match pin {
+        Pin::Left => t!("Sol kenara sabitle"),
+        Pin::Center => t!("Ortaya sabitle"),
+        Pin::Right => t!("Sağ kenara sabitle"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -430,6 +448,41 @@ impl SwitcherView {
         self._tasks.push(task);
     }
 
+    fn pin_window_to_screen(&mut self, hwnd: isize, number: u32, pin: Pin, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let Some(win) = rf_win::dock::winops::WinRef::of(hwnd) else { return };
+        let me = self.hwnd;
+        self.moving_until = Some(Instant::now() + Duration::from_millis(600));
+        let task = cx.spawn(async move |this, cx| {
+            let pinned = cx.background_executor().spawn(async move { rf_win::dock::winmove::pin_to_screen(win, number, pin) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.moving_until = None;
+                if this.closing {
+                    return;
+                }
+                if !this.hooked {
+                    rf_win::window::bring_to_front_quietly(me);
+                } else {
+                    rf_win::dock::panel::show_at(me, this.layout.window);
+                }
+                if pinned {
+                    this.show_pictures();
+                    cx.notify();
+                } else {
+                    let place = match pin {
+                        Pin::Left => "left",
+                        Pin::Center => "center",
+                        Pin::Right => "right",
+                    };
+                    log::info!("switcher: could not pin window {hwnd:#x} to the {place} of display {number}");
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
     fn right_click(&mut self, i: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
@@ -442,16 +495,32 @@ impl SwitcherView {
             .into_iter()
             .map(|row| match row {
                 CardMenuRow::MoveToMonitor { number, primary, current } => {
+                    // the row's own click still moves the window there plainly; its submenu pins it on that display in the same
+                    // action (move and pin together), because choosing a pin position on another display is the usual intent
+                    let mut submenu: Vec<Item> = Vec::new();
+                    for pin in [Pin::Left, Pin::Center, Pin::Right] {
+                        let me_pin = me.clone();
+                        submenu.push(Item::action(pin_label(pin), MenuIcon::Lucide(L::Pin), move |_, cx| {
+                            let _ = me_pin.update(cx, |this, cx| this.pin_window_to_screen(hwnd, number, pin, cx));
+                        }));
+                    }
                     let me2 = me.clone();
                     let label = t!("{n}. ekrana taşı").replace("{n}", &number.to_string());
-                    let item = Item::action(label, MenuIcon::Lucide(L::Monitor), move |_, cx| {
-                        let _ = me2.update(cx, |this, cx| this.move_window_to_monitor(hwnd, number, cx));
+                    let item = Item::sub_click(label, MenuIcon::Lucide(L::Monitor), submenu, move |_, cx| {
+                        if !current {
+                            let _ = me2.update(cx, |this, cx| this.move_window_to_monitor(hwnd, number, cx));
+                        }
                     })
-                    .checked(current)
-                    .enabled(!current);
+                    .checked(current);
                     if primary { item.hint(t!("Ana ekran")) } else { item }
                 }
                 CardMenuRow::Separator => Item::Separator,
+                CardMenuRow::Pin { number, pin } => {
+                    let me2 = me.clone();
+                    Item::action(pin_label(pin), MenuIcon::Lucide(L::Pin), move |_, cx| {
+                        let _ = me2.update(cx, |this, cx| this.pin_window_to_screen(hwnd, number, pin, cx));
+                    })
+                }
                 CardMenuRow::CloseWindow => {
                     let me2 = me.clone();
                     Item::action(t!("Pencereyi kapat"), MenuIcon::Lucide(L::X), move |_, cx| {
@@ -685,7 +754,7 @@ impl Render for SwitcherView {
 #[cfg(test)]
 mod tests {
     use rf_win::dock::Rect;
-    use rf_win::dock::winmove::Screen;
+    use rf_win::dock::winmove::{Pin, Screen};
     use rf_win::switcher::chord::{Dir, Effect, Scope};
 
     use super::{CardMenuRow, MenuChordAction, card_menu_plan, effect_while_menu_open, should_dismiss_on_deactivation};
@@ -699,7 +768,17 @@ mod tests {
             work: Rect::new(0, 0, 1920, 1032),
             primary,
         };
-        assert_eq!(card_menu_plan(&[s(1, 10, true)], Some(10)), vec![CardMenuRow::CloseWindow]);
+        assert_eq!(
+            card_menu_plan(&[s(1, 10, true)], Some(10)),
+            vec![
+                CardMenuRow::Pin { number: 1, pin: Pin::Left },
+                CardMenuRow::Pin { number: 1, pin: Pin::Center },
+                CardMenuRow::Pin { number: 1, pin: Pin::Right },
+                CardMenuRow::Separator,
+                CardMenuRow::CloseWindow,
+            ],
+            "one monitor: no move items, but pinning on that monitor still works, center included"
+        );
         assert_eq!(
             card_menu_plan(&[s(1, 10, true), s(2, 20, false)], Some(20)),
             vec![
@@ -707,8 +786,10 @@ mod tests {
                 CardMenuRow::MoveToMonitor { number: 2, primary: false, current: true },
                 CardMenuRow::Separator,
                 CardMenuRow::CloseWindow,
-            ]
+            ],
+            "two monitors: pinning lives in each display's submenu, so no standalone pin rows"
         );
+        assert_eq!(card_menu_plan(&[], None), vec![CardMenuRow::CloseWindow], "no monitor to pin on: nothing to pin");
     }
 
     #[test]

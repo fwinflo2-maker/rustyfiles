@@ -100,6 +100,25 @@ pub fn fitted_rect(win: Rect, work: Rect) -> Rect {
     Rect::new(x, y, x + w, y + h)
 }
 
+/// Where across a work area a window is pinned. An enum, not a `right: bool`, because pinning now also offers the center of a
+/// monitor (and of another monitor than the window's own), which two booleans cannot say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    Left,
+    Center,
+    Right,
+}
+
+/// A window pinned to the left or right side fills that half of the work area from top to bottom, like Windows Snap; pinning
+/// to the center fills the whole work area (maximized). The size of the window before the pin does not matter.
+pub fn pinned_rect(work: Rect, pin: Pin) -> Rect {
+    match pin {
+        Pin::Left => Rect::new(work.left, work.top, work.left + work.width() / 2, work.bottom),
+        Pin::Right => Rect::new(work.left + work.width() / 2, work.top, work.right, work.bottom),
+        Pin::Center => work,
+    }
+}
+
 /// The program a launch starts, when that is a program on disk: the program itself, or the target of a shortcut. `None` for a
 /// packaged app and for a shortcut to something that is no program.
 pub fn program_of(launch: &Launch) -> Option<PathBuf> {
@@ -260,6 +279,53 @@ pub fn fit_to_screen(w: WinRef) -> bool {
     to == win || place(w.hwnd, to)
 }
 
+/// Pins the window to the left or right half of the monitor of `number`, filling it from top to bottom like Windows Snap, or to
+/// the center filling the whole work area (maximized). One action moves and pins it there, whatever its size before. While it
+/// stays where the pin put it, it is exempt from making the dock auto-hide (see [`super::covered::exempt_pinned`]). False as for
+/// [`move_to_screen`].
+pub fn pin_to_screen(w: WinRef, number: u32, pin: Pin) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_MAXIMIZE, ShowWindow};
+    if !w.is_still() {
+        return false;
+    }
+    let _aware = super::system::aware_thread();
+    let all = screens();
+    let Some(to) = all.iter().find(|s| s.number == number) else { return false };
+    let from = monitors::monitor_of_window(w.hwnd).and_then(|m| all.iter().find(|s| s.handle == m)).copied().unwrap_or(*to);
+    let h = HWND(w.hwnd as *mut _);
+    match pin {
+        Pin::Center => {
+            if unsafe { IsZoomed(h).as_bool() } && from.handle == to.handle {
+                super::covered::exempt_pinned(w.hwnd);
+                return true;
+            }
+            let Some((win, _)) = restored(w.hwnd) else { return false };
+            // Maximizing fills the monitor the window is on, so first carry its normal rect onto the requested one.
+            let base = moved_rect(win, from.work, to.work);
+            if !place(w.hwnd, base) {
+                return false;
+            }
+            // SAFETY: a plain call on a verified window handle.
+            unsafe {
+                let _ = ShowWindow(h, SW_MAXIMIZE);
+            }
+            super::covered::exempt_pinned(w.hwnd);
+            true
+        }
+        Pin::Left | Pin::Right => {
+            if restored(w.hwnd).is_none() {
+                return false;
+            }
+            if !place(w.hwnd, pinned_rect(to.work, pin)) {
+                return false;
+            }
+            super::covered::exempt_pinned(w.hwnd);
+            true
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +393,22 @@ mod tests {
         let second = Rect::new(2560, -618, 4000, 1894);
         let f = fitted_rect(Rect::new(0, 0, 1000, 800), second);
         assert_eq!((f.left, f.top, f.width(), f.height()), (2560, 0, 1000, 800));
+    }
+
+    #[test]
+    fn pinning_fills_the_chosen_half_of_the_work_area() {
+        let work = Rect::new(100, 50, 2020, 1090);
+        assert_eq!(pinned_rect(work, Pin::Left), Rect::new(100, 50, 1060, 1090), "left half, full height");
+        assert_eq!(pinned_rect(work, Pin::Right), Rect::new(1060, 50, 2020, 1090), "right half, full height");
+        assert_eq!(pinned_rect(work, Pin::Center), work, "center fills the whole work area");
+    }
+
+    #[test]
+    fn pinning_covers_a_wide_monitor_up_to_its_edges() {
+        let work = Rect::new(0, 0, 3440, 1439);
+        assert_eq!(pinned_rect(work, Pin::Left), Rect::new(0, 0, 1720, 1439));
+        assert_eq!(pinned_rect(work, Pin::Right), Rect::new(1720, 0, 3440, 1439));
+        assert_eq!(pinned_rect(work, Pin::Center), work);
     }
 
     #[test]
