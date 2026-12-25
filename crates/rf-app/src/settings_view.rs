@@ -2850,77 +2850,81 @@ fn choose_run_mode(to: crate::run_mode::Mode, now: crate::run_mode::Facts, guard
 }
 
 fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
-    #[cfg(not(target_os = "linux"))]
-    let (date_help, date_system) = (t!("Göreli: yakın zamanlar “5 dakika önce”, eskileri Windows'un biçiminde."), t!("Windows'unki"));
-    // (on Linux "System" is the date and time format of the user's locale: rf_linux::datefmt)
-    #[cfg(target_os = "linux")]
-    let (date_help, date_system) = (t!("Göreli: yakın zamanlar “5 dakika önce”, eskileri sistemin biçiminde."), t!("Sistemin"));
-    // (the note is about the mirrored layout, so it stands under the layout's own row and shows whenever the layout is mirrored,
-    // whatever the language: issue 4866)
-    let layout_help = s.layout_direction.is_rtl(s.language).then(|| {
-        t!("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.")
-    });
-    let mut v = vec![
-        card(
-            p,
-            L::Languages,
-            t!("Dil"),
-            None,
-            dropdown(
-                "lang",
+    fn language_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        #[cfg(not(target_os = "linux"))]
+        let (date_help, date_system) = (t!("Göreli: yakın zamanlar “5 dakika önce”, eskileri Windows'un biçiminde."), t!("Windows'unki"));
+        // (on Linux "System" is the date and time format of the user's locale: rf_linux::datefmt)
+        #[cfg(target_os = "linux")]
+        let (date_help, date_system) = (t!("Göreli: yakın zamanlar “5 dakika önce”, eskileri sistemin biçiminde."), t!("Sistemin"));
+        // (the note is about the mirrored layout, so it stands under the layout's own row and shows whenever the layout is mirrored,
+        // whatever the language: issue 4866)
+        let layout_help = s.layout_direction.is_rtl(s.language).then(|| {
+            t!("Sağdan sola yerleşim yeni: bazı yerler henüz soldan sağa okunabilir.")
+        });
+        let v = vec![
+            card(
                 p,
-                s.language,
-                std::iter::once((Lang::System, t!("Sistem ayarını kullan").to_string()))
-                    .chain(Lang::all().into_iter().map(|l| {
-                        let label = if l.is_rtl() {
-                            format!("{} (beta)", l.native_name())
-                        } else {
-                            l.native_name().to_string()
-                        };
-                        (l, label)
-                    }))
-                    .collect(),
-                |s, v| s.language = v,
+                L::Languages,
+                t!("Dil"),
+                None,
+                dropdown(
+                    "lang",
+                    p,
+                    s.language,
+                    std::iter::once((Lang::System, t!("Sistem ayarını kullan").to_string()))
+                        .chain(Lang::all().into_iter().map(|l| {
+                            let label = if l.is_rtl() {
+                                format!("{} (beta)", l.native_name())
+                            } else {
+                                l.native_name().to_string()
+                            };
+                            (l, label)
+                        }))
+                        .collect(),
+                    |s, v| s.language = v,
+                ),
             ),
-        ),
-        // Which side the windows are laid out from, apart from the language (issue 4866: Persian menus with the sidebar on the
-        // left, as in English). Automatic is the language's own direction.
-        card(
-            p,
-            L::ArrowLeftRight,
-            t!("Yerleşim yönü"),
-            layout_help,
-            dropdown(
-                "layoutdir",
+            // Which side the windows are laid out from, apart from the language (issue 4866: Persian menus with the sidebar on the
+            // left, as in English). Automatic is the language's own direction.
+            card(
                 p,
-                s.layout_direction,
-                vec![
-                    (LayoutDirection::Auto, t!("Otomatik").into()),
-                    (LayoutDirection::Ltr, t!("Soldan sağa").into()),
-                    (LayoutDirection::Rtl, t!("Sağdan sola").into()),
-                ],
-                |s, v| s.layout_direction = v,
+                L::ArrowLeftRight,
+                t!("Yerleşim yönü"),
+                layout_help,
+                dropdown(
+                    "layoutdir",
+                    p,
+                    s.layout_direction,
+                    vec![
+                        (LayoutDirection::Auto, t!("Otomatik").into()),
+                        (LayoutDirection::Ltr, t!("Soldan sağa").into()),
+                        (LayoutDirection::Rtl, t!("Sağdan sola").into()),
+                    ],
+                    |s, v| s.layout_direction = v,
+                ),
             ),
-        ),
-        card(
-            p,
-            L::CalendarClock,
-            t!("Tarih biçimi"),
-            Some(date_help),
-            dropdown(
-                "datefmt",
+            card(
                 p,
-                s.date_format,
-                vec![
-                    // ("Application" made sense only after the long line under it: the choices say what they give, design 2.3)
-                    (DatePref::Application, t!("Göreli (“5 dakika önce”)").into()),
-                    (DatePref::System, date_system.into()),
-                    (DatePref::Universal, t!("Evrensel (2026-11-05 13:45)").into()),
-                ],
-                |s, v| s.date_format = v,
+                L::CalendarClock,
+                t!("Tarih biçimi"),
+                Some(date_help),
+                dropdown(
+                    "datefmt",
+                    p,
+                    s.date_format,
+                    vec![
+                        // ("Application" made sense only after the long line under it: the choices say what they give, design 2.3)
+                        (DatePref::Application, t!("Göreli (“5 dakika önce”)").into()),
+                        (DatePref::System, date_system.into()),
+                        (DatePref::Universal, t!("Evrensel (2026-11-05 13:45)").into()),
+                    ],
+                    |s, v| s.date_format = v,
+                ),
             ),
-        ),
-    ];
+        ];
+        v
+    }
+    let mut v = language_cards(p, s);
     let startup_dd = dropdown(
         "startup",
         p,
@@ -2938,44 +2942,49 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // (about fifteen people: "disable tabs", "separate windows"); the rows were on General's startup page, Behaviour and Tabs, and the
     // window rows were drawn twice.
     part_at(v.len(), Sub::TabsOpening);
-    v.push(launch_window_card(p, s));
-    v.push(reuse_window_card(p, s));
-    v.push(card(
-        p,
-        L::ArrowRight,
-        t!("Klasör zaten bir sekmede açıksa yenisini açmak yerine o sekmeye geç"),
-        None,
-        sw("reuse-tab", p, s.reuse_existing_tab, |s, v| s.reuse_existing_tab = v),
-    ));
-    v.push(card(p, L::SquarePlus, t!("Listeden açılan klasörler yeni sekmede açılsın"), None, sw("dir-newtab", p, s.open_folders_in_new_tab, |s, v| s.open_folders_in_new_tab = v)));
-    v.push(card(
-        p,
-        L::Bookmark,
-        t!("Yer imlerini yeni sekmede aç"),
-        Some(t!("Yer imleri çubuğundaki bir klasöre tıklamak onu öndeki sekmenin yerine yeni bir sekmede açar.")),
-        sw("bookmarks-newtab", p, s.bookmarks_in_new_tab, |s, v| s.bookmarks_in_new_tab = v),
-    ));
-    v.push(card(
-        p,
-        L::PanelLeft,
-        t!("Kenar çubuğundakileri yeni sekmede aç"),
-        Some(t!("Kenar çubuğundaki bir yere ya da klasör ağacındaki bir klasöre tıklamak onu öndeki sekmenin yerine yeni bir sekmede açar.")),
-        sw("sidebar-newtab", p, s.sidebar_in_new_tab, |s, v| s.sidebar_in_new_tab = v),
-    ));
-    v.push(card(
-        p,
-        L::Settings,
-        t!("Ayarlar ve Geri Dönüşüm Kutusu yeni sekmede açılsın"),
-        Some(t!("Açık klasör yerinde kalır. Giriş sayfasından ya da bu iki sayfadan birinden açılınca aynı sekmede açılırlar.")),
-        sw("pages-new-tab", p, s.pages_in_new_tab, |s, v| s.pages_in_new_tab = v),
-    ));
-    v.push(card(
-        p,
-        L::Save,
-        t!("Kayıtlı oturumlar bu pencerede açılsın"),
-        Some(t!("Sekme menüsünden açılan oturum, yeni pencere yerine bu penceredeki sekmelerin yerini alır (kapanan sekmeler Ctrl+Shift+T ile geri gelir).")),
-        sw("session-here", p, s.sessions_in_this_window, |s, v| s.sessions_in_this_window = v),
-    ));
+    fn opening_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(launch_window_card(p, s));
+        v.push(reuse_window_card(p, s));
+        v.push(card(
+            p,
+            L::ArrowRight,
+            t!("Klasör zaten bir sekmede açıksa yenisini açmak yerine o sekmeye geç"),
+            None,
+            sw("reuse-tab", p, s.reuse_existing_tab, |s, v| s.reuse_existing_tab = v),
+        ));
+        v.push(card(p, L::SquarePlus, t!("Listeden açılan klasörler yeni sekmede açılsın"), None, sw("dir-newtab", p, s.open_folders_in_new_tab, |s, v| s.open_folders_in_new_tab = v)));
+        v.push(card(
+            p,
+            L::Bookmark,
+            t!("Yer imlerini yeni sekmede aç"),
+            Some(t!("Yer imleri çubuğundaki bir klasöre tıklamak onu öndeki sekmenin yerine yeni bir sekmede açar.")),
+            sw("bookmarks-newtab", p, s.bookmarks_in_new_tab, |s, v| s.bookmarks_in_new_tab = v),
+        ));
+        v.push(card(
+            p,
+            L::PanelLeft,
+            t!("Kenar çubuğundakileri yeni sekmede aç"),
+            Some(t!("Kenar çubuğundaki bir yere ya da klasör ağacındaki bir klasöre tıklamak onu öndeki sekmenin yerine yeni bir sekmede açar.")),
+            sw("sidebar-newtab", p, s.sidebar_in_new_tab, |s, v| s.sidebar_in_new_tab = v),
+        ));
+        v.push(card(
+            p,
+            L::Settings,
+            t!("Ayarlar ve Geri Dönüşüm Kutusu yeni sekmede açılsın"),
+            Some(t!("Açık klasör yerinde kalır. Giriş sayfasından ya da bu iki sayfadan birinden açılınca aynı sekmede açılırlar.")),
+            sw("pages-new-tab", p, s.pages_in_new_tab, |s, v| s.pages_in_new_tab = v),
+        ));
+        v.push(card(
+            p,
+            L::Save,
+            t!("Kayıtlı oturumlar bu pencerede açılsın"),
+            Some(t!("Sekme menüsünden açılan oturum, yeni pencere yerine bu penceredeki sekmelerin yerini alır (kapanan sekmeler Ctrl+Shift+T ile geri gelir).")),
+            sw("session-here", p, s.sessions_in_this_window, |s, v| s.sessions_in_this_window = v),
+        ));
+        v
+    }
+    v.extend(opening_cards(p, s));
     v.push(section(p, t!("Açılışta")));
     v.push(expander(
         "startup",
@@ -3019,454 +3028,500 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ));
     // the suggestions (suggest.rs): Quick setup on Home, the tips' strip (Help and tips, at M21)
     part_at(v.len(), Sub::GeneralStartup);
-    v.push(card(
-        p,
-        L::Wand,
-        t!("Hızlı kurulum"),
-        Some(t!("Ana Sayfa'nın başında, rustyfiles'tan en iyi şekilde yararlanmak için önerilenler")),
-        button("quick-setup", p, t!("Ana Sayfa'da göster"), |_, cx| settings::update(cx, |s| s.quick_setup_closed = false)),
-    ));
-    v.push(card(
-        p,
-        L::Sparkles,
-        t!("Öneriler"),
-        Some(t!("İşe yarayacağı anda pencerenin altında tek satırlık bir öneri: her biri bir kez, günde en fazla bir tane")),
-        sw("tips", p, !s.tips_off, |s, v| s.tips_off = !v),
-    ));
-    part_at(v.len(), Sub::Tabs);
-    // The new tab's folder is the list's own row now, there whatever the list says (it was left out unless "Seçtiğim klasör" was
-    // chosen, and the search did not find it): dimmed until it is, with a button that chooses it (design 1.5.2).
-    let pp = *p;
-    let folder = s.new_tab_folder.clone();
-    v.push(need_expander(
-        "new-tab-opens",
-        p,
-        L::Plus,
-        t!("Yeni sekme şunu açar"),
-        Some(t!("Ctrl+T, + düğmesi ve sekme menüsü. Sekmeyi çoğalt (Ctrl+Shift+K) her zaman aynı klasörü açar.")),
-        // (choosing the folder opens the card once, so its folder row and the "not chosen yet" line come up with it, as they did
-        // when the row was left out until then)
-        dropdown_then(
-            "new-tab-opens",
-            p,
-            s.new_tab_opens,
-            vec![
-                (crate::settings::NewTabOpens::Home, t!("Ana sayfa").to_string()),
-                (crate::settings::NewTabOpens::Current, t!("Açık olan klasör").to_string()),
-                (crate::settings::NewTabOpens::Folder, t!("Seçtiğim klasör").to_string()),
-            ],
-            |s, v| s.new_tab_opens = v,
-            |v, cx| {
-                if v == crate::settings::NewTabOpens::Folder {
-                    open_once("new-tab-opens", cx);
-                }
-            },
-        ),
-        s.new_tab_opens == crate::settings::NewTabOpens::Folder,
-        t!("Yalnızca yeni sekmeler “{x}” açarken kullanılır.").replace("{x}", t!("Seçtiğim klasör")),
-        t!("Seç"),
-        |_, cx| settings::update(cx, |s| s.new_tab_opens = crate::settings::NewTabOpens::Folder),
-        move || {
-            // the folder of "Seçtiğim klasör" (D532 on GitHub Discussions)
-            let shown = if folder.is_empty() { t!("Henüz seçilmedi: yeni sekmeler Ana sayfayı açar").to_string() } else { folder.clone() };
-            vec![Kid::of(sub(
-                &pp,
-                t!("Yeni sekmenin klasörü"),
-                Some(&shown),
-                button("new-tab-folder", &pp, t!("Klasör seç…"), |_, cx| {
-                    // (on the shell thread, never inside the click: see the index's "Klasör ekle…")
-                    let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
-                    let title = t!("Yeni sekmenin klasörü").to_string();
-                    rf_win::sta::run(move |owner| {
-                        let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::Folder));
-                    });
-                    cx.spawn(async move |cx| {
-                        let Ok(Some(dir)) = rx.await else { return };
-                        let d = dir.to_string_lossy().to_string();
-                        cx.update(|cx| settings::update(cx, |s| s.new_tab_folder = d));
-                    })
-                    .detach();
-                }),
-            ))]
-        },
-        cx,
-    ));
-    let reuse = card(
-        p,
-        L::ArrowRight,
-        t!("Yeni sekme zaten açıksa ona geç"),
-        Some(t!("Ctrl+T, + düğmesi ve sekme menüsü, yeni sekmenin açtığı yeri hâlâ gösteren bir sekme varsa bir tane daha açmak yerine o sekmeye geçer")),
-        sw("reuse-new-tab", p, s.reuse_new_tab, |s, v| s.reuse_new_tab = v),
-    );
-    // (with "the folder that is open" the tab in front always shows what a new tab opens, so no tab would ever open: main leaves
-    // the row out there, the redesign says why)
-    v.push(if s.new_tab_opens == crate::settings::NewTabOpens::Current { inert_with_line(p, 50., t!("Yeni sekmeler açık olan klasörü açarken kullanılmaz."), reuse) } else { reuse });
-    v.push(card(
-        p,
-        L::X,
-        t!("Son sekme kapatılınca"),
-        Some(t!("Ctrl+W ya da sekmenin X düğmesi, pencerede tek sekme kalmışken")),
-        dropdown(
-            "last-tab-close",
-            p,
-            s.last_tab_close,
-            vec![(crate::settings::LastTabClose::Window, t!("Pencereyi kapat").to_string()), (crate::settings::LastTabClose::Home, t!("Ana sayfaya dön").to_string())],
-            |s, v| s.last_tab_close = v,
-        ),
-    ));
-    v.push(card(p, L::SquarePlus, t!("Yeni sekmede açılan klasöre her zaman geç"), Some(t!("Bu ayar listeden veya kenar çubuğundan yeni sekmede açılan klasörler içindir. Ctrl+T veya artı düğmesi veya sekme menüsüyle açılan sekme her zaman öne gelir.")), sw("focus-tab", p, s.focus_new_tab, |s, v| s.focus_new_tab = v)));
-    v.push(card(
-        p,
-        L::ArrowRight,
-        t!("Yeni sekmeler geçerli sekmenin yanında açılsın"),
-        Some(t!("Yeni sekmede açılan klasör, Ctrl+T ve artı düğmesi: sekme en sona değil, öndeki sekmenin hemen ardına eklenir")),
-        sw("tabs-beside", p, s.new_tabs_beside, |s, v| s.new_tabs_beside = v),
-    ));
-    part_at(v.len(), Sub::Tabs);
-    v.push(card(
-        p,
-        L::X,
-        t!("Sekmelerde kapatma düğmesi"),
-        Some(t!("Kapalıyken yer sekmenin adına kalır; sekme orta tıkla ya da Ctrl+W ile kapanır")),
-        sw("tab-close-btn", p, s.tab_close_buttons, |s, v| s.tab_close_buttons = v),
-    ));
-    v.push(card(
-        p,
-        L::MoveHorizontal,
-        t!("Sekmenin simgesi ve adı ortada"),
-        Some(t!("Kapalıyken solda dururlar. Dikey sekmelerde her zaman soldadırlar.")),
-        sw("tab-title-centered", p, s.tab_title_centered, |s, v| s.tab_title_centered = v),
-    ));
-    v.push(card(
-        p,
-        L::X,
-        t!("Sekmeye çift tıklayınca kapat"),
-        Some(t!("Kapalıyken çift tık sekmeyi yalnızca öne getirir. Sabitlenmiş sekmeler kapanmaz.")),
-        sw("tab-dblclick-close", p, s.double_click_closes_tab, |s, v| s.double_click_closes_tab = v),
-    ));
-    v.push(card(
-        p,
-        L::ArrowUpToLine,
-        t!("Pencere büyükken sekmeler ekranın üst kenarına kadar"),
-        Some(t!("İmleci ekranın en üstüne atıp sekmeye tıklayabilirsiniz. Kapalıyken sekmelerin üstündeki şerit pencereyi tutup çekmek için kalır.")),
-        sw("tabs-reach-top", p, s.tabs_reach_top, |s, v| s.tabs_reach_top = v),
-    ));
-    v.push(card(
-        p,
-        L::TextCursorInput,
-        t!("Yeni sekmede adres çubuğuna yaz"),
-        Some(t!("Ctrl+T ve + düğmesi: bir yolu hemen yazabilir ya da yapıştırabilirsiniz")),
-        sw("new-tab-address", p, s.new_tab_address, |s, v| s.new_tab_address = v),
-    ));
-    // (Ctrl+9's row was left out while the keys were off)
-    let last9 = s.ctrl_9_last_tab;
-    v.push(toggle_expander(
-        "ctrl-number-tabs",
-        p,
-        L::Keyboard,
-        t!("Ctrl+1–9 ile sekmeler arasında geç"),
-        Some(t!("Ctrl+1–8 ilgili sekmeye geçer; Ctrl+9 son ya da 9. sekmeye geçer.")),
-        s.ctrl_number_tabs,
-        |s, v| s.ctrl_number_tabs = v,
-        move || {
-            vec![Kid::of(sub(
-                &pp,
-                t!("Ctrl+9 son sekmeye geçsin"),
-                Some(t!("Kapalıyken Ctrl+9, 9. sekmeye geçer.")),
-                switch("ctrl-9-last-tab", &pp, last9, move |_, cx| settings::update(cx, |s| s.ctrl_9_last_tab = !last9)),
-            ))]
-        },
-        cx,
-    ));
-
-    part_at(v.len(), Sub::TwinPane);
-    v.push(section(p, t!("Çift bölme")));
-    // ("Show in folder" in one pane is the switch's own row now: it was left out while new tabs opened in one pane anyway)
-    let (pp, single) = (*p, s.reveal_single_pane);
-    v.push(toggle_expander(
-        "dual-new",
-        p,
-        L::Columns2,
-        t!("Yeni sekmeleri çift bölmeyle aç"),
-        None,
-        s.dual_pane_new_tabs,
-        |s, v| s.dual_pane_new_tabs = v,
-        move || {
-            vec![Kid::of(sub(
-                &pp,
-                t!("\"Klasörde göster\" istekleri tek bölmede açılsın"),
-                Some(t!("Başka bir program (örneğin tarayıcının indirilenleri) bir dosyayı klasöründe göstermek istediğinde sekme tek bölmeyle açılır, seçili dosya kolayca görünür")),
-                switch("reveal-single", &pp, single, move |_, cx| settings::update(cx, |s| s.reveal_single_pane = !single)),
-            ))]
-        },
-        cx,
-    ));
-    {
-        use crate::settings::DualPaneClose as C;
+    fn startup_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
         v.push(card(
             p,
-            L::PanelRightClose,
-            t!("Çift bölme kapanınca kapanan bölme"),
-            None,
-            dropdown(
-                "dual-close",
+            L::Wand,
+            t!("Hızlı kurulum"),
+            Some(t!("Ana Sayfa'nın başında, rustyfiles'tan en iyi şekilde yararlanmak için önerilenler")),
+            button("quick-setup", p, t!("Ana Sayfa'da göster"), |_, cx| settings::update(cx, |s| s.quick_setup_closed = false)),
+        ));
+        v.push(card(
+            p,
+            L::Sparkles,
+            t!("Öneriler"),
+            Some(t!("İşe yarayacağı anda pencerenin altında tek satırlık bir öneri: her biri bir kez, günde en fazla bir tane")),
+            sw("tips", p, !s.tips_off, |s, v| s.tips_off = !v),
+        ));
+        v
+    }
+    v.extend(startup_cards(p, s));
+    part_at(v.len(), Sub::Tabs);
+    fn new_tab_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        // The new tab's folder is the list's own row now, there whatever the list says (it was left out unless "Seçtiğim klasör" was
+        // chosen, and the search did not find it): dimmed until it is, with a button that chooses it (design 1.5.2).
+        let pp = *p;
+        let folder = s.new_tab_folder.clone();
+        v.push(need_expander(
+            "new-tab-opens",
+            p,
+            L::Plus,
+            t!("Yeni sekme şunu açar"),
+            Some(t!("Ctrl+T, + düğmesi ve sekme menüsü. Sekmeyi çoğalt (Ctrl+Shift+K) her zaman aynı klasörü açar.")),
+            // (choosing the folder opens the card once, so its folder row and the "not chosen yet" line come up with it, as they did
+            // when the row was left out until then)
+            dropdown_then(
+                "new-tab-opens",
                 p,
-                s.dual_pane_close,
-                vec![(C::Right, t!("Sağdaki").to_string()), (C::Left, t!("Soldaki").to_string()), (C::Inactive, t!("Kullanılmayan").to_string())],
-                |s, v| s.dual_pane_close = v,
+                s.new_tab_opens,
+                vec![
+                    (crate::settings::NewTabOpens::Home, t!("Ana sayfa").to_string()),
+                    (crate::settings::NewTabOpens::Current, t!("Açık olan klasör").to_string()),
+                    (crate::settings::NewTabOpens::Folder, t!("Seçtiğim klasör").to_string()),
+                ],
+                |s, v| s.new_tab_opens = v,
+                |v, cx| {
+                    if v == crate::settings::NewTabOpens::Folder {
+                        open_once("new-tab-opens", cx);
+                    }
+                },
+            ),
+            s.new_tab_opens == crate::settings::NewTabOpens::Folder,
+            t!("Yalnızca yeni sekmeler “{x}” açarken kullanılır.").replace("{x}", t!("Seçtiğim klasör")),
+            t!("Seç"),
+            |_, cx| settings::update(cx, |s| s.new_tab_opens = crate::settings::NewTabOpens::Folder),
+            move || {
+                // the folder of "Seçtiğim klasör" (D532 on GitHub Discussions)
+                let shown = if folder.is_empty() { t!("Henüz seçilmedi: yeni sekmeler Ana sayfayı açar").to_string() } else { folder.clone() };
+                vec![Kid::of(sub(
+                    &pp,
+                    t!("Yeni sekmenin klasörü"),
+                    Some(&shown),
+                    button("new-tab-folder", &pp, t!("Klasör seç…"), |_, cx| {
+                        // (on the shell thread, never inside the click: see the index's "Klasör ekle…")
+                        let (tx, rx) = futures::channel::oneshot::channel::<Option<std::path::PathBuf>>();
+                        let title = t!("Yeni sekmenin klasörü").to_string();
+                        rf_win::sta::run(move |owner| {
+                            let _ = tx.send(rf_win::dialogs::pick(owner, &title, rf_win::dialogs::Pick::Folder));
+                        });
+                        cx.spawn(async move |cx| {
+                            let Ok(Some(dir)) = rx.await else { return };
+                            let d = dir.to_string_lossy().to_string();
+                            cx.update(|cx| settings::update(cx, |s| s.new_tab_folder = d));
+                        })
+                        .detach();
+                    }),
+                ))]
+            },
+            cx,
+        ));
+        let reuse = card(
+            p,
+            L::ArrowRight,
+            t!("Yeni sekme zaten açıksa ona geç"),
+            Some(t!("Ctrl+T, + düğmesi ve sekme menüsü, yeni sekmenin açtığı yeri hâlâ gösteren bir sekme varsa bir tane daha açmak yerine o sekmeye geçer")),
+            sw("reuse-new-tab", p, s.reuse_new_tab, |s, v| s.reuse_new_tab = v),
+        );
+        // (with "the folder that is open" the tab in front always shows what a new tab opens, so no tab would ever open: main leaves
+        // the row out there, the redesign says why)
+        v.push(if s.new_tab_opens == crate::settings::NewTabOpens::Current { inert_with_line(p, 50., t!("Yeni sekmeler açık olan klasörü açarken kullanılmaz."), reuse) } else { reuse });
+        v.push(card(
+            p,
+            L::X,
+            t!("Son sekme kapatılınca"),
+            Some(t!("Ctrl+W ya da sekmenin X düğmesi, pencerede tek sekme kalmışken")),
+            dropdown(
+                "last-tab-close",
+                p,
+                s.last_tab_close,
+                vec![(crate::settings::LastTabClose::Window, t!("Pencereyi kapat").to_string()), (crate::settings::LastTabClose::Home, t!("Ana sayfaya dön").to_string())],
+                |s, v| s.last_tab_close = v,
             ),
         ));
-    }
-    v.push(card(
-        p,
-        L::FolderOpen,
-        t!("Çift bölmede her bölmenin yolu"),
-        Some(t!("Her bölmenin üstünde kendi klasörünün yolu durur; adres çubuğu yalnızca etkin bölmeninkini gösterir")),
-        sw("dual-paths", p, s.dual_pane_paths, |s, v| s.dual_pane_paths = v),
-    ));
-    v.push(card(
-        p,
-        L::ArrowLeft,
-        t!("Çift bölmede her bölmenin Geri ve Yukarı düğmeleri"),
-        Some(t!("Her bölmenin üstündeki şeritte yalnızca o bölmeyi yöneten küçük Geri ve Yukarı düğmeleri durur; bölme yolları kapalı olsa da şerit görünür.")),
-        sw("pane-nav-buttons", p, s.pane_nav_buttons, |s, v| s.pane_nav_buttons = v),
-    ));
-    v.push(card(
-        p,
-        L::Columns2,
-        t!("Sekme başlığında iki klasör"),
-        Some(t!("Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır")),
-        sw("dual-tab-titles", p, s.dual_pane_tab_titles, |s, v| s.dual_pane_tab_titles = v),
-    ));
-    v.push(card(
-        p,
-        L::Columns2,
-        t!("Sekmenin üzerine gelince öbür bölmenin klasörü"),
-        Some(t!("İşaretçi çift bölmeli bir sekmenin üzerindeyken, başlıkta görünmeyen bölmenin klasörü sekmenin altında açılan bir kartta yazar")),
-        sw("dual-tab-card", p, s.dual_pane_tab_card, |s, v| s.dual_pane_tab_card = v),
-    ));
-    v.push(card(
-        p,
-        L::SquareSplitHorizontal,
-        t!("Bölmeler"),
-        None,
-        dropdown(
-            "dual-dir",
+        v.push(card(p, L::SquarePlus, t!("Yeni sekmede açılan klasöre her zaman geç"), Some(t!("Bu ayar listeden veya kenar çubuğundan yeni sekmede açılan klasörler içindir. Ctrl+T veya artı düğmesi veya sekme menüsüyle açılan sekme her zaman öne gelir.")), sw("focus-tab", p, s.focus_new_tab, |s, v| s.focus_new_tab = v)));
+        v.push(card(
             p,
-            s.dual_pane_vertical,
-            vec![(true, t!("Yan yana").into()), (false, t!("Alt alta").into())],
-            |s, v| s.dual_pane_vertical = v,
-        ),
-    ));
+            L::ArrowRight,
+            t!("Yeni sekmeler geçerli sekmenin yanında açılsın"),
+            Some(t!("Yeni sekmede açılan klasör, Ctrl+T ve artı düğmesi: sekme en sona değil, öndeki sekmenin hemen ardına eklenir")),
+            sw("tabs-beside", p, s.new_tabs_beside, |s, v| s.new_tabs_beside = v),
+        ));
+        v
+    }
+    v.extend(new_tab_cards(p, s, cx));
+    part_at(v.len(), Sub::Tabs);
+    fn tab_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        let pp = *p;
+        v.push(card(
+            p,
+            L::X,
+            t!("Sekmelerde kapatma düğmesi"),
+            Some(t!("Kapalıyken yer sekmenin adına kalır; sekme orta tıkla ya da Ctrl+W ile kapanır")),
+            sw("tab-close-btn", p, s.tab_close_buttons, |s, v| s.tab_close_buttons = v),
+        ));
+        v.push(card(
+            p,
+            L::MoveHorizontal,
+            t!("Sekmenin simgesi ve adı ortada"),
+            Some(t!("Kapalıyken solda dururlar. Dikey sekmelerde her zaman soldadırlar.")),
+            sw("tab-title-centered", p, s.tab_title_centered, |s, v| s.tab_title_centered = v),
+        ));
+        v.push(card(
+            p,
+            L::X,
+            t!("Sekmeye çift tıklayınca kapat"),
+            Some(t!("Kapalıyken çift tık sekmeyi yalnızca öne getirir. Sabitlenmiş sekmeler kapanmaz.")),
+            sw("tab-dblclick-close", p, s.double_click_closes_tab, |s, v| s.double_click_closes_tab = v),
+        ));
+        v.push(card(
+            p,
+            L::ArrowUpToLine,
+            t!("Pencere büyükken sekmeler ekranın üst kenarına kadar"),
+            Some(t!("İmleci ekranın en üstüne atıp sekmeye tıklayabilirsiniz. Kapalıyken sekmelerin üstündeki şerit pencereyi tutup çekmek için kalır.")),
+            sw("tabs-reach-top", p, s.tabs_reach_top, |s, v| s.tabs_reach_top = v),
+        ));
+        v.push(card(
+            p,
+            L::TextCursorInput,
+            t!("Yeni sekmede adres çubuğuna yaz"),
+            Some(t!("Ctrl+T ve + düğmesi: bir yolu hemen yazabilir ya da yapıştırabilirsiniz")),
+            sw("new-tab-address", p, s.new_tab_address, |s, v| s.new_tab_address = v),
+        ));
+        // (Ctrl+9's row was left out while the keys were off)
+        let last9 = s.ctrl_9_last_tab;
+        v.push(toggle_expander(
+            "ctrl-number-tabs",
+            p,
+            L::Keyboard,
+            t!("Ctrl+1–9 ile sekmeler arasında geç"),
+            Some(t!("Ctrl+1–8 ilgili sekmeye geçer; Ctrl+9 son ya da 9. sekmeye geçer.")),
+            s.ctrl_number_tabs,
+            |s, v| s.ctrl_number_tabs = v,
+            move || {
+                vec![Kid::of(sub(
+                    &pp,
+                    t!("Ctrl+9 son sekmeye geçsin"),
+                    Some(t!("Kapalıyken Ctrl+9, 9. sekmeye geçer.")),
+                    switch("ctrl-9-last-tab", &pp, last9, move |_, cx| settings::update(cx, |s| s.ctrl_9_last_tab = !last9)),
+                ))]
+            },
+            cx,
+        ));
+        v
+    }
+    v.extend(tab_cards(p, s, cx));
+
+    part_at(v.len(), Sub::TwinPane);
+    fn twin_pane_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(section(p, t!("Çift bölme")));
+        // ("Show in folder" in one pane is the switch's own row now: it was left out while new tabs opened in one pane anyway)
+        let (pp, single) = (*p, s.reveal_single_pane);
+        v.push(toggle_expander(
+            "dual-new",
+            p,
+            L::Columns2,
+            t!("Yeni sekmeleri çift bölmeyle aç"),
+            None,
+            s.dual_pane_new_tabs,
+            |s, v| s.dual_pane_new_tabs = v,
+            move || {
+                vec![Kid::of(sub(
+                    &pp,
+                    t!("\"Klasörde göster\" istekleri tek bölmede açılsın"),
+                    Some(t!("Başka bir program (örneğin tarayıcının indirilenleri) bir dosyayı klasöründe göstermek istediğinde sekme tek bölmeyle açılır, seçili dosya kolayca görünür")),
+                    switch("reveal-single", &pp, single, move |_, cx| settings::update(cx, |s| s.reveal_single_pane = !single)),
+                ))]
+            },
+            cx,
+        ));
+        {
+            use crate::settings::DualPaneClose as C;
+            v.push(card(
+                p,
+                L::PanelRightClose,
+                t!("Çift bölme kapanınca kapanan bölme"),
+                None,
+                dropdown(
+                    "dual-close",
+                    p,
+                    s.dual_pane_close,
+                    vec![(C::Right, t!("Sağdaki").to_string()), (C::Left, t!("Soldaki").to_string()), (C::Inactive, t!("Kullanılmayan").to_string())],
+                    |s, v| s.dual_pane_close = v,
+                ),
+            ));
+        }
+        v.push(card(
+            p,
+            L::FolderOpen,
+            t!("Çift bölmede her bölmenin yolu"),
+            Some(t!("Her bölmenin üstünde kendi klasörünün yolu durur; adres çubuğu yalnızca etkin bölmeninkini gösterir")),
+            sw("dual-paths", p, s.dual_pane_paths, |s, v| s.dual_pane_paths = v),
+        ));
+        v.push(card(
+            p,
+            L::ArrowLeft,
+            t!("Çift bölmede her bölmenin Geri ve Yukarı düğmeleri"),
+            Some(t!("Her bölmenin üstündeki şeritte yalnızca o bölmeyi yöneten küçük Geri ve Yukarı düğmeleri durur; bölme yolları kapalı olsa da şerit görünür.")),
+            sw("pane-nav-buttons", p, s.pane_nav_buttons, |s, v| s.pane_nav_buttons = v),
+        ));
+        v.push(card(
+            p,
+            L::Columns2,
+            t!("Sekme başlığında iki klasör"),
+            Some(t!("Çift bölmeli sekme başlığında her iki bölmenin klasörünü gösterir (sol bölme önce); etkin bölmenin kısmı vurgulanır")),
+            sw("dual-tab-titles", p, s.dual_pane_tab_titles, |s, v| s.dual_pane_tab_titles = v),
+        ));
+        v.push(card(
+            p,
+            L::Columns2,
+            t!("Sekmenin üzerine gelince öbür bölmenin klasörü"),
+            Some(t!("İşaretçi çift bölmeli bir sekmenin üzerindeyken, başlıkta görünmeyen bölmenin klasörü sekmenin altında açılan bir kartta yazar")),
+            sw("dual-tab-card", p, s.dual_pane_tab_card, |s, v| s.dual_pane_tab_card = v),
+        ));
+        v.push(card(
+            p,
+            L::SquareSplitHorizontal,
+            t!("Bölmeler"),
+            None,
+            dropdown(
+                "dual-dir",
+                p,
+                s.dual_pane_vertical,
+                vec![(true, t!("Yan yana").into()), (false, t!("Alt alta").into())],
+                |s, v| s.dual_pane_vertical = v,
+            ),
+        ));
+        v
+    }
+    v.extend(twin_pane_cards(p, s, cx));
 
     // Right-click menu (design 1.6, M23): groups by what a person wants to change. The rows stood in the order they were added,
     // two of them in the Tabs part above and Flatten under Advanced, and "Hidden commands" read as ours (FAQ #9)
     part_at(v.len(), Sub::ContextMenu);
-    v.push(section(p, t!("Hangi menü açılır")));
-    v.push(card(
-        p,
-        L::Menu,
-        t!("Her zaman klasik Windows menüsü"),
-        Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar")),
-        sw("always-classic", p, s.menu.always_classic, |s, v| s.menu.always_classic = v),
-    ));
-    // (Shift+right-click opened the classic menu until issue 833; kept as a choice, off)
-    v.push(card(
-        p,
-        L::Menu,
-        t!("Shift+sağ tık Windows'un klasik menüsünü açsın"),
-        Some(t!("Kapalıyken Shift+sağ tık rustyfiles'ın menüsünü bütün komutlarıyla açar.")),
-        sw("shift-classic", p, s.menu.shift_classic, |s, v| s.menu.shift_classic = v),
-    ));
-    v.push(card(
-        p,
-        L::Clock,
-        t!("Son kullanılanlarda rustyfiles menüsü"),
-        Some(t!("Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır")),
-        sw("home-recent-menu", p, s.menu.home_recent_own_menu, |s, v| s.menu.home_recent_own_menu = v),
-    ));
-    v.push(section(p, t!("rustyfiles'ın komutları")));
-    v.push(card(
-        p,
-        L::ListPlus,
-        t!("Tüm komutları göster"),
-        Some(t!("Kapalıyken seyrek kullanılan komutlar (Kısayol oluştur, Yolu kopyala, Disk kullanımı…) Shift+sağ tıkla ya da Shift+F10 ile gelir.")),
-        sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v),
-    ));
-    let m = s.menu.clone();
-    let pp = *p;
-    v.push(expander(
-        "ctx",
-        p,
-        L::SquareMenu,
-        t!("Menüdeki komutlar"),
-        Some(t!("Menüde hangi komutların görüneceği")),
-        None,
-        move || {
-            type Set = fn(&mut Settings, bool);
-            let rows: [(&str, bool, Set); 24] = [
-                (t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v),
-                (t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v),
-                (t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v),
-                (t!("Öğe yolunu kopyala"), m.copy_path, |s, v| s.menu.copy_path = v),
-                (t!("Adı kopyala"), m.copy_name, |s, v| s.menu.copy_name = v),
-                (t!("Kısayol oluştur"), m.create_shortcut, |s, v| s.menu.create_shortcut = v),
-                (t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v),
-                (t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v),
-                (t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v),
-                (t!("Etiketler"), m.tags, |s, v| s.menu.tags = v),
-                (t!("Seç"), m.select, |s, v| s.menu.select = v),
-                (t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v),
-                (t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v),
-                (t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v),
-                (t!("Yazdır"), m.print, |s, v| s.menu.print = v),
-                (t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v),
-                (t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v),
-                (t!("Aç"), m.open, |s, v| s.menu.open = v),
-                (t!("Özellikler"), m.properties, |s, v| s.menu.properties = v),
-                (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
-                (t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v),
-                (t!("Sırala"), m.sort, |s, v| s.menu.sort = v),
-                (t!("Gruplandır"), m.group_by, |s, v| s.menu.group_by = v),
-                (t!("Disk kullanımını göster"), m.disk_usage, |s, v| s.menu.disk_usage = v),
-            ];
-            rows.into_iter()
-                .enumerate()
-                .map(|(i, (label, on, set))| {
-                    // (Create shortcut is one of the seldom-used commands, which come with Shift+F10 (Shift+right-click is Windows' classic menu, issue 833): said here, where its switch is, since
-                    // a Discord report took the switch for broken)
-                    let hint = (label == t!("Kısayol oluştur")).then(|| t!("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken"))
-                        .or_else(|| (label == t!("Adı kopyala")).then(|| t!("\"Öğe yolunu kopyala\" kapalıyken bu da görünmez")));
-                    sub(&pp, label, hint, switch(("ctx-sw", i), &pp, on, move |_, cx| settings::update(cx, |s| set(s, !on))))
-                })
-                .collect()
-        },
-        cx,
-    ));
-    v.push(card(
-        p,
-        L::FolderTree,
-        t!("Düzleştirme seçeneğini göster"),
-        Some(t!("Klasördeki tüm alt klasörlerin dosyalarını tek seviyeye taşır. Ctrl+Z ile geri alınır.")),
-        sw("flatten", p, s.show_flatten, |s, v| s.show_flatten = v),
-    ));
-    v.push(section(p, t!("Diğer programların komutları")));
-    v.push(card(
-        p,
-        L::Layers,
-        t!("Diğer programların komutları şuradan gelsin"),
-        Some(t!("Windows 11'in yeni menüsündekiler, klasik menüdekiler ya da ikisi birden.")),
-        dropdown(
-            "program-cmds",
+    fn context_menu_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(section(p, t!("Hangi menü açılır")));
+        v.push(card(
             p,
-            s.menu.program_commands,
-            vec![
-                (ProgramCommands::Both, t!("İkisi de").to_string()),
-                (ProgramCommands::NewMenu, t!("Yalnızca yeni menü").to_string()),
-                (ProgramCommands::Classic, t!("Yalnızca klasik menü").to_string()),
-            ],
-            |s, v| s.menu.program_commands = v,
-        ),
-    ));
-    v.push(card(
-        p,
-        L::ListFilter,
-        t!("Aynı komut iki menüde de varsa klasik olanı göster"),
-        Some(t!("Bazı uygulamalar (NanaZip gibi) komutlarını hem Windows 11'in yeni menüsüne hem klasik menüye ekler; menüde yalnızca biri gösterilir. Kapalıyken yeni menüdeki, açıkken klasik menüdeki kalır.")),
-        sw("classic-cmds", p, s.menu.prefer_classic_commands, |s, v| s.menu.prefer_classic_commands = v),
-    ));
-    v.push(card(
-        p,
-        L::Ellipsis,
-        t!("Kabuk uzantılarını alt menüye taşı"),
-        Some(t!("Kapalıyken diğer uygulamaların öğeleri menünün sonunda listelenir.")),
-        sw("shell-sub", p, s.menu.shell_submenu, |s, v| s.menu.shell_submenu = v),
-    ));
-    v.push(hidden_commands_card(p, s));
-    v.push(section(p, t!("Görünüm")));
-    // the icon buttons' row as ordinary rows (2026-12-14)
-    v.push(card(
-        p,
-        L::Rows3,
-        t!("Simge düğmeleri yerine satırlar"),
-        Some(t!("Menünün üstündeki simge düğmeleri (kes, kopyala, yapıştır, yeniden adlandır, sil…) gösterilmez; bu komutlar menünün başında adları ve kısayollarıyla satır olarak listelenir.")),
-        sw("quick-rows", p, s.menu.quick_as_rows, |s, v| s.menu.quick_as_rows = v),
-    ));
-    v.push(card(
-        p,
-        L::PanelLeftOpen,
-        t!("Benzer komutlar satırın yanında düğme olarak"),
-        Some(t!("Sağ tık menüsünde yönetici olarak çalıştırma, yeni sekmede açma, sola döndürme ve diğer panele taşıma, ana komutun satırının solunda küçük bir düğmedir. Kapalıyken her biri ayrı bir satırdır.")),
-        sw("menu-side", p, s.menu_side_buttons, |s, v| s.menu_side_buttons = v),
-    ));
-    v.push(section(p, t!("Ekstralar")));
-    v.push(card(
-        p,
-        L::Replace,
-        t!("Dönüştürme halkası"),
-        Some(t!("Bir dosyaya orta tıklayınca ya da dosyaları sürüklerken geldikleri klasörde bir an durunca biçimler imlecin çevresinde açılır. Bir biçimde uzun durunca dönüştürme ayarları açılır.")),
-        sw("convert-ring", p, s.menu.convert_ring, |s, v| s.menu.convert_ring = v),
-    ));
-    v.push(card(
-        p,
-        L::Zap,
-        t!("Menüyü önceden hazırla"),
-        Some(t!("İşaretçi bir öğenin üzerinde durunca menüsü arka planda hazırlanır; sağ tık onu hemen açar. Windows'un kabuk uzantıları sağ tıklanmayan öğeler için de çalışır.")),
-        sw("prepare-menu", p, s.menu.prepare_on_hover, |s, v| s.menu.prepare_on_hover = v),
-    ));
+            L::Menu,
+            t!("Her zaman klasik Windows menüsü"),
+            Some(t!("Sağ tık, rustyfiles'ın menüsü yerine Windows'un klasik menüsünü açar")),
+            sw("always-classic", p, s.menu.always_classic, |s, v| s.menu.always_classic = v),
+        ));
+        // (Shift+right-click opened the classic menu until issue 833; kept as a choice, off)
+        v.push(card(
+            p,
+            L::Menu,
+            t!("Shift+sağ tık Windows'un klasik menüsünü açsın"),
+            Some(t!("Kapalıyken Shift+sağ tık rustyfiles'ın menüsünü bütün komutlarıyla açar.")),
+            sw("shift-classic", p, s.menu.shift_classic, |s, v| s.menu.shift_classic = v),
+        ));
+        v.push(card(
+            p,
+            L::Clock,
+            t!("Son kullanılanlarda rustyfiles menüsü"),
+            Some(t!("Giriş sayfasındaki son kullanılan öğelere sağ tıklayınca Windows'un menüsü yerine rustyfiles'ın menüsü açılır")),
+            sw("home-recent-menu", p, s.menu.home_recent_own_menu, |s, v| s.menu.home_recent_own_menu = v),
+        ));
+        v.push(section(p, t!("rustyfiles'ın komutları")));
+        v.push(card(
+            p,
+            L::ListPlus,
+            t!("Tüm komutları göster"),
+            Some(t!("Kapalıyken seyrek kullanılan komutlar (Kısayol oluştur, Yolu kopyala, Disk kullanımı…) Shift+sağ tıkla ya da Shift+F10 ile gelir.")),
+            sw("menu-all", p, s.menu_show_all, |s, v| s.menu_show_all = v),
+        ));
+        let m = s.menu.clone();
+        let pp = *p;
+        v.push(expander(
+            "ctx",
+            p,
+            L::SquareMenu,
+            t!("Menüdeki komutlar"),
+            Some(t!("Menüde hangi komutların görüneceği")),
+            None,
+            move || {
+                type Set = fn(&mut Settings, bool);
+                let rows: [(&str, bool, Set); 24] = [
+                    (t!("Yeni sekmede aç"), m.open_in_new_tab, |s, v| s.menu.open_in_new_tab = v),
+                    (t!("Yeni sekmede arka planda aç"), m.open_in_background_tab, |s, v| s.menu.open_in_background_tab = v),
+                    (t!("Yeni pencerede aç"), m.open_in_new_window, |s, v| s.menu.open_in_new_window = v),
+                    (t!("Öğe yolunu kopyala"), m.copy_path, |s, v| s.menu.copy_path = v),
+                    (t!("Adı kopyala"), m.copy_name, |s, v| s.menu.copy_name = v),
+                    (t!("Kısayol oluştur"), m.create_shortcut, |s, v| s.menu.create_shortcut = v),
+                    (t!("Kenar çubuğuna sabitle"), m.pin, |s, v| s.menu.pin = v),
+                    (t!("Sıkıştır / Çıkar"), m.compress, |s, v| s.menu.compress = v),
+                    (t!("Dönüştür"), m.convert, |s, v| s.menu.convert = v),
+                    (t!("Etiketler"), m.tags, |s, v| s.menu.tags = v),
+                    (t!("Seç"), m.select, |s, v| s.menu.select = v),
+                    (t!("Rafa ekle"), m.shelf, |s, v| s.menu.shelf = v),
+                    (t!("Terminalde aç"), m.terminal, |s, v| s.menu.terminal = v),
+                    (t!("Gönder"), m.send_to, |s, v| s.menu.send_to = v),
+                    (t!("Yazdır"), m.print, |s, v| s.menu.print = v),
+                    (t!("Klasöre taşı"), m.move_to, |s, v| s.menu.move_to = v),
+                    (t!("Git alt menüsü (depo başlat, klonla)"), m.git_menu, |s, v| s.menu.git_menu = v),
+                    (t!("Aç"), m.open, |s, v| s.menu.open = v),
+                    (t!("Özellikler"), m.properties, |s, v| s.menu.properties = v),
+                    (t!("Yenile"), m.refresh, |s, v| s.menu.refresh = v),
+                    (t!("Gizli öğeleri göster"), m.show_hidden, |s, v| s.menu.show_hidden = v),
+                    (t!("Sırala"), m.sort, |s, v| s.menu.sort = v),
+                    (t!("Gruplandır"), m.group_by, |s, v| s.menu.group_by = v),
+                    (t!("Disk kullanımını göster"), m.disk_usage, |s, v| s.menu.disk_usage = v),
+                ];
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(i, (label, on, set))| {
+                        // (Create shortcut is one of the seldom-used commands, which come with Shift+F10 (Shift+right-click is Windows' classic menu, issue 833): said here, where its switch is, since
+                        // a Discord report took the switch for broken)
+                        let hint = (label == t!("Kısayol oluştur")).then(|| t!("Shift+sağ tık ya da Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken"))
+                            .or_else(|| (label == t!("Adı kopyala")).then(|| t!("\"Öğe yolunu kopyala\" kapalıyken bu da görünmez")));
+                        sub(&pp, label, hint, switch(("ctx-sw", i), &pp, on, move |_, cx| settings::update(cx, |s| set(s, !on))))
+                    })
+                    .collect()
+            },
+            cx,
+        ));
+        v.push(card(
+            p,
+            L::FolderTree,
+            t!("Düzleştirme seçeneğini göster"),
+            Some(t!("Klasördeki tüm alt klasörlerin dosyalarını tek seviyeye taşır. Ctrl+Z ile geri alınır.")),
+            sw("flatten", p, s.show_flatten, |s, v| s.show_flatten = v),
+        ));
+        v
+    }
+    fn context_menu_extra_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(section(p, t!("Diğer programların komutları")));
+        v.push(card(
+            p,
+            L::Layers,
+            t!("Diğer programların komutları şuradan gelsin"),
+            Some(t!("Windows 11'in yeni menüsündekiler, klasik menüdekiler ya da ikisi birden.")),
+            dropdown(
+                "program-cmds",
+                p,
+                s.menu.program_commands,
+                vec![
+                    (ProgramCommands::Both, t!("İkisi de").to_string()),
+                    (ProgramCommands::NewMenu, t!("Yalnızca yeni menü").to_string()),
+                    (ProgramCommands::Classic, t!("Yalnızca klasik menü").to_string()),
+                ],
+                |s, v| s.menu.program_commands = v,
+            ),
+        ));
+        v.push(card(
+            p,
+            L::ListFilter,
+            t!("Aynı komut iki menüde de varsa klasik olanı göster"),
+            Some(t!("Bazı uygulamalar (NanaZip gibi) komutlarını hem Windows 11'in yeni menüsüne hem klasik menüye ekler; menüde yalnızca biri gösterilir. Kapalıyken yeni menüdeki, açıkken klasik menüdeki kalır.")),
+            sw("classic-cmds", p, s.menu.prefer_classic_commands, |s, v| s.menu.prefer_classic_commands = v),
+        ));
+        v.push(card(
+            p,
+            L::Ellipsis,
+            t!("Kabuk uzantılarını alt menüye taşı"),
+            Some(t!("Kapalıyken diğer uygulamaların öğeleri menünün sonunda listelenir.")),
+            sw("shell-sub", p, s.menu.shell_submenu, |s, v| s.menu.shell_submenu = v),
+        ));
+        v.push(hidden_commands_card(p, s));
+        v.push(section(p, t!("Görünüm")));
+        // the icon buttons' row as ordinary rows (2026-12-14)
+        v.push(card(
+            p,
+            L::Rows3,
+            t!("Simge düğmeleri yerine satırlar"),
+            Some(t!("Menünün üstündeki simge düğmeleri (kes, kopyala, yapıştır, yeniden adlandır, sil…) gösterilmez; bu komutlar menünün başında adları ve kısayollarıyla satır olarak listelenir.")),
+            sw("quick-rows", p, s.menu.quick_as_rows, |s, v| s.menu.quick_as_rows = v),
+        ));
+        v.push(card(
+            p,
+            L::PanelLeftOpen,
+            t!("Benzer komutlar satırın yanında düğme olarak"),
+            Some(t!("Sağ tık menüsünde yönetici olarak çalıştırma, yeni sekmede açma, sola döndürme ve diğer panele taşıma, ana komutun satırının solunda küçük bir düğmedir. Kapalıyken her biri ayrı bir satırdır.")),
+            sw("menu-side", p, s.menu_side_buttons, |s, v| s.menu_side_buttons = v),
+        ));
+        v.push(section(p, t!("Ekstralar")));
+        v.push(card(
+            p,
+            L::Replace,
+            t!("Dönüştürme halkası"),
+            Some(t!("Bir dosyaya orta tıklayınca ya da dosyaları sürüklerken geldikleri klasörde bir an durunca biçimler imlecin çevresinde açılır. Bir biçimde uzun durunca dönüştürme ayarları açılır.")),
+            sw("convert-ring", p, s.menu.convert_ring, |s, v| s.menu.convert_ring = v),
+        ));
+        v.push(card(
+            p,
+            L::Zap,
+            t!("Menüyü önceden hazırla"),
+            Some(t!("İşaretçi bir öğenin üzerinde durunca menüsü arka planda hazırlanır; sağ tık onu hemen açar. Windows'un kabuk uzantıları sağ tıklanmayan öğeler için de çalışır.")),
+            sw("prepare-menu", p, s.menu.prepare_on_hover, |s, v| s.menu.prepare_on_hover = v),
+        ));
+        v
+    }
+    v.extend(context_menu_cards(p, s, cx));
+    v.extend(context_menu_extra_cards(p, s));
 
     // Mouse and touchpad (design 1.9.3, M20): the scrolling switch, and Ctrl+wheel and the pinch from Layout and sorting, where
     // people did not look for what a mouse does
     part_at(v.len(), Sub::Scrolling);
-    v.push(card(p, L::ChevronsUpDown, t!("Akıcı kaydırma"), Some(t!("Satır satır atlamak yerine kısa bir kayışla kaydırır")), sw("smooth", p, s.smooth_scroll, |s, v| s.smooth_scroll = v)));
-    v.push(ctrl_wheel_card(p, s));
-    v.push(card(
-        p,
-        L::MousePointer,
-        t!("Dokunmatik yüzeyle sıkıştırınca boyut değişsin"),
-        Some(t!("Açıkken iki parmakla sıkıştırmak veya açmak öğe boyutunu değiştirir (Ctrl+tekerlek gibi). Kapalıyken hareket yoksayılır.")),
-        sw("pinch-zoom", p, s.pinch_zoom, |s, v| s.pinch_zoom = v),
-    ));
-    v.push(card(
+    fn scrolling_cards(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(card(p, L::ChevronsUpDown, t!("Akıcı kaydırma"), Some(t!("Satır satır atlamak yerine kısa bir kayışla kaydırır")), sw("smooth", p, s.smooth_scroll, |s, v| s.smooth_scroll = v)));
+        v.push(ctrl_wheel_card(p, s));
+        v.push(card(
             p,
             L::MousePointer,
-            t!("İki parmakla kaydırarak geri veya ileri git"),
-            Some(t!("Dosya listesinde sağa kaydırınca geri, sola kaydırınca ileri gider. Yatay kaydırılabilen görünümlerde liste kayar.")),
-            sw("swipe-history", p, s.swipe_history, |s, v| s.swipe_history = v),
+            t!("Dokunmatik yüzeyle sıkıştırınca boyut değişsin"),
+            Some(t!("Açıkken iki parmakla sıkıştırmak veya açmak öğe boyutunu değiştirir (Ctrl+tekerlek gibi). Kapalıyken hareket yoksayılır.")),
+            sw("pinch-zoom", p, s.pinch_zoom, |s, v| s.pinch_zoom = v),
         ));
+        v.push(card(
+                p,
+                L::MousePointer,
+                t!("İki parmakla kaydırarak geri veya ileri git"),
+                Some(t!("Dosya listesinde sağa kaydırınca geri, sola kaydırınca ileri gider. Yatay kaydırılabilen görünümlerde liste kayar.")),
+                sw("swipe-history", p, s.swipe_history, |s, v| s.swipe_history = v),
+            ));
+        v
+    }
+    v.extend(scrolling_cards(p, s));
     // HyperMouse: the pointer's motion blur and shake to find, both drawn by the `--cursor-blur` helper (cursor_blur)
     part_at(v.len(), Sub::HyperMouse);
-    v.push(cursor_blur_card(p, s, cx));
-    v.push(card(
-        p,
-        L::ScanEye,
-        t!("Sallayınca imleci büyüt"),
-        Some(t!("Mac'teki gibi: fareyi hızlıca sağa sola sallayınca imleç büyür, kaybolduğunda kolayca bulunur; durunca eski boyutuna döner.")),
-        sw("cursor-shake", p, s.cursor_shake, |s, v| s.cursor_shake = v),
-    ));
+    fn hyper_mouse_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(cursor_blur_card(p, s, cx));
+        v.push(card(
+            p,
+            L::ScanEye,
+            t!("Sallayınca imleci büyüt"),
+            Some(t!("Mac'teki gibi: fareyi hızlıca sağa sola sallayınca imleç büyür, kaybolduğunda kolayca bulunur; durunca eski boyutuna döner.")),
+            sw("cursor-shake", p, s.cursor_shake, |s, v| s.cursor_shake = v),
+        ));
+        v
+    }
+    v.extend(hyper_mouse_cards(p, s, cx));
     // the season's decorations (seasonal.rs): the switch is always here; what it says follows the season an update turned on
     part_at(v.len(), Sub::GeneralSeasonal);
-    v.push(card(
-        p,
-        L::Snowflake,
-        t!("Yılbaşı süsleri"),
-        Some(if crate::seasonal::season_now().is_some() {
-            t!("10 Aralık ile 7 Ocak arasında Dock'un adalarının üstünde kar, arama kutularında buz olur. Hareket etmez, ek bir yük getirmez.")
-        } else {
-            t!("Şu an süslerin dönemi değil; bir sonraki dönem bir güncellemeyle gelir.")
-        }),
-        sw("seasonal-decor", p, s.seasonal_decor, |s, v| s.seasonal_decor = v),
-    ));
-    // the Dock on its own (issues 2525, 2667): the snow on the taskbar can go while the windows keep their frost
-    v.push(card(
-        p,
-        L::PanelBottom,
-        t!("Dock'ta süs olmasın"),
-        Some(t!("Dock ve Başlat menüsü kar ve buz olmadan kalır; dosya yöneticisinin pencereleri ve HyperSearch süslerini korur.")),
-        sw("seasonal-decor-no-dock", p, s.seasonal_decor_no_dock, |s, v| s.seasonal_decor_no_dock = v),
-    ));
-    // snow falling over the desktop (seasonal.rs): its own switch, off by default, because it moves and asks for frames
-    v.push(seasonal_snow_card(p, s, cx));
+    fn seasonal_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
+        let mut v = Vec::new();
+        v.push(card(
+            p,
+            L::Snowflake,
+            t!("Yılbaşı süsleri"),
+            Some(if crate::seasonal::season_now().is_some() {
+                t!("10 Aralık ile 7 Ocak arasında Dock'un adalarının üstünde kar, arama kutularında buz olur. Hareket etmez, ek bir yük getirmez.")
+            } else {
+                t!("Şu an süslerin dönemi değil; bir sonraki dönem bir güncellemeyle gelir.")
+            }),
+            sw("seasonal-decor", p, s.seasonal_decor, |s, v| s.seasonal_decor = v),
+        ));
+        // the Dock on its own (issues 2525, 2667): the snow on the taskbar can go while the windows keep their frost
+        v.push(card(
+            p,
+            L::PanelBottom,
+            t!("Dock'ta süs olmasın"),
+            Some(t!("Dock ve Başlat menüsü kar ve buz olmadan kalır; dosya yöneticisinin pencereleri ve HyperSearch süslerini korur.")),
+            sw("seasonal-decor-no-dock", p, s.seasonal_decor_no_dock, |s, v| s.seasonal_decor_no_dock = v),
+        ));
+        // snow falling over the desktop (seasonal.rs): its own switch, off by default, because it moves and asks for frames
+        v.push(seasonal_snow_card(p, s, cx));
+        v
+    }
+    v.extend(seasonal_cards(p, s, cx));
     v
 }
 
