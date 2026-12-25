@@ -113,6 +113,8 @@ pub enum Detail {
     Wifi,
     Bluetooth,
     Network,
+    /// The battery: its state, the charge limit's switch when the firmware has one, Windows' page.
+    Battery,
 }
 
 impl Detail {
@@ -122,13 +124,14 @@ impl Detail {
     }
 }
 
-/// The detail a tile opens (the battery's has none: it opens Windows' page).
+/// The detail a tile opens. (The battery's opened Windows' page until it had the charge limit's switch to hold; the page is its
+/// last row now, as in the others.)
 pub fn detail_of(tile: Tile) -> Option<Detail> {
     match tile {
         Tile::Wifi => Some(Detail::Wifi),
         Tile::Bluetooth => Some(Detail::Bluetooth),
         Tile::Network => Some(Detail::Network),
-        Tile::Battery => None,
+        Tile::Battery => Some(Detail::Battery),
     }
 }
 
@@ -397,6 +400,8 @@ pub fn detail_rows(d: Detail, audio: Option<&AudioSnapshot>, mic: Option<&AudioS
             _ => 2,
         },
         Detail::Network => net.map_or(0, |n| network_rows(n, Words { tr: |s| s, pct: |_| String::new() }).len()) + 1,
+        // (the battery's line and Windows' page; the charge limit's row is the panel's to count, as it knows whether there is one)
+        Detail::Battery => 2,
     }
 }
 
@@ -909,11 +914,26 @@ pub fn bluetooth_text(s: &BluetoothSnapshot, w: Words) -> TileText {
     TileText { title: "Bluetooth".into(), subtitle, active: s.power == Power::On }
 }
 
-pub fn battery_text(s: &BatterySnapshot, w: Words) -> TileText {
+/// Where the firmware's charge limit stops charging (Acer's battery health mode: 80 %, not a number that can be set).
+pub const CHARGE_LIMIT_PERCENT: u8 = 80;
+
+/// Whether the charge limit is holding the battery: the limit is on, it is plugged in, and it is not charging or is at the limit.
+/// WHY "or at the limit": held at 80 % by the firmware, an Acer Aspire A514-56P still reports charging to Windows
+/// (`GetSystemPowerStatus` has the charging flag, `BatteryStatus.Charging` is true) with a charge rate of 0, so the flag alone never
+/// showed the battery as held.
+pub fn battery_held(s: &BatterySnapshot, limited: bool) -> bool {
+    limited && s.on_ac && (!s.charging || s.percent.is_some_and(|p| p >= CHARGE_LIMIT_PERCENT))
+}
+
+/// The battery's name and state. `limited`: the firmware's charge limit is on, so a battery that it holds (`battery_held`) says so,
+/// rather than "charging" or just "plugged in".
+pub fn battery_text(s: &BatterySnapshot, limited: bool, w: Words) -> TileText {
     let tr = w.tr;
     let level = s.percent.map(|p| (w.pct)(p));
     let state = if s.saver {
         Some(tr("Pil tasarrufu"))
+    } else if battery_held(s, limited) {
+        Some(tr("Protected"))
     } else if s.charging {
         Some(tr("Şarj oluyor"))
     } else if s.on_ac {
@@ -999,8 +1019,10 @@ pub fn bluetooth_icon(s: &BluetoothSnapshot) -> L {
     }
 }
 
-pub fn battery_icon(s: &BatterySnapshot) -> L {
-    if s.charging {
+/// The battery's symbol. `limited`: the charge limit is on; a battery it holds (`battery_held`) is not shown charging, although at
+/// the limit Windows may still say it is.
+pub fn battery_icon(s: &BatterySnapshot, limited: bool) -> L {
+    if s.charging && !battery_held(s, limited) {
         return L::BatteryCharging;
     }
     match s.percent {
@@ -1009,6 +1031,21 @@ pub fn battery_icon(s: &BatterySnapshot) -> L {
         Some(11..=35) => L::BatteryLow,
         Some(36..=70) => L::BatteryMedium,
         Some(_) => L::BatteryFull,
+    }
+}
+
+/// The small picture over the battery's symbol, for what the symbol cannot say: a shield while the charge limit holds the battery
+/// (`battery_held`), a leaf while battery saver is on. None otherwise (a charging battery has its bolt and a low one its warning mark
+/// in the symbol itself: `battery_icon`).
+pub fn battery_badge(s: &BatterySnapshot, limited: bool) -> Option<L> {
+    if battery_held(s, limited) {
+        Some(L::ShieldCheck)
+    } else if s.charging {
+        None
+    } else if s.saver {
+        Some(L::Leaf)
+    } else {
+        None
     }
 }
 
@@ -1248,7 +1285,7 @@ mod tests {
         assert_eq!(tiles(Some(&net(Link::Ethernet, Reach::Internet)), Some(&off), None, None), vec![Tile::Wifi, Tile::Network]);
         assert_eq!(tiles(Some(&net(Link::Other, Reach::Internet)), Some(&off), None, None), vec![Tile::Wifi, Tile::Network], "a VPN adapter is a connection of its own too");
         // which detail a tile opens
-        assert_eq!([Tile::Wifi, Tile::Bluetooth, Tile::Network, Tile::Battery].map(detail_of), [Some(Detail::Wifi), Some(Detail::Bluetooth), Some(Detail::Network), None]);
+        assert_eq!([Tile::Wifi, Tile::Bluetooth, Tile::Network, Tile::Battery].map(detail_of), [Some(Detail::Wifi), Some(Detail::Bluetooth), Some(Detail::Network), Some(Detail::Battery)]);
     }
 
     #[test]
@@ -1833,16 +1870,36 @@ mod tests {
 
     #[test]
     fn the_battery_tile_says_the_percent_and_what_it_is_doing_in_the_languages_own_order() {
-        assert_eq!(battery_text(&bat(Some(63), false, false, false), TR), TileText { title: "Pil".into(), subtitle: "%63".into(), active: false });
-        assert_eq!(battery_text(&bat(Some(63), false, false, false), EN), TileText { title: "Battery".into(), subtitle: "63%".into(), active: false });
-        assert_eq!(battery_text(&bat(Some(80), true, true, false), TR).subtitle, "%80 · Şarj oluyor");
-        assert_eq!(battery_text(&bat(Some(80), true, true, false), EN).subtitle, "80% · Charging");
-        assert!(battery_text(&bat(Some(80), true, true, false), TR).active);
-        assert_eq!(battery_text(&bat(Some(100), false, true, false), EN).subtitle, "100% · Plugged in");
-        assert_eq!(battery_text(&bat(Some(18), false, false, true), TR).subtitle, "%18 · Pil tasarrufu");
-        assert_eq!(battery_text(&bat(Some(18), false, false, true), EN).subtitle, "18% · Battery saver");
-        assert_eq!(battery_text(&bat(None, false, true, false), TR).subtitle, "Prize takılı");
-        assert_eq!(battery_text(&bat(None, false, false, false), TR).subtitle, "");
+        assert_eq!(battery_text(&bat(Some(63), false, false, false), false, TR), TileText { title: "Pil".into(), subtitle: "%63".into(), active: false });
+        assert_eq!(battery_text(&bat(Some(63), false, false, false), false, EN), TileText { title: "Battery".into(), subtitle: "63%".into(), active: false });
+        assert_eq!(battery_text(&bat(Some(80), true, true, false), false, TR).subtitle, "%80 · Şarj oluyor");
+        assert_eq!(battery_text(&bat(Some(80), true, true, false), false, EN).subtitle, "80% · Charging");
+        assert!(battery_text(&bat(Some(80), true, true, false), false, TR).active);
+        assert_eq!(battery_text(&bat(Some(100), false, true, false), false, EN).subtitle, "100% · Plugged in");
+        assert_eq!(battery_text(&bat(Some(18), false, false, true), false, TR).subtitle, "%18 · Pil tasarrufu");
+        assert_eq!(battery_text(&bat(Some(18), false, false, true), false, EN).subtitle, "18% · Battery saver");
+        assert_eq!(battery_text(&bat(None, false, true, false), false, TR).subtitle, "Prize takılı");
+        assert_eq!(battery_text(&bat(None, false, false, false), false, TR).subtitle, "");
+        // the charge limit holds a battery that is plugged in and not charging: it says so; charging and on the battery it changes nothing
+        assert_eq!(battery_text(&bat(Some(80), false, true, false), true, EN).subtitle, "80% · Protected");
+        assert_eq!(battery_text(&bat(Some(60), true, true, false), true, EN).subtitle, "60% · Charging");
+        assert_eq!(battery_text(&bat(Some(60), false, false, false), true, EN).subtitle, "60%");
+    }
+
+    #[test]
+    fn the_battery_badge_says_protected_or_saving_never_over_the_bolt() {
+        assert_eq!(battery_badge(&bat(Some(80), false, true, false), true), Some(L::ShieldCheck), "held at the limit");
+        assert_eq!(battery_badge(&bat(Some(100), false, true, false), false), None, "full without a limit: plain");
+        assert_eq!(battery_badge(&bat(Some(60), true, true, false), true), None, "charging below the limit: the symbol's bolt says it");
+        // held at 80 % the firmware still reports charging to Windows: the shield all the same, and the symbol has no bolt
+        assert_eq!(battery_badge(&bat(Some(80), true, true, false), true), Some(L::ShieldCheck));
+        assert_eq!(battery_icon(&bat(Some(80), true, true, false), true), L::BatteryFull);
+        assert_eq!(battery_icon(&bat(Some(80), true, true, false), false), L::BatteryCharging, "without the limit it is charging");
+        assert_eq!(battery_text(&bat(Some(80), true, true, false), true, EN).subtitle, "80% · Protected");
+        assert!(!battery_held(&bat(Some(80), true, false, false), true), "not plugged in: nothing to hold");
+        assert_eq!(battery_badge(&bat(Some(18), false, false, true), false), Some(L::Leaf), "battery saver");
+        assert_eq!(battery_badge(&bat(Some(18), false, false, true), true), Some(L::Leaf), "on the battery the limit has nothing to hold");
+        assert_eq!(battery_badge(&bat(Some(50), false, false, false), true), None);
     }
 
     #[test]
@@ -1875,12 +1932,12 @@ mod tests {
         assert_eq!(bluetooth_icon(&bt(Power::Disabled, &[])), L::BluetoothOff);
         assert_eq!(bluetooth_icon(&bt(Power::On, &[])), L::Bluetooth);
         assert_eq!(bluetooth_icon(&bt(Power::On, &["x"])), L::BluetoothConnected);
-        assert_eq!(battery_icon(&bat(Some(5), false, false, false)), L::BatteryWarning);
-        assert_eq!(battery_icon(&bat(Some(30), false, false, false)), L::BatteryLow);
-        assert_eq!(battery_icon(&bat(Some(50), false, false, false)), L::BatteryMedium);
-        assert_eq!(battery_icon(&bat(Some(95), false, false, false)), L::BatteryFull);
-        assert_eq!(battery_icon(&bat(Some(5), true, true, false)), L::BatteryCharging, "charging wins over low");
-        assert_eq!(battery_icon(&bat(None, false, false, false)), L::Battery);
+        assert_eq!(battery_icon(&bat(Some(5), false, false, false), false), L::BatteryWarning);
+        assert_eq!(battery_icon(&bat(Some(30), false, false, false), false), L::BatteryLow);
+        assert_eq!(battery_icon(&bat(Some(50), false, false, false), false), L::BatteryMedium);
+        assert_eq!(battery_icon(&bat(Some(95), false, false, false), false), L::BatteryFull);
+        assert_eq!(battery_icon(&bat(Some(5), true, true, false), false), L::BatteryCharging, "charging wins over low");
+        assert_eq!(battery_icon(&bat(None, false, false, false), false), L::Battery);
     }
 
     #[test]
@@ -1969,7 +2026,7 @@ mod tests {
             let _ = bluetooth_text(&bt(p, &[]), EN);
         }
         for (c, a, s) in [(false, false, false), (true, true, false), (false, true, false), (false, false, true)] {
-            let _ = battery_text(&bat(Some(40), c, a, s), EN);
+            let _ = battery_text(&bat(Some(40), c, a, s), false, EN);
         }
         for bars in 0..=5 {
             let _ = signal_word(bars, EN);

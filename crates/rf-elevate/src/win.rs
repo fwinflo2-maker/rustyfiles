@@ -969,6 +969,22 @@ pub fn serve() -> u32 {
                 serve_delete_shared(pipe, paths);
                 busy.store(false, Ordering::Relaxed);
             }
+            Some(Request::ChargeLimit) => {
+                let answer = match crate::acer_battery::read() {
+                    Ok(c) => crate::charge_limit_answer(c).to_string(),
+                    Err(e) => format!("err {}", e.code().0),
+                };
+                write_line(pipe, &answer);
+            }
+            Some(Request::SetChargeLimit(on)) => {
+                let answer = match crate::acer_battery::set(on) {
+                    Ok(crate::ChargeLimit::Unsupported) => "unsupported".to_string(),
+                    // (read back after the write: what the firmware has now, which the app shows)
+                    Ok(c) => format!("ok {}", crate::charge_limit_answer(c)),
+                    Err(e) => format!("err {}", e.code().0),
+                };
+                write_line(pipe, &answer);
+            }
             None => {
                 write_line(pipe, "refused");
             }

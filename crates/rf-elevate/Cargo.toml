@@ -39,6 +39,8 @@ windows = { version = "0.62", features = [
     "Win32_System_TaskScheduler",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    # the battery charge limit of an Acer laptop's firmware (acer_battery.rs)
+    "Win32_System_Wmi",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

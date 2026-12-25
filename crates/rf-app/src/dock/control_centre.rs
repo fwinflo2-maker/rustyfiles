@@ -158,6 +158,11 @@ fn hidden(part: &str, cx: &App) -> bool {
     without(part) || cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_cc_hidden.iter().any(|h| h == part))
 }
 
+/// Whether the battery's list has the charge limit's row: the firmware has the function and the helper could read it.
+fn has_charge_limit(cx: &App) -> bool {
+    matches!(sysstate::charge_limit(cx), Some(rf_elevate::ChargeLimit::On | rf_elevate::ChargeLimit::Off))
+}
+
 /// How long a network's row says "connecting" after it was chosen, when Windows never says it is connected.
 const JOIN_WAIT: Duration = Duration::from_secs(16);
 /// How long a Bluetooth device's row says "connecting" or "disconnecting" after its sound was asked to.
@@ -514,7 +519,9 @@ impl CcView {
                 let mixer = if d == Detail::Mixer { cc_model::mixer_rows(&self.mixer_apps()) } else { 0 };
                 // (two: the field, and "Connect automatically" under it)
                 let asking = 2 * usize::from(d == Detail::Wifi && self.wifi_asking.is_some());
-                (d, cc_model::detail_rows(d, audio.as_ref(), self.mic.as_ref(), wifi.as_ref(), bt.as_ref(), net.as_ref()) + mixer + asking)
+                // (and the charge limit's row in the battery's, when the firmware has one)
+                let limit = usize::from(d == Detail::Battery && has_charge_limit(cx));
+                (d, cc_model::detail_rows(d, audio.as_ref(), self.mic.as_ref(), wifi.as_ref(), bt.as_ref(), net.as_ref()) + mixer + asking + limit)
             }),
         }
     }
@@ -720,6 +727,10 @@ impl CcView {
         // and the mixer is read when it opens out
         if self.is_open(Detail::Mixer) {
             self.read_mixer(cx);
+        }
+        // and the charge limit (the administrator switch may have been turned on since the dock started)
+        if self.is_open(Detail::Battery) {
+            sysstate::read_charge_limit(cx);
         }
         self.run_unfold(cx);
         self.refit(cx);
@@ -1520,7 +1531,7 @@ impl CcView {
                 }
                 Tile::Battery => {
                     let b = self.battery.unwrap_or_default();
-                    self.tile("cc-battery", cc_model::battery_icon(&b), cc_model::battery_text(&b, words), None, look, act, None, cx)
+                    self.tile("cc-battery", cc_model::battery_icon(&b, sysstate::charge_limited(cx)), cc_model::battery_text(&b, sysstate::charge_limited(cx), words), None, look, act, None, cx)
                 }
             });
         }
@@ -2233,6 +2244,32 @@ impl CcView {
         (self.detail_head(cc_model::network_text(&n, words).title, None, look, cx), rows)
     }
 
+    /// The battery: its state as the island's button says it, the charge limit's switch when the firmware has one (read and turned
+    /// through the administrator helper: `sysstate::set_charge_limit`), Windows' power page.
+    fn detail_battery(&self, look: &Look, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
+        let b = self.battery.unwrap_or_default();
+        let mut rows = vec![self.detail_row(("cc-battery-state", 0), Some(cc_model::battery_icon(&b, sysstate::charge_limited(cx))), sysstate::battery_tip(cx), None, None, look, None, cx)];
+        if has_charge_limit(cx) {
+            let on = sysstate::charge_limited(cx);
+            // (while the helper has not answered a turn, the switch shows what was asked and takes no second press)
+            let busy = cx.try_global::<SysState>().is_some_and(|s| s.charge_ask.is_some());
+            let switch = crate::liquid::switch_track_scaled("cc-charge-limit-switch".into(), &look.theme, on, busy, 0.75, move |_, cx| sysstate::set_charge_limit(!on, cx));
+            // (one line like the rows around it, the 80 % as their quiet note, the switch at the right where the head's switches sit; two
+            // lines did not fit the row's height, which `cc_model` counts)
+            let body = h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .items_center()
+                .child(div().flex_1().min_w_0().truncate().child(t!("Charge limit")))
+                .child(div().flex_shrink_0().text_xs().text_color(look.pal.text_secondary().hsla()).child("80 %"))
+                .child(switch);
+            rows.push(self.detail_row_body(("cc-charge-limit", 0), Some(L::ShieldCheck), body, None, None, look, None, cx));
+        }
+        rows.push(self.detail_link("cc-battery-settings", t!("Güç ve pil ayarları"), "ms-settings:powersleep", look, cx));
+        (self.detail_head(t!("Pil").to_string(), None, look, cx), rows)
+    }
+
     /// The elements of one section (a detail's card is not one of them: `render_area`).
     fn section(
         &self,
@@ -2297,6 +2334,7 @@ impl CcView {
             Detail::Wifi => self.detail_wifi(look, cx),
             Detail::Bluetooth => self.detail_bluetooth(look, words, cx),
             Detail::Network => self.detail_network(look, words, cx),
+            Detail::Battery => self.detail_battery(look, cx),
         };
         self.card(look)
             .h(px(height))

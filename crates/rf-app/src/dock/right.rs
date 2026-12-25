@@ -774,48 +774,45 @@ fn network_button(icon: L, pal: Palette, k: f32) -> gpui::AnyElement {
 /// The battery button: its symbol alone, or (`dock_battery_level`) a smaller symbol over the percentage, both coloured when the
 /// battery charges or runs low (see `cc_model::battery_tone`), or (`dock_battery_block`) a filled block (`battery_level_block`), which on a
 /// horizontal dock has a wider button (`battery_block_wide`).
+///
+/// A small picture sits on the middle of the symbol's top when the symbol cannot say it (`cc_model::battery_badge`): a blue shield
+/// while the firmware's charge limit holds the battery, a green leaf while battery saver is on.
 fn battery_button(cx: &App, pal: Palette, k: f32) -> gpui::AnyElement {
     let icon = super::sysstate::battery_icon(cx);
+    let badge = super::sysstate::battery_badge(cx);
     let level = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_level);
     let snap = cx.try_global::<super::sysstate::SysState>().map(|s| s.battery);
     let block = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_battery_block);
-    if let Some(snap) = snap.filter(|_| block) {
-        let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
-        let width = if battery_block_wide(cx) { plan::BATTERY_BLOCK_BUTTON } else { plan::BUTTON };
-        return div()
-            .id("dock-battery")
-            .w(px(width * k))
-            .h(px(plan::BUTTON * k))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(8. * k))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(pressed))
-            .child(battery_level_block(&super::cc_model::battery_block(&snap), pal, k))
-            .into_any_element();
-    }
-    let Some(snap) = snap.filter(|_| level) else { return icon_button("dock-battery", icon, pal, k).into_any_element() };
-    let color: gpui::Hsla = match super::cc_model::battery_tone(&snap) {
-        super::cc_model::BatteryTone::Plain => pal.text().hsla(),
-        super::cc_model::BatteryTone::Charging => gpui::rgb(0x3fb950).into(),
-        super::cc_model::BatteryTone::Low => gpui::rgb(0xf0a030).into(),
-        super::cc_model::BatteryTone::Critical => gpui::rgb(0xf0504a).into(),
-    };
     let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
-    let mut b = div()
+    let button = div()
         .id("dock-battery")
         .size(px(plan::BUTTON * k))
         .flex()
-        .flex_col()
         .items_center()
         .justify_center()
         .rounded(px(8. * k))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .active(move |s| s.bg(pressed))
-        .child(Icon::new(icon).size(px(14. * k)).text_color(color));
+        .active(move |s| s.bg(pressed));
+    if let Some(snap) = snap.filter(|_| block) {
+        let button = if battery_block_wide(cx) { button.w(px(plan::BATTERY_BLOCK_BUTTON * k)) } else { button };
+        return button.child(battery_level_block(&super::cc_model::battery_block(&snap), pal, k)).into_any_element();
+    }
+    let Some(snap) = snap.filter(|_| level) else {
+        let Some(badge) = badge else { return icon_button("dock-battery", icon, pal, k).into_any_element() };
+        let glyph = px(STATUS_GLYPH * k);
+        return button.child(div().relative().size(glyph).child(Icon::new(icon).size(glyph).text_color(pal.text().hsla())).child(battery_badge_mark(badge, STATUS_GLYPH * k))).into_any_element();
+    };
+    // (held at the limit the firmware may still say "charging": it is not, so not green)
+    let held = super::cc_model::battery_held(&snap, super::sysstate::charge_limited(cx));
+    let tone = if held { super::cc_model::BatteryTone::Plain } else { super::cc_model::battery_tone(&snap) };
+    let color: gpui::Hsla = match tone {
+        super::cc_model::BatteryTone::Plain => pal.text().hsla(),
+        super::cc_model::BatteryTone::Charging => gpui::rgb(0x3fb950).into(),
+        super::cc_model::BatteryTone::Low => gpui::rgb(0xf0a030).into(),
+        super::cc_model::BatteryTone::Critical => gpui::rgb(0xf0504a).into(),
+    };
+    let mut b = button.flex_col().child(div().relative().size(px(14. * k)).child(Icon::new(icon).size(px(14. * k)).text_color(color)).children(badge.map(|g| battery_badge_mark(g, 14. * k))));
     if let Some(p) = snap.percent {
         b = b.child(
             div().text_size(px(9. * k)).line_height(px(10. * k)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(color).child(SharedString::from(format!("{p}%"))),
@@ -941,6 +938,47 @@ fn filled_bolt(color: Hsla, size: f32) -> gpui::AnyElement {
     )
     .size(px(size))
     .into_any_element()
+}
+
+/// The colour of the battery held by the charge limit (a calm blue, apart from the charging green and the warnings' orange and red).
+const PROTECTED_BLUE: u32 = 0x4a9eff;
+
+/// The shield of the charge limit, drawn with lines half as thick again as Lucide's (2 on its 24 grid, too thin to read at the
+/// few pixels of a picture on the battery symbol).
+fn bold_shield(color: Hsla, size: f32) -> gpui::AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            // the shield's outline and the check, on Lucide's 24 grid
+            const SHIELD: [(f32, f32); 10] = [(4., 6.), (12., 2.5), (20., 6.), (20., 13.), (18.8, 17.), (16., 19.8), (12., 21.9), (8., 19.8), (5.2, 17.), (4., 13.)];
+            const CHECK: [(f32, f32); 3] = [(8.6, 12.2), (11., 14.6), (15.6, 10.)];
+            let s = f32::from(bounds.size.width) / 24.;
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let at = |&(a, b): &(f32, f32)| point(px(x + a * s), px(y + b * s));
+            for (pts, closed) in [(SHIELD.iter().map(at).collect::<Vec<_>>(), true), (CHECK.iter().map(at).collect(), false)] {
+                let mut b = PathBuilder::stroke(px(3. * s));
+                b.add_polygon(&pts, closed);
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .size(px(size))
+    .into_any_element()
+}
+
+/// The battery symbol's small picture, over the middle of its top edge as Windows' own battery shows its bolt (the symbol's body is
+/// the middle half of its square, so the picture sits on the body's top line): the shield blue, the leaf green. `glyph`: the
+/// symbol's size.
+fn battery_badge_mark(badge: L, glyph: f32) -> gpui::AnyElement {
+    let size = glyph * 0.6;
+    let mark = if badge == L::ShieldCheck {
+        bold_shield(gpui::rgb(PROTECTED_BLUE).into(), size)
+    } else {
+        Icon::new(badge).size(px(size)).text_color(gpui::rgb(0x3fb950)).into_any_element()
+    };
+    div().absolute().left_0().w_full().top(px(glyph * 0.25 - size * 0.6)).flex().justify_center().child(mark).into_any_element()
 }
 
 /// The input language as the island reads it. `RUSTYFILES_DOCK_LANG=ENG` stands in for a second keyboard layout on a PC that has one,

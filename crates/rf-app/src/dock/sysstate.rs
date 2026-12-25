@@ -21,6 +21,11 @@ pub struct SysState {
     pub network: Option<NetworkSnapshot>,
     /// The battery as last read (issue 149: the dock had no battery symbol, and Windows' own is not shown while it runs).
     pub battery: rf_win::sysstatus::power::BatterySnapshot,
+    /// The battery's charge limit (an Acer laptop's firmware stops charging at 80 %), read through the administrator helper at the
+    /// start and after each turn: `None` while it is not known (no helper, an old one, no answer), and then nothing of it is shown.
+    pub charge_limit: Option<rf_elevate::ChargeLimit>,
+    /// What the last turn of the charge limit asked for, while the helper has not answered yet.
+    pub charge_ask: Option<bool>,
     _subs: Vec<Subscription>,
 }
 
@@ -52,7 +57,10 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
             let _ = to_power.unbounded_send(Event::Power(b));
         }));
     }
-    cx.set_global(SysState { audio: audio::snapshot(), network: network::snapshot(), battery, _subs: subs });
+    cx.set_global(SysState { audio: audio::snapshot(), network: network::snapshot(), battery, charge_limit: None, charge_ask: None, _subs: subs });
+    if laptop {
+        read_charge_limit(cx);
+    }
     // fallback poll every 30 s in case firmware delays updating BatteryFlag without another power event
     if laptop {
         let right = right.clone();
@@ -112,13 +120,75 @@ pub fn has_battery(cx: &App) -> bool {
 
 /// The battery button's symbol: the level in steps, charging, low.
 pub fn battery_icon(cx: &App) -> L {
-    cx.try_global::<SysState>().map_or(L::Battery, |s| cc_model::battery_icon(&s.battery))
+    cx.try_global::<SysState>().map_or(L::Battery, |s| cc_model::battery_icon(&s.battery, limited_of(s)))
+}
+
+/// The charge limit as last read (`None`: not known; nothing of it is shown then).
+pub fn charge_limit(cx: &App) -> Option<rf_elevate::ChargeLimit> {
+    cx.try_global::<SysState>().and_then(|s| s.charge_limit)
+}
+
+/// Whether the charge limit is on: what the last turn asked for while the helper has not answered, else what was read.
+pub fn charge_limited(cx: &App) -> bool {
+    cx.try_global::<SysState>().is_some_and(limited_of)
+}
+
+/// The small picture over the battery button's symbol (`cc_model::battery_badge`): protected, battery saver.
+pub fn battery_badge(cx: &App) -> Option<L> {
+    let s = cx.try_global::<SysState>()?;
+    cc_model::battery_badge(&s.battery, limited_of(s))
+}
+
+fn limited_of(s: &SysState) -> bool {
+    s.charge_ask.unwrap_or(s.charge_limit == Some(rf_elevate::ChargeLimit::On))
+}
+
+/// Reads the charge limit through the administrator helper (off this thread: it starts the helper's task) and keeps it. Asked at the
+/// dock's start and when the battery's list is opened (the switch in Settings may have been turned meanwhile).
+pub fn read_charge_limit(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let c = cx.background_executor().spawn(async { crate::admin_helper::charge_limit() }).await;
+        let _ = cx.update(|cx| {
+            if cx.try_global::<SysState>().is_some_and(|s| s.charge_limit != c) {
+                cx.update_global::<SysState, _>(|s, _| s.charge_limit = c);
+                // (the island's symbol and the control centre, which observes the global)
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
+}
+
+/// Turns the charge limit on or off through the helper. The switch shows what was asked at once; once the helper answers, what the
+/// firmware has (read back after the write).
+pub fn set_charge_limit(on: bool, cx: &mut App) {
+    if cx.try_global::<SysState>().is_none_or(|s| s.charge_ask.is_some()) {
+        return;
+    }
+    cx.update_global::<SysState, _>(|s, _| s.charge_ask = Some(on));
+    cx.refresh_windows();
+    cx.spawn(async move |cx| {
+        let c = cx.background_executor().spawn(async move { crate::admin_helper::set_charge_limit(on) }).await;
+        // (no answer: read it again rather than keep showing what was asked)
+        let c = match c {
+            Some(c) => Some(c),
+            None => cx.background_executor().spawn(async { crate::admin_helper::charge_limit() }).await,
+        };
+        let _ = cx.update(|cx| {
+            cx.update_global::<SysState, _>(|s, _| {
+                s.charge_limit = c;
+                s.charge_ask = None;
+            });
+            cx.refresh_windows();
+        });
+    })
+    .detach();
 }
 
 /// The battery button's tooltip: the level and what it is doing, and the time left when Windows says.
 pub fn battery_tip(cx: &App) -> String {
     let Some(b) = cx.try_global::<SysState>().map(|s| s.battery) else { return crate::t!("Pil").to_string() };
-    let t = cc_model::battery_text(&b, cc_model::Words::current());
+    let t = cc_model::battery_text(&b, charge_limited(cx), cc_model::Words::current());
     match b.minutes_left.filter(|_| !b.on_ac && !b.charging) {
         Some(m) => format!("{} · {}", t.subtitle, crate::t!("{h} sa {m} dk kaldı").replace("{h}", &(m / 60).to_string()).replace("{m}", &(m % 60).to_string())),
         None => t.subtitle.to_string(),
