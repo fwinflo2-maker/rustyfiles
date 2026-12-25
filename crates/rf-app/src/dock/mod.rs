@@ -83,6 +83,7 @@ pub(crate) mod own_pins;
 pub(crate) mod parts;
 pub(crate) mod parts_status;
 mod panel;
+pub(crate) use panel::panel_theme;
 pub(crate) mod panel_parts;
 mod plan;
 pub(crate) mod popup_win;
@@ -91,6 +92,7 @@ mod reorder;
 mod right;
 pub mod size_pref;
 pub mod cc_card;
+pub mod menu_card;
 pub mod status_card;
 pub(crate) mod side_card;
 pub(crate) mod size_slider;
@@ -112,7 +114,7 @@ pub(crate) mod weather_card;
 mod weather_text;
 
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui_kit::App;
+use gpui::App;
 
 /// The command-line argument that makes this process the dock.
 pub const ARG: &str = "--dock";
@@ -200,6 +202,11 @@ pub fn open_app_number(n: usize, cx: &mut App) {
 /// is wired to it when the tray host is (`RUSTYFILES_TRAY_FAKE_FOCUS_MS` tries it with the made-up source).
 pub fn focus_tray_strip(cx: &mut App) -> bool {
     tray_strip::focus_strip(cx)
+}
+
+/// Alt+F4 on our own desktop without Explorer (issue 4166): the Start panel with its power menu showing. False: Start could not open.
+pub fn open_power_menu(cx: &mut App) -> bool {
+    panel::open_start_power_menu(cx)
 }
 
 /// Whether a full-screen application is in front (the islands are hidden). The keyboard layer stands down then.

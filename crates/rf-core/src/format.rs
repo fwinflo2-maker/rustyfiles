@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use chrono::{Local, TimeZone};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 
 static ENGLISH: AtomicBool = AtomicBool::new(false);
 static DECIMAL: AtomicBool = AtomicBool::new(false);
@@ -95,29 +95,33 @@ pub fn set_units(u: Option<Units>) {
 
 /// The size names of a language by its code, the Windows app's ("ru-RU") or the Mac's ("ru"), where it has its own: the Cyrillic
 /// ones, and Polish "B" with a decimal comma ("1,50 MB", "512 B"; one word for bytes, "bajtów", would be wrong after 2, 3 and 4).
-/// Pure.
+/// Arabic has its own words too, with a decimal point and one word for bytes after every number, as Windows writes them; its IEC
+/// names stay Latin. Persian and Hebrew keep the usual names. Pure.
 pub fn units_for(code: &str) -> Option<Units> {
     const LATIN: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     const LATIN_IEC: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
     const CYR: [&str; 5] = ["КБ", "МБ", "ГБ", "ТБ", "ПБ"];
     const CYR_IEC: [&str; 5] = ["КиБ", "МиБ", "ГиБ", "ТиБ", "ПиБ"];
+    const ARABIC: [&str; 5] = ["كيلوبايت", "ميغابايت", "غيغابايت", "تيرابايت", "بيتابايت"];
     // (exact codes: a Latin-script Serbian, "sr-Latn", must not get the Cyrillic names; the Mac's "sr" is Cyrillic)
-    let (bytes, units, iec) = match code {
-        "ru-RU" | "ru" | "uk-UA" | "uk" | "be-BY" | "be" => ("байт", CYR, CYR_IEC),
-        "bg" => ("байта", CYR, CYR_IEC),
-        "sr-Cyrl" | "sr" => ("бајтова", CYR, CYR_IEC),
-        "pl-PL" | "pl" => ("B", LATIN, LATIN_IEC),
+    let (bytes, units, iec, mark) = match code {
+        "ru-RU" | "ru" | "uk-UA" | "uk" | "be-BY" | "be" => ("байт", CYR, CYR_IEC, ','),
+        "bg" => ("байта", CYR, CYR_IEC, ','),
+        "sr-Cyrl" | "sr" => ("бајтова", CYR, CYR_IEC, ','),
+        "pl-PL" | "pl" => ("B", LATIN, LATIN_IEC, ','),
+        "ar" => ("بايت", ARABIC, LATIN_IEC, '.'),
         _ => return None,
     };
-    Some(Units { bytes, units, iec, mark: ',' })
+    Some(Units { bytes, units, iec, mark })
 }
 
 /// The words of the relative times ("5 minutes ago"), in the UI language.
 ///
 /// This crate has no translation table of its own (the texts live in `rf-app`), so the app hands the words over instead of a
 /// flag: `set_english` alone made every language but Turkish say "3 h ago". The function is asked for a template ("{n} min ago",
-/// "vor {n} Min.", "3 分钟前") and puts the number in where `{n}` stands.
-pub type RelativeWords = fn(Relative) -> &'static str;
+/// "vor {n} Min.", "3 分钟前") and puts the number in where `{n}` stands. It is given the number too, because in some languages
+/// the word changes with it (Arabic), and a template without `{n}` is shown as it is.
+pub type RelativeWords = fn(Relative, i64) -> &'static str;
 
 static RELATIVE_WORDS: std::sync::OnceLock<RelativeWords> = std::sync::OnceLock::new();
 
@@ -163,11 +167,27 @@ fn turkish_relative(kind: Relative) -> &'static str {
 /// Turkish by `en` (the flag `set_english` sets).
 fn relative(kind: Relative, n: i64, en: bool) -> String {
     let template = match RELATIVE_WORDS.get() {
-        Some(f) => f(kind),
+        Some(f) => f(kind, n),
         None if en => english_relative(kind),
         None => turkish_relative(kind),
     };
     template.replace("{n}", &n.to_string())
+}
+
+/// A relative time in the UI language's words, for a place that counts the time itself (the Start panel's recent documents): the
+/// same text as the file list's, "5 min ago", "vor 5 Min.", "منذ 5 دقائق", so the number and "ago" stand where the language puts them.
+pub fn ago(kind: Relative, n: i64) -> String {
+    relative(kind, n, ENGLISH.load(Ordering::Relaxed))
+}
+
+/// The decimal mark sizes are written with in the interface language, for other numbers that should match them ("4,2 sn" beside
+/// "34,5 MB"): the language's own mark when it has one, a point in English, a comma otherwise (Turkish).
+pub fn decimal_mark() -> char {
+    match UNITS.read().ok().and_then(|g| g.as_ref().map(|u| u.mark)) {
+        Some(m) => m,
+        None if ENGLISH.load(Ordering::Relaxed) => '.',
+        None => ',',
+    }
 }
 
 /// "0 bayt", "512 bayt", "1,2 KB", "34,5 MB", "1,02 GB" (Turkish decimal comma).
@@ -263,6 +283,28 @@ mod units_tests {
     }
 
     #[test]
+    fn arabic_has_its_own_size_names_and_keeps_the_decimal_point() {
+        let ar = units_for("ar").expect("Arabic has its own size names");
+        let shown = |bytes: u64| size_in(bytes, true, false, false, Some(&ar));
+        // one word for every number, as Windows writes it
+        assert_eq!(shown(0), "0 بايت");
+        assert_eq!(shown(1), "1 بايت");
+        assert_eq!(shown(1023), "1023 بايت");
+        // 100 and more has no decimals
+        assert_eq!(shown(340 << 10), "340 كيلوبايت");
+        assert_eq!(shown(1536 << 10), "1.50 ميغابايت");
+        assert_eq!(shown(2_254_857_830), "2.10 غيغابايت");
+        assert_eq!(shown(1536 << 30), "1.50 تيرابايت");
+        assert_eq!(shown(1536 << 40), "1.50 بيتابايت");
+        assert_eq!(size_in(1_500_000, true, true, false, Some(&ar)), "1.50 ميغابايت", "powers of 1000 have the same names");
+        assert_eq!(size_in(1536, true, false, true, Some(&ar)), "1.50 KiB", "the IEC names stay Latin");
+        // the others keep what they had
+        assert_eq!(units_for("ru-RU").unwrap().mark, ',');
+        assert_eq!(units_for("pl-PL").unwrap().mark, ',');
+        assert!(units_for("fa-IR").is_none() && units_for("he-IL").is_none(), "Persian and Hebrew keep KB, MB");
+    }
+
+    #[test]
     fn a_size_that_rounds_up_to_the_base_moves_to_the_next_unit() {
         // issue 1271: 1 MiB - 1 is 1023.999 KB, which was shown as "1024 KB"
         assert_eq!(size_in((1 << 20) - 1, true, false, false, None), "1.00 MB");
@@ -318,6 +360,12 @@ pub fn datetime_full(ms: i64) -> String {
     datetime_with(ms, DateStyle::Local, 0, false)
 }
 
+/// The DOS epoch: a file with no stored time arrives as local midnight on 1 January 1980 from FAT volumes and ZIP entries.
+/// Explorer leaves that field blank (issue 4545). Only the exact epoch is blank here. A real time later that day still shows.
+fn is_dos_epoch(dt: &chrono::DateTime<Local>) -> bool {
+    dt.year() == 1980 && dt.month() == 1 && dt.day() == 1 && dt.hour() == 0 && dt.minute() == 0 && dt.second() == 0 && dt.timestamp_subsec_millis() == 0
+}
+
 /// The date alone, "05.11.2026", in the system's own short date: a day heading, a "last modified on" line.
 pub fn date(ms: i64) -> String {
     // Only 0 is "no time": a negative one is a real date before 1970 (issue 2615), and NTFS goes back to 1601.
@@ -325,6 +373,9 @@ pub fn date(ms: i64) -> String {
         return String::new();
     }
     let chrono::LocalResult::Single(dt) = Local.timestamp_millis_opt(ms) else { return String::new() };
+    if is_dos_epoch(&dt) {
+        return String::new();
+    }
     local_date(&dt)
 }
 
@@ -334,6 +385,9 @@ fn datetime_with(ms: i64, style: DateStyle, now: i64, en: bool) -> String {
         return String::new();
     }
     let chrono::LocalResult::Single(dt) = Local.timestamp_millis_opt(ms) else { return String::new() };
+    if is_dos_epoch(&dt) {
+        return String::new();
+    }
     match style {
         DateStyle::Universal => dt.format("%Y-%m-%d %H:%M").to_string(),
         DateStyle::Local => local(&dt),
@@ -413,8 +467,10 @@ mod tests {
         assert_eq!(datetime_with(now, DateStyle::Universal, now, false).len(), 16);
         // and once the UI language hands its words over, they are the ones every relative time says, whatever `en` holds.
         // (one value for the whole process, so the fallback above is asked for first, in this same test)
-        fn german(kind: Relative) -> &'static str {
+        // (they are asked with the number: a word may change with it)
+        fn german(kind: Relative, n: i64) -> &'static str {
             match kind {
+                Relative::Day if n == 1 => "gestern",
                 Relative::Now => "gerade eben",
                 Relative::Minute => "vor {n} Min.",
                 Relative::Hour => "vor {n} Std.",
@@ -427,6 +483,7 @@ mod tests {
             assert_eq!(datetime_with(now - 5 * 60_000, DateStyle::Relative, now, en), "vor 5 Min.");
             assert_eq!(datetime_with(now - 3 * 3_600_000, DateStyle::Relative, now, en), "vor 3 Std.");
             assert_eq!(datetime_with(now - 2 * 86_400_000, DateStyle::Relative, now, en), "vor 2 Tagen");
+            assert_eq!(datetime_with(now - 86_400_000, DateStyle::Relative, now, en), "gestern");
         }
         assert_eq!(size_with(1500, false, true, false), "1,50 KB");
         assert_eq!(size_with(1500, false, false, false), "1,46 KB");
@@ -469,6 +526,18 @@ mod tests {
         assert_ne!(datetime(other), first);
         assert_eq!(datetime(ms), first, "the other date did not spoil this one");
         assert_eq!(datetime(0), "", "no time stays empty");
+    }
+
+    /// A file with no stored time shows no date. It arrives as the DOS epoch and Explorer leaves the field blank (issue 4545).
+    #[test]
+    fn the_dos_epoch_is_no_date() {
+        let epoch = Local.with_ymd_and_hms(1980, 1, 1, 0, 0, 0).earliest().expect("local midnight on 1 January 1980").timestamp_millis();
+        for style in [DateStyle::Relative, DateStyle::Local, DateStyle::Universal] {
+            assert_eq!(datetime_with(epoch, style, 0, true), "", "the epoch is blank in {style:?}");
+        }
+        assert_eq!(date(epoch), "", "the epoch day is blank");
+        assert!(!datetime_with(epoch + 30_000, DateStyle::Universal, 0, true).is_empty(), "a real time that morning still shows");
+        assert!(!date(epoch + 86_400_000).is_empty(), "the next day still shows");
     }
 
     #[test]
