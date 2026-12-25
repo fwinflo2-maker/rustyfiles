@@ -9,7 +9,7 @@
 use futures::StreamExt;
 use rf_ui::IconName as L;
 use gpui::*;
-use rf_win::sysstatus::Subscription;
+use rf_win::sysstatus::{Subscription, vpn};
 use rf_win::sysstatus::audio::{self, AudioSnapshot};
 use rf_win::sysstatus::network::{self, NetworkSnapshot};
 
@@ -17,6 +17,7 @@ use super::cc_model;
 use super::right::RightIsland;
 
 pub struct SysState {
+    pub vpn: Option<vpn::Snapshot>,
     pub audio: Option<AudioSnapshot>,
     pub network: Option<NetworkSnapshot>,
     /// The battery as last read (issue 149: the dock had no battery symbol, and Windows' own is not shown while it runs).
@@ -27,6 +28,7 @@ pub struct SysState {
 impl Global for SysState {}
 
 enum Event {
+    Vpn(vpn::Snapshot),
     Audio(AudioSnapshot),
     Network(NetworkSnapshot),
     Power(rf_win::sysstatus::power::BatterySnapshot),
@@ -45,14 +47,18 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     });
     let battery = rf_win::sysstatus::power::read();
     let laptop = battery.present;
-    let mut subs = vec![a, n];
+    let to_vpn = tx.clone();
+    let v = vpn::subscribe(move |s| {
+        let _ = to_vpn.unbounded_send(Event::Vpn(s.clone()));
+    });
+    let mut subs = vec![a, n, v];
     if laptop {
         let to_power = tx.clone();
         subs.push(rf_win::sysstatus::power::subscribe(move |b| {
             let _ = to_power.unbounded_send(Event::Power(b));
         }));
     }
-    cx.set_global(SysState { audio: audio::snapshot(), network: network::snapshot(), battery, _subs: subs });
+    cx.set_global(SysState { vpn: None, audio: audio::snapshot(), network: network::snapshot(), battery, _subs: subs });
     // fallback poll every 30 s in case firmware delays updating BatteryFlag without another power event
     if laptop {
         let right = right.clone();
@@ -81,6 +87,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
                 }
                 // (updating the global tells whoever observes it: the islands and the control centre, while it is open)
                 cx.update_global::<SysState, _>(|s, _| match ev {
+                    Event::Vpn(v) => s.vpn = Some(v),
                     Event::Audio(a) => s.audio = Some(a),
                     Event::Network(n) => s.network = Some(n),
                     Event::Power(b) => s.battery = b,
@@ -90,6 +97,10 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub fn vpn(cx: &App) -> Option<&vpn::Snapshot> {
+    cx.try_global::<SysState>().and_then(|s| s.vpn.as_ref())
 }
 
 pub fn audio(cx: &App) -> Option<AudioSnapshot> {

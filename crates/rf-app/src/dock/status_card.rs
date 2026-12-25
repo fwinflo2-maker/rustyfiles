@@ -24,6 +24,7 @@ pub fn name(which: Status) -> &'static str {
         Status::Security => t!("Windows Güvenliği"),
         // (the IME's mode has no row of its own: it goes with the input language)
         Status::Language | Status::ImeMode => t!("Giriş dili"),
+        Status::Vpn => "VPN",
         Status::Network => t!("Ağ"),
         Status::Volume => t!("Ses"),
         Status::Battery => t!("Pil"),
@@ -37,6 +38,7 @@ pub fn icon(which: Status) -> L {
         Status::Eject => L::Eject,
         Status::Security => L::ShieldCheck,
         Status::Language | Status::ImeMode => L::Languages,
+        Status::Vpn => L::Shield,
         Status::Network => L::Wifi,
         Status::Volume => L::Volume2,
         Status::Battery => L::BatteryFull,

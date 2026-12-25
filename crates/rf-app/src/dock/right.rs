@@ -665,6 +665,7 @@ impl RightIsland {
                 first_button + buttons.iter().position(|b| *b == s)?,
                 // (the battery says its level and what it is doing, as Windows' own does)
                 match s {
+                    Status::Vpn => format!("VPN · {}", super::cc_model::vpn_text(super::sysstate::vpn(cx), true, super::cc_model::Words::current()).subtitle),
                     Status::Battery => super::sysstate::battery_tip(cx),
                     // (the volume says its level, as Windows' own symbol does: issue 147, "the Volume % when changing the volume")
                     Status::Volume => volume_tip(rf_win::sysstatus::audio::snapshot().filter(|a| a.available).map(|a| (a.volume, a.muted))),
@@ -714,6 +715,7 @@ impl RightIsland {
 /// `RightIsland::open_methods_menu`; the island does not take the focus, so the window the user types in is still in front.)
 fn run_status(which: Status, cx: &mut App) {
     match which {
+        Status::Vpn => super::panel::show_vpn_on(MonId::HOME, cx),
         Status::Eject => super::panel::toggle_eject(cx),
         Status::Security => super::panel_parts::open_uri("windowsdefender:"),
         // (the island's own: `RightIsland::open_methods_menu`, `RightIsland::toggle_ime`)
@@ -1367,6 +1369,7 @@ impl Render for RightIsland {
                     // (nothing to type in: a cross drawn as the other symbols are, as Windows' taskbar draws its own, not the letter)
                     Status::ImeMode if self.ime_off() => icon_button("dock-ime-mode", L::X, pal, k).into_any_element(),
                     Status::ImeMode => lang_button("dock-ime-mode", &self.lang.ime, pal, k),
+                    Status::Vpn => icon_button("dock-vpn", super::cc_model::vpn_icon(super::sysstate::vpn(cx)), pal, k).into_any_element(),
                     Status::Network => network_button(network_icon, pal, k),
                     Status::Volume => icon_button("dock-volume", volume_icon, pal, k).into_any_element(),
                     Status::Battery => battery_button(cx, pal, k),

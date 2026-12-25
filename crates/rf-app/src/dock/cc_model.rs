@@ -13,6 +13,7 @@ use rf_win::sysstatus::toggles::PowerMode;
 use rf_win::sysstatus::media::{MediaSession, Timeline};
 use rf_win::sysstatus::network::{DnsOwner, Link, NetworkGlyph, NetworkSnapshot, Reach, SIGN_IN_PAGE, dns_owner, router_page, wifi_steps};
 use rf_win::sysstatus::power::BatterySnapshot;
+use rf_win::sysstatus::vpn::{Profile, Snapshot, State};
 use rf_win::sysstatus::wifi::{Listing, WifiSnapshot};
 
 // ------------------------------------------------------------------ measures (logical px)
@@ -62,6 +63,7 @@ pub enum Tile {
     Wifi,
     Network,
     Bluetooth,
+    Vpn,
     Battery,
 }
 
@@ -112,6 +114,7 @@ pub enum Detail {
     /// A tile's own list: opens out DOWNWARDS from the tiles.
     Wifi,
     Bluetooth,
+    Vpn,
     Network,
 }
 
@@ -127,6 +130,7 @@ pub fn detail_of(tile: Tile) -> Option<Detail> {
     match tile {
         Tile::Wifi => Some(Detail::Wifi),
         Tile::Bluetooth => Some(Detail::Bluetooth),
+        Tile::Vpn => Some(Detail::Vpn),
         Tile::Network => Some(Detail::Network),
         Tile::Battery => None,
     }
@@ -246,17 +250,20 @@ fn base(s: &Shown) -> Vec<Section> {
 pub fn layout(s: &Shown) -> Layout {
     let mut all = base(s);
     let owner = s.detail.and_then(|(d, rows)| {
+        // The tray can open VPN independently, even with every tile hidden (#2097).
+        if d == Detail::Vpn && s.tiles == 0 {
+            return Some((d, rows, usize::from(s.in_use)));
+        }
         // (the outputs and the inputs both open out of the sound card, which has the speaker and the microphone)
         let at = all.iter().position(|sec| if d.upwards() { *sec == Section::Sound } else { matches!(sec, Section::Tiles(_)) })?;
-        Some((d, rows, at))
+        Some((d, rows, if d.upwards() { at } else { at + 1 }))
     });
-    let Some((kind, rows, at)) = owner else {
+    let Some((kind, rows, cut)) = owner else {
         return Layout { before: all, area: None, after: vec![Section::Bottom] };
     };
     let upwards = kind.upwards();
     // (upwards: everything above the owner is covered and the owner leads what stays; downwards: the owner stays above and
     // everything under it is covered)
-    let cut = if upwards { at } else { at + 1 };
     let tail = all.split_off(cut);
     let (before, covered, mut after) = if upwards { (Vec::new(), all, tail) } else { (all, tail, Vec::new()) };
     after.push(Section::Bottom);
@@ -386,7 +393,7 @@ pub fn detail_rows(d: Detail, audio: Option<&AudioSnapshot>, mic: Option<&AudioS
         Detail::Outputs => audio.map_or(0, |a| a.devices.len()) + 1,
         Detail::Inputs => mic.map_or(0, |a| a.devices.len()) + 1,
         // (the programs' rows are the panel's own to count: `mixer_rows`)
-        Detail::Mixer => 0,
+        Detail::Mixer | Detail::Vpn => 0,
         Detail::Wifi => match wifi {
             Some(w) if w.power == Power::On && w.listing == Listing::Denied => 3,
             Some(w) if w.power == Power::On && !w.networks.is_empty() => w.networks.len() + 1,
@@ -656,11 +663,12 @@ impl Quick {
 
 /// The parts of the panel that can be hidden (Settings > Dock), by their names in the settings' list. The quick buttons are hidden
 /// one by one with [`Quick::key`], or all at once with "quick".
-pub const PARTS: [&str; 10] = ["wifi", "bluetooth", "network", "battery", "quick", "inuse", "media", "sound", "mic", "brightness"];
+pub const PARTS: [&str; 11] = ["wifi", "bluetooth", "network", "vpn", "battery", "quick", "inuse", "media", "sound", "mic", "brightness"];
 
 pub fn part_name(key: &str, w: Words) -> &'static str {
     (w.tr)(match key {
         // (the two that are names, the same in every language)
+        "vpn" => return "VPN",
         "wifi" => return "Wi-Fi",
         "bluetooth" => return "Bluetooth",
         "network" => "Ağ",
@@ -723,6 +731,51 @@ pub struct TileText {
     pub title: String,
     pub subtitle: String,
     pub active: bool,
+}
+
+pub fn vpn_icon(s: Option<&Snapshot>) -> L {
+    match s {
+        Some(s) if s.profiles.iter().any(Profile::busy) => L::ShieldEllipsis,
+        Some(s) if s.profiles.iter().any(Profile::active) => L::ShieldLock,
+        Some(s) if s.error.is_some() || s.profiles.iter().any(|p| p.error.is_some()) => L::ShieldAlert,
+        _ => L::Shield,
+    }
+}
+
+pub fn vpn_text(s: Option<&Snapshot>, tooltip: bool, w: Words) -> TileText {
+    let profiles = s.map_or(&[][..], |s| s.profiles.as_slice());
+    let names: Vec<_> = profiles.iter().filter(|p| p.active()).map(Profile::name).collect();
+    let progress = profiles.iter().find(|p| p.busy()).map(|p| match p.state {
+        State::Connecting => (w.tr)("Bağlanıyor…"),
+        _ => (w.tr)("Bağlantı kesiliyor…"),
+    });
+    let subtitle = if tooltip && !names.is_empty() {
+        let mut list = names.join(", ");
+        if let Some(label) = progress {
+            list.push_str(&format!(" · {label}"));
+        }
+        list
+    } else if let Some(label) = progress {
+        label.into()
+    } else if names.len() > 1 {
+        format!("{} +{}", names[0], names.len() - 1)
+    } else if let Some(name) = names.first() {
+        name.to_string()
+    } else if s.is_none() {
+        (w.tr)("Yükleniyor…").into()
+    } else if profiles.iter().any(Profile::needs_sign_in) {
+        (w.tr)("Oturum açın").into()
+    } else if s.is_some_and(|s| s.error.is_some()) || profiles.iter().any(|p| p.error.is_some()) {
+        (w.tr)("VPN ayarlarını kontrol edin").into()
+    } else {
+        (w.tr)("Bağlı değil").into()
+    };
+    TileText { title: "VPN".into(), subtitle, active: !names.is_empty() }
+}
+
+pub fn vpn_rows(s: Option<&Snapshot>) -> usize {
+    let count = s.map_or(0, |s| s.profiles.len() + s.profiles.iter().filter(|p| p.error.is_some()).count() + usize::from(s.error.is_some()));
+    count.max(1) + 1
 }
 
 /// How strong a Wi-Fi signal is, in a word (Windows' 0 to 5 bars).
@@ -1658,6 +1711,21 @@ mod tests {
         for part in PARTS {
             assert!(!part_name(part, TR).is_empty() && !part_name(part, EN).is_empty(), "{part}");
         }
+    }
+
+    #[test]
+    fn vpn_has_a_detail_and_separate_visibility() {
+        assert_eq!(detail_of(Tile::Vpn), Some(Detail::Vpn));
+        let hidden = Shown { detail: Some((Detail::Vpn, 2)), ..Default::default() };
+        let open = layout(&hidden);
+        assert!(open.before.is_empty());
+        assert_eq!(open.area.unwrap().kind, Detail::Vpn);
+        assert_eq!(vpn_text(None, false, EN).subtitle, "Loading…");
+        assert_eq!(vpn_text(Some(&Snapshot::default()), true, EN).subtitle, "Not connected");
+        assert_eq!(vpn_rows(None), 2);
+        assert_eq!(vpn_rows(Some(&Snapshot::default())), 2);
+        assert_eq!(with_hidden(&[], "vpn", true), ["vpn"]);
+        assert!(with_hidden(&["vpn".into()], "vpn", false).is_empty());
     }
 
     #[test]

@@ -476,6 +476,14 @@ pub fn toggle_control_centre_on(mon: MonId, cx: &mut App) {
     more::toggle_made(PanelId::CONTROL_CENTRE, mon, cx);
 }
 
+/// The shield opens the same detail even if the user hid its tile (#2097).
+pub fn show_vpn_on(mon: MonId, cx: &mut App) {
+    super::control_centre::ask_detail(super::cc_model::Detail::Vpn, cx);
+    if !panel(cx).is_some_and(|p| p.open == Some(PanelId::CONTROL_CENTRE)) {
+        more::toggle_made(PanelId::CONTROL_CENTRE, mon, cx);
+    }
+}
+
 /// A right click on the right island's volume symbol with the menu switch off: the control centre with its list of output devices
 /// open. One that is open opens the list where it is (it is not closed, as the left click on the symbol would); a closed one is opened.
 pub fn show_output_devices_on(mon: MonId, cx: &mut App) {

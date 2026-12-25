@@ -83,7 +83,9 @@ use rf_win::sysstatus::radio::{self, Kind as RadioKind, Power as RadioPower};
 enum Switch {
     Radio(RadioKind),
     Wired,
+    Vpn,
 }
+use rf_win::sysstatus::vpn::{self, State as VpnState};
 use rf_win::sysstatus::toggles::{self, PowerMode};
 use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
 
@@ -301,7 +303,7 @@ pub struct CcView {
 type Subscription2 = gpui::Subscription;
 
 /// The wish for a detail from outside the panel, with when it was made: the list of output devices (a right click on the island's
-/// volume symbol), or the mixer (a click on it, with the setting "Ses simgesi uygulama seslerini açsın" on). The control centre that
+/// volume symbol), the VPN list (a click on the shield), or the mixer (a click on it, with the setting "Ses simgesi uygulama seslerini açsın" on). The control centre that
 /// opens next, or the one that is open, shows it. A wish nobody took (the panel could not be opened) is forgotten after
 /// `DETAIL_ASK_LIFE`, so that an ordinary opening later does not come with the detail.
 #[derive(Default)]
@@ -311,9 +313,12 @@ impl gpui::Global for DetailAsk {}
 
 const DETAIL_ASK_LIFE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Asks for a detail (the list of output devices, or the mixer): see [`DetailAsk`]. The caller opens the control centre when it is
+/// Asks for a detail (output devices, VPN, or the mixer): see [`DetailAsk`]. The caller opens the control centre when it is
 /// not open.
 pub fn ask_detail(detail: Detail, cx: &mut App) {
+    if detail == Detail::Vpn {
+        vpn::refresh();
+    }
     cx.set_global(DetailAsk(Some((detail, Instant::now()))));
 }
 
@@ -424,6 +429,10 @@ impl CcView {
             let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
             tiles.insert(at, Tile::Network);
         }
+        if !hidden("vpn", cx) {
+            let at = tiles.iter().position(|t| *t == Tile::Battery).unwrap_or(tiles.len());
+            tiles.insert(at, Tile::Vpn);
+        }
         tiles
     }
 
@@ -511,6 +520,9 @@ impl CcView {
             // (the mixer's rows are the devices' sections, heads included)
             // (and the password's two rows in Wi-Fi's, while one is asked for)
             detail: self.detail_now().map(|d| {
+                if d == Detail::Vpn {
+                    return (d, cc_model::vpn_rows(sysstate::vpn(cx)));
+                }
                 let mixer = if d == Detail::Mixer { cc_model::mixer_rows(&self.mixer_apps()) } else { 0 };
                 // (two: the field, and "Connect automatically" under it)
                 let asking = 2 * usize::from(d == Detail::Wifi && self.wifi_asking.is_some());
@@ -535,6 +547,7 @@ impl CcView {
         let owned = match d {
             Detail::Outputs | Detail::Mixer => self.sound_sides(cx).contains(&0),
             Detail::Inputs => self.sound_sides(cx).contains(&1),
+            Detail::Vpn => true, // also owned by the independent tray shield (#2097)
             _ => self.tiles_now(cx).into_iter().any(|t| cc_model::detail_of(t) == Some(d)),
         };
         if !owned {
@@ -606,6 +619,7 @@ impl CcView {
         self.mic_drag = None;
         self.mic_mute_ask = None;
         self.reported = self.height(cx);
+        vpn::refresh();
         self.start_live(cx);
         cx.notify();
     }
@@ -710,6 +724,9 @@ impl CcView {
                 self.unfold = Unfold::folded();
                 self.unfold.go(true, now, animate);
             }
+        }
+        if self.is_open(Detail::Vpn) {
+            vpn::refresh();
         }
         // the list of networks is asked for afresh when it is opened
         if self.is_open(Detail::Wifi)
@@ -1438,13 +1455,32 @@ impl CcView {
         let button = match radio {
             Some(kind) => {
                 let stop = self.stop(id, 1, cx);
-                let tip = if text.active { t!("Kapat") } else { t!("Aç") };
+                let target = (kind == Switch::Vpn).then(|| sysstate::vpn(cx).and_then(vpn::Snapshot::single).cloned()).flatten();
+                let tip = match &target {
+                    Some(p) if p.needs_sign_in() => t!("VPN ayarlarında oturum açın"),
+                    Some(p) if p.active() => t!("Bağlantıyı kes"),
+                    Some(_) => t!("Bağlan"),
+                    None if kind == Switch::Vpn => "VPN",
+                    None if text.active => t!("Kapat"),
+                    None => t!("Aç"),
+                };
                 self.round_button((id, 1usize), icon, 40.0, text.active, look, (Some(&stop), Some(tip))).on_click(cx.listener(move |this, _, _, cx| {
                     // (the press is the button's: the tile under it does not open)
                     cx.stop_propagation();
                     match kind {
                         Switch::Radio(kind) => this.press_radio(kind, cx),
                         Switch::Wired => this.press_wired(cx),
+                        Switch::Vpn => {
+                            if let Some(p) = &target {
+                                if p.needs_sign_in() {
+                                    this.open_settings("ms-settings:network-vpn", cx);
+                                } else {
+                                    vpn::toggle(p, true);
+                                }
+                            } else if !this.is_open(Detail::Vpn) {
+                                this.toggle_detail(Detail::Vpn, cx);
+                            }
+                        }
                     }
                 }))
             }
@@ -1514,6 +1550,10 @@ impl CcView {
                         self.tile("cc-network", cc_model::network_icon(network::glyph(&n)), cc_model::network_text(&n, words), None, look, act, None, cx)
                     }
                 },
+                Tile::Vpn => {
+                    let s = sysstate::vpn(cx);
+                    self.tile("cc-vpn", cc_model::vpn_icon(s), cc_model::vpn_text(s, false, words), None, look, act, Some(Switch::Vpn), cx)
+                }
                 Tile::Bluetooth => {
                     let b = self.bt_now().unwrap_or_default();
                     self.tile("cc-bluetooth", cc_model::bluetooth_icon(&b), cc_model::bluetooth_text(&b, words), None, look, act, Some(Switch::Radio(RadioKind::Bluetooth)), cx)
@@ -2280,6 +2320,59 @@ impl CcView {
         place.child(card.child(self.render_detail(area.kind, area.card(t), panel_width, look, words, cx))).into_any_element()
     }
 
+    fn detail_vpn(&self, look: &Look, cx: &mut Context<Self>) -> (AnyElement, Vec<AnyElement>) {
+        let s = sysstate::vpn(cx).cloned();
+        let head = h_flex().h(px(cc_model::DETAIL_HEAD_H)).flex_shrink_0().px(px(8.)).gap(px(8.)).items_center()
+            .child(Icon::new(cc_model::vpn_icon(s.as_ref())).size(px(16.)))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("VPN")).into_any_element();
+        let mut rows = Vec::new();
+        let error = |code: u32| {
+            let help = match code {
+                691 | 646..=649 => t!("Oturum açma bilgilerini kontrol edin"),
+                718 | 1460 => t!("Zaman aşımı. Yeniden deneyin."),
+                _ => t!("VPN ayarlarını kontrol edin"),
+            };
+            format!("{help} ({code})")
+        };
+        if let Some(s) = s {
+            if let Some(code) = s.error {
+                rows.push(self.detail_row(("cc-vpn-error", 0), Some(L::ShieldAlert), error(code), None, None, look, None, cx));
+            } else if s.profiles.is_empty() {
+                rows.push(self.detail_line(t!("VPN profili yok"), look));
+            }
+            for (i, p) in s.profiles.into_iter().enumerate() {
+                let (icon, label) = match p.state {
+                    VpnState::Connected => (L::ShieldLock, t!("Bağlantıyı kes")),
+                    VpnState::Disconnected => (L::Shield, t!("Bağlan")),
+                    VpnState::Connecting => (L::ShieldEllipsis, t!("Bağlanıyor…")),
+                    VpnState::Disconnecting => (L::ShieldEllipsis, t!("Bağlantı kesiliyor…")),
+                };
+                let name = h_flex().flex_1().min_w_0().gap(px(6.))
+                    .child(div().min_w_0().truncate().child(p.name().to_string()))
+                    .when(p.shared, |d| d.child(div().flex_shrink_0().text_xs().text_color(look.pal.text_secondary().hsla()).child(t!("Tüm kullanıcılar"))));
+                let click: Option<RowClick> = if p.busy() {
+                    None
+                } else {
+                    let target = p.clone();
+                    Some(Rc::new(move |_, _, _| vpn::toggle(&target, false)))
+                };
+                rows.push(self.detail_row_body(("cc-vpn-profile", i), Some(icon), name, Some(label.into()), p.active().then_some(L::Check), look, click, cx));
+                if let Some(code) = p.error {
+                    if p.needs_sign_in() {
+                        let sign_in: RowClick = Rc::new(|this, _, cx| this.open_settings("ms-settings:network-vpn", cx));
+                        rows.push(self.detail_row(("cc-vpn-failure", i), Some(L::ShieldAlert), t!("VPN ayarlarında oturum açın").into(), Some(code.to_string()), None, look, Some(sign_in), cx));
+                    } else {
+                        rows.push(self.detail_row(("cc-vpn-failure", i), Some(L::ShieldAlert), error(code), None, None, look, None, cx));
+                    }
+                }
+            }
+        } else {
+            rows.push(self.detail_line(t!("Yükleniyor…"), look));
+        }
+        rows.push(self.detail_link("cc-vpn-settings", t!("VPN ayarları"), "ms-settings:network-vpn", look, cx));
+        (head, rows)
+    }
+
     /// What is opened out, as one card of `height`: its head, and its rows, which scroll when they are more than fit.
     fn render_detail(
         &self,
@@ -2295,6 +2388,7 @@ impl CcView {
             Detail::Inputs => self.detail_inputs(look, cx),
             Detail::Mixer => self.detail_mixer(panel_width, look, cx),
             Detail::Wifi => self.detail_wifi(look, cx),
+            Detail::Vpn => self.detail_vpn(look, cx),
             Detail::Bluetooth => self.detail_bluetooth(look, words, cx),
             Detail::Network => self.detail_network(look, words, cx),
         };
