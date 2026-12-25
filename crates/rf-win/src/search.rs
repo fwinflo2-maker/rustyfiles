@@ -28,7 +28,8 @@ const BATCH: usize = 200;
 #[derive(Debug, Clone)]
 pub struct SearchQuery {
     pub root: PathBuf,
-    /// Case-insensitive substring, or a glob when it contains `*` / `?` (matched against the whole name).
+    /// Case-insensitive substring, or a glob when it contains `*` / `?` (matched against the whole name). `ext:` and `date:` words
+    /// ask for the extension and the day of the last change.
     pub pattern: String,
     pub include_hidden: bool,
     pub max_results: usize,
@@ -127,6 +128,7 @@ fn is_cloud_tag(tag: u32) -> bool {
 
 struct Shared<'a> {
     matcher: &'a Matcher,
+    dates: Option<rf_core::datefilter::DateRange>,
     include_hidden: bool,
     max: usize,
     stop: &'a AtomicBool,
@@ -173,7 +175,12 @@ fn walk<'s>(sc: &rayon::Scope<'s>, sh: &'s Shared<'s>, dir: PathBuf) {
         if raw_attrs & attrs::DIRECTORY != 0 && (raw_attrs & attrs::REPARSE_POINT == 0 || is_cloud_tag(d.dwReserved0)) {
             subdirs.push(dir.join(name));
         }
-        if sh.matcher.is_match(name) {
+        // (the date, too, is asked before the Entry is built)
+        let in_dates = |r: rf_core::datefilter::DateRange| {
+            let t = d.ftLastWriteTime;
+            r.holds(rf_core::format::filetime_to_unix_ms(u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)))
+        };
+        if sh.matcher.is_match(name) && sh.dates.is_none_or(in_dates) {
             if sh.reserved.fetch_add(1, Ordering::Relaxed) >= sh.max {
                 sh.stop.store(true, Ordering::Relaxed);
                 return ControlFlow::Break(());
@@ -215,7 +222,9 @@ pub fn search(
     on_batch: &mut dyn FnMut(Vec<SearchHit>),
 ) -> anyhow::Result<SearchStats> {
     anyhow::ensure!(q.root.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &q.root.display().to_string()));
-    let matcher = Matcher::new(&q.pattern);
+    // ("date:today" words: the walk has every file's date at hand, so it is asked here and `max_results` counts what fits; issue 5286)
+    let dated = rf_core::datefilter::take(&q.pattern);
+    let matcher = Matcher::new(dated.as_ref().map_or(q.pattern.as_str(), |(rest, _)| rest.as_str()));
     let max = q.max_results;
     let stop = AtomicBool::new(false);
     let reserved = AtomicUsize::new(0);
@@ -253,6 +262,7 @@ pub fn search(
             if max > 0 {
                 let shared = Shared {
                     matcher: &matcher,
+                    dates: dated.as_ref().map(|(_, d)| *d),
                     include_hidden: q.include_hidden,
                     max,
                     stop: &stop,
@@ -299,6 +309,19 @@ pub fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 5286: "date:" words are asked of every file before it is counted, so a small `max_results` still finds the recent ones.
+    #[test]
+    fn a_walk_can_ask_for_the_day_of_the_change() {
+        let root = tree("dates");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000); // 13 September 2020
+        std::fs::File::options().write(true).open(root.join("a/report2.txt")).unwrap().set_modified(old).unwrap();
+        assert_eq!(run(&root, "date:2020-09", 10).0, ["report2.txt"]);
+        assert_eq!(run(&root, "date:2020-09", 1).0, ["report2.txt"]);
+        assert_eq!(run(&root, "report date:>2020-09", 10).0, ["Report.TXT", "deep_report.md"]);
+        assert!(run(&root, "notes date:2020-09", 10).0.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn tree(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("rf-search-{tag}-{}", std::process::id()));

@@ -4845,10 +4845,26 @@ impl FolderView {
                     // What our own two searches read: "kind:video" as the list of that kind's extensions, so a search by kind
                     // works in every folder. Windows' search (step 2) gets the text as typed: it has its own "kind:".
                     let own = crate::search_kinds::expand(&query);
+                    // "date:lastweek" (issue 5286): our name index knows no dates, so the disk is walked instead (a listing has every
+                    // file's date at hand), each indexed drive for a search from Home.
+                    let dated = rf_core::datefilter::take(&query);
                     let mut seen: Option<std::collections::HashSet<String>> = None;
                     let mut found = 0usize;
                     let t_index = std::time::Instant::now();
                     let _ = tx.unbounded_send(Msg::Stage(SearchStage::Index));
+                    if root.as_os_str().is_empty() && dated.is_some() {
+                        let _ = tx.unbounded_send(Msg::Stage(SearchStage::Walk));
+                        for (drive, state, _, _) in rf_win::indexer::status() {
+                            if state == rf_win::indexer::State::Ready && found < max_results && !cancel.load(Ordering::Relaxed) {
+                                match walk_for(&drive, &own, include_hidden, max_results - found, &tx, &cancel, None) {
+                                    Ok(n) => found += n,
+                                    Err(e) => log::warn!("search: {} was not walked: {e}", drive.display()),
+                                }
+                            }
+                        }
+                        let _ = tx.unbounded_send(Msg::Done(Ok(found)));
+                        return;
+                    }
                     // No folder (a search started on Home, issue 377): every drive our name index covers, and only that (there is no
                     // folder to ask Windows' search about or to walk).
                     if root.as_os_str().is_empty() {
@@ -4867,7 +4883,18 @@ impl FolderView {
                     }
                     // (Windows Search gave up on: the walk keeps saying so)
                     let mut windows_silent = false;
-                    if let Some(paths) = rf_win::indexer::search(&own, &root, include_hidden, max_results) {
+                    if dated.is_some() {
+                        let _ = tx.unbounded_send(Msg::Stage(SearchStage::Walk));
+                        let mut paths = std::collections::HashSet::new();
+                        match walk_for(&root, &own, include_hidden, max_results, &tx, &cancel, Some(&mut paths)) {
+                            Ok(n) => found = n,
+                            Err(e) => {
+                                let _ = tx.unbounded_send(Msg::Done(Err(e)));
+                                return;
+                            }
+                        }
+                        seen = Some(paths);
+                    } else if let Some(paths) = rf_win::indexer::search(&own, &root, include_hidden, max_results) {
                         let looked_up = t_index.elapsed();
                         found = send_index_hits(&paths, &tx, &cancel);
                         log::info!("search: the index answered \"{query}\" in {} with {} hits ({looked_up:?} to find, {:?} with details)", root.display(), found, t_index.elapsed());
@@ -4877,7 +4904,9 @@ impl FolderView {
                     //    our index, only what it adds (matches inside files)
                     // (both asked of Windows' search service, which can hang where it is broken or switched off: issue 67, "it just
                     // says loading": each answer is waited for only so long, then the disk is walked as where nothing is indexed)
-                    let indexed = use_index && !glob && {
+                    // (after a walk by date it is asked only for a text inside the files: without one it has nothing to add)
+                    let asks_text = dated.as_ref().is_none_or(|(rest, _)| !rf_core::namefilter::parse(&crate::search_kinds::expand(rest)).name.is_empty());
+                    let indexed = use_index && !glob && asks_text && !cancel.load(Ordering::Relaxed) && {
                         let r = root.clone();
                         within(Duration::from_secs(3), move || rf_win::wsearch::is_indexed(&r)).unwrap_or_else(|| {
                             log::warn!("search: Windows Search did not say in 3 s whether {} is indexed; walking instead", root.display());
@@ -4888,7 +4917,10 @@ impl FolderView {
                         let _ = tx.unbounded_send(Msg::Stage(SearchStage::Windows));
                         let tx2 = tx.clone();
                         let seen2 = seen.clone();
-                        let (root2, query2, cancel2) = (root.clone(), query.clone(), cancel.clone());
+                        // (the date is ours to test: Windows reads its own `date:` in the language of the system only)
+                        let dates = dated.as_ref().map(|(_, d)| *d);
+                        let query2 = dated.as_ref().map_or_else(|| query.clone(), |(rest, _)| rest.clone());
+                        let (root2, cancel2) = (root.clone(), cancel.clone());
                         // its own stop, so that a search that gives nothing for long can be left
                         let given_up = Arc::new(AtomicBool::new(false));
                         let given_up2 = given_up.clone();
@@ -4902,7 +4934,7 @@ impl FolderView {
                                 let mut es = Vec::with_capacity(hits.len());
                                 let mut ps = Vec::with_capacity(hits.len());
                                 for h in hits {
-                                    if !include_hidden && h.entry.is_hidden() {
+                                    if (!include_hidden && h.entry.is_hidden()) || dates.is_some_and(|d| !d.holds(h.entry.modified_ms)) {
                                         continue;
                                     }
                                     if seen2.as_ref().is_some_and(|s| s.contains(&h.path.to_string_lossy().to_lowercase())) {
@@ -4952,19 +4984,7 @@ impl FolderView {
                     if !windows_silent {
                         let _ = tx.unbounded_send(Msg::Stage(SearchStage::Walk));
                     }
-                    let q = rf_win::search::SearchQuery { root, pattern: own, include_hidden, max_results };
-                    let tx2 = tx.clone();
-                    let r = rf_win::search::search(&q, &|| cancel.load(Ordering::Relaxed), &mut |hits| {
-                        let mut es = Vec::with_capacity(hits.len());
-                        let mut ps = Vec::with_capacity(hits.len());
-                        for h in hits {
-                            let parent: Arc<std::path::Path> = h.path.parent().unwrap_or(&h.path).into();
-                            ps.push(parent);
-                            es.push(h.entry);
-                        }
-                        let _ = tx2.unbounded_send(Msg::Hits(es, ps));
-                    });
-                    let _ = tx.unbounded_send(Msg::Done(r.map(|s| s.hits as usize).map_err(|e| e.to_string())));
+                    let _ = tx.unbounded_send(Msg::Done(walk_for(&root, &own, include_hidden, max_results, &tx, &cancel, None)));
                 })
                 .ok();
         } else {
@@ -16823,6 +16843,33 @@ mod tagged_hit_tests {
             assert_eq!(parent.join(&*entry.name), path);
         }
     }
+}
+
+/// Walks `root` and its subfolders on the disk for `pattern`, sending what it finds; `seen` takes the paths (lower case) too.
+fn walk_for(
+    root: &std::path::Path,
+    pattern: &str,
+    include_hidden: bool,
+    max_results: usize,
+    tx: &mpsc::UnboundedSender<Msg>,
+    cancel: &AtomicBool,
+    mut seen: Option<&mut std::collections::HashSet<String>>,
+) -> Result<usize, String> {
+    let q = rf_win::search::SearchQuery { root: root.to_path_buf(), pattern: pattern.to_string(), include_hidden, max_results };
+    let r = rf_win::search::search(&q, &|| cancel.load(Ordering::Relaxed), &mut |hits| {
+        let mut es = Vec::with_capacity(hits.len());
+        let mut ps = Vec::with_capacity(hits.len());
+        for h in hits {
+            if let Some(seen) = seen.as_mut() {
+                seen.insert(h.path.to_string_lossy().to_lowercase());
+            }
+            let parent: Arc<std::path::Path> = h.path.parent().unwrap_or(&h.path).into();
+            ps.push(parent);
+            es.push(h.entry);
+        }
+        let _ = tx.unbounded_send(Msg::Hits(es, ps));
+    });
+    r.map(|s| s.hits).map_err(|e| e.to_string())
 }
 
 /// Name-index hits to rows: each path is looked up (size, dates, attributes) on 8 threads, 2 000
