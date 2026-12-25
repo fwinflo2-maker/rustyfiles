@@ -939,6 +939,60 @@ enum SelfTest {
         }
         check(FinderAlias.folder(alias)?.standardizedFileURL == target.standardizedFileURL && FinderAlias.folder(target) == nil,
               "a folder's alias resolves to the folder, the folder itself is no alias")
+        // the alias's icon: the folder it points to, with Finder's arrow, not the blank page
+        let customTarget = dir.appendingPathComponent("custom-target")
+        try? FileManager.default.createDirectory(at: customTarget, withIntermediateDirectories: true)
+        let picture = NSImage(size: NSSize(width: 64, height: 64), flipped: false) { r in NSColor.systemPink.setFill(); r.fill(); return true }
+        _ = NSWorkspace.shared.setIcon(picture, forFile: customTarget.path, options: [])
+        let customAlias = try? FileOps.makeAlias(customTarget, in: dir)
+        let fileTarget = dir.appendingPathComponent("note.txt")
+        try? "hi".write(to: fileTarget, atomically: true, encoding: .utf8)
+        try? "hi".write(to: dir.appendingPathComponent("plainfile"), atomically: true, encoding: .utf8)
+        let fileAlias = try? FileOps.makeAlias(fileTarget, in: dir)
+        if let f = try? Folder.open(path: dir.path, column: .name, ascending: true, foldersFirst: true, showHidden: false),
+           let customAlias, let fileAlias {
+            let display = ItemDisplay()
+            func iconOf(_ itemName: String, _ path: String) -> NSImage? {
+                f.rowOf(name: itemName).flatMap { f.item(row: $0) }.map { display.icon($0, path: path) }
+            }
+            func pixel(_ img: NSImage?, _ fx: CGFloat, fyFromTop: CGFloat) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
+                guard let img, let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let c = NSBitmapImageRep(cgImage: cg).colorAt(x: Int(CGFloat(cg.width) * fx), y: Int(CGFloat(cg.height) * fyFromTop))?.usingColorSpace(.deviceRGB)
+                else { return nil }
+                return (c.redComponent, c.greenComponent, c.blueComponent)
+            }
+            let folderAliasIcon = iconOf(alias.lastPathComponent, alias.path)
+            let plainFolderIcon = iconOf(target.lastPathComponent, target.path)
+            let customAliasIcon = iconOf(customAlias.lastPathComponent, customAlias.path)
+            let fileAliasIcon = iconOf(fileAlias.lastPathComponent, fileAlias.path)
+            let plainFileIcon = iconOf(fileTarget.lastPathComponent, fileTarget.path)
+            let center = pixel(folderAliasIcon, 0.5, fyFromTop: 0.5)
+            check(center != nil && center!.b > center!.r + 0.2,
+                  "a folder's alias shows the folder's icon, not the blank page (issue 2344)")
+            let customCenter = pixel(customAliasIcon, 0.5, fyFromTop: 0.5)
+            let badge = pixel(customAliasIcon, 0.12, fyFromTop: 0.90)
+            check(customCenter != nil && customCenter!.r > 0.9 && customCenter!.g < 0.5
+                    && badge != nil && badge!.g > 0.7,
+                  "an alias of a folder with its own icon shows that icon with the arrow (issue 2344)")
+            let plainBadgeSpot = pixel(plainFolderIcon, 0.12, fyFromTop: 0.90)
+            check(plainFolderIcon != nil && plainFolderIcon !== folderAliasIcon
+                    && plainBadgeSpot != nil && plainBadgeSpot!.r < 0.5,
+                  "a plain folder keeps the plain icon, without the arrow (issue 2344)")
+            // a file's alias is no folder alias, so it keeps the file-branch icon it always had:
+            // the generic icon of a file with no extension, like the plain extensionless file.
+            // Its name has no extension of the cache's own ("txt alias"), so the two are
+            // compared pixel by pixel rather than by identity.
+            let plainNoExtIcon = iconOf("plainfile", dir.appendingPathComponent("plainfile").path)
+            let spots: [(CGFloat, CGFloat)] = [(0.5, 0.5), (0.5, 0.1), (0.9, 0.9), (0.1, 0.5)]
+            let sameAsPlain = plainNoExtIcon != nil && spots.allSatisfy { fx, fy in
+                let a = pixel(fileAliasIcon, fx, fyFromTop: fy), b = pixel(plainNoExtIcon, fx, fyFromTop: fy)
+                return a != nil && b != nil && abs(a!.r - b!.r) < 0.02 && abs(a!.g - b!.g) < 0.02 && abs(a!.b - b!.b) < 0.02
+            }
+            check(sameAsPlain && fileAliasIcon !== plainFileIcon,
+                  "a file's alias keeps the file's icon (issue 2344)")
+        } else {
+            check(false, "a folder's alias shows the folder's icon, not the blank page (issue 2344)")
+        }
         let link = dir.appendingPathComponent("link")
         try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
         check(FinderAlias.original(alias)?.standardizedFileURL == target.standardizedFileURL

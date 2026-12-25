@@ -23,6 +23,13 @@ final class ItemDisplay {
         c.countLimit = 5000
         return c
     }()
+    /// A folder alias drawn as its folder with Finder's arrow badge, by the alias's path and
+    /// change time, or NSNull when the alias does not resolve to a folder (issue 2344).
+    private let aliasFolderIcons: NSCache<NSString, AnyObject> = {
+        let c = NSCache<NSString, AnyObject>()
+        c.countLimit = 5000
+        return c
+    }()
     /// Badged symlink icons, bounded so browsing folders with many symlinks stays capped (issue 5449).
     private let linkIcons: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
@@ -93,6 +100,11 @@ final class ItemDisplay {
                 base = folderIcon
                 cacheKey = "dir"
             }
+        } else if !item.link, let aliased = aliasFolderIcon(item, path: path) {
+            // a Finder alias of a folder is listed as a file, but Finder draws the folder it
+            // points to with the alias arrow on it (issue 2344)
+            base = aliased
+            cacheKey = "alias\u{0}\(path)\u{0}\(item.modifiedMs)"
         } else {
             if let cached = iconByExt[item.ext] {
                 base = cached
@@ -155,6 +167,13 @@ final class ItemDisplay {
         }
     }
 
+    private func isLocalParent(_ parent: String) -> Bool {
+        if let cached = localParents[parent] { return cached }
+        let local = (try? URL(fileURLWithPath: parent).resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) != false
+        localParents[parent] = local
+        return local
+    }
+
     /// A folder's own icon, as Finder shows it (issue 2343), or nil for a plain folder. Windows'
     /// list shows a folder's desktop.ini icon the same way.
     private func ownFolderIcon(_ item: FileItem, path: String) -> NSImage? {
@@ -162,16 +181,52 @@ final class ItemDisplay {
         let key = "\(path)\u{0}\(item.modifiedMs)" as NSString
         if let hit = ownFolderIcons.object(forKey: key) { return hit as? NSImage }
         let parent = (path as NSString).deletingLastPathComponent
-        let local = localParents[parent] ?? {
-            let l = (try? URL(fileURLWithPath: parent).resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) != false
-            localParents[parent] = l
-            return l
-        }()
-        let icon = local && Self.hasOwnIcon(path) ? NSWorkspace.shared.icon(forFile: path) : nil
+        let icon = isLocalParent(parent) && Self.hasOwnIcon(path) ? NSWorkspace.shared.icon(forFile: path) : nil
         ownFolderIcons.setObject(icon ?? NSNull(), forKey: key)
         return icon
     }
 
+    /// The icon of the folder a Finder alias points to, with Finder's alias arrow, or nil when
+    /// the file is no alias of a folder (a file's alias included: those keep their own icon).
+    /// Resolving an alias touches the disk, so the answer — nil included — is cached by the
+    /// alias's path and change time, and skipped on network shares as for own folder icons.
+    private func aliasFolderIcon(_ item: FileItem, path: String) -> NSImage? {
+        guard !path.isEmpty else { return nil }
+        // resolving every file on a network share on the main thread would stall the list
+        guard isLocalParent((path as NSString).deletingLastPathComponent) else { return nil }
+        let key = "\(path)\u{0}\(item.modifiedMs)" as NSString
+        if let hit = aliasFolderIcons.object(forKey: key) { return hit as? NSImage }
+        // a symbolic link is not a Finder alias and keeps the icon it had
+        let icon: NSImage? = item.link ? nil : FinderAlias.folder(URL(fileURLWithPath: path)).map { target in
+            let targetParent = (target.path as NSString).deletingLastPathComponent
+            let base = isLocalParent(targetParent) && Self.hasOwnIcon(target.path) ? NSWorkspace.shared.icon(forFile: target.path) : folderIcon
+            // icon(forFile:) on the alias badges the generic page, not the folder, so the
+            // arrow is taken from that image and drawn on the folder's own icon
+            return Self.badged(base, arrowFrom: NSWorkspace.shared.icon(forFile: path))
+        }
+        aliasFolderIcons.setObject(icon ?? NSNull(), forKey: key)
+        return icon
+    }
+
+    /// `base` with Finder's alias arrow in its bottom-left corner, copied from the system
+    /// image that already carries the arrow, so the badge matches Finder's pixel for pixel.
+    /// The arrow sits in a disc of about a quarter of the icon's width (measured on the
+    /// system's own alias icon); clipping to that disc keeps the page behind it out.
+    private static func badged(_ base: NSImage, arrowFrom system: NSImage) -> NSImage {
+        let fractions = (x: 0.088, y: 0.020, d: 0.252)
+        return NSImage(size: base.size, flipped: false) { rect in
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            let disc = NSRect(x: rect.minX + rect.width * fractions.x, y: rect.minY + rect.height * fractions.y,
+                              width: rect.width * fractions.d, height: rect.height * fractions.d)
+            let from = NSRect(x: system.size.width * fractions.x, y: system.size.height * fractions.y,
+                              width: system.size.width * fractions.d, height: system.size.height * fractions.d)
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(ovalIn: disc).setClip()
+            system.draw(in: disc, from: from, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
+            return true
+        }
+    }
     /// Standard macOS folders that carry system icons (Desktop, Downloads, Movies, etc.) without
     /// setting custom-icon extended attributes (issue 2343).
     nonisolated private static let standardFolderPaths: Set<String> = {
