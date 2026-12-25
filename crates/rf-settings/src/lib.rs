@@ -2214,6 +2214,9 @@ pub struct Settings {
     /// when this is on and Windows gives it, else the city above, else no weather (see `rf_win::weather_location`). The position is
     /// never stored here or anywhere else.
     pub dock_weather_location: bool,
+    /// Colorize the left island's weather icon (sun, moon, rain, snow) and temperature readout by condition and temperature (off by default).
+    #[serde(default)]
+    pub dock_weather_colors: bool,
     /// The dock's logo opens our own Start panel and its search field our own search (on). Off: the old behaviour, the logo sends the
     /// Windows key and the field opens the quick search window.
     pub dock_own_start: bool,
@@ -3071,6 +3074,7 @@ impl Default for Settings {
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,
+            dock_weather_colors: false,
             dock_own_start: true,
             dock_start_icon: String::new(),
             dock_own_control_centre: true,
