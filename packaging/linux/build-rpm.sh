@@ -13,6 +13,8 @@ VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 # RPM orders a pre-release before the final release with '~' (1.3.0~beta.1 < 1.3.0).
 RPMVER="${VER/-/\~}"
 
+# Smaller code keeps fewer executable pages resident on Linux.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_LTO=fat \
 cargo build --release --locked -p rf-app --bin rustyfiles
 
 TOP="$ROOT/target/linux-rpm/rpmbuild"

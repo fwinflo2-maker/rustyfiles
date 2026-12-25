@@ -13,6 +13,8 @@ DEBVER="${VER/-/\~}"
 # The package is for the machine that builds it: cargo builds for the host (issue 3943: arm64 too).
 DEBARCH="$(dpkg --print-architecture)"
 
+# Smaller code keeps fewer executable pages resident on Linux.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_LTO=fat \
 cargo build --release --locked -p rf-app --bin rustyfiles
 
 OUT_DIR="$ROOT/target/linux-deb"

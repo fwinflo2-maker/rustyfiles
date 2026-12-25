@@ -49,6 +49,8 @@ fetch "$TOOL_URL" "$TOOL" "$TOOL_SHA256"
 chmod +x "$TOOL"
 fetch "$RUNTIME_URL" "$RUNTIME" "$RUNTIME_SHA256"
 
+# Smaller code keeps fewer executable pages resident on Linux.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_LTO=fat \
 cargo build --release --locked -p rf-app --bin rustyfiles
 
 OUT_DIR="$ROOT/target/linux-appimage"
