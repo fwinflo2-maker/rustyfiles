@@ -1,0 +1,19 @@
+rustyfiles for Android
+MIT License
+Copyright (c) 2026 Özer Güzel (gelenmedya) and contributors
+
+This application is part of rustyfiles (https://github.com/gelenmedya/rustyfiles)
+and is distributed under the MIT License.
+
+Third-party Rust crates used through rf-core and rf-archive include:
+- rarchive (MIT)
+- zip (MIT)
+- sevenz-rust2 (Apache-2.0)
+- tar (MIT OR Apache-2.0)
+- flate2 (MIT OR Apache-2.0)
+- zstd (MIT)
+- lzma-rust2 (Apache-2.0)
+- bzip2 (MIT OR Apache-2.0)
+- hadris-iso, hadris-fs, hadris-io, hadris-udf, hadris-storage (MIT)
+- serde, serde_json, anyhow, thiserror, chrono, regex, libc (MIT OR Apache-2.0)
+- encoding_rs, chardetng, oem_cp (MIT OR Apache-2.0)

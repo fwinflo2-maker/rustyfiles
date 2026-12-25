@@ -1,0 +1,30 @@
+# Android Rust core for rustyfiles, exposed to the Java app through JNI.
+# A workspace of its own (like crates/rf-mac) so the root Windows workspace never builds it.
+# rf-core and rf-archive are path dependencies whose workspace fields inherit from ../Cargo.toml.
+[workspace]
+resolver = "3"
+
+[package]
+name = "carpetas"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+rf-core = { path = "../crates/rf-core" }
+rf-archive = { path = "../crates/rf-archive" }
+anyhow = "1"
+serde_json = "1"
+libc = "0.2"
+
+[dev-dependencies]
+zip = { version = "9.3", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "aes-crypto"] }
+
+[profile.release]
+opt-level = 3
+strip = "debuginfo"
+panic = "unwind"
