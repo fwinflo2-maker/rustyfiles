@@ -2,6 +2,7 @@
 //! focused item. Content is read on background threads; nothing here blocks the UI.
 
 use crate::t;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use rf_ui::scrollbar::Scrollbar;
@@ -31,6 +32,123 @@ fn pane_picture_px(device_px: f32) -> u32 {
     STEPS.into_iter().find(|&s| s as f32 >= device_px).unwrap_or(2048)
 }
 
+/// Bounded LRU lookup: returns a cloned value and bumps the entry to the back (most recently used).
+fn lru_get<K: PartialEq, V: Clone>(q: &mut VecDeque<(K, V)>, key: &K) -> Option<V> {
+    let pos = q.iter().position(|(k, _)| k == key)?;
+    let (k, val) = q.remove(pos)?;
+    let out = val.clone();
+    q.push_back((k, val));
+    Some(out)
+}
+
+/// Bounded LRU insert: updates an existing entry or appends a new one, evicting the oldest if over `cap`.
+fn lru_put<K: PartialEq, V>(q: &mut VecDeque<(K, V)>, key: K, val: V, cap: usize) {
+    if let Some(pos) = q.iter().position(|(k, _)| *k == key) {
+        q.remove(pos);
+    }
+    q.push_back((key, val));
+    while q.len() > cap {
+        q.pop_front();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PicShape {
+    aspect: f32,
+    /// Logical px height cap for genuinely small images (`None` when the thumbnail was downscaled to `want` or is not an image).
+    natural_h: Option<f32>,
+}
+
+/// Derives `PicShape` from a decoded thumbnail's pixel dimensions (`px_w`, `px_h`) and the requested `want` size.
+fn shape_from_size(px_w: u32, px_h: u32, want: u32, scale: f32, is_image: bool) -> PicShape {
+    let w = (px_w as f32).max(1.);
+    let h = (px_h as f32).max(1.);
+    let aspect = (w / h).max(0.01);
+    let downscaled = px_w.max(px_h) >= want.saturating_sub(2);
+    let natural_h = (is_image && !downscaled).then(|| (h / scale.max(0.5)).max(1.));
+    PicShape { aspect, natural_h }
+}
+
+/// Parses the larger dimension from a resolution string like `"2880 x 5120"` or `"1920 × 1080"`.
+fn parse_resolution_max(media: &[(&'static str, String)]) -> Option<u32> {
+    let (_, val) = media.iter().find(|(k, _)| *k == "Boyutlar")?;
+    let mut parts = val.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty());
+    let w: u32 = parts.next()?.parse().ok()?;
+    let h: u32 = parts.next()?.parse().ok()?;
+    Some(w.max(h))
+}
+
+/// The height the picture gets in the pane. A picture is shown as big as the pane's width makes it, but never taller than the
+/// pane (less the name row, so the file's name stays in sight) and never taller than the picture itself (a small picture is not
+/// blown up). Until a thumbnail arrives the pane keeps its default height.
+fn picture_band_px(shape: Option<PicShape>, pane_w: f32, pane_h: f32) -> f32 {
+    const BAND: f32 = rf_core::previewpane::PICTURE_DEFAULT_H;
+    const NAME_ROW: f32 = 44.;
+    let max = (pane_h - NAME_ROW).max(BAND);
+    match shape {
+        Some(s) if s.aspect > 0. && pane_w > 0. => {
+            let by_w = pane_w / s.aspect;
+            let wanted = s.natural_h.map_or(by_w, |nh| by_w.min(nh));
+            wanted.clamp(BAND, max)
+        }
+        _ => BAND,
+    }
+}
+
+#[cfg(test)]
+mod picture_band_tests {
+    use super::{PicShape, lru_get, lru_put, picture_band_px, shape_from_size};
+    use std::collections::VecDeque;
+
+    #[test]
+    fn a_picture_is_as_big_as_the_pane_makes_it_without_blowing_small_ones_up() {
+        // a wide picture (aspect 1.7) in an 850 px pane: 850 / 1.7 = 500 px, which the pane (800 less the name row) has room for
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 1.7, natural_h: Some(528.) }), 850., 800.), 500.);
+        // a downscaled portrait one (aspect 0.4, natural_h None because downscaled): the pane is the limit
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 0.4, natural_h: None }), 850., 800.), 756.);
+        // a genuinely small picture is not blown up: 2.0 asks for 425, its own 300 is the limit
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 2., natural_h: Some(300.) }), 850., 800.), 300.);
+        // nothing known yet (the frame a new picture arrives in), and a pane too short to help
+        assert_eq!(picture_band_px(None, 850., 800.), 232.);
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 1.7, natural_h: Some(528.) }), 850., 200.), 232.);
+        // a narrow pane: the picture is as big as 300 / 0.4 = 750 px and the pane has room for it
+        assert_eq!(picture_band_px(Some(PicShape { aspect: 0.4, natural_h: None }), 300., 2000.), 750.);
+    }
+
+    #[test]
+    fn shape_from_size_distinguishes_downscaled_and_small_images() {
+        // downscaled portrait thumbnail (360x640 at want=640) is NOT capped as small
+        let s = shape_from_size(360, 640, 640, 1.0, true);
+        assert!(s.natural_h.is_none());
+        assert!((s.aspect - 360.0 / 640.0).abs() < 0.001);
+        // genuinely small image (400x300 at want=640, 100% scale) keeps natural_h
+        let small = shape_from_size(400, 300, 640, 1.0, true);
+        assert_eq!(small.natural_h, Some(300.0));
+        // non-image (e.g. PDF) is never capped as small
+        let doc = shape_from_size(400, 300, 640, 1.0, false);
+        assert!(doc.natural_h.is_none());
+    }
+
+    #[test]
+    fn dimensions_come_from_the_image_property() {
+        assert_eq!(super::parse_resolution_max(&[("Boyutlar", "2880 × 5120".into())]), Some(5120));
+        assert_eq!(super::parse_resolution_max(&[("Boyutlar", "unknown".into())]), None);
+        assert_eq!(shape_from_size(400, 300, 640, 1.5, true).natural_h, Some(200.));
+    }
+
+    #[test]
+    fn lru_get_and_put_bump_recency_and_evict_oldest() {
+        let mut q = VecDeque::new();
+        lru_put(&mut q, "a", 1, 2);
+        lru_put(&mut q, "b", 2, 2);
+        assert_eq!(lru_get(&mut q, &"a"), Some(1));
+        lru_put(&mut q, "c", 3, 2);
+        assert_eq!(lru_get(&mut q, &"b"), None);
+        assert_eq!(lru_get(&mut q, &"a"), Some(1));
+        assert_eq!(lru_get(&mut q, &"c"), Some(3));
+    }
+}
+
 #[cfg(test)]
 mod pane_picture_tests {
     use super::{PREVIEW_PX, pane_picture_px};
@@ -56,7 +174,15 @@ enum PreviewText {
     Markdown(rf_ui::text::Markdown),
 }
 
+type PreviewKey = (PathBuf, i64, u64);
+type CachedText = (PreviewText, Option<std::sync::Arc<crate::look::viewers::text::Spans>>);
+
 pub struct Preview {
+    // The highlighted spans depend on the theme as well as the file (issue 3679).
+    text_cache: VecDeque<((PreviewKey, bool), CachedText)>,
+    media_cache: VecDeque<(PreviewKey, Vec<(&'static str, String)>)>,
+    text_pending: bool,
+    pane_box: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     target: Option<(PathBuf, Entry)>,
     text: Option<(PathBuf, PreviewText)>,
     /// The code colours of the text above, made off the UI thread by the same highlighter the Space preview uses
@@ -101,7 +227,9 @@ pub struct Preview {
     resume: Option<(PathBuf, f64, f64)>,
     /// The last picture shown: it stays briefly while the next file of the same kind loads, so arrowing through photos or videos
     /// doesn't flash a type icon.
-    last_thumb: Option<std::sync::Arc<RenderImage>>,
+    last_thumb: Option<(PreviewKey, std::sync::Arc<RenderImage>)>,
+    // A held picture keeps its own dimensions while the next file's properties arrive.
+    pic_shapes: VecDeque<((PreviewKey, u32), PicShape)>,
     /// An item inside an archive and its extracted copy (thumbnails come from the copy).
     archive_copy: Option<(PathBuf, PathBuf)>,
     _archive_task: Option<Task<()>>,
@@ -407,6 +535,10 @@ impl Preview {
             folder_size: None,
             refreshed: false,
             media: None,
+            text_cache: VecDeque::new(),
+            media_cache: VecDeque::new(),
+            text_pending: false,
+            pane_box: Default::default(),
             _media_task: None,
             size_cancel: Default::default(),
             images,
@@ -424,6 +556,7 @@ impl Preview {
             player: None,
             resume: None,
             last_thumb: None,
+            pic_shapes: VecDeque::new(),
             archive_copy: None,
             _archive_task: None,
             in_archive: false,
@@ -475,10 +608,10 @@ impl Preview {
         match thumb {
             Some(im) => {
                 self.trace.shown();
-                self.last_thumb = Some(im.clone());
+                self.last_thumb = self.target.as_ref().map(|(path, _)| ((path.clone(), e.modified_ms, e.size), im.clone()));
                 Some(im)
             }
-            None if wants && self.changed_at.elapsed() < HOLD => self.last_thumb.clone(),
+            None if wants && self.changed_at.elapsed() < HOLD => self.last_thumb.as_ref().map(|(_, im)| im.clone()),
             None => None,
         }
     }
@@ -1310,7 +1443,7 @@ impl Preview {
             TargetDecision::New => {}
         }
         // A video poster must not stand in for a document while its handler is being looked up.
-        if !hold_between_same_kind(&self.target, &target) {
+        if !hold_between_same_kind(&self.target, &target) || target.as_ref().is_some_and(|(_, e)| !has_picture_to_ask(e)) {
             self.last_thumb = None;
         }
         if should_reset_scroll(&self.target, &target) {
@@ -1322,7 +1455,8 @@ impl Preview {
             self.trace.selected(&e.ext, e.size);
         }
         // redraw once the hold is over: the icon then shows if the thumbnail still isn't there
-        self._hold_task = self.last_thumb.as_ref().map(|_| cx.spawn(async move |this, cx| {
+        let wait_for_image = self.target.as_ref().is_some_and(|(_, e)| matches!(icons::category(e), Category::Image) && icons::has_sure_thumbnail(e));
+        self._hold_task = (self.last_thumb.is_some() || wait_for_image).then(|| cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOLD).await;
             let _ = this.update(cx, |_, cx| cx.notify());
         }));
@@ -1330,6 +1464,8 @@ impl Preview {
         self.pdf = None;
         self._autoplay_task = None;
         self._task = None;
+        self.text = None;
+        self.text_pending = false;
         self.ts_video = None;
         self.spans = None;
         self.media = None;
@@ -1385,18 +1521,24 @@ impl Preview {
         if let Some((path, e)) = &self.target {
             // (an item inside an archive: from its copy, in `copy_arrived`)
             if is_rich(e) && !e.is_dir() && !e.is_cloud_placeholder() && !in_archive {
-                let p = path.clone();
-                let p2 = path.clone();
-                let work = cx.background_spawn(async move { preview_properties(&p2) });
-                self._media_task = Some(cx.spawn(async move |this, cx| {
-                    let props = work.await;
-                    let _ = this.update(cx, |v, cx| {
-                        if v.target.as_ref().is_some_and(|(tp, _)| *tp == p) {
-                            v.media = Some((p, props));
-                            cx.notify();
-                        }
-                    });
-                }));
+                let key = (path.clone(), e.modified_ms, e.size);
+                if let Some(props) = lru_get(&mut self.media_cache, &key) {
+                    self.media = Some((path.clone(), props));
+                } else {
+                    let p = path.clone();
+                    let p2 = path.clone();
+                    let work = cx.background_spawn(async move { preview_properties(&p2) });
+                    self._media_task = Some(cx.spawn(async move |this, cx| {
+                        let props = work.await;
+                        let _ = this.update(cx, |v, cx| {
+                            lru_put(&mut v.media_cache, key, props.clone(), 64);
+                            if v.target.as_ref().is_some_and(|(tp, _)| *tp == p) {
+                                v.media = Some((p, props));
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
             }
         }
         self.size_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1456,6 +1598,14 @@ impl Preview {
             } else if !e.is_dir() && is_text_like(e) && e.size > 0 && !e.is_cloud_placeholder() && (!in_archive || e.size <= crate::archive_view::PREVIEW_EXTRACT_MAX) {
                 let path = path.clone();
                 let p2 = path.clone();
+                let key = ((path.clone(), e.modified_ms, e.size), dark);
+                if !in_archive && let Some((text, spans)) = lru_get(&mut self.text_cache, &key) {
+                    self.text = Some((path.clone(), text));
+                    self.spans = spans.map(|s| (path, s));
+                    cx.notify();
+                    return;
+                }
+                self.text_pending = true;
                 let md = is_markdown(e);
                 let read = cx.background_spawn(async move {
                     // inside an archive: the extracted copy (small members only)
@@ -1475,12 +1625,15 @@ impl Preview {
                 self._task = Some(cx.spawn(async move |this, cx| {
                     let text = read.await;
                     let _ = this.update(cx, |v, cx| {
-                        let (text, spans) = match text {
-                            Some((t, s)) => (Some(t), s),
-                            None => (None, None),
-                        };
-                        v.text = text.map(|t| (path.clone(), t));
-                        v.spans = spans.map(|s| (path, std::sync::Arc::new(s)));
+                        v.text_pending = false;
+                        if let Some((text, spans)) = text {
+                            let spans = spans.map(std::sync::Arc::new);
+                            if !in_archive {
+                                lru_put(&mut v.text_cache, key, (text.clone(), spans.clone()), 32);
+                            }
+                            v.text = Some((path.clone(), text));
+                            v.spans = spans.map(|s| (path, s));
+                        }
                         cx.notify();
                     });
                 }));
@@ -1861,32 +2014,54 @@ impl Preview {
         } else {
             self.hide_host();
             // as many pixels as the pane shows (issue 805: a fixed 384 px picture was blown up in a wide pane or on a 150 % screen)
-            let want = {
-                let st = cx.global::<crate::settings::Settings>();
-                let logical = if st.preview_position.is_right() {
-                    st.preview_width.max(picture_h)
-                } else {
-                    st.preview_height.max(st.preview_width)
-                };
-                pane_picture_px(logical * window.scale_factor())
-            };
+            let (w, h) = self.pane_box.get();
+            let st = cx.global::<crate::settings::Settings>();
+            let pane_w = (if w > 1. { w } else { st.preview_width } - 24.).max(1.);
+            let pane_h = (if h > 1. { h } else { f32::from(window.bounds().size.height) } - 24.).max(1.);
+            // Once the user drags the divider, their chosen height wins (issue 1133).
+            let automatic = matches!(cat, Category::Image) && !fill && st.preview_picture_height.is_none();
+            let scale = window.scale_factor();
+            let logical = if automatic { pane_w.max(pane_h) } else { st.preview_width.max(picture_h) };
+            let want = pane_picture_px(logical * scale);
             let thumb = self.thumb_or_hold(&dir, &e, want, cx);
+            // Measure the image actually being drawn, including a held image, before laying out the details.
+            let shape = if automatic {
+                let key = (path.clone(), e.modified_ms, e.size);
+                let shown = self.last_thumb.as_ref().filter(|_| thumb.is_some()).map(|(k, _)| k).unwrap_or(&key);
+                let cache_key = (shown.clone(), scale.to_bits());
+                if let Some(im) = &thumb && shown == &key {
+                    let size = im.size(0);
+                    let (w, h) = (size.width.0.max(1) as u32, size.height.0.max(1) as u32);
+                    let mut shape = shape_from_size(w, h, want, scale, true);
+                    if self.media.as_ref().and_then(|(_, props)| parse_resolution_max(props)).is_some_and(|m| m > w.max(h) + 2) {
+                        shape.natural_h = None;
+                    }
+                    lru_put(&mut self.pic_shapes, cache_key, shape, 256);
+                    Some(shape)
+                } else {
+                    lru_get(&mut self.pic_shapes, &cache_key)
+                }
+            } else {
+                None
+            };
+            let picture_h = if automatic { picture_band_px(shape, pane_w, pane_h) } else { picture_h };
             // Settings › "Windows' icons while pictures load" › "Preview pane": what has no picture shows Windows' own big icon for its
             // type (a folder's, a program's own), as Explorer's preview pane does, instead of ours
             let preview_win_icons = cx.global::<crate::settings::Settings>().effective_windows_preview_icons().applies(e.is_dir());
             // (a program's, a shortcut's or a `.url`'s own icon is the file's own picture, not a placeholder for one still loading: it comes
             //  from `thumb_or_hold` whatever this setting says, so it is not asked for twice — issue 3290)
-            let windows_icon = if thumb.is_none() && preview_win_icons && !icons::has_own_icon(&e) {
+            let waiting = thumb.is_none() && matches!(cat, Category::Image) && icons::has_sure_thumbnail(&e) && self.changed_at.elapsed() < HOLD;
+            let windows_icon = if !waiting && thumb.is_none() && preview_win_icons && !icons::has_own_icon(&e) {
                 self.images.update(cx, |c, cx| c.windows_icon(&dir, &e, 256, cx))
             } else {
                 None
             };
             // The picture keeps a 12 px breathing room inside its box, as it did before the box could be dragged taller.
-            let image_h = (picture_h - 12.).max(0.);
+            let image_h = shape.and_then(|s| s.natural_h).unwrap_or(picture_h).min((picture_h - 12.).max(0.));
             let visual: AnyElement = match (thumb, windows_icon) {
                 (Some(im), _) => img(im).w_full().map(|i| if fill { i.h_full() } else { i.h(px(image_h)) }).object_fit(ObjectFit::Contain).into_any_element(),
                 (None, Some(icon)) => img(icon).size(px(128.)).object_fit(ObjectFit::Contain).into_any_element(),
-                (None, None) if preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
+                (None, None) if waiting || preview_win_icons => div().size(px(96.)).flex_shrink_0().into_any_element(),
                 (None, None) => Icon::new(icons::icon_for(cat)).size(px(96.)).text_color(theme::kind_color(cat, p.dark)).into_any_element(),
             };
             div()
@@ -1901,7 +2076,7 @@ impl Preview {
                 .into_any_element()
         };
         // a text file whose text is shown: no big type icon above it, the text takes the room (issue 800)
-        let text_only = !playable && !icons::has_thumbnail(&e) && self.text.as_ref().is_some_and(|(tp, _)| *tp == path);
+        let text_only = !playable && !icons::has_thumbnail(&e) && (self.text_pending || self.text.is_some());
         // A horizontal line under the picture starts a drag that makes the picture taller or shorter (issue 1133). Where the picture
         // fills the pane (no file details) there is no line: it already takes the pane's whole height.
         let resizable_picture = !fill && !text_only;
@@ -2006,20 +2181,36 @@ impl Preview {
         };
         // (the details can be switched off: Settings, "File details in the preview")
         if !cx.global::<crate::settings::Settings>().preview_details {
-            return self.with_scrollbar(col.into_any_element());
+            return self.with_scrollbar(col.into_any_element(), cx);
         }
-        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element())
+        self.with_scrollbar(col.child(div().w_full().h(px(1.)).bg(p.divider)).child(props).children(hash_section).into_any_element(), cx)
     }
 }
 
 impl Preview {
     /// The pane's column with the file list's scrollbar beside it (shown as the list's is: Settings › scrollbars).
-    fn with_scrollbar(&self, body: AnyElement) -> AnyElement {
+    fn with_scrollbar(&self, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let cell = self.pane_box.clone();
+        let me = cx.entity().downgrade();
         div()
             .relative()
             .size_full()
             .child(body)
             .child(Scrollbar::vertical("preview-scrollbar", &self.scroll, crate::folder_view::scrollbar_mode()))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let now = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        let prev = cell.replace(now);
+                        if (now.0 - prev.0).abs() > 1.0 || (now.1 - prev.1).abs() > 1.0 {
+                            let _ = me.update(cx, |_, cx| cx.notify());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .into_any_element()
     }
 }
