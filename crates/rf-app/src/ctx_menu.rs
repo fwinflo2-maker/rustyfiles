@@ -2301,7 +2301,10 @@ pub(crate) fn open_in_inalterm(d: PathBuf) {
             return;
         }
         let Some(exe) = crate::addons::program(INALTERM) else { return };
-        if let Err(e) = std::process::Command::new(&exe).args(&args).spawn() {
+        let mut cmd = std::process::Command::new(&exe);
+        #[cfg(target_os = "linux")]
+        rf_win::memory::scrub_child_vulkan_env(&mut cmd);
+        if let Err(e) = cmd.args(&args).spawn() {
             log::warn!("inalterm: could not start {}: {e}", exe.display());
         }
     });

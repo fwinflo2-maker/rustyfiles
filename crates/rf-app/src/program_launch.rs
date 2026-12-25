@@ -143,6 +143,8 @@ pub(crate) fn launch(program: PathBuf, arguments: Vec<Arg>, folder: Option<PathB
         anyhow::ensure!(powershell_runs_a_file(&all), "{}", tx("Dosya yollarını geçirmek için PowerShell -File kullanın.", "Use PowerShell -File to pass file paths."));
     }
     let mut command = std::process::Command::new(&exe);
+    #[cfg(target_os = "linux")]
+    rf_win::memory::scrub_child_vulkan_env(&mut command);
     command.args(existing);
     for a in arguments {
         match a {

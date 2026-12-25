@@ -11794,6 +11794,8 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
             // (the folder of the first file is the editor's working folder, as Explorer gives it)
             let dir = run[0].parent().map(Path::to_path_buf);
             let mut cmd = std::process::Command::new(&program);
+            #[cfg(target_os = "linux")]
+            rf_win::memory::scrub_child_vulkan_env(&mut cmd);
             cmd.args(&run);
             if let Some(d) = dir {
                 cmd.current_dir(d);
@@ -11828,7 +11830,12 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
         let r = if ide.is_empty() {
             // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
-                Some(editor) => std::process::Command::new(&editor.exe).args(folder_args(&editor.exe, &dir)).spawn(),
+                Some(editor) => {
+                    let mut command = std::process::Command::new(&editor.exe);
+                    #[cfg(target_os = "linux")]
+                    rf_win::memory::scrub_child_vulkan_env(&mut command);
+                    command.args(folder_args(&editor.exe, &dir)).spawn()
+                }
                 // None of them: `code` on the PATH, as it always was. Looked for on the PATH only and started by its full path, with the
                 // folder as an argument: `cmd /c code .` run inside the folder found a `code.cmd` or `code.exe` IN that folder first (cmd
                 // searches the current folder before the PATH), so opening a downloaded folder could run a program it carried
@@ -11836,6 +11843,8 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
                 None => match code_on_path() {
                     Some(code) => {
                         let mut command = std::process::Command::new(code);
+                        #[cfg(target_os = "linux")]
+                        rf_win::memory::scrub_child_vulkan_env(&mut command);
                         command.arg(&dir);
                         #[cfg(windows)]
                         command.creation_flags(CREATE_NO_WINDOW);
@@ -11845,7 +11854,10 @@ pub fn open_in_ide(dir: PathBuf, ide: String) {
                 },
             }
         } else {
-            std::process::Command::new(&ide).args(folder_args(std::path::Path::new(&ide), &dir)).spawn()
+            let mut command = std::process::Command::new(&ide);
+            #[cfg(target_os = "linux")]
+            rf_win::memory::scrub_child_vulkan_env(&mut command);
+            command.args(folder_args(std::path::Path::new(&ide), &dir)).spawn()
         };
         if let Err(e) = r {
             log::warn!("open in editor: {e}");

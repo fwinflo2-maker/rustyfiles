@@ -879,6 +879,8 @@ pub(crate) fn start_program_with(exe: std::path::PathBuf, extra: Vec<String>, cx
     let look = crate::addon_look::path();
     std::thread::spawn(move || {
         let mut cmd = std::process::Command::new(&exe);
+        #[cfg(target_os = "linux")]
+        rf_win::memory::scrub_child_vulkan_env(&mut cmd);
         cmd.args(&args);
         if let Some(look) = look {
             cmd.env("RUSTYFILES_LOOK", look);
@@ -1003,7 +1005,10 @@ fn load_extension(info: AddonInfo, exe: std::path::PathBuf, cx: &mut App) {
             let failed = match got {
                 Ok(dir) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(dir.to_string_lossy().into_owned()));
-                    std::process::Command::new(&exe).spawn().err().map(|e| format!("{}: {e}", exe.display()))
+                    let mut cmd = std::process::Command::new(&exe);
+                    #[cfg(target_os = "linux")]
+                    rf_win::memory::scrub_child_vulkan_env(&mut cmd);
+                    cmd.spawn().err().map(|e| format!("{}: {e}", exe.display()))
                 }
                 Err(e) => Some(e),
             };

@@ -197,6 +197,8 @@ pub fn send(msg: Msg, start: bool) {
             return;
         };
         let mut cmd = std::process::Command::new(exe);
+        #[cfg(target_os = "linux")]
+        rf_win::memory::scrub_child_vulkan_env(&mut cmd);
         cmd.arg(super::app::DISPATCH_ARG);
         if text.is_empty() {
             cmd.arg("--background");

@@ -267,7 +267,9 @@ fn run_thumbnailer(path: &Path, px: u32) -> Option<image::RgbaImage> {
         })
         .collect();
     let (prog, rest) = args.split_first()?;
-    let mut child = Command::new(prog).args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let mut cmd = Command::new(prog);
+    crate::memory::scrub_child_vulkan_env(&mut cmd);
+    let mut child = cmd.args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
     // a thumbnailer that hangs (a broken file) is given up on: the worker is not held for longer
     let start = std::time::Instant::now();
     loop {

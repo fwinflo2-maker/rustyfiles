@@ -1017,7 +1017,10 @@ pub(crate) fn restart(cx: &mut App) {
         dock::control::stop_for_update();
         // (no folder: the new process opens the last session; its working directory is never the installation folder)
         let dir = std::env::temp_dir();
-        if let Err(e) = std::process::Command::new(&me).env(AFTER_EXIT_ENV, &pid).current_dir(dir).spawn() {
+        let mut cmd = std::process::Command::new(&me);
+        #[cfg(target_os = "linux")]
+        rf_win::memory::scrub_child_vulkan_env(&mut cmd);
+        if let Err(e) = cmd.env(AFTER_EXIT_ENV, &pid).current_dir(dir).spawn() {
             log::warn!("restart: the new rustyfiles did not start: {e}");
         }
     });
@@ -1391,6 +1394,10 @@ fn run_ui(interface: rf_ui::Interface, launch: impl FnOnce(&mut App) + 'static) 
 }
 
 pub fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    rf_win::memory::configure_heap();
+    #[cfg(target_os = "linux")]
+    rf_win::memory::configure_vulkan_drivers();
     // (a Dock started in a process group of its own passed "Ctrl+C off" on to every cmd it opened, issue 3318)
     #[cfg(windows)]
     rf_win::shell_switch::allow_ctrl_c();
@@ -2238,7 +2245,10 @@ fn restart_host_after_run() {
     }
     let Ok(me) = std::env::current_exe() else { return };
     let pid = std::process::id().to_string();
-    match std::process::Command::new(&me).arg("--shell").env(AFTER_EXIT_ENV, &pid).current_dir(std::env::temp_dir()).spawn() {
+    let mut cmd = std::process::Command::new(&me);
+    #[cfg(target_os = "linux")]
+    rf_win::memory::scrub_child_vulkan_env(&mut cmd);
+    match cmd.arg("--shell").env(AFTER_EXIT_ENV, &pid).current_dir(std::env::temp_dir()).spawn() {
         Ok(_) => log::warn!("shell host: a new host was started to follow this one"),
         Err(e) => log::warn!("shell host: the new host did not start: {e}"),
     }
