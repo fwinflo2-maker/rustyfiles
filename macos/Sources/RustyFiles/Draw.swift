@@ -150,9 +150,89 @@ class HoverView: FlippedView {
         hovered = false
     }
 
+    /// The scrolled document only. A tile is a HoverView too, and a watch on every tile
+    /// would run again for each one on every scroll.
+    private var scrollHover: ScrollHover?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, enclosingScrollView?.documentView === self else {
+            scrollHover?.cancel()
+            return
+        }
+        if scrollHover == nil { scrollHover = ScrollHover { [weak self] in self?.syncHoverToPointer() } }
+        scrollHover?.install(on: self)
+    }
+
+    /// The pointer stays put while the rows move. AppKit then sends mouseEntered to the row
+    /// that slides under it and often no mouseExited to the one that slides away, so the
+    /// hover box would stay on a row the pointer has already left.
+    private func syncHoverToPointer() {
+        guard let window else { return }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if window.pointerIsOver, bounds.contains(p) {
+            if hoverPoint != p {
+                hoverPoint = p
+                needsDisplay = true
+            }
+            hovered = true
+        } else if hovered || hoverPoint != nil {
+            hoverPoint = nil
+            hovered = false
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+}
+
+extension NSWindow {
+    /// The app is in front and no other window covers the pointer. A scroll the code makes
+    /// (an arrow key, a reveal) moves the rows under the pointer while it is somewhere else,
+    /// and the tracking areas only give hover in the active app.
+    var pointerIsOver: Bool {
+        NSApp.isActive && NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == windowNumber
+    }
+}
+
+/// One watch on a scroll view's clip. See `HoverView.syncHoverToPointer`.
+final class ScrollHover {
+    private var token: NSObjectProtocol?
+    private var pending = false
+    private let refresh: () -> Void
+
+    init(_ refresh: @escaping () -> Void) { self.refresh = refresh }
+
+    deinit { cancel() }
+
+    func install(on view: NSView) {
+        cancel()
+        guard let clip = view.enclosingScrollView?.contentView else { return }
+        clip.postsBoundsChangedNotifications = true
+        token = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+        ) { [weak self] _ in self?.fire() }
+    }
+
+    func cancel() {
+        if let token { NotificationCenter.default.removeObserver(token) }
+        token = nil
+    }
+
+    /// Once now, and once after this event. mouseEntered for the view that just slid under
+    /// the pointer is delivered after the clip's bounds change, and that is what leaves the
+    /// previous hover in place.
+    private func fire() {
+        refresh()
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pending = false
+            self.refresh()
+        }
     }
 }
 

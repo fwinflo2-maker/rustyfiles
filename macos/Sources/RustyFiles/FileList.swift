@@ -668,6 +668,32 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
 
     override func mouseExited(with event: NSEvent) { setHovered(-1) }
 
+    /// Scrolling does not move the pointer, so mouseMoved never runs and the row that was
+    /// under it keeps its hover box after it has slid away. See `ScrollHover`.
+    private var scrollHover: ScrollHover?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { scrollHover?.cancel(); return }
+        if scrollHover == nil { scrollHover = ScrollHover { [weak self] in self?.refreshPointerHover() } }
+        scrollHover?.install(on: self)
+    }
+
+    private func refreshPointerHover() {
+        guard canTrackHover, let window else { setHovered(-1); clearStrayRowHover(); return }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        setHovered(window.pointerIsOver && visibleRect.contains(p) ? row(at: p) : -1, select: false)
+        clearStrayRowHover()
+    }
+
+    private func clearStrayRowHover() {
+        let keep = hoveredRow
+        enumerateAvailableRowViews { view, row in
+            guard row != keep, let rowView = view as? FileRowView, rowView.hovered else { return }
+            rowView.hovered = false
+        }
+    }
+
     private var hoverTimer: Timer?
 
     private var canTrackHover: Bool {
@@ -677,7 +703,10 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
 
     private func isValidHoverRow(_ row: Int) -> Bool { row >= 0 && row < numberOfRows }
 
-    private func setHovered(_ row: Int) {
+    /// `select` false: the rows moved under a pointer that stayed put (a scroll), and only the
+    /// hover box follows. Select on hover waits for the pointer itself to rest on a row, or an
+    /// arrow key that scrolls the list would hand the selection to the row under the pointer.
+    private func setHovered(_ row: Int, select: Bool = true) {
         let r = isValidHoverRow(row) ? row : -1
         guard r != hoveredRow else { return }
         if isValidHoverRow(hoveredRow) {
@@ -689,7 +718,7 @@ final class FileTableView: NSTableView, NSServicesMenuRequestor {
         }
         // Files › Select on hover: resting on a row for half a second selects it
         hoverTimer?.invalidate()
-        guard AppSettings.selectOnHover, r >= 0 else { return }
+        guard select, AppSettings.selectOnHover, r >= 0 else { return }
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.canTrackHover, self.hoveredRow == r,
