@@ -392,6 +392,9 @@ pub const MAX_ROWS: usize = 3;
 /// The close button on a card (it sits at the right end of the title row, above the picture, and not on the picture: DWM's picture
 /// is drawn over anything of ours that lies on it): its side.
 pub const CLOSE_SIZE: f32 = 22.0;
+/// The row under the picture with the buttons of the window's program, and one button's side.
+pub const BUTTONS_H: f32 = 30.0;
+pub const BUTTON_SIZE: f32 = 24.0;
 
 /// The picture box's height, logical px, for a window of this size (`None`: not known yet, 16:10): the box's width times the window's
 /// height over its width, kept between [`MIN_PIC_RATIO`] and [`MAX_PIC_RATIO`] of the width and rounded to a whole px.
@@ -442,6 +445,8 @@ pub struct CardBox {
     /// drawing takes these and subtracts nothing of its own (the numbers cannot drift from `picture`, which DWM is given).
     pub picture_in_card: [f32; 4],
     pub title_in_card: [f32; 4],
+    /// The row of the program's buttons, below the picture; no height in a row of cards where no window has any.
+    pub buttons_in_card: [f32; 4],
 }
 
 /// The grid and the height of each row's picture boxes.
@@ -450,6 +455,8 @@ pub struct Layout {
     grid: Grid,
     /// Each row's picture box height: the tallest of the windows in the row.
     pic_h: Vec<f32>,
+    /// Each row's room for the programs' buttons: [`BUTTONS_H`] when a window in it has any, else 0.
+    buttons_h: Vec<f32>,
 }
 
 /// The layout for windows of these shapes (`sources`, in card order: a window's size in device px, `None` when it is not known yet) in
@@ -477,6 +484,15 @@ pub fn layout_in(sources: &[Option<(i32, i32)>], room_w: f32, room_h: f32) -> La
     l
 }
 
+/// [`layout_in`] with room under the pictures for the programs' buttons; `buttons` says for each window whether it has any.
+pub fn layout_with(sources: &[Option<(i32, i32)>], buttons: &[bool], room_w: f32, room_h: f32) -> Layout {
+    let g = grid(sources.len(), room_w);
+    let has = |r: usize| (r * g.cols..((r + 1) * g.cols).min(g.shown)).any(|i| buttons.get(i) == Some(&true));
+    let buttons_h: Vec<f32> = (0..g.rows).map(|r| if has(r) { BUTTONS_H } else { 0.0 }).collect();
+    let room_h = room_h - buttons_h.iter().sum::<f32>();
+    Layout { buttons_h, ..layout_in(sources, room_w, room_h) }
+}
+
 /// The window's height, logical px, for rows whose picture boxes are this high.
 fn window_height(rows: impl Iterator<Item = f32>) -> f32 {
     let (n, sum) = rows.fold((0usize, 0.0f32), |(n, sum), h| (n + 1, sum + card_height(h)));
@@ -491,7 +507,7 @@ fn layout_unbounded(sources: &[Option<(i32, i32)>], room_w: f32) -> Layout {
             row.iter().map(|s| pic_height(*s)).fold(None::<f32>, |a, h| Some(a.map_or(h, |a| a.max(h)))).unwrap_or_else(|| pic_height(None))
         })
         .collect();
-    Layout { grid: g, pic_h }
+    Layout { grid: g, buttons_h: vec![0.0; g.rows], pic_h }
 }
 
 impl Layout {
@@ -504,11 +520,15 @@ impl Layout {
         self.pic_h.get(row).copied().unwrap_or_else(|| pic_height(None))
     }
 
+    fn row_buttons_height(&self, row: usize) -> f32 {
+        self.buttons_h.get(row).copied().unwrap_or(0.0)
+    }
+
     /// The window's size, logical px.
     pub fn size(&self) -> (f32, f32) {
         let g = &self.grid;
         let w = 2.0 * OUTER_PAD + g.cols as f32 * card_w() + (g.cols.saturating_sub(1)) as f32 * CARD_GAP;
-        (w, window_height((0..g.rows).map(|r| self.row_pic_height(r))))
+        (w, window_height((0..g.rows).map(|r| self.row_pic_height(r))) + self.buttons_h.iter().sum::<f32>())
     }
 
     /// Card `i`'s rectangles. Cards fill the rows left to right; the last row is centred.
@@ -519,14 +539,15 @@ impl Layout {
         let full = g.cols as f32 * card_w() + (g.cols.saturating_sub(1)) as f32 * CARD_GAP;
         let this = in_row as f32 * card_w() + (in_row.saturating_sub(1)) as f32 * CARD_GAP;
         let x = OUTER_PAD + (full - this) / 2.0 + col as f32 * (card_w() + CARD_GAP);
-        let y = OUTER_PAD + (0..row).map(|r| card_height(self.row_pic_height(r)) + CARD_GAP).sum::<f32>();
-        let pic_h = self.row_pic_height(row);
+        let y = OUTER_PAD + (0..row).map(|r| card_height(self.row_pic_height(r)) + self.row_buttons_height(r) + CARD_GAP).sum::<f32>();
+        let (pic_h, buttons_h) = (self.row_pic_height(row), self.row_buttons_height(row));
         CardBox {
-            card: [x, y, card_w(), card_height(pic_h)],
+            card: [x, y, card_w(), card_height(pic_h) + buttons_h],
             picture: [x + CARD_PAD, y + CARD_PAD + TITLE_H, pic_w(), pic_h],
             title: [x + CARD_PAD, y + CARD_PAD, pic_w(), TITLE_H],
             picture_in_card: [CARD_PAD, CARD_PAD + TITLE_H, pic_w(), pic_h],
             title_in_card: [CARD_PAD, CARD_PAD, pic_w(), TITLE_H],
+            buttons_in_card: [CARD_PAD, CARD_PAD + TITLE_H + pic_h, pic_w(), buttons_h],
         }
     }
 
@@ -603,6 +624,31 @@ mod tests {
         assert_eq!(m.deadline(), None);
         assert_eq!(m.tick(900), Output::Nothing);
         assert_eq!(m.shown(), None);
+    }
+
+    #[test]
+    fn only_a_row_with_a_programs_buttons_gets_room_for_them() {
+        let src = vec![Some((1600, 1000)); 4];
+        let room_w = 2.0 * OUTER_PAD + 2.0 * card_w() + CARD_GAP;
+        let plain = layout(&src, room_w);
+        assert_eq!((plain.grid().cols, plain.grid().rows), (2, 2));
+        assert_eq!(layout_with(&src, &[false; 4], room_w, f32::INFINITY), plain);
+        let l = layout_with(&src, &[false, true, false, false], room_w, f32::INFINITY);
+        assert_eq!(l.size().1, plain.size().1 + BUTTONS_H);
+        // the pictures keep their size, the cards of one row their common height, and the next row moves down
+        assert_eq!(l.card(0).picture, plain.card(0).picture);
+        assert_eq!(l.card(0).card[3], l.card(1).card[3]);
+        assert_eq!(l.card(2).card[1], plain.card(2).card[1] + BUTTONS_H);
+        assert_eq!(l.card(2).card[3], plain.card(2).card[3]);
+        // the row lies between the picture and the card's edge
+        let (b, pic) = (l.card(1).buttons_in_card, l.card(1).picture_in_card);
+        assert_eq!(b[1], pic[1] + pic[3]);
+        assert_eq!(b[1] + b[3] + CARD_PAD, l.card(1).card[3]);
+        // seven buttons fit, and a low screen shrinks the pictures, not the buttons
+        assert!(BUTTON_SIZE * 7.0 <= BASE_CARD_W - 2.0 * CARD_PAD);
+        let low = layout_with(&src, &[true; 4], room_w, plain.size().1);
+        assert!(low.size().1 <= plain.size().1);
+        assert_eq!(low.card(0).buttons_in_card[3], BUTTONS_H);
     }
 
     #[test]

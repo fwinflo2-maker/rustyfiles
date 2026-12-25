@@ -130,6 +130,7 @@ pub mod startuser;
 pub mod status_order;
 pub mod size;
 pub mod spring;
+pub mod thumbbuttons;
 pub mod size_live;
 pub mod system;
 pub mod taskmgr;

@@ -140,6 +140,7 @@ impl Global for TrayGlobal {}
 pub fn on_settings(cx: &mut App) {
     // (read by the tray host's window on its next tick: it names its own taskband window only while this is on)
     rf_win::dock::badges::set_enabled(cx.try_global::<Settings>().is_some_and(|s| s.dock_app_badges));
+    rf_win::dock::thumbbuttons::set_enabled(cx.try_global::<Settings>().is_some_and(|s| s.dock_preview_buttons && s.dock_hover_previews));
     let want = cx.try_global::<Settings>().is_some_and(wanted);
     match decide(want, cx.has_global::<TrayGlobal>()) {
         Action::Start => start(cx),

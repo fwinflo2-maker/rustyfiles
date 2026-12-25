@@ -7,8 +7,8 @@
 //! * [`Win32Window`]: our `Shell_TrayWnd` (hidden unless asked) with its `TrayNotifyWnd` child; kept the first one a program finds with
 //!   `SetWindowPos(HWND_TOPMOST)` on OUR window only (Explorer's is never moved, hidden or restyled); its rectangle, its child's
 //!   rectangle and its window properties (`TaskbandHWND`: programs read it from the first `Shell_TrayWnd` to find the taskbar's
-//!   button window) are copied from Explorer's, except that `TaskbandHWND` names our own taskband window while the dock's badges are
-//!   on (`crate::dock::badges`);
+//!   button window) are copied from Explorer's, except that `TaskbandHWND` names our own taskband window while the dock's badges or
+//!   the previews' buttons are on (`crate::dock::badges`, `crate::dock::thumbbuttons`);
 //! * the taskband window: a message-only window that reads the badges programs put on their taskbar buttons and passes every message
 //!   on to Explorer's taskbar buttons (`band_proc`);
 //! * [`Win32Broadcast`]: `SendNotifyMessage(HWND_BROADCAST, TaskbarCreated)`, and the same to each message-only window;
@@ -41,9 +41,11 @@ use windows::Win32::System::DataExchange::{COPYDATASTRUCT, GlobalGetAtomNameW};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
-use windows::Win32::UI::Shell::SHFreeShared;
+use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+use windows::Win32::UI::Controls::{ILD_TRANSPARENT, ImageList_Destroy, ImageList_GetIcon, ImageList_GetImageCount, ImageList_Read};
+use windows::Win32::UI::Shell::{SHCreateMemStream, SHFreeShared, SHLockShared, SHUnlockShared};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumPropsExW, FindWindowExW, GWL_EXSTYLE, GWL_STYLE,
+    AllowSetForegroundWindow, CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, EnumPropsExW, FindWindowExW, GWL_EXSTYLE, GWL_STYLE,
     FindWindowW, GetClassNameW, GetMessageW, GetPropW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HICON, HWND_BROADCAST, HWND_MESSAGE, HWND_TOPMOST, ICONINFO,
     IDC_ARROW, IsWindow, KillTimer, LWA_ALPHA, LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, RemovePropW,
     SET_WINDOW_POS_FLAGS, SMTO_ABORTIFHUNG, STYLESTRUCT, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageTimeoutW,
@@ -465,6 +467,7 @@ impl Win32Window {
                 EXPLORER_BAND.with(|e| e.set(0));
                 // (nothing takes a badge away any more)
                 crate::dock::badges::clear();
+                crate::dock::thumbbuttons::clear();
             }
         }
     }
@@ -600,7 +603,7 @@ impl TrayWindow for Win32Window {
                 // badges, which passes everything on to Explorer's; Explorer's own otherwise)
                 let value = if name[..name.len().saturating_sub(1)] == *TASKBAND_W {
                     EXPLORER_BAND.with(|e| e.set(value));
-                    crate::dock::badges::taskband(crate::dock::badges::enabled(), self.band.map_or(0, |b| b.0 as isize), value)
+                    crate::dock::badges::taskband(band_wanted(), self.band.map_or(0, |b| b.0 as isize), value)
                 } else {
                     value
                 };
@@ -628,6 +631,74 @@ thread_local! {
     static EXPLORER_BAND: Cell<isize> = const { Cell::new(0) };
 }
 
+/// Whether the dock shows something that programs send to the taskbar buttons' window.
+fn band_wanted() -> bool {
+    crate::dock::badges::enabled() || crate::dock::thumbbuttons::enabled()
+}
+
+/// A thumbnail button call's records with their icons read. `None` for a block that does not hold what `thumbbuttons` describes.
+fn read_thumb_buttons(block: isize) -> Option<Vec<crate::dock::thumbbuttons::Record<IconBitmap>>> {
+    use crate::dock::thumbbuttons::{Record, block_len, parse};
+    let pid = std::process::id();
+    let handle = HANDLE(block as *mut c_void);
+    // SAFETY: the sender waits for our answer, so the block lives; it maps at least a page, and `block_len` stays below that.
+    let bytes = unsafe {
+        let p = SHLockShared(handle, pid);
+        if p.is_null() {
+            return None;
+        }
+        let len = block_len((p as *const u32).read_unaligned());
+        let bytes = len.map(|n| std::slice::from_raw_parts(p as *const u8, n).to_vec());
+        let _ = SHUnlockShared(p);
+        bytes?
+    };
+    Some(parse(&bytes)?.into_iter().map(|r| Record { id: r.id, icon: r.icon.and_then(read_icon), image: r.image, flags: r.flags }).collect())
+}
+
+/// The pictures of a thumbnail image list call, in the list's order.
+fn read_thumb_images(block: isize) -> Option<Vec<Option<IconBitmap>>> {
+    let pid = std::process::id();
+    let handle = HANDLE(block as *mut c_void);
+    // SAFETY: the sender waits for our answer, so the block lives; nothing is read past the memory that is mapped for it.
+    let bytes = unsafe {
+        let p = SHLockShared(handle, pid);
+        if p.is_null() {
+            return None;
+        }
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        let known = VirtualQuery(Some(p), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) != 0;
+        let room = if known { (info.BaseAddress as usize + info.RegionSize).saturating_sub(p as usize) } else { 0 };
+        let bytes = (room > 4).then(|| (p as *const u32).read_unaligned() as usize).filter(|len| (1..=room - 4).contains(len)).map(|len| std::slice::from_raw_parts((p as *const u8).add(4), len).to_vec());
+        let _ = SHUnlockShared(p);
+        bytes?
+    };
+    image_list_pictures(&bytes)
+}
+
+/// The pictures of an image list as `ImageList_Write` stores it.
+fn image_list_pictures(bytes: &[u8]) -> Option<Vec<Option<IconBitmap>>> {
+    /// (a button bar has at most seven buttons, and each may have a few states)
+    const MOST: i32 = 64;
+    // SAFETY: the list and every icon taken from it are ours and are destroyed here.
+    unsafe {
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let list = ImageList_Read(&stream);
+        if list.is_invalid() {
+            return None;
+        }
+        let pictures = (0..ImageList_GetImageCount(list).min(MOST))
+            .map(|i| {
+                let icon = ImageList_GetIcon(list, i, ILD_TRANSPARENT);
+                let picture = (!icon.is_invalid()).then(|| read_icon(icon.0 as isize)).flatten();
+                let _ = DestroyIcon(icon);
+                picture
+            })
+            .collect();
+        let _ = ImageList_Destroy(Some(list));
+        Some(pictures)
+    }
+}
+
 /// The taskband window's procedure. Programs that found our `Shell_TrayWnd` while it named this window send it their
 /// `ITaskbarList` calls (`crate::dock::badges` has the numbers). Every one of them goes on to Explorer's taskbar buttons FIRST, the
 /// way it came (sent or posted), whatever the setting says now: a program that found this window keeps using it. Then a badge is
@@ -652,6 +723,21 @@ unsafe extern "system" fn band_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         let _ = catch_unwind(|| {
             let picture = if lp.0 == 0 { None } else { read_icon(lp.0) };
             crate::dock::badges::overlay(wp.0 as isize, picture, |h| unsafe { IsWindow(Some(hwnd_of(h))).as_bool() });
+        });
+    }
+    if msg == crate::dock::thumbbuttons::MSG_IMAGES && crate::dock::thumbbuttons::enabled() && unsafe { InSendMessage() }.as_bool() {
+        let _ = catch_unwind(|| {
+            if let Some(images) = read_thumb_images(lp.0) {
+                crate::dock::thumbbuttons::received_images(wp.0 as isize, images, |h| unsafe { IsWindow(Some(hwnd_of(h))).as_bool() });
+            }
+        });
+    }
+    // (only a sent call: the block of a posted one may be gone)
+    if matches!(msg, crate::dock::thumbbuttons::MSG_ADD | crate::dock::thumbbuttons::MSG_UPDATE) && crate::dock::thumbbuttons::enabled() && unsafe { InSendMessage() }.as_bool() {
+        let _ = catch_unwind(|| {
+            if let Some(records) = read_thumb_buttons(lp.0) {
+                crate::dock::thumbbuttons::received(wp.0 as isize, records, |h| unsafe { IsWindow(Some(hwnd_of(h))).as_bool() });
+            }
         });
     }
     LRESULT(answer as isize)
@@ -1063,7 +1149,7 @@ mod gdi_tests {
     //! Reads pictures through GDI from icons made here. No window, no message, nothing of the shell.
     use super::*;
     use windows::Win32::Graphics::Gdi::CreateBitmap;
-    use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon};
+    use windows::Win32::UI::WindowsAndMessaging::CreateIconIndirect;
 
     unsafe fn make_icon(color: Option<(&[u8], i32, i32)>, mask_bits: &[u8], mask_w: i32, mask_h: i32) -> HICON {
         unsafe {
@@ -1103,6 +1189,37 @@ mod gdi_tests {
         assert_eq!((bmp.width, bmp.height), (16, 16));
         assert_eq!(&bmp.bgra[0..4], &[0, 0, 255, 255], "left pixel: opaque red");
         assert_eq!(bmp.bgra[(15 * 4) + 3], 0, "right pixel: transparent");
+    }
+
+    #[test]
+    fn a_stored_image_list_is_read_back_in_its_order() {
+        use windows::Win32::System::Com::STREAM_SEEK_SET;
+        use windows::Win32::UI::Controls::{ILC_COLOR32, ImageList_Add, ImageList_Create, ImageList_Write};
+        let solid = |c: [u8; 4]| c.repeat(16 * 16);
+        let bytes = unsafe {
+            let list = ImageList_Create(16, 16, ILC_COLOR32, 2, 1);
+            for c in [[0, 0, 255, 255], [255, 0, 0, 255]] {
+                let px = solid(c);
+                let bmp = CreateBitmap(16, 16, 1, 32, Some(px.as_ptr() as *const _));
+                assert!(ImageList_Add(list, bmp, None) >= 0);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+            }
+            let stream = SHCreateMemStream(None).expect("a stream");
+            assert!(ImageList_Write(list, &stream).as_bool());
+            let _ = ImageList_Destroy(Some(list));
+            stream.Seek(0, STREAM_SEEK_SET, None).unwrap();
+            let mut bytes = vec![0u8; 64 * 1024];
+            let mut got = 0;
+            let _ = stream.Read(bytes.as_mut_ptr() as *mut _, bytes.len() as u32, Some(&mut got));
+            bytes.truncate(got as usize);
+            bytes
+        };
+        let pictures: Vec<IconBitmap> = image_list_pictures(&bytes).expect("a list").into_iter().flatten().collect();
+        assert_eq!(pictures.len(), 2);
+        assert_eq!((pictures[0].width, pictures[0].height), (16, 16));
+        assert_eq!(&pictures[0].bgra[..4], &[0, 0, 255, 255], "red first");
+        assert_eq!(&pictures[1].bgra[..4], &[255, 0, 0, 255], "then blue");
+        assert!(image_list_pictures(b"not a list").is_none());
     }
 
     #[test]

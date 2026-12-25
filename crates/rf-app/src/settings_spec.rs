@@ -433,6 +433,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dock_preview_size", Some(DockApps), Child),
     p("dock_preview_near", Some(DockApps), Child),
     p("dock_preview_middle_close", Some(DockApps), Child),
+    p("dock_preview_buttons", Some(DockApps), Child),
     p("dock_app_menu", Some(DockApps), Top),
     p("dock_app_menu_hidden", Some(DockApps), Child),
     p("dock_middle_click_close", Some(DockApps), Top),

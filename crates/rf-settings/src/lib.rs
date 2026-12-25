@@ -2477,6 +2477,9 @@ pub struct Settings {
     pub dock_hyperisland_hide_music_fullscreen: bool,
     /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
     pub dock_preview_middle_close: bool,
+    /// The hover preview shows the buttons a program gave its taskbar preview, such as play or mute (off). They come through the tray
+    /// host (`rf_win::dock::thumbbuttons`), so only while it runs.
+    pub dock_preview_buttons: bool,
     /// A middle click on a running app's icon in the dock asks the window used last to close instead of starting another
     /// instance (off).
     pub dock_middle_click_close: bool,
@@ -3232,6 +3235,7 @@ impl Default for Settings {
             dock_hyperisland_lock_keys: false,
             dock_hyperisland_hide_music_fullscreen: false,
             dock_preview_middle_close: false,
+            dock_preview_buttons: false,
             dock_middle_click_close: false,
             dock_app_menu: true,
             dock_app_menu_hidden: Vec::new(),

@@ -2,7 +2,8 @@
 //! preview above the icon with one card per window of the app: a live picture of the window (DWM, through the switcher's `ThumbApi`,
 //! with this pop-up as the destination), the app's large icon for a minimised window, the title, and on the card under the pointer a
 //! small x. A click on a card brings that window to the front with the switcher's activation sequence; the x asks the window to close,
-//! and so does a middle click anywhere on the card when Settings says so.
+//! and so does a middle click anywhere on the card when Settings says so. When Settings says so, the buttons the program gave its
+//! taskbar preview (play, mute) are under the picture (`rf_win::dock::thumbbuttons`).
 //!
 //! THE TIMING is `rf_win::dock::preview::Machine` (pure, tested): this file feeds it the icons' hover events and the preview's own, carries
 //! out what it answers, and sleeps until its next deadline (no polling for the timing). Moving from the icon into the preview keeps it
@@ -37,6 +38,7 @@ use rf_win::dock::island;
 use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
 use rf_win::dock::preview::{self, Input, Layout, Machine, Output};
+use rf_win::dock::thumbbuttons;
 use rf_win::dock::winops::{self, WinRef};
 use rf_win::dock::{DockApp, DockItem};
 use rf_win::switcher::thumbs::{Dwm, Picture, ThumbSet, probe_size};
@@ -94,6 +96,8 @@ struct PreviewHost {
     /// Bumped at every show and hide: a task of an earlier state sees that and does nothing.
     generation: u64,
     basis: Option<(f32, Rect, i32)>,
+    /// `thumbbuttons::changes` when the open preview's buttons were read.
+    buttons_seen: u64,
     /// Each app's windows in the order they were first seen (`preview::keep_order`): the cards keep their places.
     orders: std::collections::HashMap<String, Vec<isize>>,
 }
@@ -114,6 +118,7 @@ fn host_g(cx: &mut App) -> &mut PreviewHost {
             shown: false,
             generation: 0,
             basis: None,
+            buttons_seen: 0,
             orders: std::collections::HashMap::new(),
         });
     }
@@ -363,7 +368,11 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         return;
     }
     let grid = preview::grid(alive.len(), work.width() as f32 / scale);
-    let cards: Vec<Card> = alive.iter().take(grid.shown).map(|&w| Card { win: w, title: winops::window_title(w.hwnd), minimized: winops::is_minimized(w.hwnd) }).collect();
+    let cards: Vec<Card> = alive.iter().take(grid.shown).map(|&w| Card { win: w, title: winops::window_title(w.hwnd), minimized: winops::is_minimized(w.hwnd), buttons: Vec::new() }).collect();
+    // (the number first: buttons that change while they are read are read again at the next look)
+    let buttons_seen = thumbbuttons::changes();
+    let buttons: Vec<Vec<thumbbuttons::Button>> = cards.iter().map(|c| thumbbuttons::of(c.win.hwnd)).collect();
+    let with_buttons: Vec<bool> = buttons.iter().map(|b| !b.is_empty()).collect();
     // The card's height follows the window's shape, so the shapes are asked BEFORE the window is sized: each source is registered to the
     // (hidden or shown) preview window for a moment, asked and given back (`probe_size`); the windows that get no card stay unknown.
     let probe_started = Instant::now();
@@ -378,13 +387,14 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     // The near setting places the preview close to the glass (or clear of the grown icon under it) instead of the pop-up gap,
     // on a bottom or a vertical dock alike.
     let near_gap = preview::preview_gap(info.reach, dock);
-    let layout = if near && host::vertical(cx) {
-        preview::layout_in(&sources, preview::room_beside_with_gap(glass.left, scale, near_gap, work), work.height() as f32 / scale)
+    let (room_w, room_h) = if near && host::vertical(cx) {
+        (preview::room_beside_with_gap(glass.left, scale, near_gap, work), work.height() as f32 / scale)
     } else if near {
-        preview::layout_in(&sources, work.width() as f32 / scale, preview::room_above_with_gap(glass.top, scale, near_gap, work))
+        (work.width() as f32 / scale, preview::room_above_with_gap(glass.top, scale, near_gap, work))
     } else {
-        preview::layout_in(&sources, work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, dock, work) })
+        (work.width() as f32 / scale, if host::vertical(cx) { work.height() as f32 / scale } else { preview::room_above(glass.top, scale, dock, work) })
     };
+    let layout = preview::layout_with(&sources, &with_buttons, room_w, room_h);
     let size = layout.size();
     let rect = if host::vertical(cx) {
         if near {
@@ -399,13 +409,17 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     };
     let dark = info.glass.borrow().dark();
     let (count, hidden, anchor) = (cards.len(), grid.hidden, info.anchor_x.round() as i32);
-    let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));
+    let _ = handle.update(cx, |v, _, cx| {
+        v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx);
+        v.set_buttons(buttons, cx);
+    });
     let generation = {
         let host = host_g(cx);
         host.generation += 1;
         host.shown = true;
         host.basis = Some((scale, work, glass.top));
         host.rect = rect;
+        host.buttons_seen = buttons_seen;
         host.generation
     };
     // show without activating (never brought to the front: the program in front keeps the keyboard), then glass and pictures
@@ -502,7 +516,26 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     let before = host.refs.len();
     host.refs.retain(|w| w.is_still());
     if host.refs.len() == before {
-        return true;
+        // a program changed its buttons (play became pause): drawn in place, unless a card gets its row of them or loses it
+        let now = thumbbuttons::changes();
+        if host.buttons_seen == now {
+            return true;
+        }
+        host.buttons_seen = now;
+        let Some(handle) = host.made.as_ref().map(|m| m.handle) else { return true };
+        let fits = handle.update(cx, |v, _, cx| {
+            let buttons: Vec<_> = v.cards.iter().map(|c| thumbbuttons::of(c.win.hwnd)).collect();
+            let same = v.cards.iter().zip(&buttons).all(|(c, b)| c.buttons.is_empty() == b.is_empty());
+            if same {
+                v.set_buttons(buttons, cx);
+            }
+            same
+        });
+        if fits.unwrap_or(true) {
+            return true;
+        }
+        show_now(key, Instant::now(), cx);
+        return false;
     }
     if host.refs.is_empty() {
         dismiss(cx);
@@ -568,11 +601,29 @@ fn close_window(win: WinRef, cx: &mut App) {
 
 // ---------------------------------------------------------------- the view
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Card {
     win: WinRef,
     title: String,
     minimized: bool,
+    buttons: Vec<CardButton>,
+}
+
+/// One of the program's own buttons, with its picture as the toolkit draws it.
+#[derive(Clone)]
+struct CardButton {
+    button: thumbbuttons::Button,
+    image: Arc<RenderImage>,
+}
+
+/// A button was pressed: the program is told, and the preview stays unless the program wants it closed.
+fn press_button(win: WinRef, id: u32, dismisses: bool, cx: &mut App) {
+    if win.is_still() {
+        thumbbuttons::press(win.hwnd, id);
+    }
+    if dismisses {
+        feed(Input::Click, cx);
+    }
 }
 
 pub struct PreviewView {
@@ -616,6 +667,7 @@ impl PreviewView {
     fn set_cards(&mut self, cards: Vec<Card>, layout: Layout, icon: Option<Arc<RenderImage>>, icon_small: Option<Arc<RenderImage>>, scale: f32, cx: &mut Context<Self>) {
         self.thumbs = None;
         self.pictures.clear();
+        retire(self.cards.iter_mut().flat_map(|c| std::mem::take(&mut c.buttons)).collect(), cx);
         self.cards = cards;
         self.layout = layout;
         self.icon = icon;
@@ -623,6 +675,26 @@ impl PreviewView {
         self.scale = scale;
         self.hover = None;
         self.shown = true;
+        cx.notify();
+    }
+
+    /// The cards' buttons, in the cards' order. A picture that did not change is kept; the others are given back to the toolkit.
+    fn set_buttons(&mut self, buttons: Vec<Vec<thumbbuttons::Button>>, cx: &mut Context<Self>) {
+        let mut old: Vec<CardButton> = self.cards.iter_mut().flat_map(|c| std::mem::take(&mut c.buttons)).collect();
+        for (card, buttons) in self.cards.iter_mut().zip(buttons) {
+            card.buttons = buttons
+                .into_iter()
+                .filter_map(|mut button| {
+                    let picture = button.picture.take()?;
+                    let image = match old.iter().position(|o| o.button.generation == button.generation) {
+                        Some(at) => old.swap_remove(at).image,
+                        None => super::icons::to_image(rf_win::thumbs::Bgra { width: picture.width, height: picture.height, data: picture.bgra })?,
+                    };
+                    Some(CardButton { button, image })
+                })
+                .collect();
+        }
+        retire(old, cx);
         cx.notify();
     }
 
@@ -671,6 +743,7 @@ impl PreviewView {
         self.pictures.clear();
         self.popup = None;
         self._watch = None;
+        retire(self.cards.iter_mut().flat_map(|c| std::mem::take(&mut c.buttons)).collect(), cx);
         self.cards.clear();
         self.hover = None;
         self.shown = false;
@@ -689,6 +762,17 @@ impl PreviewView {
             self.hover = None;
             cx.notify();
         }
+    }
+}
+
+/// Gives pictures back to the toolkit after the current update (as `tray_strip` does): they change with every press of play.
+fn retire(buttons: Vec<CardButton>, cx: &mut App) {
+    if !buttons.is_empty() {
+        cx.defer(move |cx| {
+            for b in buttons {
+                cx.drop_image(b.image, None);
+            }
+        });
     }
 }
 
@@ -792,6 +876,34 @@ impl Render for PreviewView {
                             close_window(win, cx);
                         })),
                 );
+            let buttons = (!card.buttons.is_empty()).then(|| {
+                let [x, y, w, h] = b.buttons_in_card;
+                let mut row = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().items_center().justify_center();
+                for (n, CardButton { button, image }) in card.buttons.iter().enumerate() {
+                    let (id, presses, dismisses) = (button.id, button.presses(), button.dismisses());
+                    row = row.child(
+                        div()
+                            .id(("pv-button", i * thumbbuttons::MAX_BUTTONS + n))
+                            .size(px(preview::BUTTON_SIZE))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .when(button.disabled(), |d| d.opacity(0.4))
+                            .when(presses, |d| d.hover(move |s| s.bg(card_hot)))
+                            .child(gpui::img(image.clone()).size(px(16.)))
+                            // the press is the button's, not the card's (as for the x below); one that cannot be pressed takes it too
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                if presses {
+                                    press_button(win, id, dismisses, cx);
+                                }
+                            })),
+                    );
+                }
+                row
+            });
             root = root.child(
                 div()
                     .id(("pv-card", i))
@@ -812,7 +924,8 @@ impl Render for PreviewView {
                         }
                     }))
                     .child(picture_box)
-                    .child(row),
+                    .child(row)
+                    .children(buttons),
             );
         }
         root.into_any_element()
