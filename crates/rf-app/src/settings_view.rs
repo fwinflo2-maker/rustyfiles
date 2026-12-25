@@ -5280,6 +5280,14 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Sağ tık menülerinde Windows Dosya Gezgini'nin simgeleri, görünümün geri kalanı değişmeden")),
         sw("menu-win-icons", p, s.menu_windows_icons, |s, v| s.menu_windows_icons = v),
     ))));
+    #[cfg(windows)]
+    v.push((ag(AppearanceGroup::Sidebar), card(
+        p,
+        L::FileImage,
+        t!("Fotoğraf filtreleri"),
+        Some(t!("Fotoğraf bilgilerini okumak için kenar çubuğundaki filtreleri genişletin")),
+        sw("sidebar-photo-filters", p, s.sidebar_photo_filters, |s, v| s.sidebar_photo_filters = v),
+    )));
     let hidden = s.sidebar_hidden.clone();
     let libs = s.show_libraries;
     let user_folders = s.sidebar_user_folders;

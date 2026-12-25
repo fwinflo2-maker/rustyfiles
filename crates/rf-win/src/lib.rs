@@ -34,6 +34,7 @@ pub mod desktop;
 pub mod design;
 pub mod psd_thumb;
 pub mod dc_thumb;
+mod dng_exif;
 pub mod embedded_thumb;
 pub mod dialog_reg;
 pub mod dialogs;
@@ -120,6 +121,7 @@ pub mod jumplists;
 pub mod wsearch;
 pub mod preview_host;
 pub mod props;
+pub mod photo_metadata;
 pub mod protected;
 pub mod propcols;
 pub mod recycle;
@@ -179,6 +181,7 @@ pub mod tree_watch;
 pub mod ui_watch;
 pub mod wide;
 pub mod workfit;
+mod xmp_rating;
 
 /// Held by tests that measure short times and by tests that load every core (the glass tests, now in rf-glass's own test binary,
 /// drew with the software renderer, which uses them all), so the two kinds never run at the same moment: with both in one parallel run the keyboard hook's "under one

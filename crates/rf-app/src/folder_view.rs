@@ -42,6 +42,9 @@ pub(crate) mod prop_cols;
 mod list_ime;
 /// The Photos layout: justified rows of pictures under month headers.
 mod photos;
+mod photo_filters;
+#[cfg(windows)]
+use rf_win::photo_metadata;
 /// Combined duration of selected media files for the status bar.
 mod sel_duration;
 mod swipe;
@@ -1410,20 +1413,20 @@ struct View {
 }
 
 fn compute_view(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra) -> View {
-    compute_view_ranked(entries, filter, sort, then, group, extra, None)
+    compute_view_ranked(entries, filter, sort, then, group, extra, None, None)
 }
 
 /// [`compute_view`] for the sort keys that sort by a rank made beforehand (tag, path: see
 /// `sort_ext`). Without the ranks the view is sorted by name and says so in its `spec` (it is
 /// then not taken for the view of the wanted sort).
-fn compute_view_ranked(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, ranks: Option<&[u32]>) -> View {
+fn compute_view_ranked(entries: &[Entry], filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, ranks: Option<&[u32]>, photos: Option<&photo_filters::PhotoFilters>) -> View {
     let mut all: Vec<u32> = (0..entries.len() as u32).collect();
     let sort = if sort.key.needs_ranks() && ranks.is_none() { SortSpec { key: SortKey::Name, ..sort } } else { sort };
     match ranks {
         Some(r) => sort.sort_indices_ranked(entries, r, &mut all),
         None => sort.sort_indices_then(&then, entries, &mut all),
     }
-    view_from_sorted(entries, Arc::new(all), filter, sort, then, group, extra)
+    view_from_sorted(entries, Arc::new(all), filter, sort, then, group, extra, photos)
 }
 
 /// A folder's entries after the watcher's changes (see `apply_patch`).
@@ -1520,7 +1523,7 @@ fn sort_reads_size(sort: SortSpec, then: SortThen, group: GroupBy) -> bool {
 /// `entries`, by the same rules and in the same order as in a folder. Inside a group the entries keep the order they come in.
 pub(crate) fn groups_of(entries: &[Entry], group: GroupBy) -> Vec<(String, Vec<usize>)> {
     let as_they_come = Arc::new((0..entries.len() as u32).collect());
-    let view = view_from_sorted(entries, as_they_come, &Filter::default(), SortSpec::default(), SortThen::default(), group, None);
+    let view = view_from_sorted(entries, as_they_come, &Filter::default(), SortSpec::default(), SortThen::default(), group, None, None);
     let mut out: Vec<(String, Vec<usize>)> = Vec::new();
     for row in &view.rows {
         match row {
@@ -1541,8 +1544,9 @@ type Extra<'a> = Option<&'a dyn Fn(u32) -> (u32, String)>;
 
 /// [`compute_view`] from entries already in sort order: filtering only (typing in the filter
 /// box of a 100,000-file folder costs a pass over the names, not a sort per keystroke).
-fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra) -> View {
+fn view_from_sorted(entries: &[Entry], sorted: Arc<Vec<u32>>, filter: &Filter, sort: SortSpec, then: SortThen, group: GroupBy, extra: Extra, photos: Option<&photo_filters::PhotoFilters>) -> View {
     let mut v: Vec<u32> = filter.filter_indices(entries, &sorted);
+    if let Some(photos) = photos { v.retain(|&i| photos.accepts(&entries[i as usize].name)); }
     let mut rows = Vec::new();
     let mut row_of_vi = Vec::new();
     if group != GroupBy::None {
@@ -2108,6 +2112,7 @@ pub struct FolderView {
     /// visible index → row index (grouping only).
     row_of_vi: Vec<usize>,
     pub filter: Filter,
+    photo_filters: photo_filters::PhotoFilters,
     pub(crate) selected: HashSet<u32>,
     /// Columns for Windows properties: nothing is allocated or started until one is chosen.
     props: prop_cols::PropState,
@@ -2604,6 +2609,9 @@ impl FolderView {
                 this.folder_mixing_changed(cx);
             }
             this.follow_settings_columns(cx);
+            if !cx.global::<crate::settings::Settings>().sidebar_photo_filters && this.photo_filters.disable() {
+                this.rebuild_visible();
+            }
             let s = cx.global::<crate::settings::Settings>();
             let (hidden, system, dot, names) = (s.show_hidden, s.show_system_files, !s.show_dot_files, crate::settings::hide_names(s));
             if (this.filter.show_hidden, this.filter.show_system, this.filter.dot_hidden) != (hidden, system, dot) || this.filter.hide_names != names {
@@ -2611,6 +2619,7 @@ impl FolderView {
                 this.filter.show_system = system;
                 this.filter.dot_hidden = dot;
                 this.filter.hide_names = names;
+                this.photo_filters.recount(&this.entries, &this.filter);
                 // (the side columns were listed with the old rules)
                 this.invalidate_columns();
                 this.rebuild_visible();
@@ -2721,6 +2730,7 @@ impl FolderView {
             win_tags: Default::default(),
             rows: Vec::new(),
             row_of_vi: Vec::new(),
+            photo_filters: Default::default(),
             filter: Filter {
                 show_hidden: prefs.show_hidden,
                 show_system: prefs.show_system_files,
@@ -3829,6 +3839,7 @@ impl FolderView {
             }
             self.refresh_git(cx);
             self.refresh_overlays(cx);
+            self.photo_filters.invalidate_photos(None);
             self.load_inner(true, cx);
         } else {
             self.load(cx);
@@ -4028,6 +4039,7 @@ impl FolderView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.photo_filters = Default::default();
         // This PC reached by Back, Forward, a saved session or a pane made on it (not by `navigate`): Home takes its place in the
         // history, so Back does not land on it again and again
         if this_pc_to_home(cx.global::<crate::settings::Settings>().this_pc_opens_home, self.location()) {
@@ -4346,7 +4358,10 @@ impl FolderView {
             while let Some(patch) = rx.next().await {
                 let r = this.update(cx, |v, cx| match patch {
                     Some(p) if !v.loading && v.soft_pending.is_none() && !v.is_search() => v.apply_patch(p, cx),
-                    _ => v.soft_reload(cx),
+                    changes => {
+                        v.photo_filters.invalidate_photos(changes.as_deref());
+                        v.soft_reload(cx);
+                    }
                 });
                 if r.is_err() {
                     break;
@@ -5178,6 +5193,8 @@ impl FolderView {
                 }
             }
         }
+        // The sidebar may have opened before the last batch of photos arrived.
+        if done { self.scan_photos(cx); }
         // Small folders: keep fully sorted while streaming. Huge folders: append now, sort once at the end.
         if done && self.try_install_view(view) {
             // sorted on the listing thread
@@ -5411,6 +5428,7 @@ impl FolderView {
         // (a sort by tag keeps the ranks of the changed files, so that a modified tagged file stays where it was)
         let old_ranks = self.sortx_fresh_ranks();
         let old_n = self.entries.len();
+        self.photo_filters.invalidate_photos(Some(&found));
         let EntryPatch { fresh, remap, kept, gone_ranks } = patch_entries(&self.entries, found, old_ranks.as_deref().map(|r| r.as_slice()));
         let sorted = match &self.sorted_cache {
             // (a sort by tag or path has its ranks by entry index: the order is made again, not patched)
@@ -5459,6 +5477,7 @@ impl FolderView {
             self.sortx_before_swap();
         }
         self.entries = Arc::new(new_entries);
+        self.scan_photos_for(cursor_name.as_deref(), cx);
         self.entries_gen += 1;
         // A watcher patch or reload updated this folder; drop any cached side-column copy so going back to its parent shows the new list (issue 3818).
         if let Some(dir) = self.location().path().map(Path::to_path_buf) {
@@ -5491,6 +5510,9 @@ impl FolderView {
         self.bump_selection();
         self.focus_walk = false;
         // the cursor's file renamed or deleted in the background: keep the pre-swap place, not the stale-index remap from `install_view` (issue 3659)
+        if self.photo_filters.active() {
+            retain_visible_selection(&mut self.selected, &self.visible);
+        }
         self.cursor = restored_place(cursor_name.as_deref(), old_cursor, &self.entries, &self.visible);
         self.anchor = restored_place(anchor_name.as_deref(), old_anchor, &self.entries, &self.visible);
         if trace_live() {
@@ -5576,15 +5598,16 @@ impl FolderView {
                 }
             };
             let extra: Extra = if group.needs_extra() { Some(&key) } else { None };
+            let photos = self.photo_filters.active().then_some(&self.photo_filters);
             match &self.sorted_cache {
                 // the same entries in the same order: only the filter or grouping changed
                 Some((sort, generation, sorted)) if *sort == self.sort && *generation == self.entries_gen && sorted.len() == self.entries.len() => {
-                    view_from_sorted(&self.entries, sorted.clone(), &self.filter, self.sort, self.sort_then, self.group, extra)
+                    view_from_sorted(&self.entries, sorted.clone(), &self.filter, self.sort, self.sort_then, self.group, extra, photos)
                 }
                 _ => {
                     // (ranks for a sort by tag or path; None for every other key)
                     let ranks = self.sortx_ranks();
-                    compute_view_ranked(&self.entries, &self.filter, self.sort, self.sort_then, self.group, extra, ranks.as_deref().map(|r| r.as_slice()))
+                    compute_view_ranked(&self.entries, &self.filter, self.sort, self.sort_then, self.group, extra, ranks.as_deref().map(|r| r.as_slice()), photos)
                 }
             }
         };
@@ -5735,6 +5758,10 @@ impl FolderView {
         match view {
             // (a grouping that needs the tag store or the parents was not computed off this thread)
             Some(v) if v.len == self.entries.len() && v.spec == (self.filter.clone(), self.sort, self.group, self.sort_then) && !self.group.needs_extra() => {
+                if self.photo_filters.active() {
+                    self.sorted_cache = Some((self.sort, self.entries_gen, v.sorted));
+                    return false;
+                }
                 self.install_view(v);
                 true
             }
@@ -6342,6 +6369,7 @@ impl FolderView {
         let q = crate::search_kinds::expand(&q);
         if self.filter.query != q {
             self.filter.query = q;
+            self.photo_filters.recount(&self.entries, &self.filter);
             self.rebuild_visible();
             cx.notify();
         }
@@ -7872,6 +7900,11 @@ impl FolderView {
         let show_checkboxes = cx.global::<crate::settings::Settings>().show_checkboxes;
         let corner_check = (show_checkboxes && !renaming_here).then(|| self.selection_check(vi, selected, "cellgrp", &p, cx));
         let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
+        let badge = if !renaming_here && cat != Category::Video && cx.global::<crate::settings::Settings>().sidebar_photo_filters {
+            self.photo_filters.photo_badge(&self.entries[ei as usize].name)
+        } else {
+            None
+        };
         let base = div()
             .relative()
             .overflow_hidden()
@@ -7896,6 +7929,15 @@ impl FolderView {
             // WHY: a theme may set `selection` to a solid colour (theme.toml), fine under a row's text, but laid over a picture it hid
             // the picture: the selected one drew as an empty box, Discord thread 1584598267558232173)
             .when(selected && !renaming_here, |d| d.child(div().absolute().inset_0().rounded(px(4.)).border_2().border_color(p.accent).bg(photo_wash(theme::selected_item(&p, cx)))))
+            // A compact count keeps five stars and the adjustment icon on narrow portraits.
+            .when_some(badge.filter(|_| w >= px(64.) && h >= px(52.)), |d, (stars, adjusted)| {
+                d.child(div().absolute().left(px(6.)).bottom(px(6.)).flex().items_center().gap(px(4.))
+                    .rounded(px(4.)).bg(gpui::black().opacity(0.7)).px(px(5.)).h(px(19.))
+                    .text_size(px(11.)).text_color(gpui::white())
+                    .when(stars > 0, |d| d.child(format!("{stars}★")))
+                    .when(stars == -1, |d| d.child("✕"))
+                    .when(adjusted, |d| d.child(Icon::new(L::SlidersHorizontal).size(px(12.)).text_color(gpui::white()))))
+            })
             // F2: the name box sits along the picture's bottom edge
             .when_some(rename_input, |d, inp| {
                 d.child(
@@ -7915,7 +7957,17 @@ impl FolderView {
         let a11y = {
             let e = &self.entries[ei as usize];
             let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
-            (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), g.a11y.then(|| a11y_item_description(e, None)))
+            let description = g.a11y.then(|| {
+                let file = a11y_item_description(e, None);
+                let Some((stars, adjusted)) = badge else { return file };
+                let rating = match stars {
+                    -1 => Some(t!("Reddedildi").to_owned()),
+                    0 => None,
+                    n => Some(format!("{} {n}", t!("Derecelendirme"))),
+                };
+                join_description(&[Some(file), rating, adjusted.then(|| t!("Ayarlanmış").to_owned())])
+            });
+            (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), description)
         };
         self.finish_cell(base, vi, ei, part, g, corner_check, true, renaming_here, a11y, cx).flex_shrink_0()
     }
@@ -9756,6 +9808,7 @@ impl FolderView {
         if self.filter.patterns != patterns || self.filter.folders_only != folders_only {
             self.filter.patterns = patterns;
             self.filter.folders_only = folders_only;
+            self.photo_filters.recount(&self.entries, &self.filter);
             self.rebuild_visible();
             cx.notify();
         }
@@ -14059,7 +14112,7 @@ mod tile_tests {
                 for dot_hidden in [false, true] {
                     let f = Filter { query: q.into(), dot_hidden, ..Default::default() };
                     let full = compute_view(&entries, &f, sort, rf_core::SortThen::NONE, GroupBy::None, None);
-                    let fast = view_from_sorted(&entries, base.sorted.clone(), &f, sort, rf_core::SortThen::NONE, GroupBy::None, None);
+                    let fast = view_from_sorted(&entries, base.sorted.clone(), &f, sort, rf_core::SortThen::NONE, GroupBy::None, None, None);
                     assert_eq!(full.visible, fast.visible, "{key:?} {q:?}");
                 }
             }
@@ -17883,12 +17936,12 @@ mod view_cost_tests {
         let spec = SortSpec::default();
         let sorted = compute_view(&es, &f, spec, SortThen::NONE, GroupBy::None, None).sorted;
         for g in [GroupBy::Modified, GroupBy::Created, GroupBy::Day, GroupBy::Month, GroupBy::Year, GroupBy::Type, GroupBy::Size, GroupBy::Name] {
-            let v = time(&format!("group {g:?}"), || view_from_sorted(&es, sorted.clone(), &f, spec, SortThen::NONE, g, None));
+            let v = time(&format!("group {g:?}"), || view_from_sorted(&es, sorted.clone(), &f, spec, SortThen::NONE, g, None, None));
             println!("   rows {} fingerprint {}", v.rows.len(), fingerprint(&v));
         }
         for q in ["ş", "rapor", "çalış", "IMG_00"] {
             let fq = Filter { query: q.into(), ..f.clone() };
-            let v = time(&format!("filter {q:?}"), || view_from_sorted(&es, sorted.clone(), &fq, spec, SortThen::NONE, GroupBy::None, None));
+            let v = time(&format!("filter {q:?}"), || view_from_sorted(&es, sorted.clone(), &fq, spec, SortThen::NONE, GroupBy::None, None, None));
             println!("   kept {}", v.visible.len());
         }
     }
