@@ -41,9 +41,21 @@ fn wanted() -> Vec<(&'static str, PROPERTYKEY)> {
     ]
 }
 
+fn focal_length(mm: f64) -> Option<String> {
+    (mm.is_finite() && mm > 0.0).then(|| format!("{} mm", format!("{mm:.1}").trim_end_matches(".0")))
+}
+
 fn display(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let pv = store.GetValue(key).ok()?;
+        // The Shell formatter rounds fractional focal lengths to whole millimetres.
+        if *key == PKEY_Photo_FocalLength {
+            use windows::Win32::System::Com::StructuredStorage::PropVariantToDouble;
+
+            if let Some(value) = PropVariantToDouble(&pv).ok().and_then(focal_length) {
+                return Some(value);
+            }
+        }
         let s = PSFormatForDisplayAlloc(key, &pv, PDFF_DEFAULT).ok()?;
         let out = s.to_string().ok();
         CoTaskMemFree(Some(s.0 as *const _));
@@ -51,26 +63,156 @@ fn display(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
     }
 }
 
+// Windows can shorten the camera model and omit the lens on TIFF-based RAWs.
+// Keep the names in the file, even when a handler supplies only some properties.
+fn raw_fields(path: &Path, ext: &str) -> Option<exif::Exif> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::windows::fs::MetadataExt;
+
+    if !matches!(ext, "nef" | "arw" | "cr2" | "cr3" | "dng") || crate::drives::is_network_path(path) { return None; }
+    let info = std::fs::symlink_metadata(path).ok()?;
+    if !info.is_file() || crate::propcols::is_online_only(info.file_attributes()) { return None; }
+    let mut prefix = Vec::new();
+    let mut file = std::fs::File::open(path).ok()?;
+    (&mut file).take(256 << 10).read_to_end(&mut prefix).ok()?;
+    if ext == "cr3" {
+        let (body, lens) = crate::embedded_thumb::cr3_directories(&prefix)?;
+        return canon_fields(body, lens);
+    }
+    // Some DNGs leave their first directory after the pixels. Only relocate
+    // the directory in memory. The name and EXIF offsets still point into the prefix.
+    if ext == "dng" && prefix.starts_with(b"II*\0") {
+        crate::dng_exif::extend(&mut prefix, &mut file).ok()?;
+        let offset = u32::from_le_bytes(prefix.get(4..8)?.try_into().ok()?) as u64;
+        let end = prefix.len() as u32;
+        if offset >= end as u64 && offset < info.len() {
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            file.take(4096).read_to_end(&mut prefix).ok()?;
+            prefix[4..8].copy_from_slice(&end.to_le_bytes());
+        }
+    }
+    exif::Reader::new().continue_on_error(true).read_from_container(&mut std::io::Cursor::new(prefix))
+        .or_else(|e| e.distill_partial_result(|_| {})).ok()
+}
+
+// CMT2 starts at an EXIF subdirectory. Append a small root directory in
+// memory so the original lens offsets stay relative to the CMT2 TIFF header.
+fn canon_fields(body: &[u8], lens: &[u8]) -> Option<exif::Exif> {
+    if !body.starts_with(b"II*\0") || !lens.starts_with(b"II*\0") { return None; }
+    let offset = |b: &[u8]| Some(u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize);
+    let root = body.get(offset(body.get(4..)?)?..)?;
+    let count = u16::from_le_bytes(root.get(..2)?.try_into().ok()?) as usize;
+    let entries = root.get(2..2 + count * 12)?;
+    let pointer = lens.get(4..8)?;
+    if offset(pointer)? < 8 || offset(pointer)? >= lens.len() { return None; }
+    let mut data = lens.to_vec();
+    let mut directory = Vec::new();
+    for tag in [15, 16] {
+        let Some(item) = entries.chunks_exact(12).find(|e| e[..4] == [tag, 1, 2, 0]) else { continue };
+        let len = offset(&item[4..])?;
+        if len > 256 { continue; }
+        if len > 4 {
+            let Some(name) = body.get(offset(&item[8..])?..).and_then(|b| b.get(..len)) else { continue };
+            directory.extend_from_slice(&item[..8]);
+            directory.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            data.extend_from_slice(name);
+        } else {
+            directory.extend_from_slice(item);
+        }
+    }
+    let at = data.len() as u32;
+    data[4..8].copy_from_slice(&at.to_le_bytes());
+    data.extend_from_slice(&(1 + directory.len() as u16 / 12).to_le_bytes());
+    data.extend_from_slice(&directory);
+    data.extend_from_slice(&[105, 135, 4, 0, 1, 0, 0, 0]);
+    data.extend_from_slice(pointer);
+    data.extend_from_slice(&[0; 4]);
+    exif::Reader::new().continue_on_error(true).read_raw(data).or_else(|e| e.distill_partial_result(|_| {})).ok()
+}
+
+fn exposure(data: &exif::Exif, key: &PROPERTYKEY) -> Option<String> {
+    use exif::{In, Tag, Value};
+    let tag = if *key == PKEY_Photo_FNumber { Tag::FNumber }
+        else if *key == PKEY_Photo_ISOSpeed { Tag::PhotographicSensitivity }
+        else if *key == PKEY_Photo_ExposureTime { Tag::ExposureTime }
+        else if *key == PKEY_Photo_FocalLength { Tag::FocalLength }
+        else { return None };
+    let field = data.get_field(tag, In::PRIMARY)?;
+    if tag == Tag::PhotographicSensitivity {
+        let iso = field.value.get_uint(0)?;
+        return (iso > 0 && iso < 65535).then(|| iso.to_string());
+    }
+    let Value::Rational(items) = &field.value else { return None };
+    let [value] = items.as_slice() else { return None };
+    if value.num == 0 || value.denom == 0 { return None; }
+    if tag == Tag::FocalLength { return focal_length(value.to_f64()); }
+    Some(field.display_value().with_unit(data).to_string())
+}
+
+fn camera_name(data: &exif::Exif, key: &PROPERTYKEY) -> Option<String> {
+    let tag = if *key == PKEY_Photo_CameraModel { exif::Tag::Model }
+        else if *key == PKEY_Photo_CameraManufacturer { exif::Tag::Make }
+        else if *key == PKEY_Photo_LensModel { exif::Tag::LensModel }
+        else { return None };
+    let exif::Value::Ascii(parts) = &data.get_field(tag, exif::In::PRIMARY)?.value else { return None };
+    // Some Nikon files pad the name with many empty strings.
+    let name = std::str::from_utf8(parts.first()?).ok()?.trim();
+    (!name.is_empty() && name.len() < 200 && !name.chars().any(char::is_control)).then(|| name.to_owned())
+}
+
+// A drone may record only the lens specification. It is neither a model
+// name nor necessarily the focal length used for this exposure.
+fn lens_spec(data: &exif::Exif) -> Option<String> {
+    let field = data.get_field(exif::Tag::LensSpecification, exif::In::PRIMARY)?;
+    let exif::Value::Rational(v) = &field.value else { return None };
+    if v.len() != 4 || v.iter().any(|n| n.num == 0 || n.denom == 0) { return None; }
+    let mm = v[0].to_f64();
+    if mm == v[1].to_f64() && v[2].to_f64() == v[3].to_f64() {
+        let suffix = if mm.fract() == 0.0 { ".0" } else { "" };
+        return Some(format!("{mm}{suffix} mm f/{}", v[2].to_f64()));
+    }
+    Some(field.display_value().with_unit(data).to_string())
+}
+
 /// Returns non-empty properties as (label, value).
 pub fn media_props(path: &Path) -> Vec<(&'static str, String)> {
     ensure_com();
     let w = wide(path);
     // BESTEFFORT: don't force slow handlers to fully parse; never hydrates cloud files by itself
-    let store: IPropertyStore =
-        match unsafe { SHGetPropertyStoreFromParsingName(PCWSTR(w.as_ptr()), None, GPS_BESTEFFORT | GPS_OPENSLOWITEM) } {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
+    let store: Option<IPropertyStore> =
+        unsafe { SHGetPropertyStoreFromParsingName(PCWSTR(w.as_ptr()), None, GPS_BESTEFFORT | GPS_OPENSLOWITEM) }.ok();
+    let ext = rf_convert::ext_of(path);
+    let raw = raw_fields(path, &ext);
+    if raw.is_none() && store.is_none() { return Vec::new(); }
+    let property = |key: &PROPERTYKEY| raw.as_ref().and_then(|data| camera_name(data, key).or_else(|| exposure(data, key)))
+        .or_else(|| display(store.as_ref()?, key));
     let mut out = Vec::new();
     for (label, key) in wanted() {
         if key == PKEY_Video_FrameWidth {
-            if let (Some(wd), Some(h)) = (display(&store, &PKEY_Video_FrameWidth), display(&store, &PKEY_Video_FrameHeight)) {
+            if let (Some(wd), Some(h)) = (property(&PKEY_Video_FrameWidth), property(&PKEY_Video_FrameHeight)) {
                 out.push((label, format!("{wd} × {h}")));
             }
             continue;
         }
-        if let Some(v) = display(&store, &key) {
+        if let Some(v) = property(&key) {
             out.push((label, v));
+        }
+        if key == PKEY_Photo_CameraModel && rf_convert::is_picture(&ext) {
+            // A handler may expose exposure data even when the camera model is absent.
+            for (label, field) in [
+                ("Kamera markası", PKEY_Photo_CameraManufacturer),
+                ("Lens modeli", PKEY_Photo_LensModel),
+                ("F sayısı", PKEY_Photo_FNumber),
+                ("ISO duyarlılığı", PKEY_Photo_ISOSpeed),
+                ("Pozlama süresi", PKEY_Photo_ExposureTime),
+                ("Objektif odak uzaklığı", PKEY_Photo_FocalLength),
+            ] {
+                if let Some(value) = property(&field) {
+                    out.push((label, value));
+                } else if field == PKEY_Photo_LensModel && let Some(spec) = raw.as_ref().and_then(lens_spec) {
+                    out.push(("Lens özellikleri", spec));
+                }
+            }
         }
     }
     out
@@ -148,6 +290,46 @@ pub fn set_editable(path: &Path, old: &Editable, new: &Editable) -> anyhow::Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_names_ignore_padding_and_missing_fields() {
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        tiff.extend_from_slice(&[1, 0, 16, 1, 2, 0, 8, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+        tiff.extend_from_slice(b"Z 8\0\0\0\0\0");
+        let data = exif::Reader::new().read_raw(tiff).unwrap();
+        assert_eq!(super::camera_name(&data, &super::PKEY_Photo_CameraModel).as_deref(), Some("Z 8"));
+        assert_eq!(super::camera_name(&data, &super::PKEY_Photo_LensModel), None);
+    }
+
+    #[test]
+    fn canon_exposure_needs_a_valid_directory_and_nonzero_fraction() {
+        let body = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+        let mut lens = b"II*\0\x08\0\0\0".to_vec();
+        lens.extend_from_slice(&[1, 0, 154, 130, 5, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+        lens.extend_from_slice(&[1, 0, 0, 0, 200, 0, 0, 0]);
+        let shutter = |bytes: &[u8]| super::exposure(&super::canon_fields(body, bytes)?, &super::PKEY_Photo_ExposureTime);
+        assert_eq!(shutter(&lens).as_deref(), Some("1/200 s"));
+        lens[30] = 0;
+        assert_eq!(shutter(&lens), None);
+        lens[4] = 255;
+        assert!(super::canon_fields(body, &lens).is_none());
+    }
+
+    #[test]
+    fn focal_length_rounds_both_sources_to_one_decimal() {
+        assert_eq!(super::focal_length(43.0 / 3.0).as_deref(), Some("14.3 mm"));
+        let body = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+        let mut lens = b"II*\0\x08\0\0\0".to_vec();
+        lens.extend_from_slice(&[1, 0, 10, 146, 5, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+        lens.extend_from_slice(&[43, 0, 0, 0, 3, 0, 0, 0]);
+        let fields = super::canon_fields(body, &lens).unwrap();
+        assert_eq!(super::exposure(&fields, &super::PKEY_Photo_FocalLength).as_deref(), Some("14.3 mm"));
+        assert_eq!(super::focal_length(18.5).as_deref(), Some("18.5 mm"));
+        assert_eq!(super::focal_length(160.0).as_deref(), Some("160 mm"));
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(super::focal_length(invalid), None);
+        }
+    }
+
     /// A JPEG's title and tags are written and read back; a text file has nothing to write.
     #[test]
     fn descriptive_fields_are_written_into_the_file() {
