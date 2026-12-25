@@ -32,6 +32,8 @@ pub struct Caught {
     pub selected: Option<PathBuf>,
 }
 
+mod desktop_click;
+static DESKTOP: Mutex<Option<desktop_click::Stop>> = Mutex::new(None);
 static ON: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// Until when (milliseconds since 1970) a new Explorer window is left alone: rustyfiles is opening one itself.
@@ -77,14 +79,20 @@ fn quiet_now() -> bool {
 }
 
 /// Switches the taking over on or off. The first switch on starts the watching thread; `found` is called (on that thread) for
-/// every window taken over, after it was closed.
+/// each window after it was closed, or for a desktop folder when direct handover is unavailable.
 pub fn set(on: bool, found: impl Fn(Caught) + Send + 'static) {
-    ON.store(on, Ordering::Relaxed);
+    ON.store(on, Ordering::Release);
     if !on {
+        if let Ok(mut desktop) = DESKTOP.lock() {
+            desktop.take();
+        }
         return;
     }
     if let Ok(mut h) = HANDLER.lock() {
         *h = Some(Box::new(found));
+    }
+    if let Ok(mut desktop) = DESKTOP.lock() {
+        desktop.get_or_insert_with(desktop_click::start);
     }
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
