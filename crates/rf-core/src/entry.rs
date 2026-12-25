@@ -98,6 +98,8 @@ pub struct Filter {
     pub show_system: bool,
     /// Names starting with "." count as hidden (Settings: "show dot files" off).
     pub dot_hidden: bool,
+    /// Applied to the whole directory by Photos, since one entry cannot establish a unique match.
+    pub fold_xmp: bool,
     /// Files whose name matches one of these are left out, hidden items shown or not (Settings: "Hide files by name", issue 3794).
     /// Made by [`name_patterns`]; empty = none.
     pub hide_names: Vec<String>,

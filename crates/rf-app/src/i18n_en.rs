@@ -1477,6 +1477,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Korunan işletim sistemi dosyaları da", "Protected operating system files too"),
     ("desktop.ini, thumbs.db gibi sistem dosyaları", "System files such as desktop.ini and thumbs.db"),
     ("Nokta ile başlayan dosyaları göster", "Show files that start with a dot"),
+    ("Fotoğraflar görünümünde tüm XMP ve ACR dosyalarını göster", "Show all XMP and ACR files in Photos view"),
+    ("Kapalıyken yalnızca tek bir RAW dosyasıyla eşleşen XMP ve ACR dosyaları gizlenir", "When off, only XMP and ACR files matching a single RAW file are hidden"),
     ("Kapalıyken .git, .config gibi öğeler gizli sayılır", "When off, items such as .git and .config are treated as hidden"),
     ("Dosyaları ada göre gizle", "Hide files by name"),
     ("Adı listedeki bir desene uyan dosyalar, gizli öğeler gösterilirken de listelerde ve masaüstünde görünmez", "Files whose name matches a pattern in the list stay out of the lists and off the desktop, also while hidden items are shown"),

@@ -6137,6 +6137,7 @@ pub fn group_ix(g: &str) -> usize {
 fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let mut v = vec![section(p, t!("Görünüm"))];
     let (h, sys, dot) = (s.show_hidden, s.show_system_files, s.show_dot_files);
+    let xmp = s.show_photo_xmp;
     let pp = *p;
     // The switch is the card's own now (design 4.4): its two rows are there whatever it says, the system files' dimmed while it is
     // off, the dot files' while it is on (with hidden items shown, a dot file is shown anyway).
@@ -6163,6 +6164,12 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     switch("h2", &pp, sys, move |_, cx| settings::update(cx, |s| s.show_system_files = !sys)),
                 )),
                 Kid::free(if h { inert_with_line(&pp, 56., t!("Yalnızca gizli öğeler gösterilmezken işe yarar."), dots) } else { dots }),
+                Kid::free(sub(
+                    &pp,
+                    t!("Fotoğraflar görünümünde tüm XMP ve ACR dosyalarını göster"),
+                    Some(t!("Kapalıyken yalnızca tek bir RAW dosyasıyla eşleşen XMP ve ACR dosyaları gizlenir")),
+                    switch("photo-xmp", &pp, xmp, move |_, cx| settings::update(cx, |s| s.show_photo_xmp = !xmp)),
+                )),
             ]
         },
         cx,

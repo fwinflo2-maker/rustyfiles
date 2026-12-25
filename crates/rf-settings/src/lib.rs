@@ -1827,6 +1827,8 @@ pub struct Settings {
     pub show_system_files: bool,
     /// Names starting with "." count as hidden when off.
     pub show_dot_files: bool,
+    /// Photos normally shows just the RAW when its XMP and ACR sidecars belong to it alone.
+    pub show_photo_xmp: bool,
     /// Files whose name matches a pattern of `hide_name_list` ("ZZZZZ*; *.tmp") are left out of the lists and off the desktop, with
     /// hidden items shown too. Off by default (issue 3794: a security program's decoy files, which Explorer never gets to see).
     pub hide_names: bool,
@@ -2990,6 +2992,7 @@ impl Default for Settings {
             columns: ColumnPrefs::default(),
             show_system_files: false,
             show_dot_files: true,
+            show_photo_xmp: false,
             hide_names: false,
             hide_name_list: String::new(),
             show_thumbnails: true,
