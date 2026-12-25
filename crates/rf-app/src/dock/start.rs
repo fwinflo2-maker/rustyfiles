@@ -1905,10 +1905,12 @@ impl Render for StartView {
         let ghost = self.render_ghost(pal, cx);
         let drag_listeners = self.drag_listeners(cx);
 
+        let font = super::host::dock_font(cx);
         div()
             .id("start-panel")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .when(grown.is_none(), |d| d.bg(fill))
             .text_color(pal.text().hsla())
             .text_size(px(13.))
@@ -2150,7 +2152,10 @@ impl StartView {
         let backdrop = backdrop_of;
         // A menu as wide as its longest row, never narrower than it was and never wider than the panel: a longer translation ran
         // out of the fixed width (Discord, 2026-12-09: Russian "Run as administrator" in a pinned app's menu).
-        let (row_px, row_style) = (rems(0.875).to_pixels(window.rem_size()), window.text_style());
+        let (row_px, mut row_style) = (rems(0.875).to_pixels(window.rem_size()), window.text_style());
+        if let Some(fam) = super::host::dock_font(cx) {
+            row_style.font_family = fam.into();
+        }
         let fit_w = |labels: &[&str], at_least: f32| -> f32 {
             let widest = labels
                 .iter()

@@ -148,6 +148,8 @@ pub struct Prefs {
     pub magnify: crate::settings::DockMagnify,
     /// The Dock's text colour (`dock_text_color`, 0xRRGGBB; `None`: the look's own). A change draws the islands again.
     pub text_color: Option<u32>,
+    /// App font family, so changing it refreshes dock islands, clock width, and panels.
+    pub font: Option<String>,
     /// rustyfiles' chosen app icon (Settings › Appearance › App icon; issue #4891).
     pub app_icon: Option<String>,
 }
@@ -202,6 +204,7 @@ impl Prefs {
             magnify: s.dock_hover(),
             // (what is not a colour, as a hand-edited "white", is the look's own colour)
             text_color: rf_win::accent::parse_hex(&s.dock_text_color),
+            font: crate::settings::effective_dock_font(s),
             app_icon: s.app_icon.clone(),
         }
     }
@@ -245,6 +248,7 @@ pub struct Changes {
     pub opaque: bool,
     pub magnify: bool,
     pub opacity: bool,
+    pub font: bool,
     /// The edge the dock stands at changed: the secondary docks' geometry and bands must be refreshed BEFORE the layout
     /// (they are placed from their cached monitor and the bands they were told at the old edge; a layout that runs first
     /// puts them back where they were until the next system look).
@@ -269,6 +273,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
         opacity: old.opacity != new.opacity,
+        font: old.font != new.font,
         position: old.position != new.position,
         app_icon: old.app_icon != new.app_icon,
     }
@@ -937,6 +942,16 @@ pub fn frame_palette(glass: &RefCell<IslandGlass>, window: &mut Window) -> (Pale
     (pal, fallback)
 }
 
+/// Effective font family for the dock islands and panels (follows rustyfiles' `font`).
+pub(super) fn dock_font(cx: &App) -> Option<String> {
+    cx.try_global::<Settings>().and_then(crate::settings::effective_dock_font)
+}
+
+/// Font family for dock text inputs: follows Settings' `font` when set, otherwise the system font.
+pub(super) fn dock_input_font(cx: &App) -> SharedString {
+    dock_font(cx).map(Into::into).unwrap_or_else(|| rf_ui::theme::system_font(cx))
+}
+
 /// The root of the left and the right island's window: the island's own view, inset by its margin, so that the view
 /// sees a box exactly as big as the glass (which is how it was laid out when the window was as big as the glass). The middle island lays
 /// itself out in the whole window.
@@ -951,7 +966,8 @@ struct Frame<V: Render + 'static> {
 impl<V: Render + 'static> Render for Frame<V> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let [l, t, r, b] = if self.inset { insets_on(self.mon, self.kind, cx).margins } else { [0.0; 4] };
-        div().size_full().pl(px(l)).pt(px(t)).pr(px(r)).pb(px(b)).child(self.inner.clone())
+        let font = dock_font(cx);
+        div().size_full().when_some(font, |d, f| d.font_family(f)).pl(px(l)).pt(px(t)).pr(px(r)).pb(px(b)).child(self.inner.clone())
     }
 }
 
@@ -2756,6 +2772,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     let repaint = host.prefs.app_theme
         || new.app_theme
         || host.prefs.text_color != new.text_color
+        || ch.font
         || host.prefs.other_same != new.other_same
         || host.prefs.other_size != new.other_size;
     rf_win::dock::layout::set_radius(new.radius as f32);
@@ -3510,7 +3527,7 @@ mod tests {
     }
 
     fn prefs(reserve: bool, city: &str) -> Prefs {
-        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, pins_main_only: false, app_icon: None, all_desktops: false }
+        Prefs { reserve, maximized_backdrop: Default::default(), backdrop_always: false, hide_maximized: false, position: rf_win::dock::layout::DockEdge::Bottom, city: city.into(), location: false, size: Default::default(), all_monitors: true, apps_where: crate::settings::DockAppsWhere::All, pins_left: false, apps_left: false, left_centre: None, side_tall: false, side_same: true, side_size: 100, other_same: true, other_size: 100, status: Default::default(), search: Default::default(), start_main_only: false, autohide: false, opaque: false, window_titles: false, opacity: None, app_theme: false, theme_solid: false, popup_no_glass: false, radius: 24, edge_gap: 4, magnify: crate::settings::DockMagnify::Full, text_color: None, font: None, pins_main_only: false, app_icon: None, all_desktops: false }
     }
 
     fn monitor(rect: Rect, work: Rect) -> rf_win::dock::MonitorInfo {
@@ -3661,8 +3678,8 @@ mod tests {
     fn the_switch_for_the_position_changes_the_weather_source_like_the_city_does() {
         let base = prefs(true, "Ankara");
         let located = Prefs { location: true, ..base.clone() };
-        assert_eq!(changes(&base, &located), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
-        assert_eq!(changes(&located, &located), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &located), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
+        assert_eq!(changes(&located, &located), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         // off by default, and the settings carry it through
         assert!(!Prefs::of(&Settings::default()).location);
         assert!(Prefs::of(&Settings { dock_weather_location: true, ..Default::default() }).location);
@@ -3671,17 +3688,19 @@ mod tests {
     #[test]
     fn only_what_changed_is_applied() {
         let base = prefs(true, "Ankara");
-        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
-        assert_eq!(changes(&base, &prefs(false, "Ankara")), Changes { reserve: true, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
-        assert_eq!(changes(&base, &prefs(true, "İzmir")), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
-        assert_eq!(changes(&base, &prefs(false, "")), Changes { reserve: true, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &prefs(false, "Ankara")), Changes { reserve: true, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &prefs(true, "İzmir")), Changes { reserve: false, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &prefs(false, "")), Changes { reserve: true, city: true, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         let still = Prefs { magnify: crate::settings::DockMagnify::Off, ..base.clone() };
         assert!(changes(&base, &still).magnify, "issue 2431: the running dock redraws the icons when magnification changes");
         let bigger = Prefs { size: crate::dock::size_pref::DockSizePref::from_permille(1200), ..base.clone() };
-        assert_eq!(changes(&base, &bigger), Changes { reserve: false, city: false, size: true, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &bigger), Changes { reserve: false, city: false, size: true, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         let custom_icon = Prefs { app_icon: Some(r"C:\icons\rf.ico".into()), ..base.clone() };
-        assert_eq!(changes(&base, &custom_icon), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: true });
+        assert_eq!(changes(&base, &custom_icon), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: true });
         assert!(changes(&custom_icon, &base).app_icon, "clearing back to Default also reloads the dock icon");
+        let custom_font = Prefs { font: Some("Consolas".into()), ..base.clone() };
+        assert!(changes(&base, &custom_font).font);
     }
 
     /// What a window has before the first layout is the layout's own margins, times the dock's size factor.
@@ -3712,12 +3731,12 @@ mod tests {
     fn the_switch_and_the_apps_rule_are_changes_the_running_dock_acts_on() {
         let base = prefs(true, "Ankara");
         let off = Prefs { all_monitors: false, ..base.clone() };
-        assert_eq!(changes(&base, &off), Changes { reserve: false, city: false, size: false, monitors: true, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &off), Changes { reserve: false, city: false, size: false, monitors: true, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         let by_window = Prefs { apps_where: crate::settings::DockAppsWhere::Window, ..base.clone() };
-        assert_eq!(changes(&base, &by_window), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &by_window), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         let main_pins = Prefs { pins_main_only: true, ..base.clone() };
-        assert_eq!(changes(&base, &main_pins), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
-        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &main_pins), Changes { reserve: false, city: false, size: false, monitors: false, apps: true, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &base), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         // the other desktops' windows (issue 5261): only when asked for, and then the apps are listed again
         assert!(!Prefs::of(&Settings::default()).all_desktops);
         assert_eq!(changes(&base, &Prefs { all_desktops: true, ..base.clone() }), changes(&base, &main_pins));
@@ -3728,14 +3747,14 @@ mod tests {
         let base = prefs(true, "Ankara");
         assert!(changes(&base, &Prefs { window_titles: true, ..base.clone() }).apps, "task buttons lay the middle island out again");
         let tall = Prefs { side_tall: true, ..base.clone() };
-        assert_eq!(changes(&base, &tall), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &tall), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: true, side_size: false, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         for other in [Prefs { other_same: false, ..base.clone() }, Prefs { other_size: 125, ..base.clone() }] {
             assert!(changes(&base, &other).size, "the other monitors' docks are laid out again");
         }
         let bigger_sides = Prefs { side_size: 125, ..base.clone() };
-        assert_eq!(changes(&base, &bigger_sides), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: true, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &bigger_sides), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: true, status: false, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         let reordered = Prefs { status: [vec!["volume".into()], Vec::new()], ..base.clone() };
-        assert_eq!(changes(&base, &reordered), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: true, search: false, autohide: false, opaque: false, magnify: false, opacity: false, position: false, app_icon: false });
+        assert_eq!(changes(&base, &reordered), Changes { reserve: false, city: false, size: false, monitors: false, apps: false, side: false, side_size: false, status: true, search: false, autohide: false, opaque: false, magnify: false, opacity: false, font: false, position: false, app_icon: false });
         let hidden = Prefs { status: [Vec::new(), vec!["security".into()]], ..base.clone() };
         assert!(changes(&base, &hidden).status);
         // off and untouched by default, and the settings carry them through

@@ -838,10 +838,12 @@ impl Render for MenuView {
                     .into_any_element(),
             });
         }
+        let font = host::dock_font(cx);
         div()
             .id("app-menu")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .bg(fill)
             .text_color(pal.text().hsla())
             .text_size(px(13.))

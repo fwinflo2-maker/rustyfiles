@@ -928,10 +928,12 @@ impl Render for MenuView {
             }
         };
 
+        let font = host::dock_font(cx);
         div()
             .id("sys-menu")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             .bg(fill)
             .text_color(text)
             .text_size(px(13.))

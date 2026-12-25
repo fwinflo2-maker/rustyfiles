@@ -2127,7 +2127,7 @@ impl CcView {
                         .border_color(mark)
                         .bg(look.pal.hover_fill().hsla())
                         .text_sm()
-                        .child(crate::text_menu::input(input).appearance(false).font_family(rf_ui::theme::system_font(cx))),
+                        .child(crate::text_menu::input(input).appearance(false).font_family(super::host::dock_input_font(cx))),
                 )
                 .child(self.round_button("cc-wifi-join", L::ArrowRight, 26.0, true, look, (Some(&stop), Some(tip))).on_click(cx.listener(|this, _, window, cx| this.submit_wifi_password(window, cx))))
                 .into_any_element(),
@@ -2460,10 +2460,12 @@ impl Render for CcView {
         for s in layout.after {
             body = body.children(self.section(s, panel_width, &look, words, cx));
         }
+        let font = super::host::dock_font(cx);
         div()
             .id("control-centre")
             .relative()
             .size_full()
+            .when_some(font, |d, f| d.font_family(f))
             // (an ordinary panel paints its fill over its whole window; a growing one over the glass's rectangle of the moment)
             .when(grown.is_none(), |d| d.bg(fill))
             .children(grown.map(|g| super::grow_view::wash(&g, fill)))
