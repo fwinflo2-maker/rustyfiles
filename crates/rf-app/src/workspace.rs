@@ -879,6 +879,12 @@ pub struct Workspace {
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
     active: usize,
+    /// Tabs chosen with Ctrl+click and Shift+click to act on together with the one in front (issue 4098): that front tab's left pane,
+    /// and the other tabs' left panes. Kept by pane, not by place in the row, so closing or moving another tab does not change it.
+    /// Another tab coming forward (a click, Ctrl+Tab, a new tab) ends it, in `activate`; so do a press anywhere but on a tab, and Esc.
+    tab_selection: Option<(EntityId, Vec<EntityId>)>,
+    /// The press being handled is on a tab (set by the tabs, read once the press is over: `end_tab_selection_after_press`).
+    press_on_tab: bool,
     closed: Vec<Location>,
     places: Entity<Places>,
     images: Entity<ImageCache>,
@@ -1715,6 +1721,12 @@ fn tab_after_close(active: usize, ix: usize, left: usize, back: Option<usize>) -
     next.min(left.saturating_sub(1))
 }
 
+/// Where the copies of several chosen tabs go with "New tabs open beside the current one" on (issue 4098): right after the last of
+/// them, and never among the pinned tabs, as a copy is not pinned.
+fn copies_slot(pinned: &[bool], last_chosen: usize) -> usize {
+    (last_chosen + 1).max(pinned.iter().filter(|p| **p).count())
+}
+
 /// The tabs "Close other tabs" closes with `keep` in front: all but `keep`, and pinned tabs stay.
 fn others_to_close(pinned: &[bool], keep: usize) -> Vec<usize> {
     (0..pinned.len()).filter(|i| *i != keep && !pinned[*i]).collect()
@@ -1724,6 +1736,44 @@ fn others_to_close(pinned: &[bool], keep: usize) -> Vec<usize> {
 fn side_to_close(pinned: &[bool], ix: usize, right: bool) -> Vec<usize> {
     let range = if right { ix + 1..pinned.len() } else { 0..ix.min(pinned.len()) };
     range.filter(|i| !pinned[*i]).collect()
+}
+
+/// The tabs selected besides the one in front (`active`) after a press on tab `ix` with Ctrl and/or Shift held (issue 4098), a flag per
+/// tab. Ctrl adds the tab, or takes it out again; Shift selects the tabs from the one in front to `ix` in place of what was selected,
+/// and Ctrl+Shift adds them to it. The tab in front stays in front (as in Firefox: the folder in view does not jump) and is always
+/// part of a selection, so it is never one of these.
+fn tab_selection_after_click(selected: &[bool], active: usize, ix: usize, ctrl: bool, shift: bool) -> Vec<bool> {
+    let mut out = if shift && !ctrl { vec![false; selected.len()] } else { selected.to_vec() };
+    if ix < out.len() {
+        if shift {
+            let (from, to) = if active <= ix { (active, ix) } else { (ix, active) };
+            for f in &mut out[from..=to.min(selected.len() - 1)] {
+                *f = true;
+            }
+        } else if ctrl {
+            out[ix] = !out[ix];
+        }
+    }
+    if let Some(f) = out.get_mut(active) {
+        *f = false;
+    }
+    out
+}
+
+/// The tabs a command for "the selected tabs" acts on: the one in front and those selected with it, in their order.
+fn selected_with_front(selected: &[bool], active: usize) -> Vec<usize> {
+    (0..selected.len()).filter(|i| *i == active || selected[*i]).collect()
+}
+
+/// Which tab is in front after the tabs `gone` close (an index before they close): the one in front if it stays, else the first
+/// that stays to its right, else the nearest that stays to its left (the way a closed front tab hands over to its right neighbour
+/// in browsers). None when no tab stays.
+fn front_after_closing(len: usize, active: usize, gone: &[usize]) -> Option<usize> {
+    let stays = |i: &usize| !gone.contains(i);
+    if active < len && stays(&active) {
+        return Some(active);
+    }
+    (active + 1..len).find(stays).or_else(|| (0..active.min(len)).rev().find(stays))
 }
 
 /// What tells that the session has to be written again: the places of all panes (not which pane has the focus: a click from one
@@ -3077,6 +3127,8 @@ impl Workspace {
         let mut this = Self {
             tabs: Vec::new(),
             active: 0,
+            tab_selection: None,
+            press_on_tab: false,
             closed: Vec::new(),
             places,
             images,
@@ -4221,6 +4273,11 @@ impl Workspace {
             return;
         }
         let other = ix != self.active;
+        // another tab in front ends a choice of tabs made with Ctrl+click or Shift+click (issue 4098), as in browsers: coming back to
+        // the tab it was made with does not bring it back. (Compared by pane: closing a tab on its left moves the front tab's index.)
+        if self.tab_selection.as_ref().is_some_and(|(front, _)| self.tabs[ix].left.entity_id() != *front) {
+            self.tab_selection = None;
+        }
         self.filter_arrow_used = false;
         self.active = ix;
         self.tabs[ix].opener = None;
@@ -4310,12 +4367,176 @@ impl Workspace {
     /// A press on tab `ix`: it comes to the front, and with Settings › "Double click closes a tab" on, a second press at once closes
     /// it (issue 2906). A pinned tab is never closed this way, as its x is not shown either. Off by default: a double click is easy to
     /// make by accident.
-    fn tab_pressed(&mut self, ix: usize, click_count: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// With Ctrl or Shift held the press chooses tabs to act on together instead (issue 4098, see [`tab_selection_after_click`]); a
+    /// plain press ends such a choice.
+    fn tab_pressed(&mut self, ix: usize, click_count: usize, ctrl: bool, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if ctrl || shift {
+            let flags = tab_selection_after_click(&self.tab_selection_flags(), self.active, ix, ctrl, shift);
+            let others: Vec<EntityId> = self.tabs.iter().zip(&flags).filter(|(_, on)| **on).map(|(t, _)| t.left.entity_id()).collect();
+            self.tab_selection = self.tabs.get(self.active).filter(|_| !others.is_empty()).map(|t| (t.left.entity_id(), others));
+            cx.notify();
+            return;
+        }
+        self.tab_selection = None;
         let closes = click_count == 2 && cx.global::<crate::settings::Settings>().double_click_closes_tab && self.tabs.get(ix).is_some_and(|t| !t.pinned);
         if closes {
             self.close_tab(ix, window, cx);
         } else {
             self.activate(ix, window, cx);
+        }
+    }
+
+    /// Whether tab `ix` is chosen with Ctrl+click or Shift+click to go with the one in front (issue 4098; never the front tab itself).
+    fn tab_chosen(&self, ix: usize) -> bool {
+        let Some((front, others)) = &self.tab_selection else { return false };
+        ix != self.active
+            && self.tabs.get(self.active).is_some_and(|t| t.left.entity_id() == *front)
+            && self.tabs.get(ix).is_some_and(|t| others.contains(&t.left.entity_id()))
+    }
+
+    /// [`Self::tab_chosen`] for every tab, in order.
+    fn tab_selection_flags(&self) -> Vec<bool> {
+        (0..self.tabs.len()).map(|i| self.tab_chosen(i)).collect()
+    }
+
+    /// The tabs a command for "the selected tabs" acts on: the one in front and those chosen with it, in their order.
+    fn selected_tabs(&self) -> Vec<usize> {
+        selected_with_front(&self.tab_selection_flags(), self.active)
+    }
+
+    /// A press on a tab (its capture phase): the press keeps the tabs chosen, see [`Self::end_tab_selection_after_press`].
+    fn mark_tab_press(&mut self) {
+        self.press_on_tab = self.tab_selection.is_some();
+    }
+
+    /// A press anywhere in the window (its capture phase) ends a choice of tabs made with Ctrl+click or Shift+click (issue 4098),
+    /// unless it is on a tab. Left in place while the user went on in the file list, the choice was easy to forget, and a later
+    /// Ctrl+W closed every tab in it. Which element the press is on is known only once it has gone through them all, so the tabs
+    /// mark their presses and this looks at the mark afterwards. (The tab menu is a window of its own: its presses never come here.)
+    fn end_tab_selection_after_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_selection.is_none() {
+            return;
+        }
+        cx.defer_in(window, |this, _, cx| {
+            let on_tab = std::mem::take(&mut this.press_on_tab);
+            if !on_tab && this.tab_selection.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
+
+    /// Duplicates the tab in front and the tabs chosen with it (issue 4098), each the way "Duplicate tab" copies one (`duplicate_tab`),
+    /// so a dual-pane tab keeps both panes. The copies keep the tabs' order and go to the end of the row, or, with "New tabs open
+    /// beside the current one", right after the last chosen tab. The copy of the tab in front comes to the front, as with one tab.
+    fn duplicate_selected_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.selected_tabs();
+        self.tab_selection = None;
+        let lefts: Vec<Entity<FolderView>> = chosen.iter().map(|i| self.tabs[*i].left.clone()).collect();
+        // (no copy of the tab in front, when its page is open once per window, such as Settings: that tab stays in front)
+        let mut front = self.tabs[self.active].left.clone();
+        let front_at = chosen.iter().position(|i| *i == self.active);
+        let beside = cx.global::<crate::settings::Settings>().new_tabs_beside;
+        let mut slot = chosen.last().filter(|_| beside).map(|last| copies_slot(&self.pinned_flags(), *last));
+        for (k, left) in lefts.into_iter().enumerate() {
+            let Some(ix) = self.tabs.iter().position(|t| t.left == left) else { continue };
+            let count = self.tabs.len();
+            self.duplicate_tab(ix, window, cx);
+            // (a page that is open once per window came to the front instead: nothing was duplicated)
+            if self.tabs.len() <= count {
+                continue;
+            }
+            // the copy is the tab in front now
+            if front_at == Some(k) {
+                front = self.tabs[self.active].left.clone();
+            }
+            if let Some(s) = slot.as_mut() {
+                self.move_tab(self.active, *s, window, cx);
+                *s += 1;
+            }
+        }
+        if let Some(ix) = self.tabs.iter().position(|t| t.left == front) {
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// Closes the tab in front and the tabs chosen with it (issue 4098). Pinned ones stay, as with the other close commands; every tab
+    /// chosen leaves one at Home, as "Close all tabs" does. They come back with Ctrl+Shift+T as any closed tab.
+    fn close_selected_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone: Vec<usize> = self.selected_tabs().into_iter().filter(|i| !self.tabs[*i].pinned).collect();
+        self.tab_selection = None;
+        if gone.is_empty() {
+            return;
+        }
+        let Some(front) = front_after_closing(self.tabs.len(), self.active, &gone) else {
+            self.close_all_tabs(window, cx);
+            return;
+        };
+        let front_left = self.tabs[front].left.clone();
+        for i in gone.into_iter().rev() {
+            let tab = self.tabs.remove(i);
+            self.closed.push(tab.view().read(cx).location().clone());
+        }
+        self.tab_scrolled_to = None;
+        let ix = self.tabs.iter().position(|t| t.left == front_left).unwrap_or(0);
+        self.activate(ix, window, cx);
+    }
+
+    /// Moves the tab in front and the tabs chosen with it into one new window, in their order, the first of them in front there
+    /// (issue 4098). Each goes the way one tab does with "Move to new window" (`detach_tab`): its folder goes, and a pinned one goes
+    /// unpinned. Not when every tab is chosen: this window would be left with none.
+    fn detach_selected_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.selected_tabs();
+        self.tab_selection = None;
+        if chosen.len() < 2 {
+            if let Some(&ix) = chosen.first() {
+                self.detach_tab(ix, window, cx);
+            }
+            return;
+        }
+        if chosen.len() >= self.tabs.len() {
+            return;
+        }
+        let lefts: Vec<Entity<FolderView>> = chosen.iter().map(|i| self.tabs[*i].left.clone()).collect();
+        let mut places: Vec<Location> = lefts.iter().map(|l| l.read(cx).location().clone()).collect();
+        for left in &lefts {
+            if let Some(ix) = self.tabs.iter().position(|t| t.left == *left) {
+                self.release_tab(ix, window, cx);
+            }
+        }
+        let mut b = window.bounds();
+        b.origin.x += px(48.);
+        b.origin.y += px(48.);
+        let first = places.remove(0);
+        cx.defer(move |cx| {
+            // the window opens with the first tab; the others are added once it is there (it is the one the list did not have before)
+            let before: Vec<EntityId> = cx.try_global::<OpenWorkspaces>().map(|g| g.0.iter().map(|(_, w)| w.entity_id()).collect()).unwrap_or_default();
+            crate::open_main_window_in_front_at(Some(first), Some(WindowBounds::Windowed(b)), cx);
+            let made = cx.try_global::<OpenWorkspaces>().and_then(|g| g.0.iter().find(|(_, w)| !before.contains(&w.entity_id())).cloned());
+            let Some((handle, ws)) = made else { return };
+            let _ = handle.update(cx, |_, window, cx| {
+                if let Some(ws) = ws.upgrade() {
+                    ws.update(cx, |ws, cx| {
+                        for place in places {
+                            ws.open_tab(place, window, cx);
+                        }
+                        ws.activate(0, window, cx);
+                    });
+                }
+            });
+        });
+    }
+
+    /// Pins or unpins the tab in front and the tabs chosen with it (issue 4098), keeping their order: a pinned tab goes behind the
+    /// pinned ones and an unpinned one in front of the unpinned ones, so they are pinned left to right and unpinned right to left.
+    fn set_selected_pinned(&mut self, pin: bool, cx: &mut Context<Self>) {
+        let mut lefts: Vec<Entity<FolderView>> = self.selected_tabs().iter().map(|i| self.tabs[*i].left.clone()).collect();
+        if !pin {
+            lefts.reverse();
+        }
+        for left in lefts {
+            if let Some(ix) = self.tabs.iter().position(|t| t.left == left) {
+                self.set_tab_pinned(ix, pin, cx);
+            }
         }
     }
 
@@ -4575,15 +4796,33 @@ impl Workspace {
         let n = self.tabs.len();
         let flags = self.pinned_flags();
         let is_pinned = flags.get(ix).copied().unwrap_or(false);
+        // the tab is one of several chosen with Ctrl+click or Shift+click: duplicating, moving, pinning and closing act on all of them (issue 4098),
+        // the other entries stay about this tab. On a tab that is not chosen the menu is about that tab only, as before.
+        let chosen = self.selected_tabs();
+        let several = chosen.len() > 1 && chosen.contains(&ix);
+        let closing = chosen.iter().filter(|i| !flags[**i]).count();
         let items = vec![
             Item::action(t!("Yeni sekme"), MenuIcon::Lucide(L::Plus), act(|ws, _, w, cx| ws.open_new_tab(w, cx))).hint("Ctrl+T"),
-            Item::action(t!("Sekmeyi çoğalt"), MenuIcon::Lucide(L::Copy), act(|ws, ix, w, cx| ws.duplicate_tab(ix, w, cx)))
-            .hint("Ctrl+Shift+K"),
-            Item::action(t!("Yeni pencereye taşı"), MenuIcon::Lucide(L::AppWindow), act(|ws, ix, w, cx| ws.detach_tab(ix, w, cx))).enabled(n > 1),
-            if is_pinned {
-                Item::action(t!("Sabitlemeyi kaldır"), MenuIcon::Lucide(L::PinOff), act(|ws, ix, _, cx| ws.set_tab_pinned(ix, false, cx)))
+            if several {
+                Item::action(
+                    t!("{n} sekmeyi çoğalt").replace("{n}", &chosen.len().to_string()),
+                    MenuIcon::Lucide(L::Copy),
+                    act(|ws, _, w, cx| ws.duplicate_selected_tabs(w, cx)),
+                )
+                .hint("Ctrl+Shift+K")
             } else {
-                Item::action(t!("Sabitle"), MenuIcon::Lucide(L::Pin), act(|ws, ix, _, cx| ws.set_tab_pinned(ix, true, cx)))
+                Item::action(t!("Sekmeyi çoğalt"), MenuIcon::Lucide(L::Copy), act(|ws, ix, w, cx| ws.duplicate_tab(ix, w, cx))).hint("Ctrl+Shift+K")
+            },
+            if several {
+                Item::action(t!("Yeni pencereye taşı"), MenuIcon::Lucide(L::AppWindow), act(|ws, _, w, cx| ws.detach_selected_tabs(w, cx))).enabled(chosen.len() < n)
+            } else {
+                Item::action(t!("Yeni pencereye taşı"), MenuIcon::Lucide(L::AppWindow), act(|ws, ix, w, cx| ws.detach_tab(ix, w, cx))).enabled(n > 1)
+            },
+            match (is_pinned, several) {
+                (true, false) => Item::action(t!("Sabitlemeyi kaldır"), MenuIcon::Lucide(L::PinOff), act(|ws, ix, _, cx| ws.set_tab_pinned(ix, false, cx))),
+                (true, true) => Item::action(t!("Sabitlemeyi kaldır"), MenuIcon::Lucide(L::PinOff), act(|ws, _, _, cx| ws.set_selected_pinned(false, cx))),
+                (false, false) => Item::action(t!("Sabitle"), MenuIcon::Lucide(L::Pin), act(|ws, ix, _, cx| ws.set_tab_pinned(ix, true, cx))),
+                (false, true) => Item::action(t!("Sabitle"), MenuIcon::Lucide(L::Pin), act(|ws, _, _, cx| ws.set_selected_pinned(true, cx))),
             },
             Item::action(t!("Yeniden adlandır"), MenuIcon::Lucide(L::Pencil), act(|ws, ix, w, cx| ws.rename_tab(ix, w, cx))),
             // the dual pane switch of the tab's own menu, the same as Ctrl+Shift+D (on the tab that was clicked). The tab is
@@ -4611,7 +4850,19 @@ impl Workspace {
             Item::action(t!("Yinelenen sekmeleri kapat"), MenuIcon::None, act(|ws, _, w, cx| ws.close_duplicate_tabs(w, cx)))
                 .enabled(!self.duplicates_to_close(cx).is_empty()),
             Item::action(t!("Tüm sekmeleri kapat"), MenuIcon::None, act(|ws, _, w, cx| ws.close_all_tabs(w, cx))),
-            Item::action(t!("Sekmeyi kapat"), MenuIcon::Lucide(L::X), act(|ws, ix, w, cx| ws.close_tab(ix, w, cx))).hint("Ctrl+W").enabled(!is_pinned),
+            if several {
+                // (the number is of the tabs that close, as a pinned one stays; with only pinned ones chosen nothing closes, and the
+                // entry, greyed out, names them all)
+                Item::action(
+                    t!("{n} sekmeyi kapat").replace("{n}", &if closing > 0 { closing } else { chosen.len() }.to_string()),
+                    MenuIcon::Lucide(L::X),
+                    act(|ws, _, w, cx| ws.close_selected_tabs(w, cx)),
+                )
+                .hint("Ctrl+W")
+                .enabled(closing > 0)
+            } else {
+                Item::action(t!("Sekmeyi kapat"), MenuIcon::Lucide(L::X), act(|ws, ix, w, cx| ws.close_tab(ix, w, cx))).hint("Ctrl+W").enabled(!is_pinned)
+            },
             Item::Separator,
             Item::action(t!("Kapatılan sekmeyi yeniden aç"), MenuIcon::Lucide(L::RotateCcw), act(|ws, _, w, cx| {
                 if let Some(loc) = ws.closed.pop() {
@@ -6040,6 +6291,8 @@ impl Workspace {
         let mut rendered_tab_widths = Vec::with_capacity(self.tabs.len());
         let inactive_tab_style = cx.global::<crate::settings::Settings>().inactive_tab_style;
         let tab_count = self.tabs.len();
+        let chosen_tabs = self.tab_selection_flags();
+        let grouped = chosen_tabs.contains(&true);
         for (i, tab) in self.tabs.iter().enumerate() {
             let (title, icon, location) = {
                 let view = tab.view().read(cx);
@@ -6121,7 +6374,9 @@ impl Workspace {
                 0.
             };
             let active = i == self.active;
-            let show_divider = !active && i + 1 < tab_count && i + 1 != self.active;
+            let chosen = chosen_tabs[i];
+            // (no divider beside a tab chosen with Ctrl+click or Shift+click either: its own outline is there, issue 4098)
+            let show_divider = !active && !chosen && i + 1 < tab_count && i + 1 != self.active && !chosen_tabs[i + 1];
             let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
             let tab_paint = inactive_tab_paint(p, inactive_tab_style, black, show_divider);
             // (one closed shape over glass too: a selected tab open at its bottom looked cut off where nothing under the strip
@@ -6148,7 +6403,7 @@ impl Workspace {
                     .id(("tab", i))
                     .role(Role::Tab)
                     .aria_label(shown.clone())
-                    .aria_selected(active)
+                    .aria_selected(active || chosen)
                     .group("tab")
                     .flex_shrink_0()
                     // (the closed shape is 28 px and stands 2 px above the strip's bottom: its icon and title are then level with the
@@ -6182,7 +6437,7 @@ impl Workspace {
                     // of the active tab was not seen there)
                     .when(active, |d| d.text_color(p.text))
                     // subtle separation between inactive tabs stays behind hover fill so hovering still stands out clearly
-                    .when(!active, |d| {
+                    .when(!active && !chosen, |d| {
                         d.when_some(tab_paint.bg, |d, bg| d.bg(bg))
                             .when_some(tab_paint.border, |d, border| d.border_1().border_color(border))
                             .text_color(p.text_secondary)
@@ -6203,6 +6458,23 @@ impl Workspace {
                                 .bg(color)
                                 .group_hover("tab", |s| s.opacity(0.)),
                         )
+                    })
+                    // a tab chosen with Ctrl+click or Shift+click to go with the one in front (issue 4098) looks the way a selected file
+                    // does in the list: its fill and a thin accent line, laid over the tab like the ring below so nothing in it moves. An
+                    // accent tint was tried first, but with Settings' "Selected tab" accent wash on it looked like a second front tab.
+                    // (with "Outlines" for inactive tabs the tab has a border of its own, and that one takes the accent line)
+                    // The hover look is the same fill, not none: a tab without one does not notice the pointer leaving it, and when a key
+                    // ended the choice it showed the hover fill until the mouse moved.
+                    .when(chosen, |d| {
+                        let d = d.text_color(p.text).bg(p.selection).group_hover("tab", |s| s.bg(p.selection));
+                        match tab_paint.border {
+                            Some(_) => d.border_1().border_color(p.selection_border),
+                            None => d.child(div().absolute().inset_0().rounded(theme::RADIUS).border_1().border_color(p.selection_border)),
+                        }
+                    })
+                    // the tab in front is part of the choice too, and acted on with it: it keeps its own look and gets the same line
+                    .when(active && grouped, |d| {
+                        d.child(div().absolute().inset_0().rounded(theme::RADIUS).border_1().border_color(p.selection_border))
                     })
                     // the ring of Tab's round on the tab bar: laid over the tab, not a border of it, so nothing in it moves
                     .when(ringed == Some(i), |d| {
@@ -6313,12 +6585,14 @@ impl Workspace {
                                 this.close_tab(i, window, cx);
                             })),
                     ))
+                    // any press on the tab, its x included, keeps a choice of tabs (issue 4098)
+                    .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.mark_tab_press()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             // Keep the title bar from turning a tab drag into a window move.
                             cx.stop_propagation();
-                            this.tab_pressed(i, ev.click_count, window, cx)
+                            this.tab_pressed(i, ev.click_count, ev.modifiers.control, ev.modifiers.shift, window, cx)
                         }),
                     )
                     .on_mouse_down(
@@ -6379,12 +6653,17 @@ impl Workspace {
                         .h_full()
                         .justify_end()
                         .occlude()
+                        .capture_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                            if ev.position.y < strip_bottom {
+                                this.mark_tab_press()
+                            }
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                 if ev.position.y < strip_bottom {
                                     cx.stop_propagation();
-                                    this.tab_pressed(i, ev.click_count, window, cx)
+                                    this.tab_pressed(i, ev.click_count, ev.modifiers.control, ev.modifiers.shift, window, cx)
                                 }
                             }),
                         )
@@ -6773,7 +7052,9 @@ impl Workspace {
             None => path_title.clone().unwrap_or_else(|| title.clone().into()),
         };
         let active = i == self.active;
-        let show_divider = !active && i + 1 < tab_count && i + 1 != self.active;
+        let chosen = self.tab_chosen(i);
+        let front_of_several = active && self.selected_tabs().len() > 1;
+        let show_divider = !active && !chosen && i + 1 < tab_count && i + 1 != self.active && !self.tab_chosen(i + 1);
         let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
         let tab_paint = inactive_tab_paint(p, inactive_tab_style, black, show_divider);
         let drag = TabDrag {
@@ -6793,7 +7074,7 @@ impl Workspace {
             .id(("vtab", i))
             .role(Role::Tab)
             .aria_label(shown.clone())
-            .aria_selected(active)
+            .aria_selected(active || chosen)
             .group("vtab")
             .flex_shrink_0()
             .h(px(VTAB_ROW_H))
@@ -6804,7 +7085,7 @@ impl Workspace {
             .when(collapsed, |d| d.justify_center())
             .when(!collapsed, |d| d.px_2().gap_2())
             .when(active, |d| d.bg(p.tab_active))
-            .when(!active, |d| {
+            .when(!active && !chosen, |d| {
                 d.when_some(tab_paint.bg, |d, bg| d.bg(bg))
                     .when_some(tab_paint.border, |d, border| d.border_1().border_color(border))
                     .text_color(p.text_secondary)
@@ -6822,6 +7103,18 @@ impl Workspace {
                         .bg(color)
                         .group_hover("vtab", |s| s.opacity(0.)),
                 )
+            })
+            // chosen with Ctrl+click or Shift+click to go with the tab in front: the same selected look as on the strip at the top (issue 4098)
+            .when(chosen, |d| {
+                let d = d.text_color(p.text).bg(p.selection);
+                match tab_paint.border {
+                    Some(_) => d.border_1().border_color(p.selection_border),
+                    None => d.child(div().absolute().inset_0().rounded(theme::RADIUS_SM).border_1().border_color(p.selection_border)),
+                }
+            })
+            // and the tab in front, part of the choice too, gets the line over its own look
+            .when(front_of_several, |d| {
+                d.child(div().absolute().inset_0().rounded(theme::RADIUS_SM).border_1().border_color(p.selection_border))
             })
             .child(match shell_tab_icon {
                 // an animated pack icon plays only with an element id (scoped to this tab's id)
@@ -6916,11 +7209,13 @@ impl Workspace {
                         })),
                 )
             })
+            // any press on the tab, its x included, keeps a choice of tabs (issue 4098)
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| this.mark_tab_press()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.tab_pressed(i, ev.click_count, window, cx)
+                    this.tab_pressed(i, ev.click_count, ev.modifiers.control, ev.modifiers.shift, window, cx)
                 }),
             )
             .on_mouse_down(
@@ -13551,6 +13846,35 @@ impl Render for Workspace {
             .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, _| this.parent_backspace.release(&ev.keystroke)))
             // (and on any click in the window: issue 80)
             .capture_any_mouse_down(|_, _, _| rf_win::dnd::sweep_drag_images())
+            // (and a press anywhere but on a tab ends a choice of tabs, issue 4098. Heard by the window itself, not by this element: the
+            // strip of tabs at the top keeps presses from the elements behind it, so a press beside the tabs never came here.)
+            .child({
+                let me = cx.entity().downgrade();
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                let _ = me.update(cx, |this, cx| this.end_tab_selection_after_press(window, cx));
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .size_0()
+            })
+            // (Esc ends it too, and goes on to do what it does. In the file list Esc is the binding for ClearSelection, and a key
+            // with a binding goes to the action alone, not to key listeners: both are heard, on their way down.)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" && this.tab_selection.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+                if this.tab_selection.take().is_some() {
+                    cx.notify();
+                }
+            }))
             // The mouse side buttons step through the history from anywhere in the window. They were heard only on the file
             // list so a press over the sidebar or the status bar did nothing (issue 3588). The list stops its own press so
             // one press there still steps once.
@@ -13621,6 +13945,11 @@ impl Render for Workspace {
                     cx.notify();
                     return;
                 }
+                // with tabs chosen to go with the one in front, it closes them all (issue 4098)
+                if this.selected_tabs().len() > 1 {
+                    this.close_selected_tabs(window, cx);
+                    return;
+                }
                 let i = this.active;
                 this.close_tab(i, window, cx)
             }))
@@ -13652,7 +13981,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
                 this.toggle_preview(cx);
             }))
-            .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| this.duplicate_tab(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &DuplicateTab, window, cx| {
+                // with tabs chosen to go with the one in front, it copies them all, as Ctrl+W closes them all (issue 4098)
+                if this.selected_tabs().len() > 1 {
+                    this.duplicate_selected_tabs(window, cx);
+                    return;
+                }
+                this.duplicate_tab(this.active, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseOtherTabs, window, cx| this.close_other_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| this.close_all_tabs(window, cx)))
             .on_action(cx.listener(|this, _: &CloseTabsToRight, window, cx| this.close_tabs_to_side(this.active, true, window, cx)))
@@ -15007,7 +15343,10 @@ pub(crate) fn visible_places(places: Vec<crate::places::Pinned>, hidden: &[Strin
 
 #[cfg(test)]
 mod pinned_tab_tests {
-    use super::{beside_slot, drag_destination, marks_to_restore, others_to_close, pin_destination, side_to_close, tab_after_close, tab_marks};
+    use super::{
+        beside_slot, copies_slot, drag_destination, front_after_closing, marks_to_restore, others_to_close, pin_destination, selected_with_front, side_to_close,
+        tab_after_close, tab_marks, tab_selection_after_click,
+    };
     use crate::settings::{SessionTabMark, Settings};
 
     /// Applies what `set_tab_pinned` does to a list of flags (the tab at `ix` moves to its destination with the flag flipped).
@@ -15079,6 +15418,50 @@ mod pinned_tab_tests {
         assert_eq!(side_to_close(&f, 4, false), vec![1, 2]);
         assert!(side_to_close(&[true, true, false], 2, false).is_empty(), "nothing to close when only pinned tabs are on that side");
         assert!(others_to_close(&[true, false], 1).is_empty());
+    }
+
+    #[test]
+    fn ctrl_click_toggles_a_tab_and_shift_click_selects_from_the_front_tab() {
+        let none = [false; 6];
+        // Ctrl+click adds a tab, a second one takes it out again
+        let one = tab_selection_after_click(&none, 1, 4, true, false);
+        assert_eq!(one, [false, false, false, false, true, false]);
+        assert_eq!(tab_selection_after_click(&one, 1, 4, true, false), none);
+        // Ctrl+click on the tab in front changes nothing: it is always part of the selection
+        assert_eq!(tab_selection_after_click(&one, 1, 1, true, false), one);
+        // Shift+click selects from the tab in front to the one clicked, either way round, in place of what was selected
+        assert_eq!(tab_selection_after_click(&one, 2, 5, false, true), [false, false, false, true, true, true]);
+        assert_eq!(tab_selection_after_click(&one, 3, 0, false, true), [true, true, true, false, false, false]);
+        // Ctrl+Shift+click adds the range to what was selected
+        let picked = tab_selection_after_click(&none, 0, 5, true, false);
+        assert_eq!(tab_selection_after_click(&picked, 0, 2, true, true), [false, true, true, false, false, true]);
+        // Shift+click on the tab in front leaves it on its own: what was chosen with it goes
+        assert_eq!(tab_selection_after_click(&one, 2, 2, false, true), none);
+        // a press on a tab that is gone (the strip not drawn again yet) only keeps the flags in step
+        assert_eq!(tab_selection_after_click(&one, 1, 9, true, false), one);
+        assert!(tab_selection_after_click(&[], 0, 0, true, false).is_empty());
+    }
+
+    #[test]
+    fn the_selection_takes_the_front_tab_in_and_the_right_tab_comes_forward_after_closing() {
+        assert_eq!(selected_with_front(&[false, true, false, true], 2), vec![1, 2, 3]);
+        assert_eq!(selected_with_front(&[false; 3], 1), vec![1], "no selection: just the tab in front");
+        // the front tab stays: it stays in front
+        assert_eq!(front_after_closing(5, 2, &[0, 4]), Some(2));
+        // the front tab closes: the first tab that stays to its right comes forward, else the nearest on its left
+        assert_eq!(front_after_closing(5, 1, &[1, 2]), Some(3));
+        assert_eq!(front_after_closing(5, 3, &[3, 4]), Some(2));
+        assert_eq!(front_after_closing(5, 4, &[1, 2, 3, 4]), Some(0));
+        assert_eq!(front_after_closing(3, 1, &[0, 1, 2]), None);
+    }
+
+    #[test]
+    fn copies_of_the_chosen_tabs_go_after_the_last_of_them_but_never_among_the_pinned() {
+        assert_eq!(copies_slot(&[false, false, false, false], 1), 2);
+        assert_eq!(copies_slot(&[true, true, false, false, false], 3), 4);
+        // only pinned tabs chosen: the copies, not pinned, start right after the pinned ones
+        assert_eq!(copies_slot(&[true, true, true, false], 0), 3);
+        assert_eq!(copies_slot(&[true, true, true, false], 2), 3);
     }
 
     #[test]
