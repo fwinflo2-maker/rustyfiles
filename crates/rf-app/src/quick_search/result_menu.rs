@@ -80,7 +80,12 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
     }
 }
 
-fn screen_point(pos: Point<Pixels>, window: &Window) -> (i32, i32) {
+/// What Enter does with the result, in a word.
+pub(super) fn open_label(target: &Target) -> &'static str {
+    face(Command::Open, target).0
+}
+
+pub(super) fn screen_point(pos: Point<Pixels>, window: &Window) -> (i32, i32) {
     let at = window.bounds().origin + pos;
     let device = |v: Pixels| (f32::from(v) * window.scale_factor()).round() as i32;
     (device(at.x), device(at.y))
@@ -109,6 +114,25 @@ impl QuickSearch {
         let Some(bounds) = self.scroll.bounds_for_item(child) else { return };
         let pos = point(self.scroll.bounds().right() + px(4.), bounds.top().max(self.scroll.bounds().top()));
         let screen = screen_point(pos, window);
+        let item = item.clone();
+        let (mut rows, app) = self.action_rows(ix, &item, screen, cx);
+        let menu = fluent_menu::show_context(Menu { items: rows.clone(), ..Default::default() }, pos, window, cx);
+        menu.update(cx, |view, _| view.back_on_left = true);
+        if let Some(target) = app {
+            let menu = menu.downgrade();
+            load_app_actions(target, screen, cx, move |extra, cx| {
+                let Some(menu) = menu.upgrade().filter(|m| fluent_menu::is_showing(m, cx)) else { return };
+                // Replace the loading row without disturbing Open or Remove from list.
+                rows.splice(1..=1, extra);
+                menu.update(cx, |m, cx| m.set_root(rows, cx));
+            });
+        }
+        cx.notify();
+    }
+
+    /// The actions of the result `item` at `ix`. For an app, the second row says that Windows' own actions are loading, and its
+    /// path is given for [`load_app_actions`]. The details view (`details.rs`) shows the same rows.
+    pub(super) fn action_rows(&self, ix: usize, item: &Item, screen: (i32, i32), cx: &mut Context<Self>) -> (Vec<Row>, Option<PathBuf>) {
         let generation = self.generation;
         let mut rows = Vec::new();
         for action in commands(&item.target, item.section == Section::Recent) {
@@ -139,12 +163,7 @@ impl QuickSearch {
         if app.is_some() {
             rows.insert(1, Row::action(t!("Yükleniyor…"), MenuIcon::None, |_, _| {}).enabled(false));
         }
-        let menu = fluent_menu::show_context(Menu { items: rows.clone(), ..Default::default() }, pos, window, cx);
-        menu.update(cx, |view, _| view.back_on_left = true);
-        if let Some(target) = app {
-            load_app_actions(target, screen, menu.downgrade(), rows, cx);
-        }
-        cx.notify();
+        (rows, app)
     }
 
     fn run_command(&mut self, action: Command, target: &Target, screen: (i32, i32), cx: &mut Context<Self>) {
@@ -245,7 +264,8 @@ fn app_icon(verb: &str) -> Option<L> {
     })
 }
 
-fn load_app_actions(path: PathBuf, screen: (i32, i32), menu: WeakEntity<fluent_menu::MenuView>, mut rows: Vec<Row>, cx: &mut App) {
+/// Asks Windows for the app's own actions and gives them to `done` as rows.
+pub(super) fn load_app_actions(path: PathBuf, screen: (i32, i32), cx: &mut App, done: impl FnOnce(Vec<Row>, &mut App) + 'static) {
     let (tx, rx) = futures::channel::oneshot::channel();
     rf_win::sta::run_menu(move |owner| {
         let result = ctxmenu::build_deferring(owner, &ShellTarget::One(path)).ok().map(|(id, items)| (Session(id), items));
@@ -254,7 +274,6 @@ fn load_app_actions(path: PathBuf, screen: (i32, i32), menu: WeakEntity<fluent_m
     cx.spawn(async move |cx| {
         let Ok(result) = rx.await else { return };
         cx.update(|cx| {
-            let Some(menu) = menu.upgrade().filter(|m| fluent_menu::is_showing(m, cx)) else { return };
             let mut extra = Vec::new();
             if let Some((session, items)) = result {
                 let session = Rc::new(session);
@@ -272,9 +291,7 @@ fn load_app_actions(path: PathBuf, screen: (i32, i32), menu: WeakEntity<fluent_m
                     extra.push(row.enabled(it.enabled));
                 }
             }
-            // Replace the loading row without disturbing Open or Remove from list.
-            rows.splice(1..=1, extra);
-            menu.update(cx, |m, cx| m.set_root(rows, cx));
+            done(extra, cx);
         });
     }).detach();
 }

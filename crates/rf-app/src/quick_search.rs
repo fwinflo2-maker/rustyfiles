@@ -1,7 +1,7 @@
 //! Quick search (Alt+Space by default): a small window over whatever app is in front that finds
 //! installed apps, files and folders (rustyfiles' name index), Chrome / Edge bookmarks, and
 //! offers a web search. A web address opens directly in the browser.
-//! Right-click or Right Arrow opens the selected result’s actions (#2066).
+//! Right-click or Right Arrow opens the selected result’s actions (#2066); Tab opens them with its details when that is on (#5290).
 //! A typed calculation is answered first (`calc.rs`; Enter copies). Enter
 //! opens, Ctrl+Enter shows the item in its folder, Shift+Enter previews it with DirectLook, Ctrl+Shift+Enter
 //! runs a program as administrator, Esc closes. What is opened often comes first, and what was chosen
@@ -27,6 +27,7 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 mod bar_look;
+mod details;
 mod result_menu;
 
 /// The shortcut editor records into the quick-search hotkey under this name (keymap_editor).
@@ -1509,6 +1510,10 @@ pub struct QuickSearch {
     items_generation: u64,
     pending: Option<How>,
     menu_requested: bool,
+    /// Tab was pressed: the details open once the newest results are there.
+    details_requested: bool,
+    /// What Tab opened in the list's place (`details.rs`).
+    details: Option<details::Details>,
     /// The window's tallest size (from its top to the screen's bottom): the list scrolls past it.
     max_h: f32,
     scroll: ScrollHandle,
@@ -1604,6 +1609,8 @@ impl QuickSearch {
             items_generation: 0,
             pending: None,
             menu_requested: false,
+            details_requested: false,
+            details: None,
             max_h,
             scroll: ScrollHandle::new(),
             reveal: false,
@@ -1672,6 +1679,8 @@ impl QuickSearch {
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.menu_requested = false;
+        self.details_requested = false;
+        self.details = None;
         self.drag_press = None;
         let generation = self.generation;
         let query = self.input.read(cx).value().to_string();
@@ -1701,6 +1710,7 @@ impl QuickSearch {
     /// Enter (`how` = Open), Ctrl+Enter (ShowInFolder), Shift+Enter (Preview).
     /// Takes a recent item (`Some(row)`) or all of them off the list and out of the memory ([`forget`]); the rows go at once.
     fn forget_recent(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+        self.details = None;
         match row {
             Some(ix) => {
                 let Some(item) = self.items.get(ix).filter(|i| i.section == Section::Recent) else { return };
@@ -2121,6 +2131,11 @@ impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let bar = self.bar;
+        if self.details_requested && self.generation == self.items_generation {
+            self.details_requested = false;
+            self.open_details(window, cx);
+        }
+        let tab_details = cx.global::<Settings>().quick_search_tab_details;
         let query = self.input.read(cx).value().to_string();
         let n = self.items.len();
         // (the bar: room above an answer, which has no title over it)
@@ -2170,7 +2185,10 @@ impl Render for QuickSearch {
                 Target::Web { query } => format!("\u{201c}{query}\u{201d} {}", t!("için webde ara")).into(),
                 _ => item.title.clone().into(),
             };
-            let hint = if sel && bar {
+            let hint = if sel && tab_details {
+                // (the keys are drawn on the row, below)
+                ""
+            } else if sel && bar {
                 "\u{21b5}"
             } else if sel {
                 match &item.target {
@@ -2219,6 +2237,20 @@ impl Render for QuickSearch {
                             .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
                     )
                     .when(!hint.is_empty(), |d| d.child(div().flex_shrink_0().map(|d| if bar { d.text_base() } else { d.text_xs() }).text_color(p.text_tertiary).child(hint)))
+                    .when(sel && tab_details, |d| {
+                        d.child(details::key_hint(result_menu::open_label(&item.target), "Enter", &p)).child(
+                            details::key_hint(t!("Eylemler"), "Tab", &p)
+                                .id("qs-details-open")
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.selected = ix;
+                                    this.details_requested = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     // a recent item can be taken off the list: its × under the pointer, Shift+Delete on the selected row (issue 1230)
                     .when(recent, |d| {
                         d.child(
@@ -2238,7 +2270,8 @@ impl Render for QuickSearch {
                                 })),
                         )
                     })
-                    .child(
+                    // ("Actions [Tab]" on the selected row says it already)
+                    .when(!(sel && tab_details), |d| d.child(
                         div()
                             .id(("qs-actions", ix))
                             .flex_shrink_0()
@@ -2254,7 +2287,7 @@ impl Render for QuickSearch {
                                 cx.stop_propagation();
                                 this.show_result_menu(ix, row, window, cx);
                             })),
-                    )
+                    ))
                     .when(drag_path(&item.target).is_some(), |d| {
                         // (Linux: GPUI drags the pressed result itself, see `result_drag_files`)
                         #[cfg(target_os = "linux")]
@@ -2324,6 +2357,8 @@ impl Render for QuickSearch {
             self.opening = None;
         }
         let keys = cx.global::<Settings>().quick_search_keys.clone();
+        let details = self.details.as_ref().map(|d| self.details_view(d, list_max, &p, cx));
+        let in_details = details.is_some();
         v_flex()
             .size_full()
             .when(!bar, |d| d.bg(fill))
@@ -2345,7 +2380,8 @@ impl Render for QuickSearch {
                 let right = *edit == rf_ui::input::Edit::Move { key: "right", extend: false };
                 if right && !this.input.read(cx).right_moves() && !this.dragging && crate::fluent_menu::current(window, cx).is_none() && (n > 0 || this.items_generation != this.generation) {
                     cx.stop_propagation();
-                    this.menu_requested = true;
+                    // (the details show the same actions already)
+                    this.menu_requested = this.details.is_none();
                     cx.notify();
                 }
             }))
@@ -2359,6 +2395,10 @@ impl Render for QuickSearch {
                 }
                 let m = &ev.keystroke.modifiers;
                 let key = ev.keystroke.key.as_str();
+                if this.details_key(key, m, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if result_menu::menu_key(key, m) && (n > 0 || this.items_generation != this.generation) {
                     cx.stop_propagation();
                     this.menu_requested = true;
@@ -2378,6 +2418,12 @@ impl Render for QuickSearch {
                         this.selected = (this.selected + n - 1) % n;
                         this.reveal = true;
                         this.input.update(cx, |s, cx| s.focus(window, cx));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    // (typed ahead of the results, it waits for them as Enter does)
+                    "tab" if tab_details && !m.shift && !m.control && !m.alt && !m.platform => {
+                        this.details_requested = true;
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -2466,19 +2512,25 @@ impl Render for QuickSearch {
                         })
                         // (the list itself is the scrolled element: the scroll handle indexes its children, the section
                         // titles and the rows, so bringing the selected row into view works past the first one, issue 2287)
-                        .child(list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll))
+                        .child(match details {
+                            Some(d) => d,
+                            None => list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll).into_any_element(),
+                        })
                         .when(n > 0 && bar, |d| {
                             let mut hints: Vec<SharedString> = Vec::new();
-                            if on_answer {
+                            if in_details {
+                                hints.push(format!("Tab  Esc: {}", t!("Geri")).into());
+                            } else if on_answer {
                                 hints.push(format!("\u{21b5} {}", t!("Panoya kopyala")).into());
                             } else {
                                 hints.push(t!("Ctrl+Enter: klasörde göster").into());
                                 hints.push(t!("Shift+Enter: önizle").into());
                             }
-                            hints.push("\u{2191}\u{2193}  \u{21b5}  Esc".into());
+                            hints.push(if in_details { "\u{2191}\u{2193}  \u{21b5}" } else { "\u{2191}\u{2193}  \u{21b5}  Esc" }.into());
                             d.child(bar_look::footer(crate::keymap_editor::pretty(&keys), hints, &p))
                         })
                         .when(n > 0 && !bar, |d| {
+                            // (with the details on, the selected row itself says what Enter does)
                             d.child(
                                 h_flex()
                                     .h(px(30.))
@@ -2489,9 +2541,10 @@ impl Render for QuickSearch {
                                     .border_color(p.divider)
                                     .text_xs()
                                     .text_color(p.text_tertiary)
-                                    .when(!on_answer, |d| d.child(t!("Enter: aç")).child(t!("Ctrl+Enter: klasörde göster")).child(t!("Shift+Enter: önizle")))
-                                    .when(on_answer, |d| d.child(format!("Enter: {}", t!("Panoya kopyala"))))
-                                    .child(t!("Esc: kapat")),
+                                    .when(in_details, |d| d.child("\u{2191}\u{2193}").child(format!("Enter: {}", t!("Çalıştır"))).child(format!("Tab / Esc: {}", t!("Geri"))))
+                                    .when(!in_details && !on_answer, |d| d.when(!tab_details, |d| d.child(t!("Enter: aç"))).child(t!("Ctrl+Enter: klasörde göster")).child(t!("Shift+Enter: önizle")))
+                                    .when(!in_details && on_answer && !tab_details, |d| d.child(format!("Enter: {}", t!("Panoya kopyala"))))
+                                    .when(!in_details, |d| d.child(t!("Esc: kapat"))),
                             )
                         }),
                 )
