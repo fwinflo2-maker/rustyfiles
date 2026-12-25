@@ -17,6 +17,135 @@ pub fn is_uri(text: &str) -> bool {
     SCHEMES.iter().any(|s| t.len() > s.len() && t[..s.len()].eq_ignore_ascii_case(s))
 }
 
+/// The virtual SMB server root GIO lists without mounting (`smb://user@server/`).
+pub fn server_root(path: &Path) -> Option<String> {
+    let text = path.to_str()?.trim();
+    let scheme = text.get(..6)?;
+    if !scheme.eq_ignore_ascii_case("smb://") {
+        return None;
+    }
+    let rest = &text[6..];
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if authority.is_empty() || !path.bytes().all(|b| b == b'/') || authority.chars().any(|c| matches!(c, '?' | '#' | '\\')) {
+        return None;
+    }
+    Some(format!("smb://{authority}/"))
+}
+
+/// A selected server share as a URI path segment, preserving the root's user and domain.
+pub fn share_uri(root: &str, name: &str) -> Option<String> {
+    if server_root(Path::new(root)).is_none()
+        || name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.chars().any(|c| matches!(c, '/' | '\\'))
+    {
+        return None;
+    }
+    let encoded: String = name
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    Some(format!("{}/{encoded}", root.trim_end_matches('/')))
+}
+
+/// Server share names returned by GIO; sorting and filtering match the Windows server-root view.
+pub fn share_names(listing: &str) -> Vec<String> {
+    let mut names: Vec<String> = listing
+        .lines()
+        .map(str::trim)
+        .map(|name| name.trim_end_matches('/'))
+        .filter(|name| !name.is_empty() && !name.ends_with('$'))
+        .map(str::to_owned)
+        .collect();
+    names.sort_by(|a, b| rf_core::sort::natural_cmp(a, b));
+    names.dedup();
+    names
+}
+
+/// Shares exposed by the virtual SMB server root; unlike a mounted share, the root itself has no FUSE path (issue 5396).
+pub fn shares(root: &str, password: Option<&str>, limit: Duration) -> std::io::Result<Vec<String>> {
+    let result = match password {
+        Some(password) => list_with_password(root, password, limit),
+        None => run_gio(&["list", root], limit).map_err(|e| anyhow::anyhow!("{e}")),
+    }
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    Ok(share_names(&result))
+}
+
+/// Lists an SMB server root with `password`; gio's terminal questions are answered off the UI thread.
+fn list_with_password(root: &str, password: &str, limit: Duration) -> anyhow::Result<String> {
+    let mut child = Command::new("gio")
+        .args(["list", root])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { anyhow::anyhow!("{NO_GIO}") } else { anyhow::anyhow!("gio: {e}") })?;
+    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else { anyhow::bail!("gio: no pipes") };
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 512];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let stop = |child: &mut Child, why: &str| {
+        let _ = child.kill();
+        let _ = child.wait();
+        anyhow::anyhow!("{root}: {why}")
+    };
+    let began = Instant::now();
+    let mut printed = String::new();
+    let mut passwords = 0;
+    loop {
+        if began.elapsed() > limit {
+            return Err(stop(&mut child, "the server did not answer in time"));
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(chunk) => printed.push_str(&String::from_utf8_lossy(&chunk)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        let Some(q) = question(&printed) else { continue };
+        let answer = match &q {
+            Question::User | Question::Domain => String::new(),
+            Question::Password if passwords == 0 => password.to_string(),
+            Question::Password => return Err(stop(&mut child, WRONG_LOGIN)),
+            Question::Other(line) => return Err(stop(&mut child, &format!("gio asked what rustyfiles cannot answer yet: {line}"))),
+        };
+        passwords += usize::from(q == Question::Password);
+        printed.clear();
+        if writeln!(stdin, "{answer}").is_err() {
+            break;
+        }
+    }
+    drop(stdin);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if began.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => return Err(stop(&mut child, "the server did not answer in time")),
+            Err(e) => return Err(stop(&mut child, &e.to_string())),
+        }
+    };
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut err);
+    }
+    if status.success() {
+        return Ok(printed);
+    }
+    let reason = err.trim().rsplit(": ").next().unwrap_or("").trim();
+    anyhow::bail!("{root}: {}", if reason.is_empty() { "could not connect" } else { reason })
+}
+
 /// Where GVfs shows its mounts (`/run/user/1000/gvfs`).
 fn root() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(|d| PathBuf::from(d).join("gvfs"))
@@ -98,6 +227,16 @@ const WRONG_LOGIN: &str = "the user name or password was not accepted";
 pub fn wants_login(e: &anyhow::Error) -> bool {
     let s = e.to_string();
     s.ends_with(ASKS_LOGIN) || s.ends_with(WRONG_LOGIN)
+}
+
+/// Whether an SMB share-listing error is asking for or rejecting a login.
+pub fn wants_share_login(s: &str) -> bool {
+    s.contains(ASKS_LOGIN) || s.contains(WRONG_LOGIN)
+}
+
+/// Whether an SMB share-listing login was refused.
+pub fn share_login_refused(s: &str) -> bool {
+    s.contains(WRONG_LOGIN)
 }
 
 /// Whether a failed [`mount_with_password`] was refused for its login.
@@ -349,6 +488,31 @@ mod tests {
         assert!(!is_uri("/home/me"));
         assert!(!is_uri("https://example.com"));
         assert!(!is_uri("ftp://host/"), "FTP is rustyfiles' own");
+    }
+
+    #[test]
+    fn smb_server_roots_preserve_the_authenticated_authority() {
+        assert_eq!(server_root(Path::new("smb://DOMAIN;user@nas/")), Some("smb://DOMAIN;user@nas/".into()));
+        assert_eq!(server_root(Path::new("SMB://user@nas")), Some("smb://user@nas/".into()));
+        assert_eq!(server_root(Path::new("smb://nas/share")), None);
+        assert_eq!(server_root(Path::new("smb://nas/?query")), None);
+        assert_eq!(server_root(Path::new("dav://nas/")), None);
+    }
+
+    #[test]
+    fn server_share_names_and_uris_are_safe_and_sorted() {
+        assert_eq!(
+            share_names("Public/\nFolder 2/\nFolder 10/\nIPC$/\n\n"),
+            vec!["Folder 2".to_string(), "Folder 10".to_string(), "Public".to_string()]
+        );
+        assert_eq!(share_uri("smb://DOMAIN;user@nas/", "Team files"), Some("smb://DOMAIN;user@nas/Team%20files".into()));
+        assert_eq!(share_uri("smb://nas/", "Finance#1"), Some("smb://nas/Finance%231".into()));
+        assert_eq!(share_uri("smb://nas/", "../share"), None);
+        assert_eq!(share_uri("dav://nas/", "share"), None);
+        assert!(wants_share_login(ASKS_LOGIN));
+        assert!(wants_share_login(WRONG_LOGIN));
+        assert!(share_login_refused(WRONG_LOGIN));
+        assert!(!share_login_refused("could not connect"));
     }
 
     #[test]

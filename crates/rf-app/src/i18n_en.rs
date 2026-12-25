@@ -475,6 +475,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Could not disconnect the network place", "Could not disconnect the network place"),
     ("Disconnect", "Disconnect"),
     ("This place asks for a password. It is used for this connection only and is not saved. To sign in as another user, put the name in the address: smb://name@server/share", "This place asks for a password. It is used for this connection only and is not saved. To sign in as another user, put the name in the address: smb://name@server/share"),
+    ("This place asks for a password. It is used for this connection only and is not saved.", "This place asks for a password. It is used for this connection only and is not saved."),
     ("sunucu adı çözülemedi", "server name not resolved"),
     ("parola yanlış", "wrong password"),
     ("kullanıcı adı yanlış", "wrong user name"),

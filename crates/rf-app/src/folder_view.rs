@@ -925,6 +925,10 @@ mod marquee_ctrl_tests {
 }
 
 pub enum FolderEvent {
+    #[cfg(target_os = "linux")]
+    ConnectNetworkPlace(String, bool),
+    #[cfg(target_os = "linux")]
+    NetworkSharePassword(String, bool),
     OpenInNewTab(Location),
     /// A new tab for the folder, with the item of that name selected once it is listed ("Open file location" with Ctrl).
     OpenInNewTabSelecting(Location, String),
@@ -1878,6 +1882,8 @@ fn home_tile_opens_on_single_click(pref: crate::settings::ClickPref) -> bool {
 
 pub struct FolderView {
     pub history: History,
+    #[cfg(target_os = "linux")]
+    network_share_password: Option<(String, String)>,
     /// Set by the workspace while this view is one of two panes.
     pub(crate) dual: bool,
     /// Set by the workspace while the two panes of this view's tab are compared (Shift+F2).
@@ -2501,6 +2507,8 @@ impl FolderView {
         let prefs = cx.global::<crate::settings::Settings>().clone();
         let mut this = Self {
             history: History::new(location),
+            #[cfg(target_os = "linux")]
+            network_share_password: None,
             dual: false,
             compare: None,
             lens_owner: false,
@@ -3638,6 +3646,12 @@ impl FolderView {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_network_share_password(&mut self, root: String, password: String, cx: &mut Context<Self>) {
+        self.network_share_password = Some((root, password));
+        self.load(cx);
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // A phone's folder (any shell folder that is listed): read again in the background and merged, the list and its pictures
         // staying on the screen; asks close together are one reading (see `shell_merge`). Read from nothing, every picture was
@@ -4607,10 +4621,20 @@ impl FolderView {
                 })
                 .ok();
         } else if let Some(server) = rf_win::network::server_root(&path) {
+            #[cfg(target_os = "linux")]
+            let password = self.network_share_password.as_ref().filter(|(root, _)| root == &server).map(|(_, password)| password.clone());
             std::thread::Builder::new()
                 .name("rf-shares".into())
                 .spawn(move || {
-                    let r = rf_win::network::shares(&server).map(|list| {
+                    #[cfg(target_os = "linux")]
+                    let r = match password {
+                        Some(password) => rf_win::gvfs::shares(&server, Some(&password), std::time::Duration::from_secs(30))
+                            .map(|names| names.into_iter().map(|name| rf_win::network::Share { name, remark: String::new(), printer: false }).collect::<Vec<_>>()),
+                        None => rf_win::network::shares(&server),
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let r = rf_win::network::shares(&server);
+                    let r = r.map(|list| {
                         let es: Vec<Entry> = list
                             .iter()
                             .map(|s| Entry::new(&s.name, if s.printer { rf_core::EntryKind::File } else { rf_core::EntryKind::Dir }, 0, 0, 0, if s.printer { 0 } else { 0x10 }))
@@ -4968,6 +4992,15 @@ impl FolderView {
                 Msg::Stage(s) => self.search_stage = Some(s),
                 Msg::LibrarySave(file, dir) => self.library_save = Some((file, dir)),
                 Msg::Done(r) => {
+                    #[cfg(target_os = "linux")]
+                    if let Err(e) = &r
+                        && let Some(root) = self.location().path().and_then(rf_win::network::server_root)
+                        && rf_win::gvfs::wants_share_login(e)
+                    {
+                        self.loading = false;
+                        cx.emit(FolderEvent::NetworkSharePassword(root, rf_win::gvfs::share_login_refused(e)));
+                        continue;
+                    }
                     done = true;
                     self.loading = false;
                     // (grouped by tag: the new listing's folders' Windows tags, issue 655)
@@ -5224,6 +5257,17 @@ impl FolderView {
                     self.soft_pending = None;
                     if let Some(parent) = self.location().parent() {
                         self.navigate(parent, cx);
+                    }
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                Msg::Done(Err(e))
+                    if self.location().path().is_some_and(|p| rf_win::network::server_root(p).is_some())
+                        && rf_win::gvfs::wants_share_login(&e) =>
+                {
+                    self.loading = false;
+                    if let Some(root) = self.location().path().and_then(rf_win::network::server_root) {
+                        cx.emit(FolderEvent::NetworkSharePassword(root, rf_win::gvfs::share_login_refused(&e)));
                     }
                     return;
                 }
@@ -9300,6 +9344,10 @@ impl FolderView {
     /// Whether the listed items carry file-system paths (a folder, search hits, a tag's or library's page, or a shell namespace whose
     /// items resolve to files on disk; not a phone or Network, issue 1084).
     pub(crate) fn items_have_paths(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.location().path().is_some_and(|p| rf_win::network::server_root(p).is_some()) {
+            return false;
+        }
         self.is_search() || self.location().path().is_some() || shell_items_have_paths(&self.shell_items)
     }
 
@@ -9318,6 +9366,12 @@ impl FolderView {
         if matches!(self.location(), Location::Shell { .. }) {
             // only items that are real files have a path; a phone's items have none
             return self.shell_items.get(ei as usize)?.fs_path.clone();
+        }
+        #[cfg(target_os = "linux")]
+        if self.location().path().is_some_and(|p| rf_win::network::server_root(p).is_some()) {
+            // Synthetic share rows have no local path. Leaving smb:// in path_of lets copy,
+            // transfer and other file actions expose or operate on the URI instead of the share.
+            return None;
         }
         let name = &*self.entries.get(ei as usize)?.name;
         let dir = self.parent_of(ei)?;
@@ -10058,6 +10112,15 @@ impl FolderView {
         }
         let Some(path) = self.path_of(ei) else { return };
         let e = &self.entries[ei as usize];
+        #[cfg(target_os = "linux")]
+        if e.is_dir()
+            && let Some(root) = self.location().path().and_then(rf_win::network::server_root)
+        {
+            let Some(uri) = rf_win::gvfs::share_uri(&root, &e.name) else { return };
+            let new_tab = !self.picking && cx.global::<crate::settings::Settings>().open_folders_in_new_tab;
+            cx.emit(FolderEvent::ConnectNetworkPlace(uri, new_tab));
+            return;
+        }
         // a later part of a split archive opens the whole archive, from its first part when that is listed here too
         let first = crate::archive_view::first_part(&path)
             .filter(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| self.entries.iter().any(|x| *x.name == *n)));

@@ -3703,6 +3703,10 @@ impl Workspace {
             tab.update(cx, |v, cx| v.set_picking(pk.patterns(), pk.folders_only(), cx));
         }
         let sub = cx.subscribe_in(&tab, window, |this, emitter, ev: &FolderEvent, window, cx| match ev {
+            #[cfg(target_os = "linux")]
+            FolderEvent::ConnectNetworkPlace(uri, new_tab) => this.connect_network_place(uri.clone(), None, *new_tab, window, cx),
+            #[cfg(target_os = "linux")]
+            FolderEvent::NetworkSharePassword(root, refused) => this.ask_share_password(root.clone(), *refused, emitter.clone(), window, cx),
             FolderEvent::Picked(paths) => crate::picker::picked(this, paths.clone(), window, cx),
             FolderEvent::PickerText(text) => crate::picker::pasted_text(this, text, window, cx),
             FolderEvent::SidebarMenu(path) => this.sidebar_menu(path.clone(), window, cx),

@@ -831,8 +831,11 @@ pub mod network {
         pub remark: String,
         pub printer: bool,
     }
-    pub fn server_root(_p: &Path) -> Option<String> { None }
-    pub fn shares(_server: &str) -> std::io::Result<Vec<Share>> { Ok(Vec::new()) }
+    pub fn server_root(p: &Path) -> Option<String> { crate::gvfs::server_root(p) }
+    pub fn shares(server: &str) -> std::io::Result<Vec<Share>> {
+        crate::gvfs::shares(server, None, std::time::Duration::from_secs(30))
+            .map(|shares| shares.into_iter().map(|name| Share { name, remark: String::new(), printer: false }).collect())
+    }
     /// The link toward the outside and its rate in Mbit/s, as on Windows: the interface of the default route
     /// (/proc/net/route), Wi-Fi when it has a `wireless` folder in sysfs (its transmit rate from `iw`), else Ethernet's
     /// `speed`. Issue 2: Ferry's speed estimate had no link to start from on Linux.

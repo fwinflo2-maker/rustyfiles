@@ -55,7 +55,14 @@ impl Workspace {
     /// and opens the folder GVfs shows it at; the sidebar's network places are read again to list it. A place that wants a
     /// login asks for the password, and asks again when the server refused it.
     #[cfg(target_os = "linux")]
-    pub(super) fn connect_network_place(&mut self, uri: String, password: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn connect_network_place(
+        &mut self,
+        uri: String,
+        password: Option<String>,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let u = uri.clone();
         let work = cx.background_spawn(async move {
             let limit = Duration::from_secs(30);
@@ -69,9 +76,13 @@ impl Workspace {
             let _ = this.update_in(cx, |ws, window, cx| match result {
                 Ok(dir) => {
                     ws.places.update(cx, |p, cx| p.refresh(cx));
-                    ws.navigate(Location::Path(dir), window, cx);
+                    if new_tab && ws.picker.is_none() {
+                        ws.open_tab(Location::Path(dir), window, cx);
+                    } else {
+                        ws.navigate(Location::Path(dir), window, cx);
+                    }
                 }
-                Err(e) if rf_win::gvfs::wants_login(&e) => ws.ask_network_password(uri, rf_win::gvfs::login_refused(&e), window, cx),
+                Err(e) if rf_win::gvfs::wants_login(&e) => ws.ask_network_password(uri, new_tab, rf_win::gvfs::login_refused(&e), window, cx),
                 Err(e) => crate::prompt::notice(crate::t!("Could not connect to the network place"), format!("{e:#}"), window, cx),
             });
         })
@@ -81,7 +92,7 @@ impl Workspace {
     /// Linux: the password of the network place `uri`, for the user GVfs signs in as (the address's, or the login's);
     /// `refused`: the last one was not accepted. Cancel or Escape leaves the place unconnected.
     #[cfg(target_os = "linux")]
-    fn ask_network_password(&mut self, uri: String, refused: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_network_password(&mut self, uri: String, new_tab: bool, refused: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::prompt::{Button, Kind};
         let msg = if refused {
             crate::t!("The password was not accepted. Try again.")
@@ -100,7 +111,42 @@ impl Workspace {
                         return Err(crate::t!("Parola boş olamaz").to_string());
                     }
                     let uri = uri.clone();
-                    let _ = me.update(cx, |ws, cx| ws.connect_network_place(uri, Some(pw), window, cx));
+                    let _ = me.update(cx, |ws, cx| ws.connect_network_place(uri, Some(pw), new_tab, window, cx));
+                    Ok(())
+                }),
+                Button::cancel(),
+            ],
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn ask_share_password(
+        &mut self,
+        root: String,
+        refused: bool,
+        tab: Entity<crate::folder_view::FolderView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::prompt::{Button, Kind};
+        let msg = if refused {
+            crate::t!("The password was not accepted. Try again.")
+        } else {
+            crate::t!("This place asks for a password. It is used for this connection only and is not saved.")
+        };
+        crate::prompt::show_secret(
+            format!("{} — {}", crate::t!("Parola"), rf_win::gvfs::login_target(&root)),
+            Some(msg.to_string()),
+            crate::t!("Parola").to_string(),
+            vec![
+                Button::new(crate::t!("Tamam"), Kind::Primary, move |text, _window, cx| {
+                    let pw = text.unwrap_or_default();
+                    if pw.is_empty() {
+                        return Err(crate::t!("Parola boş olamaz").to_string());
+                    }
+                    let _ = tab.update(cx, |view, cx| view.set_network_share_password(root.clone(), pw, cx));
                     Ok(())
                 }),
                 Button::cancel(),
@@ -142,7 +188,12 @@ impl Workspace {
         #[cfg(target_os = "linux")]
         if rf_win::gvfs::is_uri(&text) {
             self.focus_active(window, cx);
-            self.connect_network_place(text.trim().to_string(), None, window, cx);
+            if let Some(root) = rf_win::network::server_root(Path::new(text.trim())) {
+                // GIO server roots are browse-only virtual folders; mounting them fails when a share is already mounted (issue 5396).
+                self.navigate(Location::Path(root.into()), window, cx);
+            } else {
+                self.connect_network_place(text.trim().to_string(), None, false, window, cx);
+            }
             cx.notify();
             return;
         }
