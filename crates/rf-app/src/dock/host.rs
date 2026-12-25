@@ -2339,6 +2339,28 @@ fn cursor_px() -> Option<(i32, i32)> {
     Some((p.x, p.y))
 }
 
+// Fallback for an edge owned by another window or a reserved Windows taskbar band.
+fn bottom_strip_x(glass: Rect, bottom: i32, unit: f32, x: i32, y: i32) -> Option<f32> {
+    let gap = bottom - glass.bottom;
+    if unit <= 0.0 || gap < 0 || gap > layout::px(128.0, unit)
+        || x < glass.left || x >= glass.right || y < glass.bottom.min(bottom - 2) || y >= bottom {
+        return None;
+    }
+    Some((x - glass.left) as f32 / unit)
+}
+
+pub(super) fn edge_zoom_x(mon: MonId, cx: &App) -> Option<f32> {
+    let h = cx.try_global::<Host>()?;
+    let d = h.dock(mon)?;
+    if h.prefs.position != DockEdge::Bottom || d.tucked || d.fullscreen {
+        return None;
+    }
+    let g = d.geo.as_ref()?;
+    let (x, y) = cursor_px()?;
+    let screen = h.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect);
+    bottom_strip_x(g.glass(Kind::Middle), screen.bottom, g.unit, x, y)
+}
+
 /// One look at the pointer for auto-hide (see [`autohide_decision`]). False when the watch is to stop.
 fn autohide_step(cx: &mut App) -> bool {
     let Some(host) = cx.try_global::<Host>() else { return false };
@@ -2384,6 +2406,7 @@ fn autohide_step(cx: &mut App) -> bool {
     // (issue 4667). Without that setting every dock already counts as covered above.
     let now = Instant::now();
     let mut changed = Vec::new();
+    let candidate = looks.iter().find(|(_, r, _, _)| r.contains(x, y)).map(|l| l.0);
     let Some(h) = host_mut(cx) else { return false };
     for (id, r, band, covered, searching) in looks {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
@@ -2417,6 +2440,15 @@ fn autohide_step(cx: &mut App) -> bool {
     }
     for id in changed {
         slide_tuck(id, cx);
+    }
+    // A dock revealed from the edge never received a mouse-enter event.
+    if !busy {
+        if let Some(id) = candidate
+            && edge_zoom_x(id, cx).is_some()
+            && let Some(view) = middle_island_on(id, cx)
+        {
+            view.update(cx, |v, cx| v.follow_outside(cx));
+        }
     }
     true
 }
@@ -3438,6 +3470,17 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 mod tests {
     use super::{Changes, Geo, Kind, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, slide_at, slide_delay, slide_enters_other, slide_offset, spring, switch_stops, HIDE_FOR, SHOW_FOR, STAGGER};
     use super::DockEdge;
+
+    #[test]
+    fn edge_hover_uses_only_this_monitors_gap() {
+        let g = Rect::new(-900, 1020, -600, 1074);
+        assert_eq!(super::bottom_strip_x(g, 1080, 1.5, -750, 1079), Some(100.0));
+        for (x, y) in [(-901, 1079), (-600, 1079), (-750, 1080), (-750, 1073)] {
+            assert_eq!(super::bottom_strip_x(g, 1080, 1.5, x, y), None);
+        }
+        assert_eq!(super::bottom_strip_x(g, 1120, 1.5, -750, 1119), Some(100.0));
+        assert_eq!(super::bottom_strip_x(g, 1440, 1.5, -750, 1439), None);
+    }
 
     /// A dock hides for a full-screen program, except in the moment after it was brought up over one for the Start panel.
     #[test]

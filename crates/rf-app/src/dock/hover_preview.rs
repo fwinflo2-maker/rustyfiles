@@ -225,6 +225,15 @@ pub fn is_shown(cx: &App) -> bool {
     cx.try_global::<PreviewHost>().is_some_and(|h| h.shown)
 }
 
+// Only the monitor whose icon opened this preview may hold the zoom.
+pub(super) fn shown_for(glass: &Rc<RefCell<IslandGlass>>, cx: &App) -> bool {
+    cx.try_global::<PreviewHost>().is_some_and(|h| {
+        h.shown && h.info.as_ref().is_some_and(|i| {
+            Rc::ptr_eq(&i.glass, glass) && h.machine.shown() == Some(&i.app.key)
+        })
+    })
+}
+
 /// The toolkit's id of the window, when it has been made.
 pub fn window_ids(cx: &App) -> Vec<WindowId> {
     cx.try_global::<PreviewHost>().and_then(|h| h.made.as_ref().map(|m| m.handle.window_id())).into_iter().collect()
@@ -304,7 +313,7 @@ fn tick(cx: &mut App) {
 }
 
 /// Closes the preview now, whatever the pointer is doing.
-fn dismiss(cx: &mut App) {
+pub(super) fn dismiss(cx: &mut App) {
     if !cx.has_global::<PreviewHost>() {
         return;
     }

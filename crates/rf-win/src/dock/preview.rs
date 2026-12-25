@@ -24,7 +24,7 @@ pub const DWELL_MS: u64 = 80;
 pub const GRACE_MS: u64 = 300;
 /// How long the pointer must rest on ANOTHER running app's icon before the open preview becomes that app's. Longer than a pointer
 /// needs to cross an icon on its way up to a card, shorter than the grace (the open preview must not close first).
-pub const SWAP_MS: u64 = 200;
+pub const SWAP_MS: u64 = 80;
 
 /// What the pointer is doing, as the caller sees it. `K` names an app (its dock key).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -617,6 +617,21 @@ mod tests {
         on(&mut m, 0, "a");
         on(&mut m, DWELL_MS - 20, "a");
         assert_eq!(m.tick(DWELL_MS), Output::Open("a"));
+    }
+
+    #[test]
+    fn returning_from_preview_to_idle_pin_cancels_both_grace_and_swap() {
+        let mut m = M::new();
+        on(&mut m, 0, "a");
+        assert_eq!(m.tick(DWELL_MS), Output::Open("a"));
+        off(&mut m, 110);
+        m.input(140, Input::Preview(true));
+        m.input(400, Input::Preview(false));
+        on(&mut m, 410, "b");
+        assert_eq!(m.dismiss(), Output::Close);
+        assert_eq!(m.shown(), None);
+        assert_eq!(m.deadline(), None);
+        assert_eq!(m.tick(600), Output::Nothing);
     }
 
     #[test]

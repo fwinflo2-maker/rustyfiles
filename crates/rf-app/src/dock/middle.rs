@@ -162,6 +162,8 @@ pub struct MiddleIsland {
     /// Where the pointer last was over the dock (logical px from the REST island's left edge); `None` before it first came. It stays
     /// where it was when the pointer leaves, so the bell shrinks away in place.
     pointer_x: Option<f32>,
+    following_outside: bool,
+    over_row: bool,
     /// The x the last frame was drawn with (a press holds that one).
     bell_x: Option<f32>,
     /// Files from another program are being dragged over the island: the magnification follows them (their moves come as drag moves,
@@ -249,6 +251,16 @@ pub struct MiddleIsland {
     left_pins: Vec<(rf_win::dock::DockApp, String, Vec<IconSource>)>,
 }
 
+fn extend_hover_strip(parts: &mut Vec<hit::Part>, glass: [f32; 4], height: i32) {
+    let [x, y, w, h] = glass;
+    let top = ((y + h).floor() as i32 - 1).max(0);
+    if height > top && w > 0.0 {
+        parts.push(hit::Part::Rect(rf_win::dock::layout::Rect::new(
+            x.floor() as i32, top, (x + w).ceil() as i32, height,
+        )));
+    }
+}
+
 impl MiddleIsland {
     pub fn new(glass: Rc<RefCell<IslandGlass>>, mon: MonId, cx: &mut Context<Self>) -> Self {
         // task windows opening, closing or being activated: ask for a refresh. The watch itself is the process's one (`task_feed.rs`): a
@@ -301,6 +313,8 @@ impl MiddleIsland {
             levels_peak: 0.0,
             icon_gen: 0,
             pointer_x: None,
+            following_outside: false,
+            over_row: false,
             bell_x: None,
             drag_over: false,
             drag_raise: None,
@@ -711,6 +725,55 @@ impl MiddleIsland {
         }
     }
 
+    // No idle timer: keep the current focus during the preview's own grace
+    // period and while it is open. Sample fast only inside the bottom gap.
+    fn outside_delay(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        let strength = cx.global::<Settings>().dock_magnify.strength();
+        if self.drag.is_some() || self.drag_over
+            || host::dock_away_on(self.mon, cx) || strength == magnify::Strength::Off {
+            return None;
+        }
+        if let Some(x) = host::edge_zoom_x(self.mon, cx) {
+            if rf_win::dock::panel::any_button_down() {
+                return None;
+            }
+            self.pointer_moved(x, strength, false, cx);
+            return Some(16);
+        }
+        if !self.over_row && self.presence.is_in() && hover_preview::shown_for(&self.glass, cx) {
+            return Some(40);
+        }
+        None
+    }
+
+    pub(super) fn follow_outside(&mut self, cx: &mut Context<Self>) {
+        if self.following_outside {
+            return;
+        }
+        let Some(mut delay) = self.outside_delay(cx) else {
+            self.pointer_left(cx);
+            return;
+        };
+        self.following_outside = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                let next = this.update(cx, |me, cx| {
+                    let wait = me.outside_delay(cx);
+                    if wait.is_none() {
+                        me.following_outside = false;
+                        if !me.over_row && !me.drag_over {
+                            me.pointer_left(cx);
+                        }
+                    }
+                    wait
+                });
+                let Ok(Some(wait)) = next else { break };
+                delay = wait;
+            }
+        }).detach();
+    }
+
     fn pointer_left(&mut self, cx: &mut Context<Self>) {
         // (an icon in the hand keeps the bell where it was held: the pointer is captured, and the drag ends with the button)
         if self.drag.is_some() {
@@ -1042,6 +1105,13 @@ impl MiddleIsland {
         }
         if on {
             self.hover_ix = Some(ix);
+            // An explicit idle target is different from the gap on the way to a preview.
+            if matches!(self.items.get(ix), Some(DockItem::App(a)) if !a.running())
+                || matches!(self.items.get(ix), Some(DockItem::Place(_)))
+            {
+                hover_preview::dismiss(cx);
+                return;
+            }
             let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
                 (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
                     let s = cx.global::<crate::settings::Settings>();
@@ -1866,7 +1936,12 @@ impl Render for MiddleIsland {
         // the New Year's snow on the glass as it is drawn in this frame (seasonal.rs); none while the merged bar has taken the glass
         let snow = (!empty && crate::seasonal::on_dock(cx) && !self.glass.borrow().merged() && !super::snow_strip::covers(mon, cx))
             .then(|| crate::seasonal::snow_cap(Some(physical_glass.map(|v| v / env.scale)), rf_win::dock::layout::px(radius(), scale) as f32 / env.scale, pal.mix < 0.5));
-        let parts = hit::parts(physical_glass, rf_win::dock::layout::px(radius(), scale) as f32, &boxes, (physical_w * scale).round() as i32, (physical_h * scale).round() as i32);
+        let mut parts = hit::parts(physical_glass, rf_win::dock::layout::px(radius(), scale) as f32, &boxes, (physical_w * scale).round() as i32, (physical_h * scale).round() as i32);
+        // Include the last scanline under the app row in the native window region.
+        // Leave the left/right islands and the empty space beside the row untouched.
+        if !vertical && !empty && strength != magnify::Strength::Off {
+            extend_hover_strip(&mut parts, physical_glass, (physical_h * scale).round() as i32);
+        }
         host::set_middle_frame(mon, &self.glass, physical_glass, parts, cx);
         // side islands that are as tall as the dock (a setting) are as low as it is while it is thin
         host::set_side_squeeze(mon, &sq, cx);
@@ -2288,8 +2363,9 @@ impl Render for MiddleIsland {
                     .on_mouse_up(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, cx)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, cx)))
                     .on_hover(cx.listener(|me, hovered: &bool, _, cx| {
+                        me.over_row = *hovered;
                         if !*hovered {
-                            me.pointer_left(cx);
+                            me.follow_outside(cx);
                         }
                     }))
                     // files dragged over the dock: the icons grow under them as under the pointer
@@ -2451,6 +2527,15 @@ fn shows_desktop(clicks: usize, glass: rf_win::dock::empty_spot::Box4, icons: &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zoom_strip_covers_last_pixel_only_under_the_row() {
+        let mut parts = Vec::new();
+        super::extend_hover_strip(&mut parts, [32.0, 12.0, 300.0, 48.0], 64);
+        let super::hit::Part::Rect(r) = parts[0] else { panic!("missing edge") };
+        assert!(r.contains(32, 63) && r.contains(331, 63));
+        assert!(!r.contains(31, 63) && !r.contains(332, 63) && !r.contains(50, 64));
+    }
+
     use super::format_task_title;
     use super::nth_app;
     use super::split_idle_pins;
