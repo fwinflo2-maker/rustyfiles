@@ -3714,6 +3714,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Projeyi kaldır", "Remove project"),
     ("Yeni proje", "New project"),
     ("Projeler", "Projects"),
+    ("F3D bu modeli açamadı", "F3D could not open this model"),
     ("Yeni sekme  (Ctrl+T) · sağ tık: tüm sekmeler", "New tab  (Ctrl+T) · right-click: all tabs"),
     // Disk usage's Duplicates tab (issue 1378)
     ("Kullanım", "Usage"),

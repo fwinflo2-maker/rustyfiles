@@ -13,6 +13,8 @@ pub mod hex;
 pub mod image;
 pub mod info;
 pub mod markdown;
+#[cfg(windows)]
+pub mod model;
 pub mod pdf;
 pub mod rd_video;
 pub mod text;
@@ -27,6 +29,9 @@ pub fn all() -> Vec<Box<dyn Viewer>> {
         Box::new(image::ImageViewer::default()),
         Box::new(video::VideoViewer::default()),
         Box::new(pdf::PdfViewer::default()),
+        // (F3D's window over the preview: Windows only)
+        #[cfg(windows)]
+        Box::new(model::ModelViewer::default()),
         // (before the archive viewer: a docx is a zip, and equal priorities go in this order)
         Box::new(document::DocumentViewer::default()),
         Box::new(archive::ArchiveViewer::default()),

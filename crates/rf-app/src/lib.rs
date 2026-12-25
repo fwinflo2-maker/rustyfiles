@@ -113,6 +113,8 @@ mod image_cache;
 mod flip_tiles;
 mod projects;
 #[cfg(windows)]
+mod f3d;
+#[cfg(windows)]
 pub mod video_thumb;
 #[cfg(windows)]
 mod video_thumb_helper;
