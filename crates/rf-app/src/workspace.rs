@@ -11628,6 +11628,21 @@ fn crumb_width(text_width: f32) -> f32 {
     text_width + 30.
 }
 
+/// The keys held over the last drop target a drag crossed (issue 5326). Windows reads the keys
+/// at the drop itself. Elsewhere the drop carries no keys so every internal drag moved even
+/// with Ctrl held. Each target notes the keys as the drag crosses it in the same call that
+/// says what the drop will do. The drop reads the last note and clears it.
+static DRAG_KEYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn note_drag_keys(ctrl: bool, shift: bool, alt: bool) {
+    DRAG_KEYS.store(ctrl as u8 | (shift as u8) << 1 | (alt as u8) << 2, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn take_drag_keys() -> (bool, bool, bool) {
+    let keys = DRAG_KEYS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    (keys & 1 != 0, keys & 2 != 0, keys & 4 != 0)
+}
+
 pub(crate) fn drop_files(paths: &ExternalPaths, dest: PathBuf, cx: &mut App) {
     drop_files_then(paths, dest, cx, |_| {});
 }
@@ -11664,10 +11679,12 @@ pub(crate) fn drop_files_then(paths: &ExternalPaths, dest: PathBuf, cx: &mut App
     #[cfg(windows)]
     let (ctrl, shift, alt) = unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+        let _ = take_drag_keys();
         (GetAsyncKeyState(VK_CONTROL.0 as i32) < 0, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0, GetAsyncKeyState(VK_MENU.0 as i32) < 0)
     };
+    // Outside Windows the keys come from the last note a drop target made (issue 5326).
     #[cfg(not(windows))]
-    let (ctrl, shift, alt) = (false, false, false);
+    let (ctrl, shift, alt) = take_drag_keys();
     drop_with_keys(sources, dest, ctrl, shift, alt, after, cx);
 }
 
@@ -13736,6 +13753,16 @@ mod tests {
     use crate::workspace::tab_terminal_dir;
     use rf_core::Location;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_drop_reads_the_held_keys_once_and_then_forgets_them() {
+        // issue 5326: Ctrl over the target is what the drop reads and no later drop inherits it
+        super::note_drag_keys(true, false, false);
+        assert_eq!(super::take_drag_keys(), (true, false, false));
+        assert_eq!(super::take_drag_keys(), (false, false, false));
+        super::note_drag_keys(false, true, true);
+        assert_eq!(super::take_drag_keys(), (false, true, true));
+    }
 
     #[test]
     fn the_sidebar_may_be_dragged_wider_than_420_px_while_the_list_keeps_its_room() {
