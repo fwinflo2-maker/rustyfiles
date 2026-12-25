@@ -46,6 +46,7 @@ impl SettingsExt for Settings {
         crate::background::sync_tray(self.run_in_background, self.hide_tray_icon);
         crate::background::sync_explorer_catch(self.catch_explorer_windows);
         crate::cursor_blur::sync(self);
+        crate::tiling::sync(self);
         crate::themes::set(&self.theme_folder);
         rf_win::thumb_disk::configure(
             local_data_dir().map(|d| d.join("thumbcache")),

@@ -3003,6 +3003,7 @@ pub fn shutdown(cx: &mut App) {
     super::bin_feed::stop(cx);
     super::band_backdrop::stop(cx);
     super::hyperisland::stop(cx);
+    crate::tiling::stop();
     let mut host = cx.remove_global::<Host>();
     // the news the Settings page read about the parts goes with the dock
     super::parts_status::stop();
@@ -3347,6 +3348,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
                     Command::Reload => cx.update(reload),
                     Command::ToggleNotifications => cx.update(|cx| super::panel::toggle_notifications_on(MonId::HOME, cx)),
                     Command::ToggleCalendar => cx.update(|cx| super::panel::toggle_calendar_on(MonId::HOME, cx)),
+                    Command::Tiling(cmd) => crate::tiling::dispatch_local(cmd),
                     Command::Size(m) => cx.update(|cx| on_size_message(m, cx)),
                     Command::Nothing => {}
                 }

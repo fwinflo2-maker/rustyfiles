@@ -78,6 +78,7 @@ pub enum Sub {
     WindowsExplorer,
     WindowsStartup,
     WindowsDialogs,
+    Tiling,
     LookWindow,
     LookContent,
     Addons,
@@ -150,7 +151,7 @@ const fn s(sub: Sub, cat: Cat, icon: L, name: &'static str, blurb: &'static str,
 }
 
 /// Every sub-page, in the order its category lists them.
-pub static SUBS: [SubInfo; 60] = [
+pub static SUBS: [SubInfo; 61] = [
     s(Sub::Overview, Cat::Overview, L::Grid2x2, "Genel bakış", "En çok sorulan ayarlar, son değişiklikler ve özellikler", true),
     s(Sub::WindowsExplorer, Cat::Windows, L::FolderOpen, "Dosya Gezgini'nin yerine", "Klasörler, Win+E ve Dosya Gezgini rustyfiles'ta açılsın ya da Explorer kalsın", true),
     s(Sub::WindowsStartup, Cat::Windows, L::Power, "Açılış ve arka plan", "Windows ile başlatma, pencere kapanınca arka planda çalışma", true),
@@ -205,6 +206,7 @@ pub static SUBS: [SubInfo; 60] = [
     // (FAQ #7: about twenty people looked through every page for the switcher's settings)
     s(Sub::DockAltTab, Cat::Shell, L::AppWindow, "Alt+Tab", "rustyfiles'ın pencere değiştiricisi ya da Windows'unki", true),
     s(Sub::Desktop, Cat::Shell, L::Monitor, "Masaüstü", "rustyfiles masaüstü ve simgeleri", true),
+    s(Sub::Tiling, Cat::Shell, L::LayoutGrid, "Pencere döşeme", "COSMIC esintili otomatik döşeme, çalışma alanları ve kısayollar", true),
     s(Sub::FilesPreview, Cat::Look, L::PanelRight, "Önizleme paneli", "Yeri ve gösterdiği bilgiler", true),
     s(Sub::LookWindow, Cat::Look, L::Eye, "Boşlukla önizleme (DirectLook)", "DirectLook'u açma, penceresi ve davranışı", true),
     // (DirectLook's Content and Files to preview, nine rows, as one page; "İçerik" was one word with Properties' "Contains")
@@ -290,6 +292,7 @@ pub fn from_old(page: Page) -> Place {
         Page::Appearance => Sub::AppearanceTheme,
         Page::Dock => Sub::DockGeneral,
         Page::Desktop => Sub::Desktop,
+        Page::Tiling => Sub::Tiling,
         Page::Layout => Sub::FilesLayout,
         Page::Files => Sub::FilesView,
         Page::FileTypes => Sub::FileTypes,
@@ -425,6 +428,7 @@ pub fn drawn_on(page: crate::settings_spec::Page) -> Sub {
         P::DockApps => Sub::DockMiddle,
         P::DockTray => Sub::DockRight,
         P::DockDesktop => Sub::Desktop,
+        P::DockTiling => Sub::Tiling,
         P::FilesView => Sub::FilesView,
         P::FilesLayout => Sub::FilesLayout,
         P::FilesBehaviour => Sub::FilesBehaviour,
@@ -531,6 +535,7 @@ pub fn arg_of(sub: Sub) -> &'static str {
         Sub::DockMiddle => "dockmiddle",
         Sub::DockRight => "dockright",
         Sub::Desktop => "desktop",
+        Sub::Tiling => "tiling",
         Sub::WindowsExplorer => "explorer",
         Sub::WindowsStartup => "startup",
         Sub::WindowsDialogs => "dialogs",
