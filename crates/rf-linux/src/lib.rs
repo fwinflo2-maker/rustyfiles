@@ -9,6 +9,7 @@
 mod ops;
 pub mod collate;
 pub mod convert_documents;
+pub mod dbus;
 mod devices;
 mod inotify;
 pub mod indexer;
