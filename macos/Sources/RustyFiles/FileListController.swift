@@ -112,6 +112,14 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Tags and Git states of the folder shown, by name (filled when their columns are on).
     private var tagsByName: [String: String] = [:]
     private var gitByName: [String: String] = [:]
+    /// Active background `git status` scopes so navigating away or closing a tab stops them.
+    var gitRefreshScope: GitRepo.ReadScope?
+    private var columnGitScope: GitRepo.ReadScope?
+
+    deinit {
+        gitRefreshScope?.cancel()
+        columnGitScope?.cancel()
+    }
     /// The Spotlight properties of the items, for the property columns that are on.
     private var propsByName: [String: [ListColumn: String]] = [:]
     var showHidden = AppSettings.showHidden { didSet { if showHidden != oldValue { rearrange() } } }
@@ -1953,15 +1961,18 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
                 let dest = ArchiveStore.scratchFolder()
                 _ = try a.extract(innerPaths: inner, dest: dest.path)
                 return inner.map { dest.appendingPathComponent($0) }
-            } done: { urls in urls.forEach { NSWorkspace.shared.open($0) } }
+            } done: { urls in urls.forEach { NSWorkspace.shared.open($0, configuration: NSWorkspace.OpenConfiguration()) } }
             return
         }
         for u in files {
-            // Settings › File types: the user's own app for this kind of file
+            // Settings › File types: the user's own app for this kind of file.
+            // Always use the asynchronous `configuration:` overload: `NSWorkspace.open(_:)`
+            // sends a synchronous XPC message to CoreServicesUIAgent and freezes the UI if the
+            // file lives on a slow or saturated SMB/network share.
             if let app = OpenRules.opener(for: u) {
                 NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
             } else {
-                NSWorkspace.shared.open(u)
+                NSWorkspace.shared.open(u, configuration: NSWorkspace.OpenConfiguration())
             }
         }
     }
@@ -2044,7 +2055,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     func sideColumnMenu(_ u: URL, isDir: Bool, isPackage: Bool) -> NSMenu {
         let b = MenuBuilder()
         b.add(String(localized: "Open"), "folder-open") { [weak self] in
-            if isDir && !isPackage { self?.onOpenFolder?(u) } else if let target = FinderAlias.folder(u) { self?.onOpenFolder?(target) } else { NSWorkspace.shared.open(u) }
+            if isDir && !isPackage { self?.onOpenFolder?(u) } else if let target = FinderAlias.folder(u) { self?.onOpenFolder?(target) } else { NSWorkspace.shared.open(u, configuration: NSWorkspace.OpenConfiguration()) }
         }
         if isPackage {
             b.add(String(localized: "Show Package Contents"), "folder-open") { [weak self] in self?.onOpenFolder?(u) }
@@ -3441,13 +3452,17 @@ extension FileListController {
 
     /// Tags and Git states for the folder, read off the main thread when their columns are on.
     func loadColumnData(_ dir: URL) {
+        columnGitScope?.cancel()
+        columnGitScope = nil
         tagsByName = [:]
         gitByName = [:]
         propsByName = [:]
         guard archive == nil else { return }
-        let wantTags = AppSettings.showsColumn(.tags), wantGit = AppSettings.showsColumn(.git)
+        let wantTags = AppSettings.showsColumn(.tags), wantGit = AppSettings.showsColumn(.git) && GitRepo.isLocalVolume(dir)
         let props = ListColumn.optional.filter { $0.isProperty && AppSettings.showsColumn($0) }
         guard wantTags || wantGit || !props.isEmpty else { return }
+        let gitScope = wantGit ? GitRepo.ReadScope() : nil
+        columnGitScope = gitScope
         DispatchQueue.global(qos: .utility).async {
             var tags: [String: String] = [:]
             if wantTags {
@@ -3458,7 +3473,7 @@ extension FileListController {
                     }
                 }
             }
-            let git = wantGit ? (GitStatus.read(dir) ?? [:]) : [:]
+            let git = wantGit ? (GitStatus.read(dir, scope: gitScope) ?? [:]) : [:]
             let found = props.isEmpty ? [:] : SpotlightProps.read(dir, props)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { [weak self] in

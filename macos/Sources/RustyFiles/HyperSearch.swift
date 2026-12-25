@@ -899,7 +899,7 @@ final class HyperSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
             NSApp.activate()
             AppDelegate.shared.application(NSApp, open: [item.url])
         } else {
-            NSWorkspace.shared.open(item.url)
+            NSWorkspace.shared.open(item.url, configuration: NSWorkspace.OpenConfiguration())
         }
     }
 

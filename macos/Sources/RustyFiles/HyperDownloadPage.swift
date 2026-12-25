@@ -395,7 +395,7 @@ final class DoneRowView: HoverView {
         forget.tint = { $0.textSecondary }
         show.action = { [weak self] _ in
             guard let self else { return }
-            if self.there { NSWorkspace.shared.activateFileViewerSelecting([self.e.file]) } else { NSWorkspace.shared.open(URL(fileURLWithPath: self.e.folder)) }
+            if self.there { NSWorkspace.shared.activateFileViewerSelecting([self.e.file]) } else { NSWorkspace.shared.open(URL(fileURLWithPath: self.e.folder), configuration: NSWorkspace.OpenConfiguration()) }
         }
         forget.action = { [weak self] _ in if let self { self.onForget?(self.e) } }
         [show, forget].forEach(addSubview)
@@ -412,7 +412,7 @@ final class DoneRowView: HoverView {
 
     override func mouseDown(with event: NSEvent) {
         // a double click opens the file, as in a folder
-        if event.clickCount == 2, there { NSWorkspace.shared.open(e.file) }
+        if event.clickCount == 2, there { NSWorkspace.shared.open(e.file, configuration: NSWorkspace.OpenConfiguration()) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
