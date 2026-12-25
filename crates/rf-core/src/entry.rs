@@ -91,6 +91,54 @@ impl Entry {
     }
 }
 
+/// The choices of the "Filter by" strip beside its name. Files alone are judged: folders stay, so that one can go on through them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Picks {
+    /// Extensions (lower case) of the types chosen; empty = every type.
+    pub exts: std::collections::BTreeSet<String>,
+    /// Changed at this time or later.
+    pub since_ms: Option<i64>,
+    /// The smallest and the largest size.
+    pub sizes: Option<(u64, u64)>,
+    /// The files that have a tag chosen; `None` = tags do not matter.
+    pub tagged: Option<Tagged>,
+}
+
+/// Which files have a tag chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tagged {
+    /// Names (lower case) in the one folder that is listed.
+    Names(std::sync::Arc<std::collections::HashSet<String>>),
+    /// Paths (`navtree::norm`), for a list from several folders, such as a search's results. An entry does not know its folder, so
+    /// the list itself compares these.
+    Paths(std::sync::Arc<std::collections::HashSet<String>>),
+}
+
+impl Picks {
+    pub fn is_empty(&self) -> bool {
+        *self == Picks::default()
+    }
+
+    /// The paths the list has to compare itself.
+    pub fn tagged_paths(&self) -> Option<&std::collections::HashSet<String>> {
+        match &self.tagged {
+            Some(Tagged::Paths(paths)) => Some(paths),
+            _ => None,
+        }
+    }
+
+    fn keeps(&self, e: &Entry) -> bool {
+        e.is_dir()
+            || ((self.exts.is_empty() || self.exts.contains(&*e.ext))
+                && self.since_ms.is_none_or(|since| e.modified_ms >= since)
+                && self.sizes.is_none_or(|(least, most)| (least..=most).contains(&e.size))
+                && match &self.tagged {
+                    Some(Tagged::Names(names)) => names.contains(&e.name.to_lowercase()),
+                    Some(Tagged::Paths(_)) | None => true,
+                })
+    }
+}
+
 /// Visibility filter applied on top of a listing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
@@ -105,6 +153,7 @@ pub struct Filter {
     pub patterns: String,
     /// Open/Save dialog picking a folder: files are hidden.
     pub folders_only: bool,
+    pub picks: Picks,
 }
 
 impl Filter {
@@ -118,6 +167,9 @@ impl Filter {
         // (a shortcut is kept whatever the type filter: it may lead to a folder, and Windows' own dialog shows it; issue 1298)
         let shortcut = &*e.ext == "lnk";
         if !e.is_dir() && (self.folders_only || (!self.patterns.is_empty() && !shortcut && !matches_patterns(&self.patterns, &e.name))) {
+            return false;
+        }
+        if !self.picks.keeps(e) {
             return false;
         }
         // the shown (localized) name or the real one: "İndir" and "Down" both find Downloads
