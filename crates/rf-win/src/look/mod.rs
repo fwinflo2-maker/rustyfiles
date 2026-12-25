@@ -5,4 +5,5 @@ pub mod target;
 pub mod hook;
 pub mod win;
 pub mod decode;
+mod hdr;
 pub mod pdf;
