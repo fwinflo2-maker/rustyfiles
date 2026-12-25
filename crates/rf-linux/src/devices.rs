@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::drives::{Drive, DriveKind};
 
@@ -338,7 +338,7 @@ fn volume_of_letter(letter: char) -> Option<Volume> {
 }
 
 fn udisksctl(args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("udisksctl").args(args).stdin(Stdio::null()).output().map_err(|e| anyhow::anyhow!("udisksctl: {e} (install udisks2)"))?;
+    let out = crate::host_command("udisksctl").args(args).stdin(Stdio::null()).output().map_err(|e| anyhow::anyhow!("udisksctl: {e} (install udisks2)"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -362,8 +362,8 @@ pub fn eject(letter: char) -> anyhow::Result<()> {
     }
     if v.network {
         let point = v.mount.clone().unwrap_or_default();
-        let ok = Command::new("umount").arg(&point).status().is_ok_and(|s| s.success())
-            || Command::new("fusermount3").arg("-u").arg(&point).status().is_ok_and(|s| s.success());
+        let ok = crate::host_command("umount").arg(&point).status().is_ok_and(|s| s.success())
+            || crate::host_command("fusermount3").arg("-u").arg(&point).status().is_ok_and(|s| s.success());
         anyhow::ensure!(ok, "could not unmount {}", point.display());
         return Ok(());
     }
@@ -378,7 +378,7 @@ pub fn eject(letter: char) -> anyhow::Result<()> {
         }
         let _ = udisksctl(&["power-off", "-b", &format!("/dev/{}", v.disk)]);
     } else if v.dev.starts_with("sr") {
-        let _ = Command::new("eject").arg(&v.source).status();
+        let _ = crate::host_command("eject").arg(&v.source).status();
     }
     Ok(())
 }

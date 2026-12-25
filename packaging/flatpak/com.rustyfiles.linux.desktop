@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=rustyfiles
+GenericName=File Manager
+Comment=File manager that never waits on the disk
+Exec=rustyfiles %U
+Icon=com.rustyfiles.linux
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=file;manager;explorer;files;
+MimeType=inode/directory;
+StartupNotify=true
+StartupWMClass=com.rustyfiles.linux

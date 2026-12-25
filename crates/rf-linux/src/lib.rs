@@ -37,8 +37,43 @@ pub use platform::known::{KnownFolder, known_folders};
 pub use platform::listing::{ListError, list_dir, stat_entry};
 
 /// Whether `program` is in a folder of $PATH (the desktop's helpers, such as notify-send, are optional).
+/// Inside the Flatpak these are the host's programs, which the sandbox sees under /run/host (packaging/flatpak).
 pub(crate) fn on_path(program: &str) -> bool {
+    if in_flatpak() {
+        return host_bin_dirs().iter().any(|d| d.join(program).is_file());
+    }
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// Whether this is the Flatpak of packaging/flatpak (flatpak sets FLATPAK_ID inside every sandbox).
+pub(crate) fn in_flatpak() -> bool {
+    static IN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN.get_or_init(|| std::env::var_os("FLATPAK_ID").is_some())
+}
+
+/// The host's program folders as the Flatpak sees them: /usr through its host-os permission, the home folder as it is.
+fn host_bin_dirs() -> Vec<std::path::PathBuf> {
+    let mut v: Vec<std::path::PathBuf> = ["/run/host/usr/local/bin", "/run/host/usr/bin", "/run/host/usr/sbin"].iter().map(Into::into).collect();
+    if let Some(home) = dirs::home_dir() {
+        v.push(home.join(".local/bin"));
+    }
+    v
+}
+
+/// A command for one of the desktop's programs: a terminal, an application, notify-send, xdg-mime, udisksctl. Inside the
+/// Flatpak they are not in the sandbox, so they start on the host through `flatpak-spawn --host` (its
+/// org.freedesktop.Flatpak permission); the working folder goes along, and the paths are the same with --filesystem=host.
+pub(crate) fn host_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    host_command_for(program.as_ref(), in_flatpak())
+}
+
+fn host_command_for(program: &std::ffi::OsStr, flatpak: bool) -> std::process::Command {
+    if !flatpak {
+        return std::process::Command::new(program);
+    }
+    let mut c = std::process::Command::new("flatpak-spawn");
+    c.arg("--host").arg(program);
+    c
 }
 
 pub fn has_subfolder(dir: &std::path::Path) -> Option<bool> {
@@ -64,6 +99,18 @@ pub fn process_age_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_programs_start_through_flatpak_spawn_only_in_the_flatpak() {
+        let args = |c: &std::process::Command| c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let plain = host_command_for("xdg-mime".as_ref(), false);
+        assert_eq!(plain.get_program(), "xdg-mime");
+        assert!(args(&plain).is_empty());
+        let mut sandboxed = host_command_for("xdg-mime".as_ref(), true);
+        sandboxed.args(["query", "default", "inode/directory"]);
+        assert_eq!(sandboxed.get_program(), "flatpak-spawn");
+        assert_eq!(args(&sandboxed), ["--host", "xdg-mime", "query", "default", "inode/directory"]);
+    }
 
     #[test]
     fn lockers_reject_invalid_and_protected_pids() {

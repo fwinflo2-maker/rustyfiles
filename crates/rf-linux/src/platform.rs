@@ -101,7 +101,7 @@ pub mod accent {
         if !ASKED.swap(true, Ordering::Relaxed) {
             std::thread::spawn(|| {
                 let ask = |key: &str| {
-                    std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()).output().ok()
+                    crate::host_command("gsettings").args(["get", "org.gnome.desktop.interface", key]).stderr(std::process::Stdio::null()).output().ok()
                         .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 };
                 let accent = ask("accent-color").and_then(|n| gnome_named(&n));
@@ -286,6 +286,14 @@ pub mod apps {
         }
         let sys = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
         v.extend(sys.split(':').filter(|s| !s.is_empty()).map(PathBuf::from));
+        // inside the Flatpak, data_dir is the sandbox's own and XDG_DATA_DIRS has only the runtime and other Flatpaks: the
+        // user's and the system's applications are in the real home folder and, through host-os, under /run/host
+        if crate::in_flatpak() {
+            if let Some(home) = dirs::home_dir() {
+                v.push(home.join(".local/share"));
+            }
+            v.extend(["/run/host/usr/local/share", "/run/host/usr/share"].map(PathBuf::from));
+        }
         v
     }
 
@@ -417,7 +425,7 @@ pub mod apps {
     /// Starts `argv` and leaves it running on its own: without a terminal, and reaped on a thread of its own so it is no
     /// zombie of this window.
     fn spawn(argv: &[String]) -> anyhow::Result<()> {
-        let mut child = std::process::Command::new(&argv[0])
+        let mut child = crate::host_command(&argv[0])
             .args(&argv[1..])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -882,7 +890,7 @@ pub mod dialogs {
     /// for received files among them) did nothing on Linux. None when cancelled or when neither program is there.
     pub fn pick(_owner: isize, title: &str, kind: Pick<'_>) -> Option<PathBuf> {
         let out = if crate::on_path("zenity") {
-            let mut c = std::process::Command::new("zenity");
+            let mut c = crate::host_command("zenity");
             c.args(["--file-selection", &format!("--title={title}")]);
             match &kind {
                 Pick::Folder => {
@@ -897,7 +905,7 @@ pub mod dialogs {
             }
             c.output().ok()?
         } else if crate::on_path("kdialog") {
-            let mut c = std::process::Command::new("kdialog");
+            let mut c = crate::host_command("kdialog");
             c.args(["--title", title]);
             match &kind {
                 Pick::Folder => c.args(["--getexistingdirectory", "."]),
@@ -1447,7 +1455,7 @@ pub mod fileactions {
         let mut first_error: Option<anyhow::Error> = None;
         let mut worked = false;
         for c in &commands {
-            match std::process::Command::new(&c.program).args(&c.args).status() {
+            match crate::host_command(&c.program).args(&c.args).status() {
                 Ok(s) if s.success() => worked = true,
                 Ok(s) => {
                     first_error.get_or_insert(anyhow::anyhow!("{} exited with {s}", c.program));
@@ -3759,7 +3767,7 @@ pub mod handover {
     /// Brings the running window forward: Wayland gives no program that right, Hyprland's own command does.
     fn raise_running() {
         if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-            let _ = std::process::Command::new("hyprctl").args(["dispatch", "focuswindow", "class:com.rustyfiles.linux"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+            let _ = crate::host_command("hyprctl").args(["dispatch", "focuswindow", "class:com.rustyfiles.linux"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         }
     }
 
@@ -5361,7 +5369,7 @@ pub mod shell {
         let wanted = std::env::var("TERMINAL").ok();
         let installed = |p: &str| if p.contains('/') { Path::new(p).is_file() } else { crate::on_path(p) };
         let program = terminal_program(wanted.as_deref(), &installed).ok_or_else(|| anyhow::anyhow!("no terminal found (set $TERMINAL)"))?;
-        let mut child = std::process::Command::new(&program)
+        let mut child = crate::host_command(&program)
             .args(terminal_args(&program, dir))
             .current_dir(dir)
             .stdin(std::process::Stdio::null())
@@ -5815,7 +5823,7 @@ pub mod thumbs {
 
 pub mod toast_post {
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     pub struct Button {
         pub label: String,
@@ -5842,7 +5850,7 @@ pub mod toast_post {
     pub fn available() -> bool { crate::on_path("notify-send") }
 
     pub fn show(_app_id: &str, toast: &Toast<'_>, on_activate: impl Fn(String) + Send + Sync + 'static) -> anyhow::Result<()> {
-        let mut cmd = Command::new("notify-send");
+        let mut cmd = crate::host_command("notify-send");
         cmd.args(["--app-name=rustyfiles", "--icon=rustyfiles", "--print-id"]);
         // (one that asks stays until answered, as the Windows toast with scenario "reminder" does)
         cmd.arg(if toast.stays { "--expire-time=0" } else { "--expire-time=8000" });
@@ -5888,7 +5896,7 @@ pub mod toast_post {
     /// Takes the notification away (the question was answered in the window, or the other side stopped waiting).
     pub fn remove(_app_id: &str, tag: &str) {
         let Some(id) = id_of(tag) else { return };
-        let _ = Command::new("gdbus")
+        let _ = crate::host_command("gdbus")
             .args([
                 "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications",
                 "--method", "org.freedesktop.Notifications.CloseNotification",

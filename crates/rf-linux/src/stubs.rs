@@ -288,7 +288,7 @@ pub mod default_fm {
     pub const DESKTOP_ID: &str = "com.rustyfiles.linux.desktop";
 
     fn query() -> Option<String> {
-        let out = std::process::Command::new("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()?;
+        let out = crate::host_command("xdg-mime").args(["query", "default", "inode/directory"]).output().ok()?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
     pub fn is_enabled(_classes: &str) -> bool { query().is_some_and(|d| d == DESKTOP_ID) }
@@ -315,7 +315,7 @@ pub mod default_fm {
             std::fs::create_dir_all(&dir)?;
             std::fs::write(dir.join(DESKTOP_ID), entry_text(launch))?;
         }
-        let ok = std::process::Command::new("xdg-mime")
+        let ok = crate::host_command("xdg-mime")
             .args(["default", DESKTOP_ID, "inode/directory"])
             .status()
             .map_err(|e| anyhow::anyhow!("xdg-mime (xdg-utils) could not be started: {e}"))?
@@ -841,7 +841,7 @@ pub mod network {
         let iface = default_route(&routes)?;
         let sys = Path::new("/sys/class/net").join(&iface);
         if sys.join("wireless").exists() {
-            let out = std::process::Command::new("iw").args(["dev", &iface, "link"]).output().ok()?;
+            let out = crate::host_command("iw").args(["dev", &iface, "link"]).output().ok()?;
             return wifi_rate(&String::from_utf8_lossy(&out.stdout)).map(|m| (LinkType::Wifi, m));
         }
         let mbps = std::fs::read_to_string(sys.join("speed")).ok()?.trim().parse::<i64>().ok().filter(|m| *m > 0)?;
@@ -1489,7 +1489,7 @@ pub mod tray {
     pub fn set_icon_file(_file: Option<&str>) {}
     pub fn set_icon_resource(_id: u16) {}
     pub fn notify(title: &str, body: &str) {
-        let _ = std::process::Command::new("notify-send").args(["--app-name=RustyFiles", title, body]).spawn();
+        let _ = crate::host_command("notify-send").args(["--app-name=RustyFiles", title, body]).spawn();
     }
 }
 
