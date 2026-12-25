@@ -2909,6 +2909,7 @@ impl FolderView {
             Location::Shell { .. } => L::Usb,
             Location::DiskUsage(_) => L::ChartPie,
             Location::Downloads => L::ArrowDownToLine,
+            Location::RustRack => L::Server,
             Location::WhatsNew => L::Sparkles,
             Location::Path(p) if rf_core::hyperdrive::is_cloud(p) => L::Cloud,
             Location::Path(p) if rf_win::network::server_root(p).is_some() => L::Server,
@@ -8948,7 +8949,7 @@ impl FolderView {
         // Settings → "tc_keys", Total Commander's keys: Space marks or unmarks the item under the cursor (it stays), * marks all or
         // none, F3 is the preview (Space's, upstream). The list has the keyboard here, so a text box never gets these; a name being
         // typed ahead keeps its Space.
-        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::WhatsNew);
+        let tc_list = self.tc_on && !matches!(self.location(), Location::Home | Location::Settings | Location::DiskUsage(_) | Location::Downloads | Location::RustRack | Location::WhatsNew);
         if tc_list && self.renaming.is_none() && !m.control && !m.alt && !m.platform {
             let typing = !self.typeahead.0.is_empty() && now.duration_since(self.typeahead.1) <= std::time::Duration::from_millis(900);
             let star = ev.keystroke.key_char.as_deref() == Some("*");
@@ -9769,7 +9770,7 @@ impl FolderView {
         let handle = match self.location() {
             // (the What's new page scrolls with the same handle: only the shown page's tab draws it)
             Location::Settings | Location::WhatsNew => self.settings_scroll.clone(),
-            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RecycleBin => return,
+            Location::Home | Location::DiskUsage(_) | Location::Downloads | Location::RustRack | Location::RecycleBin => return,
             _ if self.view_mode == ViewMode::Columns => return,
             _ => self.scroll.0.borrow().base_handle.clone(),
         };
@@ -15154,6 +15155,11 @@ impl Render for FolderView {
                 };
                 self.wrap_nav_anim(div().size_full().child(dv).into_any_element(), true)
             }
+            // (no slide here either: the add-on's window stands where the page is drawn)
+            #[cfg(windows)]
+            Location::RustRack => crate::rustrack::page(cx.entity_id(), &p, window, cx),
+            #[cfg(not(windows))]
+            Location::RustRack => div().size_full().into_any_element(),
             Location::WhatsNew => {
                 // (no slide of the tab's content on top: the page enters by itself, a stagger of its parts)
                 // (its cards hide a button to an add-on's page while that add-on is not installed: which ones are is read here too,

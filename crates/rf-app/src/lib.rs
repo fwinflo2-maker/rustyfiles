@@ -58,6 +58,8 @@ mod hyperdownload;
 mod hyperdrive;
 mod hd_history;
 mod downloads_view;
+#[cfg(windows)]
+mod rustrack;
 mod archive_dialog;
 mod new_folders;
 mod tc_confirm;

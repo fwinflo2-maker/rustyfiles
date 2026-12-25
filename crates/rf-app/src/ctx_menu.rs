@@ -868,6 +868,23 @@ impl FolderView {
         if mp.convert && !in_archive && let Some(rows) = convert_rows(items) {
             v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), rows));
         }
+        // the RustRack add-on's servers: its page opens on the chosen one's folders, where the user picks one and confirms
+        #[cfg(windows)]
+        if !in_archive && !rf_win::ftp::is_remote(dir) && items.iter().all(|i| i.file_name().is_some()) {
+            let rows: Vec<Item> = crate::rustrack::servers(cx)
+                .into_iter()
+                .map(|s| {
+                    let files = items.to_vec();
+                    Item::action(s.name.clone(), icon(L::Server), act(me, move |_, w, cx| {
+                        crate::rustrack::upload(&s.id, &files, crate::look::window::hwnd_of(w), cx);
+                        cx.emit(FolderEvent::OpenInFrontTab(Location::RustRack));
+                    }))
+                })
+                .collect();
+            if !rows.is_empty() {
+                v.push(Item::sub(t!("Upload to server"), icon(L::Server), rows));
+            }
+        }
         // a .torrent file, with HyperDownload installed: downloaded next to it
         if items.len() == 1
             && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent"))

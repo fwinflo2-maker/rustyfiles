@@ -329,6 +329,36 @@
       "summary": "Cursor packs for Windows in one click, with their authors and sources",
       "description": "A gallery of cursor packs, each with its author, licence and source. Hover a pack to try its arrow before you install it. Applies a pack without administrator rights, imports your own from a zip or a folder, puts your earlier cursors back, and can follow Windows' light and dark theme. Packs are downloaded from their authors' GitHub releases and checked by SHA-256. The program is unsigned.",
       "usage": "Install it, then Open it. Removing it restores your earlier cursors automatically (or use Restore at any time)."
+    },
+    {
+      "id": "rustrack",
+      "name": "RustRack",
+      "version": "0.8.0",
+      "license": "MIT",
+      "by": "community",
+      "author": "ALEXEXE420",
+      "experimental": true,
+      "source": "https://github.com/ALEXEXE420/RustRack",
+      "files": {
+        "x64": {
+          "url": "https://github.com/ALEXEXE420/RustRack/releases/download/v0.8.0/rustrack-0.8.0-x64.zip",
+          "sha256": "fbcc0e2b008260dfc29258ecbf95de01c97eab2998ebb64718a571563d4d1b53",
+          "size": 18677167
+        },
+        "arm64": {
+          "url": "https://github.com/ALEXEXE420/RustRack/releases/download/v0.8.0/rustrack-0.8.0-arm64.zip",
+          "sha256": "83cd64c2af99e8e87564b29b5c69254d3a42e8a38b9be28e7d37d9916b0e777b",
+          "size": 17637213
+        }
+      },
+      "uninstall": "--uninstall",
+      "icon": "https://raw.githubusercontent.com/ALEXEXE420/RustRack/v0.8.0/docs/bilder/logo.png",
+      "summary": "Manage Linux servers over SSH: tasks, services, consoles, files, screen and accounts",
+      "description": "RustRack signs in to your Linux servers over SSH and shows their processes, services, consoles, files, screen and accounts. It works with SSH alone; an optional agent, installed on the server only when you choose it, adds the shared consoles, the screen and the accounts. In rustyfiles it has a page of its own under Cloud and Linux, and \"Upload to server\" in the context menu opens the chosen server's folders. It connects only to the servers you add: no telemetry, and as an add-on no update check of its own. Passwords are kept in Windows' credential store. AI assistants on this PC can use it over MCP only after you turn that on, and every change they want has to be allowed in the window. The program is unsigned. In English and German.",
+      "usage": "Open RustRack under Cloud and Linux in the sidebar, press + and add a server. To upload, right-click files, choose Upload to server and the server, go to the folder and press Upload here. Removing the add-on takes its entries out of the AI programs you connected; the server list (%APPDATA%\\RustRack) and saved passwords stay.",
+      "screenshots": [
+        "https://raw.githubusercontent.com/ALEXEXE420/RustRack/v0.8.0/docs/bilder/rusty-files.png"
+      ]
     }
   ]
 }

@@ -157,6 +157,7 @@ pub mod holders;
 pub mod removal;
 pub mod pane_picture;
 pub mod rotate;
+pub mod rustrack;
 pub mod thumb_disk;
 mod thumb_limit;
 pub mod thumbs;

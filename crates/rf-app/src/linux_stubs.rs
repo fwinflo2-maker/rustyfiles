@@ -374,7 +374,7 @@ pub mod picker {
     }
     pub(crate) fn mirror_windows_apps(_apps: Vec<String>) {}
     pub(crate) fn renamed_for_type(_name: &str, _old: &str, _new: &str) -> Option<String> { None }
-    pub(crate) fn cancel(_ws: &mut Workspace, _window: &mut Window) {}
+    pub(crate) fn cancel(_ws: &mut Workspace, _window: &mut Window, _cx: &mut App) {}
     pub(crate) fn answer_cancel(_ws: &mut Workspace) {}
     pub(crate) fn pasted_text(_ws: &mut Workspace, _text: &str, _window: &mut Window, _cx: &mut Context<Workspace>) {}
     pub(crate) fn picked(_ws: &mut Workspace, _paths: Vec<PathBuf>, _window: &mut Window, _cx: &mut Context<Workspace>) {}

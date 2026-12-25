@@ -189,7 +189,7 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
         });
     }
     s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
-    Workspace::hide_window(window);
+    Workspace::hide_window(window, cx);
     Workspace::release_preview_host(window);
     window.remove_window();
 }
@@ -670,7 +670,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) {
                                         let _ = ws_ent.update(cx, |ws, cx| accept(ws, window, cx));
                                     }
                                     rf_win::picker_uia::PickerUiaCmd::Cancel => {
-                                        let _ = ws_ent.update(cx, |ws, _| cancel(ws, window));
+                                        let _ = ws_ent.update(cx, |ws, cx| cancel(ws, window, cx));
                                     }
                                 }
                             });
@@ -742,7 +742,7 @@ fn open_window(pipe: File, req: Request, start: Location, cx: &mut App) {
                 if !rf_win::window::exists(owner) {
                     dialog_log("app picker: the window that asked is gone, the picker closes");
                     let (handle, workspace) = &picker;
-                    let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |ws, _| cancel(ws, window)));
+                    let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |ws, cx| cancel(ws, window, cx)));
                     break;
                 }
             }
@@ -1063,14 +1063,14 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
         }
         s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
     }
-    Workspace::hide_window(window);
+    Workspace::hide_window(window, cx);
     Workspace::release_preview_host(window);
     window.remove_window();
 }
 
-pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
+pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window, cx: &mut App) {
     answer_cancel(ws);
-    Workspace::hide_window(window);
+    Workspace::hide_window(window, cx);
     Workspace::release_preview_host(window);
     window.remove_window();
 }
@@ -1451,7 +1451,7 @@ pub(crate) fn footer(ws: &mut Workspace, s: &Rc<PickSession>, p: &Palette, windo
             button("pick-cancel", t!("İptal").into(), false)
                 .relative()
                 .child(uia_place(s, rf_win::picker_uia::PickerPart::Cancel))
-                .on_click(cx.listener(|ws, _, window, _| cancel(ws, window))),
+                .on_click(cx.listener(|ws, _, window, cx| cancel(ws, window, cx))),
         );
     v_flex()
         .w_full()

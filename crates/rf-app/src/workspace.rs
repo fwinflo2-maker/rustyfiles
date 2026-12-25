@@ -1627,6 +1627,7 @@ fn session_text(loc: &Location) -> String {
         Location::Search { root, .. } => root.to_string_lossy().into_owned(),
         Location::RecycleBin => "shell:RecycleBinFolder".into(),
         Location::Downloads => "rustyfiles:downloads".into(),
+        Location::RustRack => "rustyfiles:rustrack".into(),
         // (a Settings tab came back as Home after a restart, Discord 2026-12-20)
         Location::Settings => "rustyfiles:settings".into(),
         Location::Shell { parsing, name } => format!("{SHELL_PREFIX}{parsing}\t{name}"),
@@ -1993,7 +1994,7 @@ fn timed_close_step<R>(what: &str, f: impl FnOnce() -> R) -> R {
 /// Every window, for quit paths that never go through `on_window_should_close` (see `save_and_quit`).
 pub(crate) fn hide_all_windows(cx: &mut App) {
     for w in cx.windows() {
-        let _ = w.update(cx, |_, window, _| Workspace::hide_window(window));
+        let _ = w.update(cx, |_, window, cx| Workspace::hide_window(window, cx));
     }
 }
 
@@ -2553,7 +2554,7 @@ mod search_history_tests {
 
 /// The pages a window keeps in one tab: asked for again, the tab that shows them comes to the front (issues 281, 300, 1412).
 fn one_tab_per_window(loc: &Location) -> bool {
-    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::WhatsNew)
+    matches!(loc, Location::Settings | Location::RecycleBin | Location::Downloads | Location::RustRack | Location::WhatsNew)
 }
 
 /// Whether two places are the same one for a tab that is there already: equal, or This PC and Home when `this_pc_opens_home` turns
@@ -3046,6 +3047,15 @@ impl Workspace {
             cx.notify();
         })
         .detach();
+        // (no frame is drawn while the window is in the tray, so the page cannot take the add-on's window off by itself)
+        #[cfg(windows)]
+        cx.observe_window_visibility(window, |_, visibility, window, cx| {
+            if !visibility.is_visible() {
+                crate::rustrack::window_goes(crate::look::window::hwnd_of(window), cx);
+            }
+            cx.notify();
+        })
+        .detach();
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
@@ -3057,7 +3067,7 @@ impl Workspace {
             // 1.3.0; the cause was pointed out in pull request 3892). Measured with a quit made to wait 1.5 s: the window was
             // gone after 1510 ms without this and after 6 ms with it. Hiding does not disturb the save: placement is read
             // through the window handle, not from what is on screen.
-            Self::hide_window(window);
+            Self::hide_window(window, cx);
             if let Some(ws) = ws.upgrade() {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
@@ -3328,7 +3338,7 @@ impl Workspace {
         // on screen while the answer was written and the preview host released (issue 3699).
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
-            Self::hide_window(window);
+            Self::hide_window(window, cx);
             if let Some(ws) = ws.upgrade() {
                 ws.update(cx, |ws, _| crate::picker::answer_cancel(ws));
             }
@@ -3825,7 +3835,7 @@ impl Workspace {
             // (Windows' own Open / Save dialog closes on Escape: ours too, issue 389)
             FolderEvent::Escape => {
                 if this.picker.is_some() {
-                    crate::picker::cancel(this, window);
+                    crate::picker::cancel(this, window, cx);
                 }
             }
             FolderEvent::ClearFilter => {
@@ -4291,7 +4301,7 @@ impl Workspace {
             }
             // `remove_window` below does not go through `on_window_should_close`, so hide here: closing the last tab of
             // the last window must vanish at once, before the save and the indexer's shutdown (issue 3699).
-            Self::hide_window(window);
+            Self::hide_window(window, cx);
             self.save_session(window, cx);
             Self::release_preview_host(window);
             window.remove_window();
@@ -5366,8 +5376,8 @@ impl Workspace {
             crate::downloads_view::open_window(cx);
             return;
         }
-        // HyperDownload's page asked for in a tab while another tab shows it: that tab comes to the front (issue 1412)
-        if matches!(loc, Location::Downloads)
+        // HyperDownload's page asked for in a tab while another tab shows it: that tab comes to the front (issue 1412). RustRack's too.
+        if matches!(loc, Location::Downloads | Location::RustRack)
             && let Some(ix) = self.tab_showing(&loc, cx)
             && ix != self.active
         {
@@ -5561,8 +5571,13 @@ impl Workspace {
     /// Takes a closing window off the screen before anything slow runs (issue 3699): the native
     /// frame stays alive until the caller destroys it, so a synchronous save or the indexer's
     /// shutdown never leaves the window standing as if the click had not been taken.
-    pub(crate) fn hide_window(window: &Window) {
+    pub(crate) fn hide_window(window: &Window, cx: &mut App) {
         if let Some(h) = Self::hwnd(window) {
+            // (every way a window closes comes by here)
+            #[cfg(windows)]
+            crate::rustrack::window_goes(h, cx);
+            #[cfg(not(windows))]
+            let _ = &cx;
             rf_win::window::hide(h);
         }
     }
@@ -7831,7 +7846,7 @@ impl Workspace {
                 cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
             }
             if self.tabs.len() <= 1 {
-                Self::hide_window(window);
+                Self::hide_window(window, cx);
                 self.save_session(window, cx);
                 Self::release_preview_host(window);
                 window.remove_window();
@@ -7874,7 +7889,7 @@ impl Workspace {
                             // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
                             // (set to Home it stayed open on Home, issue 1294)
                             // `remove_window` below does not go through `on_window_should_close`, so hide here (issue 3699).
-                            Self::hide_window(window);
+                            Self::hide_window(window, cx);
                             this.save_session(window, cx);
                             Self::release_preview_host(window);
                             window.remove_window();
@@ -10368,7 +10383,12 @@ impl Workspace {
         let has_accounts = accounts != crate::hyperdrive::Accounts::Hidden;
         #[cfg(not(windows))]
         let has_accounts = false;
-        if (!cloud.is_empty() || has_accounts) && shown("cloud") {
+        // the RustRack add-on, installed: the Linux servers (not in an Open / Save window, which picks files of this PC)
+        #[cfg(windows)]
+        let rustrack = self.picker.is_none() && crate::rustrack::installed(cx);
+        #[cfg(not(windows))]
+        let rustrack = false;
+        if (!cloud.is_empty() || has_accounts || rustrack) && shown("cloud") {
             col = col.child(self.sidebar_fold(header(t!("Bulut ve Linux")), t!("Bulut ve Linux"), "cloud", folded("cloud"), rail, p, cx));
         }
         if shown("cloud") && !folded("cloud") {
@@ -10396,6 +10416,10 @@ impl Workspace {
             if has_accounts {
                 let row_h = sidebar_row_height(if metrics && !rail { 32. } else if explorer_look || rail { 36. } else { 32. }, compact, medium, extra_compact);
                 col = col.children(self.cloud_accounts(accounts, p, row_h, cx));
+            }
+            if rustrack {
+                let active = cur == Location::RustRack;
+                col = col.child(self.sidebar_item("sb-rustrack".into(), L::Server, p.accent, "RustRack".into(), Location::RustRack, active, false, None, p, cx, &["network-server", "folder-remote"]));
             }
         }
         let libraries = self.places.read(cx).libraries.clone();
@@ -13411,6 +13435,18 @@ impl Render for Workspace {
         let overlay_open = self.dialog.is_some() || crate::prompt::current(window, cx).is_some() || crate::conflict_dialog::current(window, cx).is_some() || self.ops.read(cx).open || self.palette.is_some() || self.quick_jump.is_some() || self.bulk.is_some() || crate::organizer::is_open(window, cx) || crate::prop_chooser::is_open(window, cx) || crate::torrent_choice::is_open(window, cx);
         let covered = !pane_shown || overlay_open || self.quick_look.is_some();
         self.preview.update(cx, |pv, _| pv.set_occluded(covered));
+        // (the add-on's window lies over the whole page, so for it also what drops down from the toolbar or out of the sidebar)
+        let rustrack: Vec<EntityId> = self.tabs.get(self.active).map_or_else(Vec::new, |t| {
+            std::iter::once(&t.left).chain(t.right.as_ref()).filter(|v| *v.read(cx).location() == Location::RustRack).map(|v| v.entity_id()).collect()
+        });
+        let rustrack_shown = !rustrack.is_empty();
+        #[cfg(windows)]
+        {
+            let list_open = if self.search_mode { self.search.read(cx).value().trim().is_empty() && !cx.global::<crate::settings::Settings>().search_history.is_empty() } else { self.editing_address && !self.addr_suggest.is_empty() };
+            let menu_open = crate::fluent_menu::current(window, cx).is_some() || crate::select_box::overlay(window, cx).is_some();
+            let away = overlay_open || self.quick_look.is_some() || list_open || menu_open || peek.is_some() || !window.is_visible();
+            crate::rustrack::shown(crate::look::window::hwnd_of(window), &rustrack, away, cx);
+        }
         // the window the shell engine's questions belong to (issue 187: they opened behind it)
         if window.is_window_active() {
             rf_win::fileops::set_dialog_owner(crate::look::window::hwnd_of(window));
@@ -13904,7 +13940,7 @@ impl Render for Workspace {
                                     // (Escape in the name box; in the list it is the list's, which tells us: FolderEvent::Escape)
                                     if k.key == "escape" && !k.modifiers.modified() && s.name.read(cx).focus_handle(cx).is_focused(window) {
                                         cx.stop_propagation();
-                                        crate::picker::cancel(this, window);
+                                        crate::picker::cancel(this, window, cx);
                                     }
                                 }))
                                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -14003,7 +14039,7 @@ impl Render for Workspace {
                 theme::titlebar_h() + px(if windows_theme { 60. } else { theme::address_row_h(false) - 4. }),
                 cx,
             ))
-            .children(crate::status_center::update_toast(&p, self.picker.is_some(), cx.global::<crate::settings::Settings>().dismissed_update.as_deref()))
+            .children(crate::status_center::update_toast(&p, self.picker.is_some() || rustrack_shown, cx.global::<crate::settings::Settings>().dismissed_update.as_deref()))
             .children(quick_look_layer)
             .children(self.palette.clone())
             .children(self.quick_jump.clone())
@@ -14474,7 +14510,7 @@ mod launch_tests {
             parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#vid_04e8&pid_6860#r58n#{6ac27878-a6fa-4155-ba85-f98f491d4f33}".into(),
             name: "Galaxy S24".into(),
         };
-        for loc in [Location::Path(PathBuf::from(r"C:\Kullanıcılar\Özer")), Location::RecycleBin, Location::Downloads, Location::Settings, phone] {
+        for loc in [Location::Path(PathBuf::from(r"C:\Kullanıcılar\Özer")), Location::RecycleBin, Location::Downloads, Location::RustRack, Location::Settings, phone] {
             assert_eq!(parse_launch(&super::session_text(&loc)).0, loc);
         }
         // places a session can't keep come back as Home
@@ -15466,7 +15502,7 @@ mod picker_single_pane_tests {
         assert!(super::should_reuse_tab(&folder, true));
         assert!(!super::should_reuse_tab(&Location::Home, false));
         assert!(!super::should_reuse_tab(&Location::Home, true));
-        for page in [Location::Settings, Location::RecycleBin, Location::Downloads, Location::WhatsNew] {
+        for page in [Location::Settings, Location::RecycleBin, Location::Downloads, Location::RustRack, Location::WhatsNew] {
             assert!(super::should_reuse_tab(&page, false));
             assert!(super::should_reuse_tab(&page, true));
         }

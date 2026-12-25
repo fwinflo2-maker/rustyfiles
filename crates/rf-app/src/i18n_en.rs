@@ -3868,6 +3868,16 @@ pub const EN: &[(&str, &str)] = &[
     ("No SSH key was found in the SSH agent or in .ssh. The password is used for this connection only and is not saved.", "No SSH key was found in the SSH agent or in .ssh. The password is used for this connection only and is not saved."),
     ("Sign-in cancelled. Refresh to try again.", "Sign-in cancelled. Refresh to try again."),
     ("SFTP connection", "SFTP connection"),
+    // the RustRack add-on: English in both places, the Turkish is for the maintainer
+    ("Upload to server", "Upload to server"),
+    ("Open the add-ons", "Open the add-ons"),
+    ("RustRack is not installed.", "RustRack is not installed."),
+    ("RustRack was closed.", "RustRack was closed."),
+    ("Start RustRack", "Start RustRack"),
+    ("RustRack is starting…", "RustRack is starting…"),
+    ("Show it here", "Show it here"),
+    ("RustRack is shown in another place.", "RustRack is shown in another place."),
+    ("RustRack is open in a window of its own.", "RustRack is open in a window of its own."),
     // an FTP server's login (issues 2149, 4785): English in both places, the Turkish is for the maintainer
     ("FTP server is waiting for an answer", "FTP server is waiting for an answer"),
     ("Sign in to {server}", "Sign in to {server}"),
