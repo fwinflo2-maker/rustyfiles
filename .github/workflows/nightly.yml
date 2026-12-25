@@ -1,0 +1,115 @@
+name: Nightly
+
+# The daily build from main that the Nightly update channel takes (issue 3577). Once a day this
+# tags main as vX.Y.Z-nightly.YYYYMMDD.<short sha> and starts the Release workflow on that tag;
+# the release is a GitHub pre-release, so Stable copies never see it and Canary copies leave it
+# out by version (UpdateChannel::accepts), only Nightly copies take it.
+#
+# The tag is pushed with the workflow token, and a tag pushed that way does not start other
+# workflows by itself, so the Release workflow is dispatched explicitly (workflow_dispatch is
+# the exception to that rule). If the "Release tags" ruleset lets only the owner create a v*
+# tag, the GitHub Actions actor needs a bypass for this to work.
+#
+# A day with no new commits on main makes no build: the newest nightly tag already names the
+# commit it was built from. Old nightlies are pruned to the newest few, tags included, so the
+# releases page does not fill with daily builds; the update feed only ever lists the newest
+# releases anyway, and a copy several nightlies behind takes the full package.
+on:
+  schedule:
+    # 02:17 UTC, after the evening merges, off the top of the hour when every cron in the world runs
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # Only ever from main: a manual run started on another branch must not tag that branch as a nightly.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Plan tonight's tag
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          short=$(git rev-parse --short=7 HEAD)
+
+          # No new commits since the newest nightly: nothing to build tonight.
+          newest_nightly=$(git tag --list 'v*-nightly.*' --sort=-v:refname | head -n 1 || true)
+          if [ -n "$newest_nightly" ] && [ "${newest_nightly##*.}" = "$short" ]; then
+            echo "main is still at $short, the commit $newest_nightly was built from: no nightly tonight"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The base version: the workspace version, raised past the newest release. A nightly of
+          # an already released version would sort below that release and never be offered, and a
+          # nightly of the version a beta is out for sorts above the beta (beta < nightly), which
+          # is the order the channel expects.
+          cargo_version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"/\1/p' Cargo.toml | head -n 1)
+          newest_stable=$(git tag --list 'v*' --sort=-v:refname | grep -v -- '-' | head -n 1 || true)
+          newest_beta=$(git tag --list 'v*-beta.*' --sort=-v:refname | head -n 1 || true)
+          base=$(printf '%s\n%s\n' "$cargo_version" "${newest_beta#v}" | sed 's/-.*//' | sort -V | tail -n 1)
+          if [ -n "$newest_stable" ] && [ "$base" = "${newest_stable#v}" ]; then
+            IFS=. read -r major minor patch <<< "$base"
+            base="$major.$minor.$((patch + 1))"
+          fi
+
+          tag="v$base-nightly.$(date -u +%Y%m%d).$short"
+          if git rev-parse "$tag" >/dev/null 2>&1; then
+            echo "$tag already exists: no nightly tonight"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "tonight: $tag from $head"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Tag main and start the release
+        if: steps.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "rustyfiles ${TAG#v} (nightly build from main)"
+          git push origin "$TAG"
+          # A tag pushed with the workflow token starts no workflow by itself; dispatch is explicit.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+
+  prune:
+    # Keep the newest few nightlies, delete the rest with their tags. Runs after tagging so a
+    # failed prune never blocks tonight's build, and only ever touches -nightly. releases.
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEEP: "7"
+    steps:
+      - name: Delete nightlies older than the newest few
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | contains("-nightly."))] | sort_by(.createdAt) | reverse | .['"$KEEP"':] | .[].tagName' |
+          while read -r old; do
+            [ -n "$old" ] || continue
+            echo "deleting old nightly $old"
+            gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          done
