@@ -53,6 +53,12 @@ fn main() {
         }
     }
 
+    // Windows' own Start, the first choice for seeding
+    let t = Instant::now();
+    let start = rf_win::dock::winstart::read();
+    let seeded = start.as_deref().and_then(|s| startpins::seeded_from_start(Default::default(), s, &apps));
+    println!("Windows Start pins: {:?}, seed for Start: {:?} ({} ms)", start.as_ref().map(Vec::len), seeded.as_ref().map(|f| f.pins.len()), t.elapsed().as_millis());
+
     // where a few apps live (the "Dosya konumunu aç" item)
     let t = Instant::now();
     let sample: Vec<&App> = apps.iter().take(30).collect();

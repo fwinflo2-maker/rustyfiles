@@ -323,7 +323,8 @@ fn pins_path() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join(startpins::FILE))
 }
 
-/// Reads the pin file; the first time (no file, or one that was never seeded) the taskbar's pins are copied in. `None`: nothing can
+/// Reads the pin file; the first time (no file, or one that was never seeded) the pins of Windows' Start are copied in, or
+/// the taskbar's when Start cannot be read. `None`: nothing can
 /// be decided now (the app list is not known yet, the taskbar's pins could not be read in time, or the file cannot be read and could
 /// not be set aside), so nothing is written and the next opening asks again. A file that exists and cannot be read is moved aside,
 /// never written over. Blocks (disk, the shell): a worker thread.
@@ -343,8 +344,11 @@ fn load_or_seed_pins(apps: &[AppEntry]) -> Option<PinFile> {
                     }
                 }
             }
-            let taskbar = rf_win::dock::pins::read_pins_checked();
-            let f = startpins::seeded_file(base, taskbar.as_deref(), apps)?;
+            let start = rf_win::dock::winstart::read().unwrap_or_default();
+            let f = match startpins::seeded_from_start(base.clone(), &start, apps) {
+                Some(f) => f,
+                None => startpins::seeded_file(base, rf_win::dock::pins::read_pins_checked().as_deref(), apps)?,
+            };
             save_pins(f.clone());
             Some(f)
         }

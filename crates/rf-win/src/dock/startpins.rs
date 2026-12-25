@@ -1,5 +1,5 @@
 //! The Start panel's own pinned apps: a small JSON file in the config folder (`start-pins.json`), seeded once from the apps pinned to
-//! the Windows taskbar and after that the user's own list (right click an app in the panel: pin / unpin). Windows' own stores are
+//! Windows' own Start (`winstart`), or to the taskbar when that cannot be read, and after that the user's own list (right click an app in the panel: pin / unpin). Windows' own stores are
 //! never touched. Pure apart from [`load`] and [`save`], which only take a path.
 //!
 //! An entry is the app's id in `shell:AppsFolder` (exactly what [`crate::apps::App::id`] holds), so a pin survives a rename or a
@@ -20,6 +20,9 @@ pub const FILE: &str = "start-pins.json";
 /// How many apps the first seeding takes from the taskbar.
 pub const SEED_MAX: usize = 24;
 
+/// How many it takes from Windows' Start, where people keep more of them.
+pub const START_SEED_MAX: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pin {
     pub id: String,
@@ -34,7 +37,7 @@ pub struct Pin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinFile {
     pub version: u32,
-    /// The taskbar's pins have been copied in (once: an empty list after that is the user's choice).
+    /// Windows' pins have been copied in (once: an empty list after that is the user's choice).
     pub seeded: bool,
     pub pins: Vec<Pin>,
 }
@@ -123,6 +126,27 @@ pub fn seed(taskbar: &[PinnedApp], apps: &[App]) -> Vec<Pin> {
         }
     }
     out
+}
+
+/// The file after seeding from the apps pinned to Windows' Start. `None`: none of them is an app of `apps`, so the taskbar is asked.
+/// A pin there is a Start menu shortcut, whose name is the app's name in "All apps": the name goes before the program, because
+/// programs of one launcher (web apps, games) share theirs.
+pub fn seeded_from_start(mut base: PinFile, start: &[PinnedApp], apps: &[App]) -> Option<PinFile> {
+    if base.pins.is_empty() {
+        for t in start {
+            let by_name = PinnedApp { exe: None, ..t.clone() };
+            if base.pins.len() < START_SEED_MAX
+                && let Some(a) = find_app(&by_name, apps).or_else(|| find_app(t, apps))
+            {
+                base.pin(a);
+            }
+        }
+        if base.pins.is_empty() {
+            return None;
+        }
+    }
+    base.seeded = true;
+    Some(base)
 }
 
 fn find_app<'a>(t: &PinnedApp, apps: &'a [App]) -> Option<&'a App> {
@@ -539,6 +563,24 @@ mod tests {
         // a taskbar with no pins at all is a real answer: seeded, empty
         let empty = seeded_file(PinFile::default(), Some(&[]), &apps()).unwrap();
         assert!(empty.seeded && empty.pins.is_empty());
+    }
+
+    #[test]
+    fn windows_start_seeds_in_its_order_and_by_name_before_program() {
+        let mut all = apps();
+        all.push(app("Web App", "Chrome._crx_abc"));
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let start = vec![taskbar("Web App", None, Some(chrome)), taskbar("", Some("Microsoft.Paint_8wekyb3d8bbwe!App"), None), taskbar("gone", None, None), taskbar("Chrome", None, Some(chrome)), taskbar("Paint", None, None)];
+        let f = seeded_from_start(PinFile::default(), &start, &all).unwrap();
+        assert!(f.seeded);
+        assert_eq!(f.pins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Web App", "Paint", "Google Chrome"]);
+        // nothing of it is installed, or Start is empty: the taskbar is asked instead
+        assert_eq!(seeded_from_start(PinFile::default(), &[taskbar("gone", None, None)], &all), None);
+        assert_eq!(seeded_from_start(PinFile::default(), &[], &all), None);
+        // pins that are there already stay as they are
+        let mut mine = PinFile::default();
+        mine.pin(&all[0]);
+        assert_eq!(seeded_from_start(mine.clone(), &start, &all).unwrap().pins, mine.pins);
     }
 
     #[test]
