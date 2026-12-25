@@ -61,7 +61,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
 #[cfg(target_os = "linux")]
 pub(crate) fn preview_rgba(path: &Path, size: u32) -> Option<image::RgbaImage> {
     let size = size.max(16);
-    let (jpeg, orientation, _) = read_best_preview(path, size)?;
+    let Preview::Jpeg(jpeg, orientation, _) = read_best_preview(path, size)?;
     std::panic::catch_unwind(move || {
         use image::ImageDecoder;
         let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)).ok()?;
@@ -78,7 +78,13 @@ pub(crate) fn preview_rgba(path: &Path, size: u32) -> Option<image::RgbaImage> {
     .flatten()
 }
 
-fn read_best_preview(path: &Path, size: u32) -> Option<(Vec<u8>, u8, bool)> {
+enum Preview {
+    Jpeg(Vec<u8>, u8, bool),
+    #[cfg(not(target_os = "linux"))]
+    JpegXl(Bgra),
+}
+
+fn read_best_preview(path: &Path, size: u32) -> Option<Preview> {
     let mut file = File::open(path).ok()?;
     let total = file.metadata().ok()?.len();
     let mut head = vec![0u8; HEAD.min(total as usize)];
@@ -104,17 +110,30 @@ fn read_best_preview(path: &Path, size: u32) -> Option<(Vec<u8>, u8, bool)> {
             best = Some((side, at, len));
         }
     }
-    let (_, at, len) = best?;
+    let Some((_, at, len)) = best else {
+        // Some DNGs have only a tiny JPEG and a larger rendered JPEG XL preview (#4856).
+        // Leave rotated files to the shell until we can distinguish the two orientations.
+        if found.orientation != 1 || !path.extension()?.eq_ignore_ascii_case("dng") {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        return None;
+        #[cfg(not(target_os = "linux"))]
+        return jxl_strip(&mut file, total, &found.jxls, size.max(MIN_SIDE), size).map(|(image, _)| Preview::JpegXl(image));
+    };
     let mut jpeg = vec![0u8; len];
     file.seek(SeekFrom::Start(at)).ok()?;
     file.read_exact(&mut jpeg).ok()?;
-    Some((jpeg, found.orientation, found.main.is_none()))
+    Some(Preview::Jpeg(jpeg, found.orientation, found.main.is_none()))
 }
 
 #[cfg(not(target_os = "linux"))]
 fn thumbnail_windows(path: &Path, size: u32) -> Option<Bgra> {
     let size = size.max(16);
-    let (jpeg, orientation, raw) = read_best_preview(path, size)?;
+    let (jpeg, orientation, raw) = match read_best_preview(path, size)? {
+        Preview::Jpeg(bytes, orientation, raw) => (bytes, orientation, raw),
+        Preview::JpegXl(image) => return Some(image),
+    };
     // (a broken preview must not take the worker down: a decoder's panic is an answer of "none" here)
     std::panic::catch_unwind(move || {
         use image::ImageDecoder;
@@ -151,9 +170,43 @@ fn thumbnail_windows(path: &Path, size: u32) -> Option<Bgra> {
     .flatten()
 }
 
-/// What a file's head names: where its JPEG previews are (offset in the file, length) and the picture's orientation (1 to 8).
+// DirectLook can show a smaller stored render while the full image loads.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn dng_screen(file: &mut File, total: u64, size: u32) -> Option<(Bgra, (u32, u32))> {
+    let mut head = vec![0; HEAD.min(total as usize)];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut head).ok()?;
+    let found = previews(&head)?;
+    if found.orientation != 1 {
+        return None;
+    }
+    jxl_strip(file, total, &found.jxls, 1024, size)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn jxl_strip(file: &mut File, total: u64, strips: &[JxlStrip], minimum: u32, size: u32) -> Option<(Bgra, (u32, u32))> {
+    let strip = strips.iter().filter(|s| {
+        let side = s.dims.0.max(s.dims.1);
+        side >= minimum && side <= 4096 && (12..=4 << 20).contains(&s.len)
+            && s.at.checked_add(s.len as u64).is_some_and(|end| end <= total)
+    }).min_by_key(|s| s.dims.0.max(s.dims.1))?;
+    file.seek(SeekFrom::Start(strip.at)).ok()?;
+    let mut bytes = vec![0; strip.len];
+    file.read_exact(&mut bytes).ok()?;
+    Some((crate::thumbs::dng_preview(&bytes, size, strip.dims)?, strip.dims))
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+struct JxlStrip {
+    at: u64,
+    len: usize,
+    dims: (u32, u32),
+}
+
+/// Where the file places its previews and which way up to show them.
 struct Previews {
     jpegs: Vec<(u64, usize)>,
+    jxls: Vec<JxlStrip>,
     orientation: u8,
     /// A JPEG's own width and height: its previews are checked against them. `None` for a RAW file.
     main: Option<(u32, u32)>,
@@ -199,7 +252,7 @@ fn previews(head: &[u8]) -> Option<Previews> {
                 let base = i + 10;
                 if let Some(t) = head.get(base..end) {
                     orientation = tiff_orientation(t).unwrap_or(1);
-                    jpegs.extend(tiff_jpegs(t).into_iter().map(|(o, l)| ((base + o) as u64, l)));
+                    jpegs.extend(tiff_jpegs(t, &mut Vec::new()).into_iter().map(|(o, l)| ((base + o) as u64, l)));
                 }
             }
             if marker == 0xE2 && head.get(i + 4..i + 8) == Some(b"MPF\0") {
@@ -211,12 +264,13 @@ fn previews(head: &[u8]) -> Option<Previews> {
             i += 2 + len;
         }
         // (a picture whose size was not found in the head cannot be checked against its previews: left to the shell)
-        return (!jpegs.is_empty() && main.is_some()).then_some(Previews { jpegs, orientation, main });
+        return (!jpegs.is_empty() && main.is_some()).then_some(Previews { jpegs, jxls: Vec::new(), orientation, main });
     }
     if head.starts_with(b"II\x2a\0") || head.starts_with(b"MM\0\x2a") {
-        let mut jpegs: Vec<(u64, usize)> = tiff_jpegs(head).into_iter().map(|(o, l)| (o as u64, l)).collect();
+        let mut jxls = Vec::new();
+        let mut jpegs: Vec<(u64, usize)> = tiff_jpegs(head, &mut jxls).into_iter().map(|(o, l)| (o as u64, l)).collect();
         jpegs.extend(cr2_preview(head));
-        return (!jpegs.is_empty()).then(|| Previews { jpegs, orientation: tiff_orientation(head).unwrap_or(1), main: None });
+        return (!jpegs.is_empty() || !jxls.is_empty()).then(|| Previews { jpegs, jxls, orientation: tiff_orientation(head).unwrap_or(1), main: None });
     }
     if head.get(4..12) == Some(b"ftypcrx ") {
         return cr3_previews(head);
@@ -266,7 +320,7 @@ fn cr3_previews(head: &[u8]) -> Option<Previews> {
             _ => {}
         }
     }
-    (!jpegs.is_empty()).then_some(Previews { jpegs, orientation, main: None })
+    (!jpegs.is_empty()).then_some(Previews { jpegs, jxls: Vec::new(), orientation, main: None })
 }
 
 // DirectLook chooses a larger minimum size than thumbnails. Share the PRVW ranges and CMT1
@@ -387,9 +441,9 @@ pub(crate) fn tiff_orientation(t: &[u8]) -> Option<u8> {
 }
 
 /// A DNG can use JPEG compression for both a rendered preview and the raw sensor data.
-/// Only accept a reduced YCbCr picture in one strip, with the default (sRGB) or explicit
-/// sRGB preview colour space. Leave raw planes, masks and other profiles to the shell.
-fn dng_strip(tiff: &Tiff<'_>, entries: &[(u16, usize)]) -> Option<(usize, usize)> {
+/// Keep reduced single-strip JPEG (YCbCr) and JPEG XL (RGB) previews separate.
+/// Leave raw planes, masks and other profiles to the shell.
+fn dng_strip(tiff: &Tiff<'_>, entries: &[(u16, usize)], jxls: &mut Vec<JxlStrip>) -> Option<(usize, usize)> {
     let entry = |id: u16| entries.iter().find(|(tag, _)| *tag == id).map(|&(_, at)| at);
     let scalar = |id: u16| {
         let at = entry(id)?;
@@ -402,12 +456,16 @@ fn dng_strip(tiff: &Tiff<'_>, entries: &[(u16, usize)]) -> Option<(usize, usize)
             _ => None,
         }
     };
-    if scalar(254)? != 1 || scalar(259)? != 7 || scalar(262)? != 6 || scalar(277)? != 3
+    if scalar(254)? != 1 || scalar(277)? != 3
         || (entry(284).is_some() && scalar(284)? != 1)
         || (entry(278).is_some() && scalar(278)? < scalar(257)?)
         || (entry(50970).is_some() && scalar(50970)? != 2)
         || entry(34675).is_some() || entry(347).is_some()
     {
+        return None;
+    }
+    let codec = (scalar(259)?, scalar(262)?);
+    if !matches!(codec, (7, 6) | (52546, 2)) {
         return None;
     }
     let bits = entry(258)?;
@@ -418,12 +476,20 @@ fn dng_strip(tiff: &Tiff<'_>, entries: &[(u16, usize)]) -> Option<(usize, usize)
     if (0..3).any(|i| tiff.u16(at + i * 2) != Some(8)) {
         return None;
     }
-    Some((scalar(273)? as usize, scalar(279)? as usize))
+    let (at, len) = (scalar(273)?, scalar(279)? as usize);
+    if codec == (52546, 2) {
+        let dims = (scalar(256)?, scalar(257)?);
+        if dims.0 != 0 && dims.1 != 0 && scalar(50970)? == 2 && (entry(274).is_none() || scalar(274)? == 1) {
+            jxls.push(JxlStrip { at: u64::from(at), len, dims });
+        }
+        return None;
+    }
+    Some((at as usize, len))
 }
 
-/// (offset, length) of each JPEG a TIFF block names (tags 0x201 and 0x202 or a DNG strip), offsets from the block's beginning: through the chain
+/// JPEG offsets and lengths from the TIFF block's beginning, collecting JPEG XL strips separately: through the chain
 /// of directories and the sub-directories they list (tag 0x14A, where some cameras keep their previews), a bounded number of them.
-fn tiff_jpegs(t: &[u8]) -> Vec<(usize, usize)> {
+fn tiff_jpegs(t: &[u8], jxls: &mut Vec<JxlStrip>) -> Vec<(usize, usize)> {
     let Some(tiff) = Tiff::new(t) else { return Vec::new() };
     let mut out = Vec::new();
     let mut todo = vec![tiff.u32(4).unwrap_or(0) as usize];
@@ -460,7 +526,7 @@ fn tiff_jpegs(t: &[u8]) -> Vec<(usize, usize)> {
         if let (Some(o), Some(l)) = (off, len) {
             out.push((o as usize, l as usize));
         } else if dng {
-            out.extend(dng_strip(&tiff, &entries));
+            out.extend(dng_strip(&tiff, &entries, jxls));
         }
         todo.push(tiff.next(ifd));
     }
@@ -684,8 +750,25 @@ mod tests {
             bad[at] = byte;
             assert!(previews(&bad).is_none(), "byte {at}");
         }
+        let mut xl = file.clone();
+        xl[value(4)..value(4) + 2].copy_from_slice(&52546u16.to_le_bytes());
+        assert!(previews(&xl).is_none());
+        xl[value(5)] = 2;
+        let found = previews(&xl).unwrap();
+        assert!(found.jpegs.is_empty());
+        assert_eq!(found.jxls[0].dims, (960, 640));
+        for field in [1, 2] {
+            let mut bad = xl.clone();
+            bad[value(field)..value(field) + 4].fill(0);
+            assert!(previews(&bad).is_none());
+        }
+        for (at, byte) in [(value(0), 0), (value(6) - 4, 2), (value(10), 3), (256, 16), (value(10) - 8, 0)] {
+            let mut bad = xl.clone();
+            bad[at] = byte;
+            assert!(previews(&bad).is_none(), "byte {at}");
+        }
         file[value(10) - 8..value(10) - 6].fill(0);
-        assert_eq!(tiff_jpegs(&file), [(512, jpeg.len())]);
+        assert_eq!(tiff_jpegs(&file, &mut Vec::new()), [(512, jpeg.len())]);
     }
 
     /// A preview that is too small for the size asked for, or too small to be trusted at all, is not used; neither is one whose
